@@ -12,7 +12,7 @@
 /tests/fixtures/*/target/
 
 # Local configuration (contains paths to YOUR files)
-/victory.toml
+/vi.toml
 
 # Places people tend to drop data into. Keep data outside the repo instead.
 /game/
@@ -46,7 +46,7 @@
 # Typical game data (non-exhaustive on purpose; the policy check is an allowlist)
 *.bin
 # The one exception (docs/asset-policy.md): the BCPack format's constant tables.
-!/crates/victory-formats/src/bcpack-tables.bin
+!/crates/vi-formats/src/bcpack-tables.bin
 *.dat
 *.pak
 *.rpf
@@ -77,10 +77,10 @@
 Thumbs.db
 .DS_Store
 
-# NVIDIA's own files (Get-NVIDIA-DLSS.cmd fetches them from NVIDIA; never part of this repository)
+# NVIDIA's own files (VI-Install-DLSS.cmd fetches them from NVIDIA; never part of this repository)
 /nvidia-sdk/
-# AMD's own files (Get-AMD-FSR.cmd fetches them from AMD; never part of this repository)
+# AMD's own files (VI-Install-FSR.cmd fetches them from AMD; never part of this repository)
 /amd-sdk/
 # What the F1 menu saved
-/victory-settings.txt
-/victory-settings.*.txt
+/vi-settings.txt
+/vi-settings.*.txt

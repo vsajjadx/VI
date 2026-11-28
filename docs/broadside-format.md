@@ -1,6 +1,6 @@
 # The title's ray-tracing structures and how they are built
 
-Format memo for the native ray-tracing work (`VICTORY_RT_NATIVE=1`). It
+Format memo for the native ray-tracing work (`VI_RT_NATIVE=1`). It
 collects in one place what the tree already knows, with where each fact
 lives, and what the runs of 2026-11-26 added. Nothing here is taken from the
 game's files: layouts are of interfaces and of what our own code reads.
@@ -11,24 +11,24 @@ game's files: layouts are of interfaces and of what our own code reads.
   walks them in its own compute programs. The only GPU help is one
   instruction that tests a ray against one node; the stack, instance
   transforms and hit logic are the program's code
-  (`crates/victory-shader/src/bvh.rs:8-11`).
-- The node test is lowered to DXIL arithmetic (`crates/victory-shader/src/emit/intersect.rs`)
+  (`crates/vi-shader/src/bvh.rs:8-11`).
+- The node test is lowered to DXIL arithmetic (`crates/vi-shader/src/emit/intersect.rs`)
   and has a CPU reference that matches it dword for dword
-  (`crates/victory-shader/src/bvh.rs:1-6`).
+  (`crates/vi-shader/src/bvh.rs:1-6`).
 - Structures are built by the console's builder library, which the title
   calls through seven functions of a DXR-shaped class. Its programs are
   compute shaders with a spilled user-data table
-  (`crates/victory-shader/src/spill.rs`, `crates/victory-gpu/src/pipeline.rs`
+  (`crates/vi-shader/src/spill.rs`, `crates/vi-gpu/src/pipeline.rs`
   `of_builder`), 53 host pipelines in the runs here.
-- With `VICTORY_RT_NATIVE=1` those seven calls pass through
-  `crates/victory-hle/src/modules/bvh_builder.rs` (bound by
-  `apps/victory/src/run.rs`, after the FidelityFX interposer). Today they are
+- With `VI_RT_NATIVE=1` those seven calls pass through
+  `crates/vi-hle/src/modules/bvh_builder.rs` (bound by
+  `apps/vi-runtime/src/run.rs`, after the FidelityFX interposer). Today they are
   counted, timed and forwarded; this is the seam the native builder replaces
   call by call.
 
 ## Nodes
 
-All from `crates/victory-shader/src/bvh.rs` (module documentation, lines
+All from `crates/vi-shader/src/bvh.rs` (module documentation, lines
 13-56):
 
 | item | layout |
@@ -56,7 +56,7 @@ place of that size.
 ## The builder's interface
 
 Signatures as the imports name them; structs in
-`crates/victory-hle/src/modules/bvh_builder.rs`.
+`crates/vi-hle/src/modules/bvh_builder.rs`.
 
 | call | arguments |
 |---|---|
@@ -70,7 +70,7 @@ Signatures as the imports name them; structs in
 `Inputs` (24 B), `BuildDesc` (48 B) and `PrebuildInfo` (24 B) are Direct3D
 12's own, with title addresses where a PC has GPU addresses.
 
-`BatchedDesc` is not public. Read off traced calls (`VICTORY_RT_TRACE=1`,
+`BatchedDesc` is not public. Read off traced calls (`VI_RT_TRACE=1`,
 run rt-1, every batch seen):
 
 | offset | field |
@@ -92,7 +92,7 @@ What the calls looked like:
 
 The post-build pointer is the address the title later reads a compacted
 size from. Knowing it per build, at the call, is what a fix of the size
-race (`crates/victory-gpu/src/memory.rs`, `sizes_wait`) can stand on: the
+race (`crates/vi-gpu/src/memory.rs`, `sizes_wait`) can stand on: the
 call can be tied to its slot without guessing from a dispatch's root views.
 
 ## What the runs showed
@@ -131,4 +131,4 @@ call can be tied to its slot without guessing from a dispatch's root views.
 - The packed form of the static structures: until it is decoded their
   unpacking stays with the library's own programs.
 - How the console rounds in the node test and orders equal entries
-  (`crates/victory-shader/src/bvh.rs:65-69`).
+  (`crates/vi-shader/src/bvh.rs:65-69`).

@@ -629,25 +629,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
-name = "victory"
+name = "vi-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
  "clap",
  "memchr",
- "victory-core",
- "victory-formats",
- "victory-game",
- "victory-hle",
- "victory-loader",
- "victory-pe",
- "victory-shader",
+ "vi-core",
+ "vi-formats",
+ "vi-game",
+ "vi-hle",
+ "vi-loader",
+ "vi-pe",
+ "vi-shader",
  "walkdir",
 ]
 
 [[package]]
-name = "victory-core"
+name = "vi-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -659,11 +659,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "victory-formats"
+name = "vi-formats"
 version = "0.1.0"
 
 [[package]]
-name = "victory-game"
+name = "vi-game"
 version = "0.1.0"
 dependencies = [
  "memchr",
@@ -671,32 +671,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "victory-gpu"
+name = "vi-gpu"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
  "tempfile",
  "tracing",
- "victory-formats",
- "victory-pipeline",
- "victory-shader",
+ "vi-formats",
+ "vi-pipeline",
+ "vi-shader",
  "windows",
  "windows-sys",
  "zlib-rs",
 ]
 
 [[package]]
-name = "victory-hle"
+name = "vi-hle"
 version = "0.1.0"
 dependencies = [
  "opus-pure",
  "tempfile",
  "tracing",
- "victory-formats",
- "victory-gpu",
- "victory-loader",
- "victory-pe",
+ "vi-formats",
+ "vi-gpu",
+ "vi-loader",
+ "vi-pe",
  "windows",
  "windows-core",
  "windows-sys",
@@ -704,7 +704,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "victory-loader"
+name = "vi-loader"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -712,13 +712,13 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
- "victory-core",
- "victory-pe",
+ "vi-core",
+ "vi-pe",
  "windows-sys",
 ]
 
 [[package]]
-name = "victory-pe"
+name = "vi-pe"
 version = "0.1.0"
 dependencies = [
  "object",
@@ -726,18 +726,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "victory-pipeline"
+name = "vi-pipeline"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
  "tempfile",
  "tracing",
- "victory-core",
+ "vi-core",
 ]
 
 [[package]]
-name = "victory-shader"
+name = "vi-shader"
 version = "0.1.0"
 dependencies = [
  "thiserror",

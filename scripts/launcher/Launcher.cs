@@ -10,20 +10,21 @@ using System.Windows.Forms;
 
 internal sealed class Launcher : Form
 {
-    private readonly string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VIctory-RT-Launcher");
-    private readonly string victoryHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "victory");
+    private readonly string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VI-Settings");
+    private readonly string runtimeHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VI");
     private static readonly string LauncherFolder = AppDomain.CurrentDomain.BaseDirectory;
-    private static readonly string InstalledRuntime = Path.Combine(LauncherFolder, "VIctoryRuntime");
-    private static readonly string Package = File.Exists(Path.Combine(InstalledRuntime, "victory.exe"))
+    private static readonly string InstalledRuntime = Path.Combine(LauncherFolder, "VI-Runtime");
+    private static readonly string Package = File.Exists(Path.Combine(InstalledRuntime, "vi-runtime.exe"))
         ? InstalledRuntime : LauncherFolder;
     private static readonly string BundledFsr = Path.Combine(Package, "fidelityfx");
     private static readonly string BundledDlss = Path.Combine(Package, "nvidia-sdk", "Streamline", "bin", "x64");
     private const string DlssFgOption = "DLSS Frame Generation 2×";
-    private const string PreloadProgressPrefix = "VICTORY_PRELOAD_PROGRESS|";
+    private const string PreloadProgressPrefix = "VI_PRELOAD_PROGRESS|";
     private const int FirstMulti = 3;
     private const int LastMulti = 7;
     private readonly TextBox engine = new TextBox();
     private readonly TextBox game = new TextBox();
+    private readonly TextBox cacheFolder = new TextBox();
     private readonly ComboBox console = Choices("Series X", "Series S");
     private readonly ComboBox resolution = Choices("1440p", "1080p to 1440p", "4K", "5120 × 1440", "3440 × 1440", "1080p (1920 × 1080)");
     private readonly ComboBox quality = Choices("Quality", "Balanced", "Performance", "DLAA", "Off");
@@ -68,7 +69,7 @@ internal sealed class Launcher : Form
     private Launcher(bool direct)
     {
         this.direct = direct;
-        Text = direct ? "VIctory RT · Shader preload" : "VIctory RT Launcher";
+        Text = direct ? "VI · Shader preload" : "VI Launcher";
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 10);
         BackColor = Color.FromArgb(243, 246, 249);
@@ -85,14 +86,15 @@ internal sealed class Launcher : Form
         for (int i = 0; i < 7; i++) outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(outer);
-        outer.Controls.Add(new Label { Text = "VIctory RT", Font = new Font("Segoe UI Semibold", 24), AutoSize = true, ForeColor = Color.FromArgb(19, 36, 53), Margin = new Padding(0, 0, 0, 12) });
+        outer.Controls.Add(new Label { Text = "VI", Font = new Font("Segoe UI Semibold", 24), AutoSize = true, ForeColor = Color.FromArgb(19, 36, 53), Margin = new Padding(0, 0, 0, 12) });
 
         var paths = Grid(3);
         paths.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
         paths.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         paths.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        AddPath(paths, 0, "Runtime", engine, "VIctory engine|victory.exe;victory-win10.exe|All executables|*.exe");
+        AddPath(paths, 0, "Runtime", engine, "VI runtime|vi-runtime.exe;vi-runtime-win10.exe|All executables|*.exe");
         AddPath(paths, 1, "Game executable", game, "Xbox title|game_scarlett_master.exe|All executables|*.exe");
+        AddCachePath(paths);
         outer.Controls.Add(paths);
 
         var options = Grid(4);
@@ -125,7 +127,7 @@ internal sealed class Launcher : Form
         if (!HasFsr) ButtonAction(buttons, "Install FSR files", () => Run(new[] { "get-fsr" }));
         if (!HasDlss) ButtonAction(buttons, "Install DLSS files", () => Run(new[] { "get-dlss" }, true));
         ButtonAction(buttons, "Open logs", () => {
-            string dir = Path.Combine(victoryHome, "logs");
+            string dir = Path.Combine(runtimeHome, "logs");
             Directory.CreateDirectory(dir);
             Process.Start("explorer.exe", Quote(dir));
         });
@@ -144,11 +146,11 @@ internal sealed class Launcher : Form
 
     private void InitializeSettings()
     {
-        engine.Text = Path.Combine(Package, "victory.exe");
+        engine.Text = Path.Combine(Package, "vi-runtime.exe");
         if (HasFsr && HasDlss) fg.SelectedIndex = 2;
         LoadSettings();
         string nearby = Path.Combine(LauncherFolder, "game_scarlett_master.exe");
-        if (File.Exists(nearby) && (Package == InstalledRuntime || !File.Exists(game.Text))) game.Text = nearby;
+        if (!File.Exists(game.Text) && File.Exists(nearby)) game.Text = nearby;
         if (!File.Exists(game.Text)) {
             var configured = Path.Combine(LauncherFolder, "game-path.txt");
             try {
@@ -250,7 +252,7 @@ internal sealed class Launcher : Form
                 CreateNoWindow = true, RedirectStandardOutput = true
             };
             SetRuntimePaths(start);
-            start.EnvironmentVariables.Remove("VICTORY_STREAMLINE_PRESENT");
+            start.EnvironmentVariables.Remove("VI_STREAMLINE_PRESENT");
             using (var probe = Process.Start(start)) {
                 if (probe == null) return false;
                 var output = probe.StandardOutput.ReadToEndAsync();
@@ -303,6 +305,39 @@ internal sealed class Launcher : Form
         grid.Controls.Add(browse, 2, row);
     }
 
+    private void AddCachePath(TableLayoutPanel grid)
+    {
+        grid.Controls.Add(Caption("Cache folder"), 0, 2);
+        cacheFolder.Dock = DockStyle.Fill;
+        cacheFolder.AccessibleName = "Cache folder";
+        grid.Controls.Add(cacheFolder, 1, 2);
+        var buttons = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
+        ButtonAction(buttons, "Browse…", () => {
+            using (var dialog = new FolderBrowserDialog { Description = "Choose the folder for VI's shader and pipeline cache." }) {
+                if (Directory.Exists(cacheFolder.Text)) dialog.SelectedPath = cacheFolder.Text;
+                else if (File.Exists(game.Text)) dialog.SelectedPath = Path.GetDirectoryName(Path.GetFullPath(game.Text));
+                if (dialog.ShowDialog(this) == DialogResult.OK) cacheFolder.Text = dialog.SelectedPath;
+            }
+        });
+        ButtonAction(buttons, "Default", () => cacheFolder.Clear());
+        grid.Controls.Add(buttons, 2, 2);
+        var hint = new Label { Text = "Leave blank to use VI-Cache beside the game executable.", AutoSize = true };
+        grid.Controls.Add(hint, 1, 3);
+        grid.SetColumnSpan(hint, 2);
+    }
+
+    private string CustomCachePath()
+    {
+        string path = cacheFolder.Text.Trim();
+        if (path.Length == 0) return path;
+        string root = Path.GetPathRoot(path);
+        if (string.IsNullOrEmpty(root) || root.Length < 3)
+            throw new IOException("Choose a full path for the cache folder or use the default.");
+        path = Path.GetFullPath(path);
+        if (File.Exists(path)) throw new IOException("The cache location must be a folder.");
+        return path;
+    }
+
     private void ButtonAction(FlowLayoutPanel panel, string label, Action action)
     {
         var button = new Button { Text = label, AutoSize = true };
@@ -315,14 +350,17 @@ internal sealed class Launcher : Form
         try {
             if (!File.Exists(game.Text)) throw new IOException("Select the installed game executable.");
             if (preferDlssFg) {
-                if (!File.Exists(engine.Text)) throw new IOException("Select a built victory.exe first.");
+                if (!File.Exists(engine.Text)) throw new IOException("Select a built vi-runtime.exe first.");
                 bool supported = CanRunDlssFrameGeneration(engine.Text);
                 if (direct && !supported)
-                    throw new InvalidOperationException("The saved DLSS Frame Generation setting is unavailable on this GPU. Select a supported mode in VIctoryLauncher.exe and save the settings.");
+                    throw new InvalidOperationException("The saved DLSS Frame Generation setting is unavailable on this GPU. Select a supported mode in VI-Settings.exe and save the settings.");
                 ApplyFrameGenerationSupport(supported);
             }
             if (fg.SelectedIndex >= 2 && quality.SelectedIndex == 4) throw new InvalidOperationException("Select a DLSS upscaling mode to supply frame generation inputs.");
             if (MultiSelected && hdr.Checked) throw new InvalidOperationException("Multi FG uses SDR. Turn off HDR10 or select another frame generation mode.");
+            string launchCache = CustomCachePath();
+            if (launchCache.Length == 0)
+                launchCache = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(game.Text)), "VI-Cache");
             if (!direct) SaveSettings();
             var args = new List<string> { "play", game.Text, "--launcher-options", "--res", new[] { "1440", "1080to1440", "4k", "wide", "ultrawide", "1080" }[resolution.SelectedIndex], "--dlss", new[] { "quality", "balanced", "performance", "dlaa", "off" }[quality.SelectedIndex], "--fps", new[] { "1000", "30", "60", "120", "144" }[cap.SelectedIndex] };
             if (console.SelectedIndex == 1) args.Add("--series-s");
@@ -344,7 +382,7 @@ internal sealed class Launcher : Form
                 Set(args, "PIPELINE_WAIT_BACKLOG", "64");
             }
             Set(args, "WARMUP_RESTART", "0");
-            Run(args, showPreload: preload.Checked);
+            Run(args, showPreload: preload.Checked, launchCache: launchCache);
         } catch (Exception ex) {
             status.Text = ex.Message;
             if (direct) {
@@ -356,13 +394,13 @@ internal sealed class Launcher : Form
 
     private static void ShowLaunchError(string message)
     {
-        MessageBox.Show(message, "VIctory RT", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        MessageBox.Show(message, "VI", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
     private static void Set(List<string> args, string key, string value)
     {
         args.Add("--set");
-        args.Add("VICTORY_" + key + "=" + value);
+        args.Add("VI_" + key + "=" + value);
     }
 
     private static string Quote(string value)
@@ -372,19 +410,19 @@ internal sealed class Launcher : Form
 
     private void SetRuntimePaths(ProcessStartInfo start)
     {
-        if (HasFsr) start.EnvironmentVariables["VICTORY_FIDELITYFX_DIR"] = BundledFsr;
-        if (HasDlss) start.EnvironmentVariables["VICTORY_STREAMLINE_DIR"] = BundledDlss;
+        if (HasFsr) start.EnvironmentVariables["VI_FIDELITYFX_DIR"] = BundledFsr;
+        if (HasDlss) start.EnvironmentVariables["VI_STREAMLINE_DIR"] = BundledDlss;
         else {
-            string installed = Path.Combine(victoryHome, "nvidia-sdk", "Streamline", "bin", "x64");
+            string installed = Path.Combine(runtimeHome, "nvidia-sdk", "Streamline", "bin", "x64");
             if (File.Exists(Path.Combine(installed, "sl.interposer.dll")))
-                start.EnvironmentVariables["VICTORY_STREAMLINE_DIR"] = installed;
+                start.EnvironmentVariables["VI_STREAMLINE_DIR"] = installed;
         }
     }
 
-    private void Run(IEnumerable<string> args, bool refreshGpu = false, bool showPreload = false)
+    private void Run(IEnumerable<string> args, bool refreshGpu = false, bool showPreload = false, string launchCache = null)
     {
         if (child != null) { status.Text = "A runtime task is already active."; return; }
-        if (!File.Exists(engine.Text)) throw new IOException("Select a built victory.exe first.");
+        if (!File.Exists(engine.Text)) throw new IOException("Select a built vi-runtime.exe first.");
         string exe = Path.GetFullPath(engine.Text);
         activity.Clear();
         bool detached = direct && !showPreload;
@@ -393,11 +431,12 @@ internal sealed class Launcher : Form
             RedirectStandardError = !detached, RedirectStandardOutput = !detached
         };
         SetRuntimePaths(start);
+        if (launchCache != null) start.EnvironmentVariables["VI_CACHE_DIR"] = launchCache;
         if (detached) {
             using (Process.Start(start)) { }
             return;
         }
-        if (showPreload) start.EnvironmentVariables["VICTORY_PRELOAD_PROGRESS"] = "1";
+        if (showPreload) start.EnvironmentVariables["VI_PRELOAD_PROGRESS"] = "1";
         var current = new Process { StartInfo = start };
         current.OutputDataReceived += (s,e) => Report(current, e.Data);
         current.ErrorDataReceived += (s,e) => Report(current, e.Data);
@@ -506,7 +545,7 @@ internal sealed class Launcher : Form
                 string line;
                 while ((line = reader.ReadLine()) != null) rows.Add(line);
             }
-            if (rows.Count != 13 && rows.Count != 14) return;
+            if (rows.Count < 13 || rows.Count > 15) return;
             if (!File.Exists(engine.Text) && File.Exists(rows[0])) engine.Text = rows[0];
             game.Text = rows[1];
             preferDlssFg = rows[5] == "3";
@@ -524,19 +563,22 @@ internal sealed class Launcher : Form
                 fg.SelectedIndex = factor;
             CheckBox[] flags = { fullscreen, hdr, centerUi, firstScene, preload };
             for (int i = 0; i < flags.Length; i++) flags[i].Checked = rows[i + 8] == "1";
-            if (rows.Count == 14) rayTracing.Checked = rows[13] == "1";
+            if (rows.Count >= 14) rayTracing.Checked = rows[13] == "1";
+            if (rows.Count == 15) cacheFolder.Text = rows[14];
         } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
     private void SaveSettings()
     {
+        string savedCache = CustomCachePath();
         Directory.CreateDirectory(home);
         var savedFg = MultiSelected ? "multi:" + (fg.SelectedIndex - FirstMulti + 2)
             : (preferDlssFg || Equals(fg.SelectedItem, DlssFgOption) ? "3" : fg.SelectedIndex.ToString());
         IEnumerable<string> rows = new[] { engine.Text, game.Text }
             .Concat(new[] { console.SelectedIndex.ToString(), resolution.SelectedIndex.ToString(), quality.SelectedIndex.ToString(),
                 savedFg, cap.SelectedIndex.ToString(), reflex.SelectedIndex.ToString() })
-            .Concat(new[] { fullscreen, hdr, centerUi, firstScene, preload, rayTracing }.Select(box => box.Checked ? "1" : "0"));
+            .Concat(new[] { fullscreen, hdr, centerUi, firstScene, preload, rayTracing }.Select(box => box.Checked ? "1" : "0"))
+            .Concat(new[] { savedCache });
         string profile = Path.Combine(home, "profile.txt");
         string pending = Path.Combine(home, Path.GetRandomFileName());
         try {

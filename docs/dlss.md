@@ -2,13 +2,13 @@
 
 Three switches, all off by default:
 
-- `VICTORY_DLSS=1`: DLSS Super Resolution does the title's FidelityFX upscaling
+- `VI_DLSS=1`: DLSS Super Resolution does the title's FidelityFX upscaling
   (its `ffxDispatch`), from the same colour, depth, motion vectors, exposure and
   reactive mask into the same output, at the same place of the title's command
   list.
-- `VICTORY_FRAMEGEN=1`: DLSS Frame Generation (2x) on our present, from the depth
+- `VI_FRAMEGEN=1`: DLSS Frame Generation (2x) on our present, from the depth
   and motion vectors of the last upscaling submitted before the present.
-- `VICTORY_DLSS_RR=1` (with `VICTORY_DLSS=1`): DLSS Ray Reconstruction's plugin
+- `VI_DLSS_RR=1` (with `VI_DLSS=1`): DLSS Ray Reconstruction's plugin
   is loaded, checked and reported; it does not draw yet (see "Ray
   Reconstruction").
 
@@ -30,26 +30,26 @@ own upscaling and our plain present run as before.
    - `nvngx_dlss.dll` (DLSS Super Resolution, 310.x), `nvngx_dlssg.dll` (DLSS
      Frame Generation),
    - `sl.dlss_d.dll` and `nvngx_dlssd.dll` (Ray Reconstruction, only with
-     `VICTORY_DLSS_RR=1`; `scripts\get-nvidia-sdks.ps1 -RayReconstruction`
+     `VI_DLSS_RR=1`; `scripts\get-nvidia-sdks.ps1 -RayReconstruction`
      fetches them, 46 MB).
    A newer `nvngx_dlss.dll` (the DLSS SDK, <https://github.com/NVIDIA/DLSS>,
    `lib\Windows_x86_64\rel`) can replace the one in that folder.
-2. `VICTORY_STREAMLINE_DIR=<that bin\x64 folder>`; the default is
+2. `VI_STREAMLINE_DIR=<that bin\x64 folder>`; the default is
    `C:\dev\sdk\streamline-sdk-v2.14.16\bin\x64`.
 3. Check the PC without the title (a few seconds):
-   - `victory upscaler-check`: Streamline loads, and what this GPU supports.
-   - `victory upscaler-check --device`: the host device is made and handed over
+   - `vi-runtime upscaler-check`: Streamline loads, and what this GPU supports.
+   - `vi-runtime upscaler-check --device`: the host device is made and handed over
      to Streamline, DLSS's render sizes for the output are listed, and DLSS runs
      three times on stand-in textures.
-   - `victory upscaler-check --present`: as `--device`, then three seconds of
+   - `vi-runtime upscaler-check --present`: as `--device`, then three seconds of
      presents in a window of ours with frame generation on stand-in depth and
      motion vectors and a stand-in colour without the interface; it reports how
      many frames frame generation showed and how many presents were tagged
      with that colour. With a device, the check ends by switching frame
      generation off, letting the swap chain go and calling `slShutdown`
-     (`VICTORY_CHECK_TEARDOWN=0`: not; the process then fails fast at its
+     (`VI_CHECK_TEARDOWN=0`: not; the process then fails fast at its
      exit, code 0xC0000409, which some shells show as 9).
-   - `VICTORY_STREAMLINE_PRESENT=1` with `--present`: DLSS alone, 120
+   - `VI_STREAMLINE_PRESENT=1` with `--present`: DLSS alone, 120
      upscalings with a present after each through Streamline's proxy of our
      swap chain (no "presentCommon() was not observed" may follow).
 
@@ -60,21 +60,21 @@ later), hardware-accelerated GPU scheduling on (frame generation needs it).
 
 | Variable | Values | Default | What |
 |---|---|---|---|
-| `VICTORY_DLSS` | `1` | off | DLSS in place of the title's FidelityFX upscaling |
-| `VICTORY_FRAMEGEN` | `1` | off | DLSS Frame Generation on our present; needs `VICTORY_THIN=1` or `VICTORY_ASYNC_SUBMIT=1` (the line of submissions) |
-| `VICTORY_DLSS_RR` | `1` | off | DLSS Ray Reconstruction's plugin is loaded, checked and reported, and does not draw; needs `VICTORY_DLSS=1` (without it a warning and no change); F1 item "RAY RECONSTRUCTION (LOADS ONLY)", applied at the next start |
-| `VICTORY_RR_TARGETS` | `1`, or a comma list of upscaling numbers | off | diagnostics: logs the textures the title's passes write around the upscaling, lines start `RR targets:`; `1` samples the 1st, 300th and 3000th upscaling (so `1` cannot mean only the first; `1,2` can), a list such as `1200,5000` those; needs `VICTORY_DLSS=1`, not the Ray Reconstruction plugin; no F1 item (it costs a lock and a hash per draw and dispatch while on) |
-| `VICTORY_DLSS_MODE` | `dlaa`, `quality`, `balanced`, `performance`, `ultraperformance` | `quality` (`dlaa` with frame generation alone) | the scene's size: 1, 2/3, 0.58, 1/2, 1/3 of the output; the DLSS mode follows the sizes the title then passes |
-| `VICTORY_DLSS_PRESET` | `default`, `j`, `k`, `l`, `m` (`e`, `f` deprecated) | `default` | the DLSS model, for every mode |
-| `VICTORY_STREAMLINE_DIR` | a folder | see above | where `sl.interposer.dll` and the rest are |
-| `VICTORY_STREAMLINE_LOG` | a folder | none | Streamline's own log files there, verbose |
-| `VICTORY_DLSS_JITTER` | `x,y` | `1,1` | multipliers for the jitter DLSS is given (`-1,1` flips x) |
-| `VICTORY_DLSS_MV` | `x,y` | `1,1` | multipliers for the motion-vector scale |
-| `VICTORY_DLSS_REACTIVE` | `0` | on | `0`: the title's reactive mask is not given to DLSS |
-| `VICTORY_FSR_PATH` | `1` | off | the title's FidelityFX path at `VICTORY_DLSS_MODE`'s scale with its own FidelityFX (no Streamline): the comparison for DLSS |
-| `VICTORY_FRAMEGEN_HUDLESS` | `0` | on (with `VICTORY_FRAMEGEN=1`) | `0`: no colour without the interface is copied or tagged on Series X (generated frames then warp the interface) |
-| `VICTORY_STREAMLINE_PRESENT` | `1` | off | DLSS without frame generation: our swap chain is Streamline's proxy of it, so Streamline sees the presents (no "presentCommon() was not observed") |
-| `VICTORY_REFLEX` | `on` (or `1`), `boost` | off | Reflex by itself, with or without frame generation, whenever Streamline is loaded (`VICTORY_DLSS=1` or `VICTORY_FRAMEGEN=1`): `slReflexSleep` where the title asks for the reading that opens a frame's simulation (where its frame begins while it reads no input), the latency markers at their own times, a line of Reflex's state every ten seconds. `on`: low latency; `boost`: low latency with boost. Unset: every call made of Streamline is as before the switch existed |
+| `VI_DLSS` | `1` | off | DLSS in place of the title's FidelityFX upscaling |
+| `VI_FRAMEGEN` | `1` | off | DLSS Frame Generation on our present; needs `VI_THIN=1` or `VI_ASYNC_SUBMIT=1` (the line of submissions) |
+| `VI_DLSS_RR` | `1` | off | DLSS Ray Reconstruction's plugin is loaded, checked and reported, and does not draw; needs `VI_DLSS=1` (without it a warning and no change); F1 item "RAY RECONSTRUCTION (LOADS ONLY)", applied at the next start |
+| `VI_RR_TARGETS` | `1`, or a comma list of upscaling numbers | off | diagnostics: logs the textures the title's passes write around the upscaling, lines start `RR targets:`; `1` samples the 1st, 300th and 3000th upscaling (so `1` cannot mean only the first; `1,2` can), a list such as `1200,5000` those; needs `VI_DLSS=1`, not the Ray Reconstruction plugin; no F1 item (it costs a lock and a hash per draw and dispatch while on) |
+| `VI_DLSS_MODE` | `dlaa`, `quality`, `balanced`, `performance`, `ultraperformance` | `quality` (`dlaa` with frame generation alone) | the scene's size: 1, 2/3, 0.58, 1/2, 1/3 of the output; the DLSS mode follows the sizes the title then passes |
+| `VI_DLSS_PRESET` | `default`, `j`, `k`, `l`, `m` (`e`, `f` deprecated) | `default` | the DLSS model, for every mode |
+| `VI_STREAMLINE_DIR` | a folder | see above | where `sl.interposer.dll` and the rest are |
+| `VI_STREAMLINE_LOG` | a folder | none | Streamline's own log files there, verbose |
+| `VI_DLSS_JITTER` | `x,y` | `1,1` | multipliers for the jitter DLSS is given (`-1,1` flips x) |
+| `VI_DLSS_MV` | `x,y` | `1,1` | multipliers for the motion-vector scale |
+| `VI_DLSS_REACTIVE` | `0` | on | `0`: the title's reactive mask is not given to DLSS |
+| `VI_FSR_PATH` | `1` | off | the title's FidelityFX path at `VI_DLSS_MODE`'s scale with its own FidelityFX (no Streamline): the comparison for DLSS |
+| `VI_FRAMEGEN_HUDLESS` | `0` | on (with `VI_FRAMEGEN=1`) | `0`: no colour without the interface is copied or tagged on Series X (generated frames then warp the interface) |
+| `VI_STREAMLINE_PRESENT` | `1` | off | DLSS without frame generation: our swap chain is Streamline's proxy of it, so Streamline sees the presents (no "presentCommon() was not observed") |
+| `VI_REFLEX` | `on` (or `1`), `boost` | off | Reflex by itself, with or without frame generation, whenever Streamline is loaded (`VI_DLSS=1` or `VI_FRAMEGEN=1`): `slReflexSleep` where the title asks for the reading that opens a frame's simulation (where its frame begins while it reads no input), the latency markers at their own times, a line of Reflex's state every ten seconds. `on`: low latency; `boost`: low latency with boost. Unset: every call made of Streamline is as before the switch existed |
 
 ## How it works
 
@@ -82,7 +82,7 @@ later), hardware-accelerated GPU scheduling on (frame generation needs it).
 `ffxDestroyContext`, `ffxQuery` and `ffxDispatch` from
 `amd_fidelityfx_loader_xbox.dll`, which loads `amd_fidelityfx_upscaler_xbox.dll`
 itself. With a switch on, the executable's imports of the loader are bound to
-ours (`victory_hle::modules::fidelityfx::Interpose`), which call the title's own
+ours (`vi_hle::modules::fidelityfx::Interpose`), which call the title's own
 DLL for everything; only an upscale `ffxDispatch` (type `0x10001`) is taken. The
 title's upscaler context stays the title's own, so its upscaling runs again on
 any frame DLSS does not take.
@@ -95,7 +95,7 @@ only when the console is a Series S (title+0x75140 tests the device type for
 title's own temporal pass. So with DLSS or frame generation available, the app
 patches the image (`native_1440p::prepare_upscaler`, from DexNom's
 `prepare_fsr_4k`): renderer 7 always, and the FidelityFX path's render size
-code at title+0x28ef69a notes the FidelityFX quality mode of `VICTORY_DLSS_MODE`
+code at title+0x28ef69a notes the FidelityFX quality mode of `VI_DLSS_MODE`
 and takes its scaled branch, whose scale is the mode's. The title computes the
 render size itself there (scale times the output size, truncated); it does not
 ask `ffxQuery` for it, so a query answer cannot change it. The temporal scene
@@ -103,11 +103,11 @@ scale (title+0x28f1e7e) is set to the same scale, as the stock Series X image
 pairs them (2/3 each). Every patched instruction is checked against the stock
 bytes first (the test `patches_the_upscaler_path` does so with the retail
 executable). Image caches: `images\native-1440p-upscaler-<mode>-sdr` (with
-`VICTORY_NATIVE_1440P=1`), `images\upscaler-<mode>` (otherwise).
+`VI_NATIVE_1440P=1`), `images\upscaler-<mode>` (otherwise).
 
 **At the dispatch.** On the title's thread the dispatch's textures are checked
 (host copies, states a shader can read or write); then a step is put into the
-title's list (`crate::list::external`): run at once, or with `VICTORY_THIN=1`
+title's list (`crate::list::external`): run at once, or with `VI_THIN=1`
 written into the list's stream and run where it is translated, in order. The
 step prepares the inputs as a compute shader's would be prepared (aliased
 views, uploads of title-written textures, depth twins), moves each into the
@@ -132,18 +132,18 @@ the direct queue is made through Streamline's device proxy (the native queue
 behind it runs everything); our swap chain is made through its factory proxy
 on the queue proxy. A list that recorded an upscaling is noted; when it is
 submitted, its depth and motion vectors become the latest. Each present (on
-the line's thread, `VICTORY_THIN=1`) then gets a frame token of the title's
+the line's thread, `VI_THIN=1`) then gets a frame token of the title's
 frame number, the latency markers (simulation, render submit, present), the
 constants and the depth and motion-vector tags in the states the submissions
 left them in (viewport 0), and frame generation is switched on; a present
 without a new upscaling (menus, loads) switches it off and clears the tags.
-Reflex low latency is on (frame generation needs it); without `VICTORY_REFLEX`
+Reflex low latency is on (frame generation needs it); without `VI_REFLEX`
 `slReflexSleep` is not called and the markers are all sent at the present. On
 Series S, whose interface is a second plane, the scene plane is the colour
 without the interface and the interface plane its colour and alpha
 (premultiplied, as our composer blends them).
 
-**Reflex by itself** (`VICTORY_REFLEX=on` or `boost`; code:
+**Reflex by itself** (`VI_REFLEX=on` or `boost`; code:
 `streamline.rs` and `streamline/reflex.rs`). Reflex and the latency markers
 (PCL) are asked for whenever Streamline is loaded, and `slReflexSetOptions` is
 called once with the mode the switch names. A Reflex frame is one index:
@@ -264,12 +264,12 @@ colour and alpha: its size is not the back buffer's at a 1440p output.
 generation's constants get them in order (near 0.15, far 10000), and the
 projection made of them; DLSS Super Resolution's are as before.
 
-**Notes on 32:9.** `-Res wide` (`VICTORY_DISPLAY_WIDE=5120x1440`) has been
+**Notes on 32:9.** `-Res wide` (`VI_DISPLAY_WIDE=5120x1440`) has been
 written and compiled, not run on the title. A first run answers these, and the
 log is where to look:
 
 - How big is the interface target at 5120x1440? If it is 5120x1440 and not
-  3840x2160, the middle band squashes it: set `VICTORY_UI_LETTERBOX=0`.
+  3840x2160, the middle band squashes it: set `VI_UI_LETTERBOX=0`.
 - Does the composite take its uv from interpolated vertices or from the pixel
   position? From vertices, the band shows the whole interface. From the pixel
   position, it shows only its middle half.
@@ -285,7 +285,7 @@ generation off across such a change. When the presented size or format
 changes, frame generation is switched off before the swap chain's buffers are
 made again, and on again at the next present with an upscaling.
 
-**Frame generation alone** (`VICTORY_FRAMEGEN=1` without `VICTORY_DLSS=1`)
+**Frame generation alone** (`VI_FRAMEGEN=1` without `VI_DLSS=1`)
 leaves the upscaling to the title's own FidelityFX, which is made for the
 Series S sizes only (1280x720 or 1920x1080 in, 1920x1080 out): at a 1440p
 output its upscaler is not made (an error in the log says so) and the title
@@ -293,12 +293,12 @@ fails at its first upscaling. Use both switches there.
 
 ## Ray Reconstruction
 
-`VICTORY_DLSS_RR=1` (with `VICTORY_DLSS=1`; without it a warning and the
+`VI_DLSS_RR=1` (with `VI_DLSS=1`; without it a warning and the
 switch stays off) loads and reports DLSS Ray Reconstruction. It does not draw:
 DLSS Super Resolution takes every upscaling exactly as without the switch.
 
 **What runs.** Streamline loads the Ray Reconstruction plugin (feature 1001,
-`sl.dlss_d.dll` and `nvngx_dlssd.dll`, from `VICTORY_STREAMLINE_DIR` beside
+`sl.dlss_d.dll` and `nvngx_dlssd.dll`, from `VI_STREAMLINE_DIR` beside
 DLSS) and is asked whether this GPU supports it. The plugin's own list of
 required buffer tags is read (`slGetFeatureRequirements`) and logged, so the
 required set is what the plugin says and not what we guess. Its version is
@@ -343,7 +343,7 @@ resolved inside the title before the colour reaches FidelityFX
 (`docs/fork-ray-tracing.md`). If no pass writes a render-sized noisy image,
 Ray Reconstruction could only be a guided upscaler fed an already resolved
 colour, and whether the title's resolve passes could be left out is not known.
-`VICTORY_RR_TARGETS` exists to answer it from a run.
+`VI_RR_TARGETS` exists to answer it from a run.
 
 **What a later change needs once a run has named the targets.**
 
@@ -376,14 +376,14 @@ upscalings by DLSS, … failed, … left to the title's FidelityFX` and `DLSS Fr
 Generation: … presents with it on, … off, … frames shown by it (status …)`.
 `FidelityFX: the title's own upscaling runs: <why>` names each reason once.
 
-Ray Reconstruction (`VICTORY_DLSS_RR`): at start `Streamline: DLSS Ray
+Ray Reconstruction (`VI_DLSS_RR`): at start `Streamline: DLSS Ray
 Reconstruction is supported on this GPU`, or `Streamline: DLSS Ray
 Reconstruction says it needs these buffer tags` (the plugin's own required
 list); at the device `Streamline: DLSS Ray Reconstruction loaded streamline=…
 ngx=…`; at the first upscaling and at each change of mode or sizes `DLSS Ray
 Reconstruction: optimal render size for this output` (beside Super Resolution's
 line); once, the line that it is loaded and answering and not drawing.
-`VICTORY_RR_TARGETS`: lines that start `RR targets:` at the chosen upscalings, a
+`VI_RR_TARGETS`: lines that start `RR targets:` at the chosen upscalings, a
 header with the four known textures, one line per pass, and a summary of the
 render-size textures.
 
@@ -404,8 +404,8 @@ with one, … presents with frame generation on had none; … interface composit
 draws into a presented texture (… after a copy in their list), … draws of other
 pipelines into one`.
 
-Reflex by itself (`VICTORY_REFLEX`): at start `Streamline: Reflex by itself is
-asked for (VICTORY_REFLEX) and supported`; at the device `Streamline: Reflex
+Reflex by itself (`VI_REFLEX`): at start `Streamline: Reflex by itself is
+asked for (VI_REFLEX) and supported`; at the device `Streamline: Reflex
 options set … code=0 mode=…` and `Reflex by itself is on`; then about every
 ten seconds `Reflex state: low latency available, …; latency report over N
 frames: … from simulation start to the end of GPU rendering on average …;
@@ -439,8 +439,8 @@ more`).
 
 Run twice in the title (2026-11-26) with the sleep at the origin wait; not run
 yet with the sleep at the reading. Through the launcher: `-More @{
-VICTORY_REFLEX = 'on' }` with DLSS or frame generation on. Before it, without
-the title: `victory upscaler-check --present` with `VICTORY_REFLEX=on` goes
+VI_REFLEX = 'on' }` with DLSS or frame generation on. Before it, without
+the title: `vi-runtime upscaler-check --present` with `VI_REFLEX=on` goes
 through both sleeps, every marker and the state on stand-in frames (each
 begins, submits, takes the reading of the next simulation and presents) and
 ends with a `Reflex state:` line with `180 frames begun: 180 with an input
@@ -484,9 +484,9 @@ ten-second line should show:
    begun` near 0 in gameplay.
 8. The frame rate with and without the switch: Reflex should cost a few
    percent at most when it is on (more with boost), and the frame-pacing
-   line (`VICTORY_TIMER_LOG=1`) should stay even. Our own clock still paces
+   line (`VI_TIMER_LOG=1`) should stay even. Our own clock still paces
    the title's flip wait; if the two fight, the pacing line shows it.
-9. With frame generation (`VICTORY_FRAMEGEN_X=2`; both runs so far had 0):
+9. With frame generation (`VI_FRAMEGEN_X=2`; both runs so far had 0):
    no `DLSS Frame Generation status changed` (2 is "Reflex not seen") and no
    `common constants cannot be found for frame N` in Streamline's log (the
    present's markers and the constants name one frame index).
@@ -513,9 +513,9 @@ ten-second line should show:
 
 ## The first run with frame generation in the title
 
-Switches: `VICTORY_DLSS=1 VICTORY_DLSS_MODE=quality VICTORY_FRAMEGEN=1
-VICTORY_THIN=1 VICTORY_NATIVE_1440P=1`, Series X (the launcher: `-FrameGen`).
-Before it, once: `victory upscaler-check --present` (below, line 1).
+Switches: `VI_DLSS=1 VI_DLSS_MODE=quality VI_FRAMEGEN=1
+VI_THIN=1 VI_NATIVE_1440P=1`, Series X (the launcher: `-FrameGen`).
+Before it, once: `vi-runtime upscaler-check --present` (below, line 1).
 
 1. Without the title: `frame generation: 180 presents, 180 with it on, 360
    frames shown by it, 180 presents tagged with a colour without the
@@ -552,9 +552,9 @@ Before it, once: `victory upscaler-check --present` (below, line 1).
    sharp while the camera turns. `this pipeline draws into the texture the
    title presents` should name one pipeline, the scene's composite (blend
    false); any other with `blend true` is an interface element drawn outside
-   the interface target. Compare with `VICTORY_FRAMEGEN_HUDLESS=0`: the
+   the interface target. Compare with `VI_FRAMEGEN_HUDLESS=0`: the
    interface wobbles at the edges of moving things behind it.
-8. Motion vectors (`VICTORY_DLSS_MV`, default `1,1`): turn the camera slowly
+8. Motion vectors (`VI_DLSS_MV`, default `1,1`): turn the camera slowly
    and evenly past upright edges (poles, door frames) and look at a still
    interface element's neighbourhood and at the edges. Right: edges stay
    single in every frame. Wrong sign or scale: every other frame shows the
@@ -564,7 +564,7 @@ Before it, once: `victory upscaler-check --present` (below, line 1).
    `0.5,0.5` (scale): if `1,1` is right, each of them is visibly worse. The
    `DLSS: upscaling recorded` line has `mvec_scale` (1/1706, 1/960 at Quality:
    the title's vectors are in render pixels).
-9. Jitter (`VICTORY_DLSS_JITTER`, default `1,1`): stand still and look at fine
+9. Jitter (`VI_DLSS_JITTER`, default `1,1`): stand still and look at fine
    detail (wire, lettering on signs, distant railings). Right: it settles
    within a second to a sharp, steady picture. Wrong sign: it stays soft and
    crawls. Try `-1,1`, `1,-1`, `-1,-1`; take the sharpest steady one. The
@@ -577,14 +577,14 @@ Before it, once: `victory upscaler-check --present` (below, line 1).
 11. A removed device: `host GPU device removed after …`, `; device removed:
    …`, `DLSS Frame Generation: a present failed hresult=0x887a0005` (removed),
    `0x887a0006` (hung) or `0x887a0007` (reset), the window gone with exit code
-   0x887a0005. With `VICTORY_STREAMLINE_LOG=<folder>` Streamline's own log has
+   0x887a0005. With `VI_STREAMLINE_LOG=<folder>` Streamline's own log has
    the plugin's last words.
 
-## The first run with VICTORY_RR_TARGETS
+## The first run with VI_RR_TARGETS
 
-Not run yet. Through the launcher, in the world: `-More @{ VICTORY_DLSS = '1';
-VICTORY_DLSS_RR = '1'; VICTORY_RR_TARGETS = '1' }` (with the usual DLSS
-switches), and once more with `VICTORY_RT_NATIVE = '1'` added. Read the
+Not run yet. Through the launcher, in the world: `-More @{ VI_DLSS = '1';
+VI_DLSS_RR = '1'; VI_RR_TARGETS = '1' }` (with the usual DLSS
+switches), and once more with `VI_RT_NATIVE = '1'` added. Read the
 `RR targets:` lines:
 
 1. The header: the four textures the upscaling is given (colour, depth, motion
@@ -605,13 +605,13 @@ size at the output size in use: a 32:9 output would show whether it takes that
 shape.
 
 Then in a diagnostics build (`--profile diag --features diagnostics`),
-`VICTORY_CAPTURE=<folder> VICTORY_CAPTURE_FRAMES=<n> VICTORY_DUMP_TARGETS=1`
+`VI_CAPTURE=<folder> VI_CAPTURE_FRAMES=<n> VI_DUMP_TARGETS=1`
 saves the same textures as pictures named by the same addresses, to read the
 encodings. The pictures stay outside the repository (`docs/asset-policy.md`).
 
 ## Limits
 
-- Ray Reconstruction (`VICTORY_DLSS_RR`) loads and reports only. It takes no
+- Ray Reconstruction (`VI_DLSS_RR`) loads and reports only. It takes no
   upscale, adds no video memory beyond the plugin's own load, and is set at the
   start only (the F1 item applies at the next start).
 - Motion vectors: blocks of wrong motion inside character silhouettes (likely
@@ -627,9 +627,9 @@ encodings. The pictures stay outside the repository (`docs/asset-policy.md`).
   frame generation): our swap chain is not Streamline's then, so its common
   plugin sees no present; it frees nothing it retired (what DLSS let go of when
   the title's upscaler is destroyed stays allocated until the process ends).
-  `VICTORY_STREAMLINE_PRESENT=1` gives it the presents.
+  `VI_STREAMLINE_PRESENT=1` gives it the presents.
 - HDR output as a 16-bit float (scRGB) swap chain stays unsupported by frame
-  generation (status 4). `VICTORY_HDR=1` presents HDR10 instead (R10G10B10A2,
+  generation (status 4). `VI_HDR=1` presents HDR10 instead (R10G10B10A2,
   G2084 with Rec.2020 primaries), which Streamline's guide supports. With it,
   the planes this layer converts or blends (an interface plane, SDR planes) are
   not in the back buffer's colour space, so they are not tagged as hudless or
@@ -638,9 +638,9 @@ encodings. The pictures stay outside the repository (`docs/asset-policy.md`).
   frame generation needs about 0.5 GB more at 1440p.
 - Latency: frame generation holds a frame back; it is meant for a base frame
   rate of 60 and up.
-- Reflex by itself (`VICTORY_REFLEX`) is set at the start only: no line in the
+- Reflex by itself (`VI_REFLEX`) is set at the start only: no line in the
   F1 menu, no change while the title runs. It does not load Streamline alone
-  (it needs `VICTORY_DLSS=1` or `VICTORY_FRAMEGEN=1`). No latency ping and no
+  (it needs `VI_DLSS=1` or `VI_FRAMEGEN=1`). No latency ping and no
   flash indicator are sent, so NVIDIA's tools measure no input sampling
   latency from them.
 - `slShutdown` is not called in the title; the process ends with the title.
