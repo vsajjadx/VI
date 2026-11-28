@@ -20,7 +20,7 @@ VI accepts a compatible title dump supplied by the user. Windows 10 or 11 x64, a
 - A dark in-game settings panel opens in the upper-left corner with **F1**.
 - DualSense and DualSense Edge gameplay controls and vibration over USB and Bluetooth.
 
-By default VI keeps its cache in `VI-Cache` beside the selected title executable. Use **Cache folder** in VI Settings to choose a different location. Save the settings to use the same location from **VI.exe**. CLI users can set `VI_CACHE_DIR` or `[paths].cache_dir` in `vi.toml`.
+By default VI keeps its cache in `VI-Cache` beside the selected title executable. Use **Cache folder** in VI Settings to choose a different location and see the available space. Allow about 10 GiB for the cache. Save the settings to use the same location from **VI.exe**. CLI users can set `VI_CACHE_DIR` or `[paths].cache_dir` in `vi.toml`.
 
 Runtime data and logs live under `%LOCALAPPDATA%\VI`. Launcher settings live under `%LOCALAPPDATA%\VI-Settings`.
 

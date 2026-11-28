@@ -34,6 +34,7 @@ internal sealed class Launcher : Form
     private readonly TextBox engine = new TextBox();
     private readonly TextBox game = new TextBox();
     private readonly TextBox cacheFolder = new TextBox();
+    private readonly Label cacheSpace = new Label { AutoSize = true, ForeColor = Muted, Margin = Padding.Empty };
     private readonly ComboBox console = Choices("Series X", "Series S");
     private readonly ComboBox resolution = Choices("1440p", "1080p to 1440p", "4K", "5120 × 1440", "3440 × 1440", "1080p (1920 × 1080)");
     private readonly ComboBox quality = Choices("Quality", "Balanced", "Performance", "DLAA", "Off");
@@ -48,11 +49,6 @@ internal sealed class Launcher : Form
     private readonly CheckBox rayTracing = Toggle("Ray tracing (experimental)");
     private readonly CheckBox preload = Toggle("Shader preload");
     private readonly Button play = new Button { Text = "Play", AutoSize = true };
-    private readonly TextBox activity = new TextBox {
-        Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill,
-        Font = new Font("Consolas", 9), BackColor = Background, ForeColor = Muted,
-        BorderStyle = BorderStyle.None, Margin = Padding.Empty, AccessibleName = "Activity log"
-    };
     private readonly Label status = new Label { AutoSize = true, ForeColor = Muted };
     private readonly TableLayoutPanel preloadProgress = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Dock = DockStyle.Top, Visible = false };
     private readonly Label preloadPhase = new Label { AutoSize = true, ForeColor = Foreground, Margin = new Padding(0, 0, 0, 7) };
@@ -94,17 +90,12 @@ internal sealed class Launcher : Form
             return;
         }
 
-        MinimumSize = new Size(760, 670);
-        ClientSize = new Size(850, 710);
-        var outer = new TableLayoutPanel { ColumnCount = 1, RowCount = 7, Dock = DockStyle.Fill, Padding = new Padding(24, 18, 24, 20), AutoScroll = true };
+        MinimumSize = new Size(760, 520);
+        ClientSize = new Size(850, 514);
+        var outer = new TableLayoutPanel { ColumnCount = 1, RowCount = 5, Dock = DockStyle.Fill, Padding = new Padding(24, 14, 24, 14), AutoScroll = true };
         outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (int i = 0; i < 6; i++) outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        for (int i = 0; i < 5; i++) outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(outer);
-        outer.Controls.Add(new Label {
-            Text = "VI", Font = new Font("Segoe UI Semibold", 26), AutoSize = true,
-            ForeColor = Accent, Margin = new Padding(0, 0, 0, 12)
-        }, 0, 0);
 
         var pathsSection = Section("Paths");
         var paths = Grid(3);
@@ -115,7 +106,7 @@ internal sealed class Launcher : Form
         AddPath(paths, 1, "Game executable", game, "Xbox title|game_scarlett_master.exe|All executables|*.exe");
         AddCachePath(paths);
         pathsSection.Controls.Add(paths);
-        outer.Controls.Add(pathsSection, 0, 1);
+        outer.Controls.Add(pathsSection, 0, 0);
 
         var graphicsSection = Section("Graphics");
         var options = Grid(4);
@@ -141,7 +132,7 @@ internal sealed class Launcher : Form
         flags.Controls.Add(preload, 1, 1);
         flags.Controls.Add(rayTracing, 2, 1);
         graphicsSection.Controls.Add(flags);
-        outer.Controls.Add(graphicsSection, 0, 2);
+        outer.Controls.Add(graphicsSection, 0, 1);
 
         var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 8) };
         StyleButton(play, true);
@@ -153,29 +144,21 @@ internal sealed class Launcher : Form
         });
         if (!HasFsr) ButtonAction(buttons, "Install FSR files", () => Run(new[] { "get-fsr" }));
         if (!HasDlss) ButtonAction(buttons, "Install DLSS files", () => Run(new[] { "get-dlss" }, true));
-        ButtonAction(buttons, "Open logs", () => {
-            string dir = Path.Combine(runtimeHome, "logs");
-            Directory.CreateDirectory(dir);
-            Process.Start("explorer.exe", Quote(dir));
-        });
-        outer.Controls.Add(buttons, 0, 3);
+        outer.Controls.Add(buttons, 0, 2);
         status.Text = File.Exists(game.Text) ? string.Empty : "Select the game executable.";
         status.Margin = new Padding(0, 0, 0, 8);
         status.MaximumSize = new Size(690, 0);
         status.Visible = status.Text.Length > 0;
         status.TextChanged += (s,e) => status.Visible = status.Text.Length > 0;
-        outer.Controls.Add(status, 0, 4);
-        AddPreloadProgress(outer, 5);
-        var logSection = Section("Activity", true);
-        var logFrame = new Panel { BackColor = Background, Dock = DockStyle.Fill, Padding = new Padding(10), Margin = Padding.Empty };
-        logFrame.Controls.Add(activity);
-        logSection.Controls.Add(logFrame);
-        outer.Controls.Add(logSection, 0, 6);
-        activity.HandleCreated += (s,e) => SetWindowTheme(activity.Handle, "DarkMode_Explorer", null);
+        outer.Controls.Add(status, 0, 3);
+        AddPreloadProgress(outer, 4);
+        cacheFolder.TextChanged += (s,e) => RefreshCacheSpace();
         game.TextChanged += (s,e) => {
+            RefreshCacheSpace();
             if (child == null && status.Text == "Select the game executable." && File.Exists(game.Text))
                 status.Text = string.Empty;
         };
+        RefreshCacheSpace();
         Shown += (s,e) => DetectFrameGeneration();
         engine.Validated += (s,e) => DetectFrameGeneration();
         fg.SelectionChangeCommitted += (s,e) => preferDlssFg = false;
@@ -184,9 +167,6 @@ internal sealed class Launcher : Form
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
-
-    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
-    private static extern int SetWindowTheme(IntPtr window, string application, string identifiers);
 
     protected override void OnHandleCreated(EventArgs e)
     {
@@ -327,20 +307,13 @@ internal sealed class Launcher : Form
         catch (AggregateException) { return false; }
     }
 
-    private static TableLayoutPanel Section(string heading, bool fill = false)
+    private static TableLayoutPanel Section(string heading)
     {
         var section = Grid(1);
         section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         section.BackColor = Surface;
         section.Padding = new Padding(14, 11, 14, 12);
-        section.Margin = new Padding(0, 0, 0, fill ? 0 : 12);
-        if (fill) {
-            section.AutoSize = false;
-            section.Dock = DockStyle.Fill;
-            section.RowCount = 2;
-            section.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            section.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        }
+        section.Margin = new Padding(0, 0, 0, 12);
         section.Controls.Add(new Label {
             Text = heading, AutoSize = true, Font = new Font("Segoe UI Semibold", 11),
             ForeColor = Foreground, Margin = new Padding(0, 0, 0, 8)
@@ -441,6 +414,7 @@ internal sealed class Launcher : Form
     {
         grid.Controls.Add(Caption("Cache folder"), 0, 2);
         StylePath(cacheFolder, "Cache folder");
+        cacheFolder.AccessibleDescription = "Leave blank to use VI-Cache beside the game.";
         grid.Controls.Add(cacheFolder, 1, 2);
         var buttons = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
         ButtonAction(buttons, "Browse…", () => {
@@ -452,9 +426,32 @@ internal sealed class Launcher : Form
         });
         ButtonAction(buttons, "Default", () => cacheFolder.Clear());
         grid.Controls.Add(buttons, 2, 2);
-        var hint = new Label { Text = "Default: VI-Cache beside the game.", AutoSize = true, ForeColor = Muted, Margin = Padding.Empty };
-        grid.Controls.Add(hint, 1, 3);
-        grid.SetColumnSpan(hint, 2);
+        grid.Controls.Add(cacheSpace, 1, 3);
+        grid.SetColumnSpan(cacheSpace, 2);
+    }
+
+    private string EffectiveCachePath()
+    {
+        string path = CustomCachePath();
+        if (path.Length == 0 && File.Exists(game.Text))
+            path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(game.Text)), "VI-Cache");
+        return path;
+    }
+
+    private void RefreshCacheSpace()
+    {
+        const string recommendation = "10 GiB recommended";
+        cacheSpace.Text = recommendation;
+        try {
+            string path = EffectiveCachePath();
+            if (path.Length == 0) return;
+            var drive = new DriveInfo(Path.GetPathRoot(path));
+            cacheSpace.Text = string.Format("{0} · {1:N1} GiB free", recommendation, drive.AvailableFreeSpace / 1073741824.0);
+        } catch (ArgumentException) {
+        } catch (IOException) {
+        } catch (NotSupportedException) {
+        } catch (UnauthorizedAccessException) {
+        }
     }
 
     private string CustomCachePath()
@@ -490,9 +487,7 @@ internal sealed class Launcher : Form
             }
             if (fg.SelectedIndex >= 2 && quality.SelectedIndex == 4) throw new InvalidOperationException("Select a DLSS upscaling mode to supply frame generation inputs.");
             if (MultiSelected && hdr.Checked) throw new InvalidOperationException("Multi FG uses SDR. Turn off HDR10 or select another frame generation mode.");
-            string launchCache = CustomCachePath();
-            if (launchCache.Length == 0)
-                launchCache = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(game.Text)), "VI-Cache");
+            string launchCache = EffectiveCachePath();
             if (!direct) SaveSettings();
             var args = new List<string> { "play", game.Text, "--launcher-options", "--res", new[] { "1440", "1080to1440", "4k", "wide", "ultrawide", "1080" }[resolution.SelectedIndex], "--dlss", new[] { "quality", "balanced", "performance", "dlaa", "off" }[quality.SelectedIndex], "--fps", new[] { "1000", "30", "60", "120", "144" }[cap.SelectedIndex] };
             if (console.SelectedIndex == 1) args.Add("--series-s");
@@ -556,7 +551,6 @@ internal sealed class Launcher : Form
         if (child != null) { status.Text = "A runtime task is already active."; return; }
         if (!File.Exists(engine.Text)) throw new IOException("Select a built vi-runtime.exe first.");
         string exe = Path.GetFullPath(engine.Text);
-        activity.Clear();
         bool detached = direct && !showPreload;
         var start = new ProcessStartInfo(exe, string.Join(" ", args.Select(Quote))) {
             WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false, CreateNoWindow = true,
@@ -578,7 +572,7 @@ internal sealed class Launcher : Form
             if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => {
                 if (child != current) return;
                 preloadProgress.Visible = false;
-                status.Text = code == 0 ? "Finished." : "VI exited with code " + code + ". See the log.";
+                status.Text = code == 0 ? "Finished." : "VI exited with code " + code + ".";
                 play.Enabled = true;
                 child = null;
                 current.Dispose();
@@ -652,10 +646,6 @@ internal sealed class Launcher : Form
             if (line.StartsWith(PreloadProgressPrefix, StringComparison.Ordinal)) {
                 UpdatePreloadProgress(line);
                 return;
-            }
-            if (!direct) {
-                if (activity.TextLength > 20000) activity.Clear();
-                activity.AppendText(line + Environment.NewLine);
             }
             if (preloadProgress.Visible) {
                 if (line.StartsWith("Shaders preloaded in ", StringComparison.Ordinal)) FinishPreload(true);
