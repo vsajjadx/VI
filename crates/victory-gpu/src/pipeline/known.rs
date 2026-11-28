@@ -320,6 +320,39 @@ pub fn fingerprint() -> String {
     h.finalize().to_hex()[..16].to_owned()
 }
 
+/// What a saved preload depends on before a launch creates its D3D12 device.
+pub fn preload_fingerprint() -> Option<blake3::Hash> {
+    use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+    use windows::core::Interface;
+
+    if cfg!(feature = "diagnostics") && crate::switch::on("VICTORY_D3D12_WARP") {
+        return None;
+    }
+    let (adapter, _, _) = victory_shader::emit::host::hardware_adapter()?;
+    // SAFETY: plain DXGI queries on the same adapter the host selects.
+    let (desc, driver) = unsafe { (adapter.GetDesc1().ok()?, adapter.CheckInterfaceSupport(&IDXGIDevice::IID).ok()?) };
+    if driver == 0 {
+        return None;
+    }
+    let mut h = blake3::Hasher::new();
+    h.update(crate::shader_cache::translation_settings());
+    for id in [desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision] {
+        h.update(&id.to_le_bytes());
+    }
+    h.update(&driver.to_le_bytes());
+    for name in [
+        "VICTORY_RAW_VIEWS",
+        "VICTORY_SAMPLER_ORDER",
+        "VICTORY_LIBRARY_STATIC_SAMPLERS",
+        "VICTORY_PIPELINE_SAMPLER_TABLE",
+        "VICTORY_RT_NATIVE",
+    ] {
+        h.update(std::env::var_os(name).unwrap_or_default().as_encoded_bytes());
+        h.update(&[0]);
+    }
+    Some(h.finalize())
+}
+
 /// The translations of earlier runs are in `dir` (the pipeline library is
 /// not used: what is made here is the driver's to keep).
 pub fn use_translations(dir: PathBuf) {

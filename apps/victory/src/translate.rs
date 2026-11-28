@@ -404,42 +404,74 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     let seen = Mutex::new(HashSet::new());
     let done = AtomicUsize::new(0);
     let failed = Mutex::new(BTreeMap::<String, (usize, String)>::new());
-    for root in &paths {
-        for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
-            if !entry.file_type().is_file() || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE {
-                continue;
+    let report = crate::preload_progress::enabled();
+    let mut inputs = paths
+        .iter()
+        .flat_map(walkdir::WalkDir::new)
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file() && entry.metadata().map_or(0, |m| m.len()) <= MAX_FILE)
+        .map(walkdir::DirEntry::into_path);
+    let interval = std::time::Duration::from_millis(250);
+    let mut last_report = started;
+    let measured = if report {
+        crate::preload_progress::emit("scan", 0, 0);
+        // Enumerate paths and metadata only. The translation loop still
+        // reads each input once. The progress unit is an input file.
+        let mut found = Vec::new();
+        for path in inputs.by_ref() {
+            found.push(path);
+            if last_report.elapsed() >= interval {
+                crate::preload_progress::emit("scan", found.len(), 0);
+                last_report = std::time::Instant::now();
             }
-            let Ok(data) = std::fs::read(entry.path()) else {
-                continue;
-            };
-            let jobs = sources(&data);
-            let next = AtomicUsize::new(0);
-            std::thread::scope(|s| {
-                for _ in 0..threads.min(jobs.len()) {
-                    s.spawn(|| {
-                        while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            let Some(bytes) = job.bytes() else { continue };
-                            let hash = blake3::hash(&bytes);
-                            if !lock(&seen).insert(hash) {
-                                continue;
+        }
+        found
+    } else {
+        Vec::new()
+    };
+    let total = measured.len();
+    if report {
+        crate::preload_progress::emit("translate", 0, total);
+        last_report = std::time::Instant::now();
+    }
+    for (completed, path) in measured.into_iter().chain(inputs).enumerate() {
+        if report && last_report.elapsed() >= interval {
+            crate::preload_progress::emit("translate", completed, total);
+            last_report = std::time::Instant::now();
+        }
+        let Ok(data) = std::fs::read(path) else {
+            continue;
+        };
+        let jobs = sources(&data);
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..threads.min(jobs.len()) {
+                s.spawn(|| {
+                    while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let Some(bytes) = job.bytes() else { continue };
+                        let hash = blake3::hash(&bytes);
+                        if !lock(&seen).insert(hash) {
+                            continue;
+                        }
+                        match victory_hle::modules::d3d12x::precompile(&bytes) {
+                            Ok(_) => {
+                                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                                if n.is_multiple_of(1000) {
+                                    println!("{n} shaders in the cache, {:.0} s", started.elapsed().as_secs_f64());
+                                }
                             }
-                            match victory_hle::modules::d3d12x::precompile(&bytes) {
-                                Ok(_) => {
-                                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                                    if n.is_multiple_of(1000) {
-                                        println!("{n} shaders in the cache, {:.0} s", started.elapsed().as_secs_f64());
-                                    }
-                                }
-                                Err(why) => {
-                                    let mut failed = lock(&failed);
-                                    failed.entry(why).or_insert_with(|| (0, hash.to_hex()[..16].to_owned())).0 += 1;
-                                }
+                            Err(why) => {
+                                let mut failed = lock(&failed);
+                                failed.entry(why).or_insert_with(|| (0, hash.to_hex()[..16].to_owned())).0 += 1;
                             }
                         }
-                    });
-                }
-            });
-        }
+                    }
+                });
+            }
+        });
+    }
+    if report {
+        crate::preload_progress::emit("translate", total, total);
     }
     let failed = failed.into_inner().unwrap_or_else(|e| e.into_inner());
     println!(

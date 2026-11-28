@@ -47,8 +47,18 @@ fn build() -> [u8; 32] {
     // The view heap's null slot differs by host GPU: a translation cached
     // without the clamp must not be served (`host_settings` below).
     crate::descriptor::host::probe_view_limit();
+    let mut hash = blake3::Hasher::new();
+    hash.update(translation_settings());
+    for value in victory_shader::emit::host_settings() {
+        hash.update(&value.to_le_bytes());
+    }
+    *hash.finalize().as_bytes()
+}
+
+/// The translator and its configured choices without opening the host device.
+pub(crate) fn translation_settings() -> &'static [u8] {
     static FIXED: OnceLock<Vec<u8>> = OnceLock::new();
-    let fixed = FIXED.get_or_init(|| {
+    FIXED.get_or_init(|| {
         let limit = victory_shader::emit::loop_limit();
         if limit != victory_shader::emit::DEFAULT_LOOP_LIMIT {
             tracing::warn!(
@@ -102,13 +112,7 @@ fn build() -> [u8; 32] {
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
         bytes
-    });
-    let mut hash = blake3::Hasher::new();
-    hash.update(fixed);
-    for value in victory_shader::emit::host_settings() {
-        hash.update(&value.to_le_bytes());
-    }
-    *hash.finalize().as_bytes()
+    })
 }
 
 /// What tells one set of translations from another ([`build`]).

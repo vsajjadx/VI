@@ -7,6 +7,9 @@ mod census;
 mod inspect;
 #[cfg(windows)]
 mod play;
+#[cfg(windows)]
+mod preload_cache;
+mod preload_progress;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
@@ -407,7 +410,7 @@ fn main() -> Result<()> {
         let preload = options.preload || std::env::var_os("VICTORY_PRELOAD").is_some_and(|v| v == "1");
         let done = play::prepare(options).and_then(|ready| {
             if preload {
-                play::preload(&ready.exe);
+                play::preload(&ready.exe, options.preload);
             }
             victory_core::logging::init("info");
             let console = if ready.series_s { Console::SeriesS } else { Console::SeriesX };
@@ -468,7 +471,9 @@ fn main() -> Result<()> {
             play::explain_preload();
             translate::precompile(paths, None)?;
             warm::run(None, None, false, false, None)?;
-            warm::into_library(None)
+            warm::into_library(None)?;
+            preload_progress::emit("complete", 1, 1);
+            Ok(())
         }
         #[cfg(windows)]
         Command::Play(_) => unreachable!("handled above"),

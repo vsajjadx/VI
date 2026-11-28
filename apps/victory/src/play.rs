@@ -108,12 +108,14 @@ const SETTINGS: &[(&str, &str)] = &[
 /// restart from the menu inherits the last run's).
 const KEPT: &[&str] = &[
     "VICTORY_CONFIG",
+    "VICTORY_HOME",
     "VICTORY_GAME_DIR",
     "VICTORY_CACHE_DIR",
     "VICTORY_DATA_DIR",
     "VICTORY_STREAMLINE_DIR",
     "VICTORY_FIDELITYFX_DIR",
     "VICTORY_LOG",
+    "VICTORY_PRELOAD_PROGRESS",
 ];
 
 const RESOLUTIONS: [&str; 6] = ["1440", "1080to1440", "4k", "wide", "ultrawide", "1080"];
@@ -157,8 +159,8 @@ pub(crate) struct Play {
     /// Add or override a switch, as often as needed: `--set VICTORY_X=1`.
     #[arg(long = "set", value_name = "NAME=VALUE")]
     more: Vec<String>,
-    /// Make every shader before the title starts (`victory preload`, as the
-    /// F1 menu's "PRELOAD SHADERS" does): a while, maybe long.
+    /// Preload shaders before the title starts, reusing a saved preload when
+    /// compatible. The F1 menu and `victory preload` can refresh it.
     #[arg(long)]
     pub(crate) preload: bool,
 }
@@ -177,10 +179,17 @@ pub(crate) fn explain_preload() {
 
 /// Runs `victory preload` over the title's folder with this start's settings
 /// (the translations depend on them), then lets the start go on, whatever came of it.
-pub(crate) fn preload(exe: &Path) {
+pub(crate) fn preload(exe: &Path, reuse: bool) {
     let folder = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let began = std::time::Instant::now();
-    let done = std::env::current_exe().and_then(|program| {
+    let program = std::env::current_exe();
+    let saved = program.as_deref().ok().and_then(|program| crate::preload_cache::Saved::for_launch(program, exe));
+    if reuse && saved.as_ref().is_some_and(|mark| mark.complete()) {
+        crate::preload_progress::emit("cached", 1, 1);
+        println!("Using saved shader preload. Starting the game.");
+        return;
+    }
+    let done = program.and_then(|program| {
         std::process::Command::new(program)
             .arg("preload")
             .arg(&folder)
@@ -190,9 +199,22 @@ pub(crate) fn preload(exe: &Path) {
     });
     let minutes = began.elapsed().as_secs_f64() / 60.0;
     match done {
-        Ok(s) if s.success() => println!("Shaders preloaded in {minutes:.1} min. Starting the game."),
-        Ok(s) => println!("The preload stopped ({s}) after {minutes:.1} min; what it did is kept. Starting the game."),
-        Err(e) => println!("The preload did not start ({e}). Starting the game."),
+        Ok(s) if s.success() => {
+            if let Some(mark) = saved
+                && let Err(e) = mark.save()
+            {
+                println!("Could not save shader preload completion: {e}");
+            }
+            println!("Shaders preloaded in {minutes:.1} min. Starting the game.");
+        }
+        Ok(s) => {
+            crate::preload_progress::emit("failed", 0, 0);
+            println!("The preload stopped ({s}) after {minutes:.1} min; what it did is kept. Starting the game.");
+        }
+        Err(e) => {
+            crate::preload_progress::emit("failed", 0, 0);
+            println!("The preload did not start ({e}). Starting the game.");
+        }
     }
 }
 

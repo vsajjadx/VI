@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -11,10 +12,14 @@ internal sealed class Launcher : Form
 {
     private readonly string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VIctory-RT-Launcher");
     private readonly string victoryHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "victory");
-    private static readonly string Package = AppDomain.CurrentDomain.BaseDirectory;
+    private static readonly string LauncherFolder = AppDomain.CurrentDomain.BaseDirectory;
+    private static readonly string InstalledRuntime = Path.Combine(LauncherFolder, "VIctoryRuntime");
+    private static readonly string Package = File.Exists(Path.Combine(InstalledRuntime, "victory.exe"))
+        ? InstalledRuntime : LauncherFolder;
     private static readonly string BundledFsr = Path.Combine(Package, "fidelityfx");
     private static readonly string BundledDlss = Path.Combine(Package, "nvidia-sdk", "Streamline", "bin", "x64");
     private const string DlssFgOption = "DLSS Frame Generation 2×";
+    private const string PreloadProgressPrefix = "VICTORY_PRELOAD_PROGRESS|";
     private const int FirstMulti = 3;
     private const int LastMulti = 7;
     private readonly TextBox engine = new TextBox();
@@ -35,6 +40,10 @@ internal sealed class Launcher : Form
     private readonly Button play = new Button { Text = "Play", AutoSize = true };
     private readonly TextBox activity = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Font = new Font("Consolas", 9) };
     private readonly Label status = new Label { AutoSize = true, Text = "Select the game executable to begin." };
+    private readonly TableLayoutPanel preloadProgress = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Dock = DockStyle.Top, Visible = false };
+    private readonly Label preloadPhase = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
+    private readonly ProgressBar preloadBar = new ProgressBar { Dock = DockStyle.Top, Height = 16, Margin = new Padding(0, 0, 0, 6) };
+    private readonly bool direct;
     private Process child;
     private bool preferDlssFg;
     private int detection;
@@ -44,19 +53,36 @@ internal sealed class Launcher : Form
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+#if DIRECT_PLAY
+        using (var launcher = new Launcher(true)) {
+            if (launcher.preload.Checked) Application.Run(launcher);
+            else launcher.Launch();
+        }
+#else
         Application.Run(new Launcher());
+#endif
     }
 
-    private Launcher()
+    private Launcher() : this(false) { }
+
+    private Launcher(bool direct)
     {
-        Text = "VIctory RT Launcher";
+        this.direct = direct;
+        Text = direct ? "VIctory RT · Shader preload" : "VIctory RT Launcher";
+        Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 10);
         BackColor = Color.FromArgb(243, 246, 249);
+        StartPosition = FormStartPosition.CenterScreen;
+        InitializeSettings();
+        if (direct) {
+            BuildPreloadWindow();
+            return;
+        }
+
         MinimumSize = new Size(660, 665);
         ClientSize = new Size(760, 710);
-        StartPosition = FormStartPosition.CenterScreen;
-        var outer = new TableLayoutPanel { ColumnCount = 1, RowCount = 7, Dock = DockStyle.Fill, Padding = new Padding(22), AutoScroll = true };
-        for (int i = 0; i < 6; i++) outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var outer = new TableLayoutPanel { ColumnCount = 1, RowCount = 8, Dock = DockStyle.Fill, Padding = new Padding(22), AutoScroll = true };
+        for (int i = 0; i < 7; i++) outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(outer);
         outer.Controls.Add(new Label { Text = "VIctory RT", Font = new Font("Segoe UI Semibold", 24), AutoSize = true, ForeColor = Color.FromArgb(19, 36, 53), Margin = new Padding(0, 0, 0, 12) });
@@ -92,6 +118,10 @@ internal sealed class Launcher : Form
         play.Padding = new Padding(12, 2, 12, 2);
         play.Click += (s,e) => Launch();
         buttons.Controls.Add(play);
+        ButtonAction(buttons, "Save settings", () => {
+            SaveSettings();
+            status.Text = "Settings saved.";
+        });
         if (!HasFsr) ButtonAction(buttons, "Install FSR files", () => Run(new[] { "get-fsr" }));
         if (!HasDlss) ButtonAction(buttons, "Install DLSS files", () => Run(new[] { "get-dlss" }, true));
         ButtonAction(buttons, "Open logs", () => {
@@ -104,14 +134,23 @@ internal sealed class Launcher : Form
             status.Text = "FSR SDK 2.4.0 and DLSS files are ready.";
         status.Margin = new Padding(0, 6, 0, 6);
         outer.Controls.Add(status);
+        AddPreloadProgress(outer);
         outer.Controls.Add(activity);
+        if (File.Exists(game.Text) && !(HasFsr && HasDlss)) status.Text = "Ready to launch.";
+        Shown += (s,e) => DetectFrameGeneration();
+        engine.Validated += (s,e) => DetectFrameGeneration();
+        fg.SelectionChangeCommitted += (s,e) => preferDlssFg = false;
+    }
+
+    private void InitializeSettings()
+    {
         engine.Text = Path.Combine(Package, "victory.exe");
-        string nearby = Path.Combine(Package, "game_scarlett_master.exe");
-        if (File.Exists(nearby)) game.Text = nearby;
         if (HasFsr && HasDlss) fg.SelectedIndex = 2;
         LoadSettings();
+        string nearby = Path.Combine(LauncherFolder, "game_scarlett_master.exe");
+        if (File.Exists(nearby) && (Package == InstalledRuntime || !File.Exists(game.Text))) game.Text = nearby;
         if (!File.Exists(game.Text)) {
-            var configured = Path.Combine(Package, "game-path.txt");
+            var configured = Path.Combine(LauncherFolder, "game-path.txt");
             try {
                 if (File.Exists(configured)) {
                     string path = File.ReadAllText(configured).Trim();
@@ -119,9 +158,37 @@ internal sealed class Launcher : Form
                 }
             } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
-        if (File.Exists(game.Text) && !(HasFsr && HasDlss)) status.Text = "Ready to launch.";
-        Shown += (s,e) => DetectFrameGeneration();
-        engine.Validated += (s,e) => DetectFrameGeneration();
+    }
+
+    private void BuildPreloadWindow()
+    {
+        ClientSize = new Size(540, 124);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        var content = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill, Padding = new Padding(18) };
+        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        Controls.Add(content);
+        status.Text = "Preparing shader preload…";
+        status.Margin = new Padding(0, 0, 0, 8);
+        content.Controls.Add(status);
+        AddPreloadProgress(content);
+        Shown += (s,e) => Launch();
+        FormClosing += (s,e) => {
+            if (child == null || e.CloseReason != CloseReason.UserClosing) return;
+            // keep reading the runtime's pipes after its preload window is hidden.
+            e.Cancel = true;
+            Hide();
+        };
+    }
+
+    private void AddPreloadProgress(Control parent)
+    {
+        preloadProgress.Margin = Padding.Empty;
+        preloadProgress.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        preloadProgress.Controls.Add(preloadPhase);
+        preloadProgress.Controls.Add(preloadBar);
+        parent.Controls.Add(preloadProgress);
     }
 
     private static bool HasFsr
@@ -149,6 +216,11 @@ internal sealed class Launcher : Form
         }
         bool supported = await Task.Run(() => CanRunDlssFrameGeneration(exe));
         if (IsDisposed || request != detection) return;
+        ApplyFrameGenerationSupport(supported);
+    }
+
+    private void ApplyFrameGenerationSupport(bool supported)
+    {
         if (supported) {
             if (!fg.Items.Contains(DlssFgOption)) fg.Items.Add(DlssFgOption);
             if (preferDlssFg) fg.SelectedItem = DlssFgOption;
@@ -242,9 +314,16 @@ internal sealed class Launcher : Form
     {
         try {
             if (!File.Exists(game.Text)) throw new IOException("Select the installed game executable.");
+            if (preferDlssFg) {
+                if (!File.Exists(engine.Text)) throw new IOException("Select a built victory.exe first.");
+                bool supported = CanRunDlssFrameGeneration(engine.Text);
+                if (direct && !supported)
+                    throw new InvalidOperationException("The saved DLSS Frame Generation setting is unavailable on this GPU. Select a supported mode in VIctoryLauncher.exe and save the settings.");
+                ApplyFrameGenerationSupport(supported);
+            }
             if (fg.SelectedIndex >= 2 && quality.SelectedIndex == 4) throw new InvalidOperationException("Select a DLSS upscaling mode to supply frame generation inputs.");
             if (MultiSelected && hdr.Checked) throw new InvalidOperationException("Multi FG uses SDR. Turn off HDR10 or select another frame generation mode.");
-            SaveSettings();
+            if (!direct) SaveSettings();
             var args = new List<string> { "play", game.Text, "--launcher-options", "--res", new[] { "1440", "1080to1440", "4k", "wide", "ultrawide", "1080" }[resolution.SelectedIndex], "--dlss", new[] { "quality", "balanced", "performance", "dlaa", "off" }[quality.SelectedIndex], "--fps", new[] { "1000", "30", "60", "120", "144" }[cap.SelectedIndex] };
             if (console.SelectedIndex == 1) args.Add("--series-s");
             if (fg.SelectedIndex == 0) args.Add("--no-framegen-ready");
@@ -265,8 +344,19 @@ internal sealed class Launcher : Form
                 Set(args, "PIPELINE_WAIT_BACKLOG", "64");
             }
             Set(args, "WARMUP_RESTART", "0");
-            Run(args);
-        } catch (Exception ex) { status.Text = ex.Message; }
+            Run(args, showPreload: preload.Checked);
+        } catch (Exception ex) {
+            status.Text = ex.Message;
+            if (direct) {
+                ShowLaunchError(ex.Message);
+                Close();
+            }
+        }
+    }
+
+    private static void ShowLaunchError(string message)
+    {
+        MessageBox.Show(message, "VIctory RT", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
     private static void Set(List<string> args, string key, string value)
@@ -291,54 +381,132 @@ internal sealed class Launcher : Form
         }
     }
 
-    private void Run(IEnumerable<string> args, bool refreshGpu = false)
+    private void Run(IEnumerable<string> args, bool refreshGpu = false, bool showPreload = false)
     {
-        if (child != null && !child.HasExited) { status.Text = "A runtime task is already active."; return; }
+        if (child != null) { status.Text = "A runtime task is already active."; return; }
         if (!File.Exists(engine.Text)) throw new IOException("Select a built victory.exe first.");
         string exe = Path.GetFullPath(engine.Text);
         activity.Clear();
+        bool detached = direct && !showPreload;
         var start = new ProcessStartInfo(exe, string.Join(" ", args.Select(Quote))) {
             WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardError = true, RedirectStandardOutput = true
+            RedirectStandardError = !detached, RedirectStandardOutput = !detached
         };
         SetRuntimePaths(start);
-        var current = new Process { StartInfo = start, EnableRaisingEvents = true };
-        current.OutputDataReceived += (s,e) => Report(e.Data);
-        current.ErrorDataReceived += (s,e) => Report(e.Data);
+        if (detached) {
+            using (Process.Start(start)) { }
+            return;
+        }
+        if (showPreload) start.EnvironmentVariables["VICTORY_PRELOAD_PROGRESS"] = "1";
+        var current = new Process { StartInfo = start };
+        current.OutputDataReceived += (s,e) => Report(current, e.Data);
+        current.ErrorDataReceived += (s,e) => Report(current, e.Data);
         current.Exited += (s,e) => {
+            current.WaitForExit();
             int code = current.ExitCode;
             if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => {
                 if (child != current) return;
+                preloadProgress.Visible = false;
                 status.Text = code == 0 ? "Runtime task finished." : "Runtime exited with code " + code + ". See the log.";
                 play.Enabled = true;
                 child = null;
                 current.Dispose();
+                if (direct) {
+                    if (code != 0) ShowLaunchError(status.Text);
+                    Close();
+                    return;
+                }
                 if (refreshGpu && code == 0) DetectFrameGeneration();
             }));
         };
         current.Start();
         child = current;
         play.Enabled = false;
-        status.Text = "Runtime is starting…";
+        status.Text = showPreload ? "Preloading shaders…" : "Runtime is starting…";
+        if (showPreload) {
+            preloadPhase.Text = "Preparing shader preload…";
+            preloadBar.Style = ProgressBarStyle.Marquee;
+            preloadBar.Value = 0;
+            preloadProgress.Visible = true;
+        }
         current.BeginErrorReadLine();
         current.BeginOutputReadLine();
+        current.EnableRaisingEvents = true;
     }
 
-    private void Report(string line)
+    private void UpdatePreloadProgress(string line)
+    {
+        if (!preloadProgress.Visible) return;
+        string[] fields = line.Split('|');
+        long done, total;
+        if (fields.Length != 4 ||
+            !long.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out done) ||
+            !long.TryParse(fields[3], NumberStyles.None, CultureInfo.InvariantCulture, out total)) return;
+
+        string phase;
+        switch (fields[1]) {
+            case "scan": phase = "Scanning game files"; break;
+            case "translate": phase = "Translating shader files"; break;
+            case "pipelines": phase = "Building recorded pipelines"; break;
+            case "library": phase = "Building startup pipeline library"; break;
+            case "complete": FinishPreload(true); return;
+            case "cached": FinishPreload(true, "Using saved shader preload. Starting the game…"); return;
+            case "failed": FinishPreload(false); return;
+            default: return;
+        }
+
+        if (total == 0) {
+            preloadBar.Style = ProgressBarStyle.Marquee;
+            preloadPhase.Text = done == 0 ? phase + "…" : string.Format("{0} · {1:N0} processed", phase, done);
+            return;
+        }
+
+        done = Math.Min(done, total);
+        int percentage = (int)(100m * done / total);
+        preloadBar.Style = ProgressBarStyle.Continuous;
+        preloadBar.Value = percentage;
+        preloadPhase.Text = string.Format("{0} · {1:N0} / {2:N0} ({3}%)", phase, done, total, percentage);
+    }
+
+    private void FinishPreload(bool success, string message = null)
+    {
+        preloadProgress.Visible = false;
+        status.Text = message ?? (success ? "Shaders preloaded. Starting the game…" : "Shader preload stopped. Starting the game…");
+        if (direct) Hide();
+    }
+
+    private void Report(Process source, string line)
     {
         if (string.IsNullOrWhiteSpace(line) || !IsHandleCreated || IsDisposed) return;
         try { BeginInvoke((Action)(() => {
-            if (activity.TextLength > 20000) activity.Clear();
-            activity.AppendText(line + Environment.NewLine);
-            if (line.StartsWith("Log: ", StringComparison.Ordinal)) status.Text = "Running · " + line;
+            if (child != source) return;
+            if (line.StartsWith(PreloadProgressPrefix, StringComparison.Ordinal)) {
+                UpdatePreloadProgress(line);
+                return;
+            }
+            if (!direct) {
+                if (activity.TextLength > 20000) activity.Clear();
+                activity.AppendText(line + Environment.NewLine);
+            }
+            if (preloadProgress.Visible) {
+                if (line.StartsWith("Shaders preloaded in ", StringComparison.Ordinal)) FinishPreload(true);
+                if (line.StartsWith("The preload stopped (", StringComparison.Ordinal) ||
+                    line.StartsWith("The preload did not start (", StringComparison.Ordinal)) FinishPreload(false);
+            } else if (line.StartsWith("Log: ", StringComparison.Ordinal)) status.Text = "Running · " + line;
         })); } catch (InvalidOperationException) { }
     }
 
     private void LoadSettings()
     {
         try {
-            string[] rows = File.ReadAllLines(Path.Combine(home, "profile.txt"));
-            if (rows.Length != 13 && rows.Length != 14) return;
+            var rows = new List<string>();
+            // let a concurrent save replace the profile while this launch reads its snapshot.
+            using (var file = File.Open(Path.Combine(home, "profile.txt"), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            using (var reader = new StreamReader(file)) {
+                string line;
+                while ((line = reader.ReadLine()) != null) rows.Add(line);
+            }
+            if (rows.Count != 13 && rows.Count != 14) return;
             if (!File.Exists(engine.Text) && File.Exists(rows[0])) engine.Text = rows[0];
             game.Text = rows[1];
             preferDlssFg = rows[5] == "3";
@@ -356,7 +524,7 @@ internal sealed class Launcher : Form
                 fg.SelectedIndex = factor;
             CheckBox[] flags = { fullscreen, hdr, centerUi, firstScene, preload };
             for (int i = 0; i < flags.Length; i++) flags[i].Checked = rows[i + 8] == "1";
-            if (rows.Length == 14) rayTracing.Checked = rows[13] == "1";
+            if (rows.Count == 14) rayTracing.Checked = rows[13] == "1";
         } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
@@ -364,11 +532,23 @@ internal sealed class Launcher : Form
     {
         Directory.CreateDirectory(home);
         var savedFg = MultiSelected ? "multi:" + (fg.SelectedIndex - FirstMulti + 2)
-            : (Equals(fg.SelectedItem, DlssFgOption) ? "3" : fg.SelectedIndex.ToString());
+            : (preferDlssFg || Equals(fg.SelectedItem, DlssFgOption) ? "3" : fg.SelectedIndex.ToString());
         IEnumerable<string> rows = new[] { engine.Text, game.Text }
             .Concat(new[] { console.SelectedIndex.ToString(), resolution.SelectedIndex.ToString(), quality.SelectedIndex.ToString(),
                 savedFg, cap.SelectedIndex.ToString(), reflex.SelectedIndex.ToString() })
             .Concat(new[] { fullscreen, hdr, centerUi, firstScene, preload, rayTracing }.Select(box => box.Checked ? "1" : "0"));
-        File.WriteAllLines(Path.Combine(home, "profile.txt"), rows);
+        string profile = Path.Combine(home, "profile.txt");
+        string pending = Path.Combine(home, Path.GetRandomFileName());
+        try {
+            File.WriteAllLines(pending, rows);
+            // a direct launch can read the last complete profile while settings are saved.
+            if (!File.Exists(profile)) {
+                try { File.Move(pending, profile); return; }
+                catch (IOException) { if (!File.Exists(profile)) throw; }
+            }
+            File.Replace(pending, profile, null);
+        } finally {
+            if (File.Exists(pending)) File.Delete(pending);
+        }
     }
 }

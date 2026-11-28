@@ -21,6 +21,45 @@ const LONGEST: Duration = Duration::from_secs(180);
 /// As the runs count one that takes long.
 const SLOW_MS: f64 = 1000.0;
 
+struct Progress {
+    stage: &'static str,
+    total: usize,
+    last: Mutex<(usize, Instant)>,
+}
+
+impl Progress {
+    fn start(stage: &'static str) -> Option<Self> {
+        crate::preload_progress::enabled().then(|| {
+            crate::preload_progress::emit(stage, 0, 0);
+            Self {
+                stage,
+                total: 0,
+                last: Mutex::new((0, Instant::now())),
+            }
+        })
+    }
+
+    fn set_total(&mut self, total: usize) {
+        self.total = total;
+        if total > 0 {
+            crate::preload_progress::emit(self.stage, 0, total);
+            self.last = Mutex::new((0, Instant::now()));
+        }
+    }
+
+    fn report(&self, done: usize, finished: bool) {
+        // Workers can report their counts out of order.
+        let mut last = lock(&self.last);
+        if done <= last.0
+            || (!finished && done < self.total && last.1.elapsed() < Duration::from_millis(250))
+        {
+            return;
+        }
+        crate::preload_progress::emit(self.stage, done, self.total);
+        *last = (done, Instant::now());
+    }
+}
+
 fn folder() -> Result<PathBuf> {
     let cfg = victory_core::Config::load()?;
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
@@ -31,6 +70,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     if let Some(these) = these {
         return make(&dir, &these);
     }
+    let mut progress = Progress::start("pipelines");
     let began = Instant::now();
     // (A first preload on a PC no run has written pipelines down on yet: none known.)
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -69,6 +109,9 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
     all.truncate(limit.unwrap_or(usize::MAX));
+    if let Some(progress) = &mut progress {
+        progress.set_total(all.len());
+    }
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
     println!(
@@ -102,8 +145,12 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                             if count % 1000 == 0 {
                                 println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
                             }
+                            let processed = count + state.2;
                             drop(state);
                             let _ = writeln!(lock(&done_out), "{fingerprint} {}", keys[n]);
+                            if let Some(progress) = &progress {
+                                progress.report(processed, false);
+                            }
                         });
                         rest = &rest[made.min(rest.len())..];
                         match (ended, rest.split_first()) {
@@ -111,7 +158,13 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                                 // The one it was at.
                                 println!("pipeline {n} {}: {why}", keys[n]);
                                 let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
-                                lock(&state).2 += 1;
+                                let mut state = lock(&state);
+                                state.2 += 1;
+                                let processed = state.0.len() + state.2;
+                                drop(state);
+                                if let Some(progress) = &progress {
+                                    progress.report(processed, false);
+                                }
                                 rest = after;
                             }
                             _ => break,
@@ -122,6 +175,9 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         }
     });
     let (mut times, refused, crashed) = state.into_inner().unwrap_or_else(|e| e.into_inner());
+    if let Some(progress) = &progress {
+        progress.report(times.len() + crashed, true);
+    }
     times.sort_by(f64::total_cmp);
     let at = |q: f64| times.get((times.len() as f64 * q) as usize).copied().unwrap_or(0.0);
     println!(
@@ -145,6 +201,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
 /// all the known ones: one process holding the compiler's memory for 88,000
 /// pipelines is what `AT_ONCE` keeps `run` from.
 pub fn into_library(jobs: Option<usize>) -> Result<()> {
+    let mut progress = Progress::start("library");
     let dir = folder()?;
     let cfg = victory_core::Config::load()?;
     known::use_library(cfg.cache_subdir("shaders")?);
@@ -161,6 +218,9 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
         })
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
+    if let Some(progress) = &mut progress {
+        progress.set_total(all.len());
+    }
     let threads = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()) * 2 / 3).max(1);
     println!("into the pipeline library: {} pipelines (loading and slow ones), {threads} threads", all.len());
     let began = Instant::now();
@@ -168,7 +228,7 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
     std::thread::scope(|s| {
         for t in 0..threads {
             let these: Vec<usize> = all.iter().copied().skip(t).step_by(threads).collect();
-            let (count, made, total, dir) = (&count, &made, all.len(), &dir);
+            let (count, made, total, dir, progress) = (&count, &made, all.len(), &dir, &progress);
             s.spawn(move || {
                 known::make(dir, &these, |_, came| {
                     let Some((_, there)) = came else { return };
@@ -177,11 +237,20 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
                     if n.is_multiple_of(500) {
                         println!("{n} of {total} in the library, {:.0} s", began.elapsed().as_secs_f64());
                     }
+                    // Keep the library stage open until it is saved.
+                    if n < total
+                        && let Some(progress) = progress
+                    {
+                        progress.report(n, false);
+                    }
                 });
             });
         }
     });
     known::keep_library();
+    if let Some(progress) = &progress {
+        progress.report(count.load(Ordering::Relaxed), true);
+    }
     println!(
         "{} of {} in the pipeline library in {:.0} s",
         made.load(Ordering::Relaxed),

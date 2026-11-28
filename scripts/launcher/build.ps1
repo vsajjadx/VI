@@ -1,7 +1,9 @@
 param(
     [string]$Output,
     [switch]$Prepare,
-    [string]$GameExe
+    [string]$GameExe,
+    [string]$Icon,
+    [string]$DirectOutput
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -11,20 +13,29 @@ if (!$Output) {
 }
 $Output = [IO.Path]::GetFullPath($Output)
 $package = Split-Path -Parent $Output
-New-Item -ItemType Directory -Force -Path $package | Out-Null
+$runtime = $package
+if ($DirectOutput) {
+    $DirectOutput = [IO.Path]::GetFullPath($DirectOutput)
+    if ((Split-Path -Parent $DirectOutput) -ine $package -or $DirectOutput -ieq $Output) {
+        throw 'The direct play executable needs a distinct filename next to the launcher.'
+    }
+    $runtime = Join-Path $package 'VIctoryRuntime'
+}
+if ($Icon) { $Icon = (Resolve-Path -LiteralPath $Icon).Path }
+New-Item -ItemType Directory -Force -Path $runtime | Out-Null
 
 if ($Prepare) {
     $engine = Join-Path $repo 'target\release\victory.exe'
     if (!(Test-Path -LiteralPath $engine -PathType Leaf)) { throw 'Build the release runtime before preparing the launcher.' }
-    $bundledEngine = Join-Path $package 'victory.exe'
+    $bundledEngine = Join-Path $runtime 'victory.exe'
     if ($engine -ine $bundledEngine) { Copy-Item -LiteralPath $engine -Destination $bundledEngine -Force }
 
     $victoryHome = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
     $dlssSource = Join-Path $victoryHome 'nvidia-sdk\Streamline'
     $fsrSource = Join-Path $victoryHome 'amd-fidelityfx'
-    $dlssRoot = Join-Path $package 'nvidia-sdk'
+    $dlssRoot = Join-Path $runtime 'nvidia-sdk'
     $dlssTarget = Join-Path $dlssRoot 'Streamline'
-    $fsrTarget = Join-Path $package 'fidelityfx'
+    $fsrTarget = Join-Path $runtime 'fidelityfx'
     $dlssDlls = 'sl.interposer.dll', 'sl.common.dll', 'sl.dlss.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll', 'nvngx_dlss.dll', 'nvngx_dlssg.dll'
     $dlssFiles = @($dlssDlls | ForEach-Object { Join-Path 'bin\x64' $_ }) + @('license.txt', 'bin\x64\nvngx_dlss.license.txt', 'bin\x64\reflex.license.txt')
     $fsrDlls = 'amd_fidelityfx_loader_dx12.dll', 'amd_fidelityfx_framegeneration_dx12.dll'
@@ -59,6 +70,15 @@ if ($GameExe) {
 }
 
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $compiler /nologo /target:winexe /optimize+ "/out:$Output" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll (Join-Path $PSScriptRoot 'Launcher.cs')
+$source = Join-Path $PSScriptRoot 'Launcher.cs'
+$compilerArgs = @('/nologo', '/target:winexe', '/optimize+', '/reference:System.Windows.Forms.dll',
+    '/reference:System.Drawing.dll')
+if ($Icon) { $compilerArgs += "/win32icon:$Icon" }
+& $compiler @compilerArgs "/out:$Output" $source
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Output $Output
+if ($DirectOutput) {
+    & $compiler @compilerArgs '/define:DIRECT_PLAY' "/out:$DirectOutput" $source
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Output $DirectOutput
+}
