@@ -460,6 +460,15 @@ pub(super) fn ahead(p: &Arc<Pending>) {
     start(p, REQUESTED);
 }
 
+/// On the title recording thread, a first pipeline bind comes before the
+/// host list is translated. With the first-scene option, let the workers
+/// use that lead time. The render thread still follows its normal budget.
+pub(super) fn first_bind(p: &Arc<Pending>) {
+    if crate::asked_for!("VICTORY_PIPELINE_KEEP_FIRST") && workers() {
+        ahead(p);
+    }
+}
+
 /// Whether the frame's budget is one for all threads together: a thread
 /// that waits takes what is left of it and gives back what it did not
 /// use. Counted only when a wait had ended, the budget was one per thread:

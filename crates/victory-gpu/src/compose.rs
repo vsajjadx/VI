@@ -111,14 +111,15 @@ unsafe impl Send for Composer {}
 // SAFETY: as above.
 unsafe impl Sync for Composer {}
 
-fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
+fn compile(source: &str, entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
     let mut code: Option<ID3DBlob> = None;
+    let mut messages: Option<ID3DBlob> = None;
     // SAFETY: the source and names live through the call; the out pointer is
     // ours.
     unsafe {
-        D3DCompile(
-            SOURCE.as_ptr().cast(),
-            SOURCE.len(),
+        let status = D3DCompile(
+            source.as_ptr().cast(),
+            source.len(),
             s!("compose"),
             None,
             None,
@@ -127,8 +128,15 @@ fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
             0,
             0,
             &mut code,
-            None,
-        )?;
+            Some(&mut messages),
+        );
+        if let Err(error) = status {
+            if let Some(messages) = messages {
+                let bytes = std::slice::from_raw_parts(messages.GetBufferPointer().cast::<u8>(), messages.GetBufferSize());
+                tracing::warn!(%error, diagnostic = %String::from_utf8_lossy(bytes), "full-screen shader compilation failed");
+            }
+            return Err(error);
+        }
     }
     code.ok_or_else(windows::core::Error::empty)
 }
@@ -175,50 +183,61 @@ fn band(aspect: f32, width: u32, height: u32) -> Option<(u32, u32)> {
     Some(((width - band) / 2, band))
 }
 
+pub(crate) fn fullscreen_pipeline(
+    host: &Host,
+    format: DXGI_FORMAT,
+    source: &str,
+) -> windows::core::Result<(ID3D12RootSignature, ID3D12PipelineState)> {
+    let (vs, ps) = (
+        compile(source, s!("vs"), s!("vs_5_1"))?,
+        compile(source, s!("ps"), s!("ps_5_1"))?,
+    );
+    // SAFETY: the blobs' own bytes, alive through the calls.
+    unsafe {
+        let bytes = |b: &ID3DBlob| {
+            std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize())
+        };
+        let device = &host.device;
+        let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes(&vs))?;
+        let code = |b: &ID3DBlob| D3D12_SHADER_BYTECODE {
+            pShaderBytecode: b.GetBufferPointer(),
+            BytecodeLength: b.GetBufferSize(),
+        };
+        let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+            pRootSignature: std::mem::transmute_copy(&root),
+            VS: code(&vs),
+            PS: code(&ps),
+            SampleMask: u32::MAX,
+            RasterizerState: D3D12_RASTERIZER_DESC {
+                FillMode: D3D12_FILL_MODE_SOLID,
+                CullMode: D3D12_CULL_MODE_NONE,
+                ..Default::default()
+            },
+            PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+            NumRenderTargets: 1,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            ..Default::default()
+        };
+        desc.RTVFormats[0] = format;
+        desc.BlendState.RenderTarget[0].RenderTargetWriteMask =
+            D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
+        Ok((root, device.CreateGraphicsPipelineState(&desc)?))
+    }
+}
+
 impl Composer {
     pub(crate) fn new(host: &Host, format: DXGI_FORMAT) -> windows::core::Result<Self> {
-        let (vs, ps) = (
-            compile(s!("vs"), s!("vs_5_1"))?,
-            compile(s!("ps"), s!("ps_5_1"))?,
-        );
-        // SAFETY: the blobs' own bytes, alive through the calls.
+        let (root, pso) = fullscreen_pipeline(host, format, SOURCE)?;
+        // SAFETY: descriptor increments are a plain query on the live host device.
         unsafe {
-            let bytes = |b: &ID3DBlob| {
-                std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize())
-            };
-            let device = &host.device;
-            let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes(&vs))?;
-            let code = |b: &ID3DBlob| D3D12_SHADER_BYTECODE {
-                pShaderBytecode: b.GetBufferPointer(),
-                BytecodeLength: b.GetBufferSize(),
-            };
-            let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
-                pRootSignature: std::mem::transmute_copy(&root),
-                VS: code(&vs),
-                PS: code(&ps),
-                SampleMask: u32::MAX,
-                RasterizerState: D3D12_RASTERIZER_DESC {
-                    FillMode: D3D12_FILL_MODE_SOLID,
-                    CullMode: D3D12_CULL_MODE_NONE,
-                    ..Default::default()
-                },
-                PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
-                NumRenderTargets: 1,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                ..Default::default()
-            };
-            desc.RTVFormats[0] = format;
-            desc.BlendState.RenderTarget[0].RenderTargetWriteMask =
-                D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
-            let pso = device.CreateGraphicsPipelineState(&desc)?;
-            Ok(Composer {
+            Ok(Self {
                 root,
                 pso,
                 views: Vec::new(),
-                step: device
+                step: host.device
                     .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV),
             })
         }

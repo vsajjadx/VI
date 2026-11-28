@@ -1,7 +1,7 @@
 # VIctory-NVIDIA-RT
 
 A fork of [Kemerd/VIctory-NVIDIA-RT](https://github.com/Kemerd/VIctory-NVIDIA-RT)
-with AMD FSR and NVIDIA DLSS frame generation and a graphical Windows launcher.
+with AMD FSR, NVIDIA DLSS, and Multi FG and a graphical Windows launcher.
 
 Build the runtime with `cargo build --release -p victory` and the
 launcher with `.\scripts\launcher\build.ps1`. Open
@@ -150,8 +150,22 @@ that it is supported. The CLI can select between both backends with
 
 Run `victory.exe get-fsr`, or use **Install FSR files** in the launcher, to fetch
 the two AMD DLLs. `VICTORY_FIDELITYFX_DIR` can point to a separate copy of the
-same signed SDK. **Wait for pipelines on first use** lets newly requested
-pipelines use the existing per-frame wait limit while the prewarm queue is busy.
+same signed SDK.
+
+## Multi FG
+
+Select **Multi FG 2×** through **6×** for motion-compensated intermediate frames
+on the D3D12 swap chain. This implementation takes the multiphase presentation
+approach from the KytyPS5 fork and uses this renderer's upscaling motion vectors,
+depth and previous scene. It presents each intermediate at its own phase and
+uses the current interface plane when the title supplies a separate one.
+Select SDR and leave DLSS upscaling enabled. The monitor's refresh rate limits
+how many frames can be displayed. The CLI equivalent is
+`--fg-type multi --framegen 3`, with 2 through 6 accepted.
+
+**Prioritize first-scene graphics** gives first-use pipelines a chance to
+finish while prewarming is busy and increases the texture upload budget during
+a large streaming backlog when GPU memory is available.
 
 ## Quick start: how to run it
 

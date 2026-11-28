@@ -3241,7 +3241,17 @@ impl State {
         // drains; `VICTORY_TEXTURE_CATCHUP=0` keeps the plain budget.
         static CATCHUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let catchup = *CATCHUP.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_CATCHUP").is_none_or(|v| v != "0"));
-        let (per_frame, span) = if catchup && on_time >= 1024 { (per_frame * 3, span * 3) } else { (per_frame, span) };
+        // VICTORY_STARTUP_TEXTURES gives a streaming burst on scene entry
+        // a bounded window to upload its due textures. The old frame cap
+        // also clipped catch-up to 8 ms while over ten thousand slots were
+        // waiting. Keep the usual pressure and residency checks in force.
+        let scene_catchup = crate::asked_for!("VICTORY_STARTUP_TEXTURES") && room && on_time >= 1024
+            && !crate::residency::pressured() && !crate::residency::critical_commit();
+        let (per_frame, span) = if scene_catchup || catchup && on_time >= 1024 {
+            (per_frame * 3, span * 3)
+        } else {
+            (per_frame, span)
+        };
         // A run made early (`State::early_textures`) has a budget of its
         // own: its bytes on top of what the frame has spent so far.
         // (Not `most`: that is the longest wait between looks, used below.)
@@ -3274,6 +3284,7 @@ impl State {
                 if PASS_FRAME.swap(frame, Ordering::Relaxed) != frame {
                     PASS_FRAME_NANOS.store(0, Ordering::Relaxed);
                 }
+                let cap = if scene_catchup { cap.max(24) } else { cap };
                 pass_span_left(span, cap, PASS_FRAME_NANOS.load(Ordering::Relaxed))
             }
             _ => span,

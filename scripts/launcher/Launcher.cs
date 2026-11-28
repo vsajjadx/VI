@@ -14,18 +14,22 @@ internal sealed class Launcher : Form
     private static readonly string Package = AppDomain.CurrentDomain.BaseDirectory;
     private static readonly string BundledFsr = Path.Combine(Package, "fidelityfx");
     private static readonly string BundledDlss = Path.Combine(Package, "nvidia-sdk", "Streamline", "bin", "x64");
+    private const string DlssFgOption = "DLSS Frame Generation 2×";
+    private const int FirstMulti = 3;
+    private const int LastMulti = 7;
     private readonly TextBox engine = new TextBox();
     private readonly TextBox game = new TextBox();
     private readonly ComboBox console = Choices("Series X", "Series S");
     private readonly ComboBox resolution = Choices("1440p", "1080p to 1440p", "4K", "5120 × 1440", "3440 × 1440");
     private readonly ComboBox quality = Choices("Quality", "Balanced", "Performance", "DLAA", "Off");
-    private readonly ComboBox fg = Choices("Off", "Ready, off", "FSR 2×");
+    private readonly ComboBox fg = Choices("Off", "Ready, off", "FSR 2×", "Multi FG 2×", "Multi FG 3×",
+        "Multi FG 4×", "Multi FG 5×", "Multi FG 6×");
     private readonly ComboBox cap = Choices("Uncapped", "30 FPS", "60 FPS", "120 FPS", "144 FPS");
     private readonly ComboBox reflex = Choices("On + boost", "On", "Off");
     private readonly CheckBox fullscreen = new CheckBox { Text = "Borderless fullscreen", AutoSize = true, Checked = true };
     private readonly CheckBox hdr = new CheckBox { Text = "HDR10", AutoSize = true };
     private readonly CheckBox centerUi = new CheckBox { Text = "Center interface on ultrawide", AutoSize = true, Checked = true };
-    private readonly CheckBox firstScene = new CheckBox { Text = "Wait for pipelines on first use", AutoSize = true, Checked = true };
+    private readonly CheckBox firstScene = new CheckBox { Text = "Prioritize first-scene graphics", AutoSize = true, Checked = true };
     private readonly CheckBox rayTracing = new CheckBox { Text = "Native ray tracing (experimental)", AutoSize = true };
     private readonly CheckBox preload = new CheckBox { Text = "Preload shaders before launch", AutoSize = true };
     private readonly Button play = new Button { Text = "Play", AutoSize = true };
@@ -137,24 +141,32 @@ internal sealed class Launcher : Form
 
     private async void DetectFrameGeneration()
     {
-        const string option = "DLSS Frame Generation 2×";
         var exe = engine.Text;
         var request = ++detection;
         if (!File.Exists(exe)) {
-            if (fg.SelectedIndex == 3) fg.SelectedIndex = 2;
-            fg.Items.Remove(option);
+            RemoveDlssFgOption();
             return;
         }
         bool supported = await Task.Run(() => CanRunDlssFrameGeneration(exe));
         if (IsDisposed || request != detection) return;
         if (supported) {
-            if (!fg.Items.Contains(option)) fg.Items.Add(option);
-            if (preferDlssFg) fg.SelectedIndex = 3;
+            if (!fg.Items.Contains(DlssFgOption)) fg.Items.Add(DlssFgOption);
+            if (preferDlssFg) fg.SelectedItem = DlssFgOption;
         } else {
-            if (fg.SelectedIndex == 3) fg.SelectedIndex = 2;
-            fg.Items.Remove(option);
+            RemoveDlssFgOption();
         }
         preferDlssFg = false;
+    }
+
+    private void RemoveDlssFgOption()
+    {
+        if (Equals(fg.SelectedItem, DlssFgOption)) fg.SelectedIndex = 2;
+        fg.Items.Remove(DlssFgOption);
+    }
+
+    private bool MultiSelected
+    {
+        get { return fg.SelectedIndex >= FirstMulti && fg.SelectedIndex <= LastMulti; }
     }
 
     private bool CanRunDlssFrameGeneration(string enginePath)
@@ -231,12 +243,15 @@ internal sealed class Launcher : Form
         try {
             if (!File.Exists(game.Text)) throw new IOException("Select the installed game executable.");
             if (fg.SelectedIndex >= 2 && quality.SelectedIndex == 4) throw new InvalidOperationException("Select a DLSS upscaling mode to supply frame generation inputs.");
+            if (MultiSelected && hdr.Checked) throw new InvalidOperationException("Multi FG uses SDR. Turn off HDR10 or select another frame generation mode.");
             SaveSettings();
             var args = new List<string> { "play", game.Text, "--launcher-options", "--res", new[] { "1440", "1080to1440", "4k", "wide", "ultrawide" }[resolution.SelectedIndex], "--dlss", new[] { "quality", "balanced", "performance", "dlaa", "off" }[quality.SelectedIndex], "--fps", new[] { "1000", "30", "60", "120", "144" }[cap.SelectedIndex] };
             if (console.SelectedIndex == 1) args.Add("--series-s");
             if (fg.SelectedIndex == 0) args.Add("--no-framegen-ready");
-            args.AddRange(new[] { "--fg-type", fg.SelectedIndex == 3 ? "dlss" : "fsr" });
-            if (fg.SelectedIndex >= 2) args.AddRange(new[] { "--framegen", "2" });
+            string backend = MultiSelected ? "multi" : (Equals(fg.SelectedItem, DlssFgOption) ? "dlss" : "fsr");
+            args.AddRange(new[] { "--fg-type", backend });
+            if (fg.SelectedIndex >= 2)
+                args.AddRange(new[] { "--framegen", MultiSelected ? (fg.SelectedIndex - FirstMulti + 2).ToString() : "2" });
             if (preload.Checked) args.Add("--preload");
             Set(args, "FULLSCREEN", fullscreen.Checked ? "1" : "0");
             Set(args, "HDR", hdr.Checked ? "1" : "0");
@@ -244,6 +259,7 @@ internal sealed class Launcher : Form
             Set(args, "REFLEX", new[] { "boost", "1", "0" }[reflex.SelectedIndex]);
             Set(args, "RT_NATIVE", rayTracing.Checked ? "1" : "0");
             Set(args, "PIPELINE_KEEP_FIRST", firstScene.Checked ? "1" : "0");
+            Set(args, "STARTUP_TEXTURES", firstScene.Checked ? "1" : "0");
             if (firstScene.Checked) {
                 Set(args, "PIPELINE_WAIT_ONCE", "1");
                 Set(args, "PIPELINE_WAIT_BACKLOG", "64");
@@ -323,13 +339,21 @@ internal sealed class Launcher : Form
         try {
             string[] rows = File.ReadAllLines(Path.Combine(home, "profile.txt"));
             if (rows.Length != 13 && rows.Length != 14) return;
-            engine.Text = rows[0]; game.Text = rows[1];
+            if (!File.Exists(engine.Text) && File.Exists(rows[0])) engine.Text = rows[0];
+            game.Text = rows[1];
             preferDlssFg = rows[5] == "3";
             ComboBox[] lists = { console, resolution, quality, fg, cap, reflex };
             for (int i = 0; i < lists.Length; i++) {
+                if (lists[i] == fg) continue;
                 int selected;
                 if (int.TryParse(rows[i + 2], out selected) && selected >= 0 && selected < lists[i].Items.Count) lists[i].SelectedIndex = selected;
             }
+            int factor;
+            if (rows[5].StartsWith("multi:", StringComparison.Ordinal) &&
+                int.TryParse(rows[5].Substring(6), out factor) && factor >= 2 && factor <= 6)
+                fg.SelectedIndex = FirstMulti + factor - 2;
+            else if (int.TryParse(rows[5], out factor) && factor >= 0 && factor <= 2)
+                fg.SelectedIndex = factor;
             CheckBox[] flags = { fullscreen, hdr, centerUi, firstScene, preload };
             for (int i = 0; i < flags.Length; i++) flags[i].Checked = rows[i + 8] == "1";
             if (rows.Length == 14) rayTracing.Checked = rows[13] == "1";
@@ -339,8 +363,11 @@ internal sealed class Launcher : Form
     private void SaveSettings()
     {
         Directory.CreateDirectory(home);
+        var savedFg = MultiSelected ? "multi:" + (fg.SelectedIndex - FirstMulti + 2)
+            : (Equals(fg.SelectedItem, DlssFgOption) ? "3" : fg.SelectedIndex.ToString());
         IEnumerable<string> rows = new[] { engine.Text, game.Text }
-            .Concat(new[] { console, resolution, quality, fg, cap, reflex }.Select(box => box.SelectedIndex.ToString()))
+            .Concat(new[] { console.SelectedIndex.ToString(), resolution.SelectedIndex.ToString(), quality.SelectedIndex.ToString(),
+                savedFg, cap.SelectedIndex.ToString(), reflex.SelectedIndex.ToString() })
             .Concat(new[] { fullscreen, hdr, centerUi, firstScene, preload, rayTracing }.Select(box => box.Checked ? "1" : "0"));
         File.WriteAllLines(Path.Combine(home, "profile.txt"), rows);
     }

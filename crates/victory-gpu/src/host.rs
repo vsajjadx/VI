@@ -4231,6 +4231,7 @@ pub(crate) mod indirects;
 mod font;
 mod lean;
 mod menu;
+pub(crate) mod multi_frame;
 mod panel;
 mod place;
 mod send;
@@ -10002,6 +10003,7 @@ struct Presenter {
     hwnd: HWND,
     meter: Meter,
     composer: Option<crate::compose::Composer>,
+    multi: Option<multi_frame::MultiFrame>,
     /// The numbers panel (F3), in every build.
     panel: panel::Panel,
     /// What the card does for frame generation, for the first seconds.
@@ -10644,6 +10646,9 @@ impl Host {
             settle_now(WHY_SYNC);
             crate::streamline::resizing();
             crate::streamline::fsr::resizing();
+            if let Some(multi) = p.multi.as_mut() {
+                multi.resizing();
+            }
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -10653,6 +10658,7 @@ impl Host {
                 Ok(()) => {
                     if p.format != format {
                         p.composer = None;
+                        p.multi = multi_frame::MultiFrame::new(self, format);
                     }
                     (p.width, p.height, p.format) = (width, height, format);
                     // a format change may reset the colour space on some drivers (a guess); setting it again is cheap
@@ -10688,6 +10694,10 @@ impl Host {
             }
         }
         let state = D3D12_RESOURCE_STATES(state_u32 as i32);
+        let multi_shown = p.multi.as_mut().is_some_and(|multi| {
+            multi.generate(self, &p.swap_chain, p.hwnd, (texture, state_u32),
+                planes.map(|(over, over_state, _, _)| (over, over_state.0 as u32)), frame)
+        });
         // SAFETY: our swap chain, list and live source texture(s).
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
@@ -10867,6 +10877,9 @@ impl Host {
                 ));
                 list.ResourceBarrier(&post);
             }
+            if let Some(multi) = p.multi.as_mut() {
+                multi.save_scene(copy, texture, state);
+            }
             // FSR 3 frame generation: this frame's prepare dispatch, last in
             // the list before the Present (its own descriptor heaps).
             crate::streamline::fsr::before_present(
@@ -10934,7 +10947,7 @@ impl Host {
             // presenting on its own queue; DLSS alone or no DLSS did not.
             send_thread::wait_idle();
             let called = crate::streamline::present_called(&presenting);
-            let _ = p.swap_chain.Present(0, DXGI_PRESENT(0));
+            let _ = p.swap_chain.Present(u32::from(multi_shown), DXGI_PRESENT(0));
             crate::streamline::present_returned(called);
             crate::streamline::present_ends(presenting);
             showing.next("the frame meter");
@@ -11033,6 +11046,7 @@ impl Host {
                 hwnd,
                 meter: Meter::new(),
                 composer: None,
+                multi: multi_frame::MultiFrame::new(self, format),
                 panel: panel::Panel::new(),
                 notice: panel::Notice::new(),
                 menu: menu::Menu::new(),

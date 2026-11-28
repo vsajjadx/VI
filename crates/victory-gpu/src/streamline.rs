@@ -126,8 +126,9 @@ impl Asked {
     pub fn from_env() -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok();
         let on = |name: &str| var(name).is_some_and(|v| v.trim() == "1");
-        let framegen = on("VICTORY_FRAMEGEN");
-        let fsr_framegen = fsr::asked_from_env();
+        let multi = crate::host::multi_frame::enabled();
+        let framegen = !multi && on("VICTORY_FRAMEGEN");
+        let fsr_framegen = !multi && fsr::asked_from_env();
         let mode = match var("VICTORY_DLSS_MODE") {
             Some(name) => Mode::from_name(&name).ok_or_else(|| {
                 format!("VICTORY_DLSS_MODE={name}: not one of dlaa, quality, balanced, performance, ultraperformance")
@@ -1635,7 +1636,8 @@ pub fn upscale(up: &Upscale) -> Taken {
     let plan = PLAN.get();
     let dlss = plan.is_some_and(|p| p.dlss) && DLSS_READY.load(Acquire);
     // (FSR 3 frame generation reads the same inputs at the present.)
-    let framegen = plan.is_some_and(|p| p.framegen) && FG_READY.load(Acquire) || fsr::noting();
+    let framegen = plan.is_some_and(|p| p.framegen) && FG_READY.load(Acquire) || fsr::noting()
+        || (dlss && crate::host::multi_frame::enabled());
     if !dlss && !framegen {
         return Taken::No(if plan.is_none() {
             "Streamline is not loaded"
@@ -2593,7 +2595,7 @@ static FG_WANTED: AtomicU32 = AtomicU32::new(u32::MAX);
 /// Frames frame generation showed for the last frame presented (1 while it is off).
 static FG_PER: AtomicU32 = AtomicU32::new(1);
 
-fn framegen_wanted() -> u32 {
+pub(crate) fn framegen_wanted() -> u32 {
     match FG_WANTED.load(Relaxed) {
         u32::MAX => framegen_times(),
         n => n,
@@ -2604,6 +2606,7 @@ fn framegen_wanted() -> u32 {
 /// at the start, so our swap chain is Streamline's proxy (the F1 menu asks).
 pub(crate) fn framegen_live() -> bool {
     FG_READY.load(Acquire) && SWAP_CHAIN_PROXIED.load(Acquire) || fsr::live_swap_chain()
+        || (crate::host::multi_frame::enabled() && !crate::hdr::active())
 }
 
 /// Which frame generation the presents have: DLSS's, AMD's FSR 3, or none.
@@ -2612,6 +2615,8 @@ pub(crate) fn framegen_kind() -> Option<&'static str> {
         Some("DLSS")
     } else if fsr::live_swap_chain() {
         Some("FSR 3")
+    } else if crate::host::multi_frame::enabled() && !crate::hdr::active() {
+        Some("Multi FG")
     } else {
         None
     }
@@ -2626,7 +2631,10 @@ pub(crate) fn set_framegen(times: u32) {
 
 /// For the frame-rate texts: frames shown for each one rendered (1 without frame generation).
 pub(crate) fn shown_per_frame() -> u32 {
-    fsr::shown_per_frame().unwrap_or_else(|| FG_PER.load(Relaxed).max(1))
+    fsr::shown_per_frame().unwrap_or_else(|| {
+        if crate::host::multi_frame::enabled() { crate::host::multi_frame::shown_per_frame() }
+        else { FG_PER.load(Relaxed).max(1) }
+    })
 }
 
 /// After our swap chain's Present: the frame's last marker, the next

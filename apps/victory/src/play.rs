@@ -109,7 +109,7 @@ const KEPT: &[&str] = &[
 
 const RESOLUTIONS: [&str; 5] = ["1440", "1080to1440", "4k", "wide", "ultrawide"];
 const DLSS_MODES: [&str; 5] = ["off", "dlaa", "quality", "balanced", "performance"];
-const FG_TYPES: [&str; 3] = ["auto", "dlss", "fsr"];
+const FG_TYPES: [&str; 4] = ["auto", "dlss", "fsr", "multi"];
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct Play {
@@ -129,7 +129,7 @@ pub(crate) struct Play {
     /// DLSS in place of the title's upscaling (needs NVIDIA's files).
     #[arg(long, default_value = "quality", value_parser = DLSS_MODES)]
     dlss: String,
-    /// Frame generation on from the start. FSR supports 2x. DLSS limits the factor to the GPU's capabilities.
+    /// Frame generation on from the start. Multi FG supports 2x to 6x, FSR 2x, and DLSS checks the GPU.
     #[arg(long, value_parser = clap::value_parser!(u32).range(2..=6))]
     framegen: Option<u32>,
     /// Select the frame generation backend. Auto uses DLSS FG when supported and FSR otherwise.
@@ -294,9 +294,12 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         set("VICTORY_DLSS_MODE", dlss);
         set("VICTORY_STREAMLINE_DIR", &dir.to_string_lossy());
     }
-    let dlss_fg = !o.no_framegen_ready && fg_type != "fsr" && streamline.is_some();
-    let fsr_fg = !o.no_framegen_ready && fg_type != "dlss";
-    if !o.no_framegen_ready {
+    let dlss_fg = !o.no_framegen_ready && matches!(fg_type, "auto" | "dlss") && streamline.is_some();
+    let fsr_fg = !o.no_framegen_ready && matches!(fg_type, "auto" | "fsr");
+    let multi_fg = !o.no_framegen_ready && fg_type == "multi";
+    // Multi FG keeps one GPU-local scene history. It does not allocate a
+    // vendor interpolation heap, so title textures keep their usual budget.
+    if dlss_fg || fsr_fg {
         set("VICTORY_TEXTURE_ROOM_PERCENT", if factor != 0 { "80" } else { "86" });
     }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
@@ -312,7 +315,7 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         s.insert(k.trim().to_owned(), v.trim().to_owned());
     }
     // Backend choice is resolved above. Old profiles cannot load the third-party unlocker.
-    for key in ["VICTORY_FRAMEGEN", "VICTORY_FSR_FRAMEGEN", "VICTORY_MFG_UNLOCKER", "VICTORY_MFG_UNLOCKER_DLL"] {
+    for key in ["VICTORY_FRAMEGEN", "VICTORY_FSR_FRAMEGEN", "VICTORY_MULTI_FRAMEGEN", "VICTORY_MFG_UNLOCKER", "VICTORY_MFG_UNLOCKER_DLL"] {
         s.remove(key);
     }
     if dlss_fg {
@@ -320,6 +323,9 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     }
     if fsr_fg {
         s.insert("VICTORY_FSR_FRAMEGEN".to_owned(), "1".to_owned());
+    }
+    if multi_fg {
+        s.insert("VICTORY_MULTI_FRAMEGEN".to_owned(), "1".to_owned());
     }
     s.insert("VICTORY_FRAMEGEN_X".to_owned(), framegen_x.clone());
     // For the menu: what it shows as the current choices.
@@ -668,6 +674,10 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     }
     let streamline = streamline_dir(&here);
     let (mut s, series_s) = settings(o, &menu, streamline.as_deref());
+    if s.contains_key("VICTORY_MULTI_FRAMEGEN") && s.get("VICTORY_FRAMEGEN_X").is_some_and(|factor| factor != "0") {
+        anyhow::ensure!(s.get("VICTORY_DLSS").is_some_and(|v| v == "1"), "Multi FG requires DLSS upscaling to supply motion vectors and depth");
+        anyhow::ensure!(s.get("VICTORY_HDR").is_none_or(|v| v != "1"), "Multi FG currently supports SDR output");
+    }
     if s.contains_key("VICTORY_FSR_FRAMEGEN") {
         let dir = fidelityfx_dir(&here).or_else(|| {
             offer_fsr();
@@ -756,6 +766,23 @@ mod tests {
             more: Vec::new(),
             preload: false,
         }
+    }
+
+    #[test]
+    fn multi_fg_uses_only_its_own_backend_and_keeps_the_requested_factor() {
+        let mut o = options();
+        o.launcher_options = true;
+        o.fg_type = "multi".to_owned();
+        o.framegen = Some(5);
+        let old = parse_menu("VICTORY_FSR_FRAMEGEN=1\nVICTORY_FRAMEGEN=1\n");
+        let (switches, _) = settings(&o, &old, Some(Path::new("nvidia")));
+        assert_eq!(switches.get("VICTORY_MULTI_FRAMEGEN").map(String::as_str), Some("1"));
+        assert_eq!(switches.get("VICTORY_FRAMEGEN_X").map(String::as_str), Some("5"));
+        assert!(!switches.contains_key("VICTORY_FSR_FRAMEGEN"));
+        assert!(!switches.contains_key("VICTORY_FRAMEGEN"));
+        o.no_framegen_ready = true;
+        let (switches, _) = settings(&o, &old, Some(Path::new("nvidia")));
+        assert!(!switches.contains_key("VICTORY_MULTI_FRAMEGEN"));
     }
 
     #[test]
