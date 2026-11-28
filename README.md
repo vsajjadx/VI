@@ -1,13 +1,18 @@
 # VIctory-NVIDIA-RT
 
-A fork of [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA), released on its own:
-higher frame rates, 32:9 and HDR10, a one-click launcher with every option, and the groundwork for the title's ray
-tracing on the RTX cores.
+A fork of [Kemerd/VIctory-NVIDIA-RT](https://github.com/Kemerd/VIctory-NVIDIA-RT)
+with AMD FSR and NVIDIA DLSS frame generation and a graphical Windows launcher.
 
-![PLAY.cmd, the launcher: resolution, window, console, DLSS, frame generation, Reflex, HDR10, frame cap, wide interface and speed on one screen](https://github.com/Kemerd/VIctory-NVIDIA-RT/releases/download/rt-test-7/launcher.png)
+Build the runtime with `cargo build --release -p victory` and the
+launcher with `.\scripts\launcher\build.ps1`. Open
+`target\release\VIctoryLauncher.exe`, select your installed
+`game_scarlett_master.exe`, choose your settings, and press **Play**.
+Use **Install FSR files** and **Install DLSS files** to set up the runtime files.
+To prepare a local package with both runtime sets installed, run
+`.\scripts\launcher\build.ps1 -Prepare -GameExe <path>` after building
+the runtime. Open `target\ready-to-play\VIctoryLauncher.exe`.
 
-**Download:** [latest test build](https://github.com/Kemerd/VIctory-NVIDIA-RT/releases) (`victory.exe`, `victory-win10.exe` and `PLAY.cmd`).
-Put them next to your own `random_xbox_game.exe` and double-click `PLAY.cmd`.
+The measurements below were taken on earlier builds of the upstream RT project.
 
 | RTX 5090, 2560x1440, DLSS Quality, open world, no frame generation | official settings | this fork (fast) |
 |---|---|---|
@@ -35,8 +40,8 @@ Enter starts with the recommended settings, or with your last ones. **C** walks 
 2. **Window:** fullscreen with no border (default) or in a window.
 3. **Console profile:** Series X, the default and the one to use. Series S (1280x720 inside, much softer) is only for weaker cards.
 4. **DLSS:** Quality, Balanced, Performance, DLAA or off.
-5. **Frame generation:** ready to switch on in F1, **2x to 6x** from the start (3x and up need an RTX 50), or not loaded.
-6. **NVIDIA Reflex:** on + boost (default), on, or off (frame generation turns it on anyway).
+5. **Frame generation:** ready to switch on in F1, **FSR 2x** from the start, or off.
+6. **NVIDIA Reflex:** on + boost (default), on, or off.
 7. **HDR10** on or off (turn Windows HDR on first).
 8. **Frame cap:** none, 30, 60, 120, 144 or any.
 9. **Interface on ultrawide screens:** kept 16:9 in the middle, or stretched.
@@ -94,7 +99,7 @@ against the old path, and `PLAY.cmd` turns on the set that measured fastest.
    the parts that changed, and hands `ExecuteCommandLists` and the fence signals to a thread of their own
    (`VICTORY_SEND_THREAD=1`). It moves straight on to the next submission.
 6. **Presenting.** The frame, the interface plane and HDR10 are composed into the swap chain's buffer on the card.
-   NVIDIA Streamline adds DLSS Super Resolution, Frame Generation (2x-6x) and Reflex there, before the present.
+   NVIDIA Streamline supplies DLSS Super Resolution and Reflex. AMD FidelityFX supplies frame generation.
    Since test 8 the present also waits for the send thread, so the frame's last copy always reaches the card first.
 
 The numbers behind each choice are in [docs/findings.md](docs/findings.md). How the parts fit together is in
@@ -129,33 +134,28 @@ Everything below is the upstream README.
 >
 > Also say which GPU, Windows version (10 or 11) and release you used.
 
-## Frame generation: what your card supports
+## AMD FSR frame generation
 
-| Your card | Frame generation | Limits |
-| --- | --- | --- |
-| GeForce RTX 40 and RTX 50 | **DLSS frame generation** | 2x on RTX 40; more than 2x (up to 6x) needs an RTX 50 |
-| GeForce RTX 20 and RTX 30 | **AMD FSR 3 frame generation** (DLSS frame generation needs an RTX 40 or later) | **2x at most**. DLSS upscaling still works on these cards, so the Series X profile is fine |
-| Other cards (no DLSS) | **AMD FSR 3 frame generation** | **2x at most, Series S profile only** (F1 menu, CONSOLE): without DLSS the game's own upscaler, which FSR 3 needs, only takes the Series S sizes. Not tested here |
+The fork uses the signed [AMD FSR SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0)
+runtime. On an RTX 3080 the SDK uses Frame Generation 3.1.6 and Swapchain 3.1.7.
+AMD provides Frame Generation 4.0.2 on supported Radeon RX 9000 or newer GPUs.
+See [AMD's hardware requirements](https://gpuopen.com/amd-fsr-sdk/#requirements).
 
-- **At every start the game tells you** which one your card runs, and why
-  not if it can't, at the top of the picture for the first 30 seconds (and
-  in the console window).
-- **F1 menu, FRAME GEN TYPE**: AUTO (DLSS where the card has it, else FSR 3),
-  DLSS, or FSR 3 (also on an RTX 40/50, if you prefer it). FRAME GENERATION
-  switches it off or on.
-- FSR 3 needs AMD's FidelityFX DLLs (`amd_fidelityfx_loader_dx12.dll` and
-  `amd_fidelityfx_framegeneration_dx12.dll`, about 30 MB). They are AMD's and
-  not part of this program. On a card without DLSS frame generation (or with
-  FSR 3 chosen in F1) the first start of `victory.exe` asks once whether to
-  download them from AMD's own GitHub (the FidelityFX SDK);
-  `victory.exe get-fsr` does it later, and `Get-AMD-FSR.cmd` does it for the
-  script launcher. Each file is checked against the copy this fork was tested
-  with, and only loaded with AMD's valid signature. A `fidelityfx` folder next
-  to `victory.exe`, or `VICTORY_FIDELITYFX_DIR`, works too.
+Select **FSR 2×** in the launcher to enable generation on start or **Ready, off**
+to enable it from F1 while playing. The current renderer supplies its depth
+and motion vectors to FSR when DLSS upscaling is active.
+The launcher adds **DLSS Frame Generation 2×** when NVIDIA Streamline reports
+that it is supported. The CLI can select between both backends with
+`--fg-type fsr` or `--fg-type dlss`.
+
+Run `victory.exe get-fsr`, or use **Install FSR files** in the launcher, to fetch
+the two AMD DLLs. `VICTORY_FIDELITYFX_DIR` can point to a separate copy of the
+same signed SDK. **Wait for pipelines on first use** lets newly requested
+pipelines use the existing per-frame wait limit while the prewarm queue is busy.
 
 ## Quick start: how to run it
 
-**The easy way: one file, nothing to build**
+**Upstream release instructions**
 
 1. Download `victory.exe` from the
    [latest release](https://github.com/trustno1-coder/VIctory-NVIDIA/releases/latest).
@@ -196,22 +196,6 @@ Everything below is the upstream README.
   on. So the first start plays about 20 seconds, says so at the top of the
   picture, and starts the game again. It doesn't happen again for that version
   (a mark is kept in `%LOCALAPPDATA%\victory\warmed`).
-- RTX 20 and 30 cards can try DLSS frame generation with the
-  [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) mod (not ours, and
-  not tested with this fork, which was only run on an RTX 50). It is an option,
-  off by default: **F1, MFG UNLOCKER, ON**, then restart. On, the next start
-  downloads it by itself from the mod's own GitHub release (v1.7.2, about 5 MB,
-  checked against the SHA-256 its author published) into
-  `%LOCALAPPDATA%\victory\mfg-unlocker`, and every start loads it. Nothing is
-  renamed or copied. On an RTX 20 or 30 the first start also asks once (No unless
-  you type y). `victory.exe get-mfg` downloads it by hand. The mod writes its own
-  `RTXMFG-...` logs and settings beside `victory.exe`, and Backspace opens its
-  menu. The start's notice says "UNLOCKED BY A MOD" and the log says it was
-  loaded. If the game crashes or frame generation fails, turn it off in F1 (or
-  add `VICTORY_MFG_UNLOCKER=` to `%LOCALAPPDATA%\victory\victory-settings.txt`).
-  FSR 3 frame generation (2x) is the supported way on those cards. A
-  `winmm.dll` copy of the mod beside `victory.exe` still works too.
-
 **In the game**
 
 - **F1** brings up the settings menu (arrow keys pick and change, Enter does
@@ -310,7 +294,7 @@ speed, in the picture and in simply being able to play it:
 **Picture and frames**
 
 - **DLSS in place of the title's upscaler**, with its model and mode to choose.
-- **DLSS frame generation with up to six frames shown for each one rendered**,
+- **Upstream DLSS frame generation with up to six frames shown for each one rendered**,
   switched and changed while playing, without a restart (foxhound's is 2x, set
   at the start). By Streamline's own count it shows exactly 2, 4 and 6.
 - **Why frame generation showed nothing on a full 12 GB card**, found and
@@ -387,7 +371,7 @@ rooms.
 | | |
 |---|---|
 | Opening rooms | mostly 26-30 frames a second rendered (33-38 ms a frame) |
-| Frame generation | 2x to 6x on top of that: by Streamline's own count, exactly 2, 4 and 6 frames shown for each one rendered |
+| Upstream DLSS frame generation | 2x to 6x on top of that: by Streamline's own count, exactly 2, 4 and 6 frames shown for each one rendered |
 | Device losses, crashes | none in the measured runs |
 | Before this base (Series S, 720p to 1080p by DLSS) | 15-17 frames a second in the same rooms |
 
@@ -452,14 +436,13 @@ fork has always had; its options:
 | Option | What |
 |---|---|
 | *(none)* | Series X profile, 2560x1440, DLSS Quality, no frame rate cap, frame generation ready but off |
-| `-FrameGen`, `-FrameGenX 4` | frame generation on from the start, 2 to 6 frames shown for each one rendered |
+| `-FrameGen` | AMD FSR 2x frame generation on from the start |
 | `-Dlss off` / `dlaa` / `balanced` / `performance` | the title's own upscaling, or another DLSS mode |
 | `-Fps 60` | a frame rate cap (30 is the title's own) |
 | `-SeriesS` | the Series S profile: 1280x720 inside, faster, softer |
 | `-Res 1080to1440` / `4k` | scene at 1080p upscaled by the title / the stock 3840x2160 output |
 | `-Res wide` | Series X at 5120x1440 (32:9): the title's own camera, culling and motion vectors made for the wide picture, the interface kept 16:9 in the middle; another wide size: `-Res 1440 -More @{VICTORY_DISPLAY_WIDE='3440x1440'}` |
 | `-NoFrameGenReady` | frame generation only with `-FrameGen` (it is otherwise made ready at every start, so the menu can switch it) |
-| `-FgType auto` / `dlss` / `fsr` | which frame generation (see the top of this page); FSR 3's DLLs from `VICTORY_FIDELITYFX_DIR`, else `amd-sdk\FidelityFX\bin` here |
 | `-Build diag` | the diagnostics build (slower; captures, timelines, recording time in the F3 panel) |
 | `-More @{VICTORY_X='1'}` | add or override any switch |
 

@@ -118,23 +118,15 @@ if "%A%"=="5" set "C_DLSS=off"
 
 rem ---- 4. frame generation ----
 cls
-echo 5/10  DLSS frame generation   (needs DLSS on; RTX 40 or later; 3x-6x need an RTX 50)
-echo   1. Ready, off   (switch it on in the F1 menu while playing; recommended)
+echo 5/10  AMD FSR frame generation (2x; needs DLSS upscaling in this build)
+echo   1. Ready, off
 echo   2. 2x
-echo   3. 3x
-echo   4. 4x
-echo   5. 5x
-echo   6. 6x
-echo   7. Not loaded at all   (a little more memory for textures)
+echo   3. Off, no interpolation swap chain
 set "A="
 set /p A=Choice [1]:
 set "C_FG=ready"
 if "%A%"=="2" set "C_FG=2"
-if "%A%"=="3" set "C_FG=3"
-if "%A%"=="4" set "C_FG=4"
-if "%A%"=="5" set "C_FG=5"
-if "%A%"=="6" set "C_FG=6"
-if "%A%"=="7" set "C_FG=none"
+if "%A%"=="3" set "C_FG=none"
 
 rem ---- reflex ----
 cls
@@ -217,10 +209,10 @@ if not exist "%HOME_V%" mkdir "%HOME_V%" >nul 2>nul
 
 :go
 rem ---- build the command ----
-set "ARGS=--res %C_RES% --dlss %C_DLSS% --fps %C_FPS%"
+set "ARGS=--launcher-options --fg-type fsr --res %C_RES% --dlss %C_DLSS% --fps %C_FPS%"
 if "%C_CONSOLE%"=="s" set "ARGS=!ARGS! --series-s"
 if "%C_FG%"=="none" set "ARGS=!ARGS! --no-framegen-ready"
-if not "%C_FG%"=="ready" if not "%C_FG%"=="none" set "ARGS=!ARGS! --framegen %C_FG%"
+if not "%C_FG%"=="ready" if not "%C_FG%"=="none" set "ARGS=!ARGS! --framegen 2"
 if not "%C_WIDE%"=="" set "ARGS=!ARGS! --set VICTORY_DISPLAY_WIDE=%C_WIDE%"
 set "ARGS=!ARGS! --set VICTORY_HDR=%C_HDR%"
 if "%C_UI%"=="stretch" set "ARGS=!ARGS! --set VICTORY_UI_LETTERBOX=0"
@@ -262,7 +254,7 @@ endlocal
 exit /b 0
 
 :fast
-set "ARGS=!ARGS! --set VICTORY_PIPELINE_WAIT_ONCE=1 --set VICTORY_PIPELINE_WAIT_BACKLOG=64 --set VICTORY_PIPELINE_SLOW_WORKERS=8"
+set "ARGS=!ARGS! --set VICTORY_PIPELINE_KEEP_FIRST=1 --set VICTORY_PIPELINE_WAIT_ONCE=1 --set VICTORY_PIPELINE_WAIT_BACKLOG=64 --set VICTORY_PIPELINE_SLOW_WORKERS=8"
 set "ARGS=!ARGS! --set VICTORY_TEXTURE_LOOK_ONCE=1 --set VICTORY_TEXTURE_READ_AHEAD=1 --set VICTORY_STAGING_NO_ZERO=1"
 set "ARGS=!ARGS! --set VICTORY_SEND_COPIED_FIND=1 --set VICTORY_FILES_BUFFERED=1"
 set "ARGS=!ARGS! --set VICTORY_MEMORY_FRESH=1 --set VICTORY_MEMORY_ARENAS_AHEAD=1 --set VICTORY_MEMORY_QUIET=1"

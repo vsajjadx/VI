@@ -307,13 +307,11 @@ enum Command {
     /// menu, F3 the stats panel.
     #[cfg(windows)]
     Play(play::Play),
-    /// Fetch NVIDIA's DLSS and frame generation files from NVIDIA's GitHub
+    /// Fetch NVIDIA's DLSS upscaling and Reflex files from NVIDIA's GitHub
     /// (about 70 MB) to where `play` looks for them.
     #[cfg(windows)]
     GetDlss,
-    /// Fetch AMD's FSR 3 frame generation files from AMD's GitHub (about
-    /// 30 MB) to where `play` looks for them: frame generation on cards
-    /// without DLSS frame generation.
+    /// Fetch signed AMD FSR SDK 2.4.0 frame generation files (about 30 MB).
     #[cfg(windows)]
     GetFsr,
     /// Fetch Microsoft's newer Direct3D 12 runtime (D3D12Core.dll, about
@@ -322,12 +320,6 @@ enum Command {
     /// does it by itself where it is needed.
     #[cfg(windows)]
     GetD3d12,
-    /// Fetch MFG Unlocker (someone else's mod, github.com/dashdogy/MFG-Unlocker,
-    /// about 5 MB): DLSS frame generation on RTX 20 and 30 cards, which NVIDIA
-    /// does not support. `play` loads it with F1's MFG UNLOCKER on, and fetches
-    /// it by itself then.
-    #[cfg(windows)]
-    GetMfg,
     /// Print the highest shader model the default GPU runs here (`play`
     /// asks it in a process of its own).
     #[cfg(windows)]
@@ -359,12 +351,11 @@ enum Command {
     Replay(replay::Replay),
     /// Show the resolved configuration and check it.
     Config,
-    /// Check NVIDIA Streamline, DLSS and DLSS Frame Generation on this PC
+    /// Check NVIDIA Streamline, DLSS upscaling, and DLSS Frame Generation on this PC
     /// without the title (`VICTORY_STREAMLINE_DIR`, `VICTORY_DLSS_MODE`,
     /// `VICTORY_DLSS_PRESET`): what loads and what this GPU supports; with
     /// --device, the host device handed over and DLSS run three times on
-    /// stand-in textures; with --present too, three seconds of presents with
-    /// frame generation in a window of ours.
+    /// stand-in textures; with --present too, three seconds of presents in a window.
     #[cfg(windows)]
     UpscalerCheck {
         /// The output size, `<width>x<height>`.
@@ -419,8 +410,6 @@ fn main() -> Result<()> {
                 play::preload(&ready.exe);
             }
             victory_core::logging::init("info");
-            // F1's MFG UNLOCKER: the mod, before the layer makes its device or loads Streamline.
-            play::load_mfg();
             let console = if ready.series_s { Console::SeriesS } else { Console::SeriesX };
             run::run(&ready.exe, Unimplemented::Trap, false, true, console)
         });
@@ -489,8 +478,6 @@ fn main() -> Result<()> {
         Command::GetFsr => play::get_fsr(),
         #[cfg(windows)]
         Command::GetD3d12 => play::get_d3d12(),
-        #[cfg(windows)]
-        Command::GetMfg => play::get_mfg(),
         #[cfg(windows)]
         Command::ShaderModel => {
             let model = victory_hle::streamline::highest_shader_model();

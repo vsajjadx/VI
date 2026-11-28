@@ -1,4 +1,4 @@
-# One-click start of the game on trustno1-coder/VIctory-NVIDIA (foxhound base): DLSS Super Resolution + DLSS frame generation.
+# One-click start of the game on trustno1-coder/VIctory-NVIDIA (foxhound base): DLSS Super Resolution + AMD FSR frame generation.
 # PLAY_FRAMEGEN.cmd runs this. What it does, in order:
 #   1. finds the game folder (game_dir.txt in the repository folder, else a search of every drive)
 #   2. backs up the saves (%LOCALAPPDATA%\victory\data\7952987A) and checks every file by SHA-256
@@ -96,7 +96,7 @@ if (-not $NoBackup) {
     }
 }
 
-# 3. NVIDIA's DLSS and frame generation files, once.
+# 3. NVIDIA's DLSS and Reflex files, once.
 if (-not (Test-Path (Join-Path $sl 'sl.interposer.dll'))) {
     Write-Host 'Getting NVIDIA DLSS files (about 70 MB, once) ...'
     try { & (Join-Path $PSScriptRoot 'get-nvidia-sdks.ps1') }
@@ -121,15 +121,7 @@ if (($Mode -in @('5', '6')) -and $cpus -ge 24) { $more.VICTORY_LAND_THREADS = '1
 if ($env:PLAY_NO_TUNE -eq '1') { $more = @{}; Write-Host 'PLAY_NO_TUNE=1: foxhound defaults (no pool or placed-order tuning).' }
 else { Write-Host ("Tuning for {0} logical CPUs: {1}" -f $cpus, (($more.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')) }
 $opts.More = $more
-# RTX 50 cards do multi frame generation: 4x there (the layer asks the driver and gives no more than it does).
-# PLAY_FRAMEGEN_X=2..6 overrides. RTX 40 stays at 2x.
-$gpuName = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'NVIDIA' } | Select-Object -First 1).Name
-if ($opts.FrameGen) {
-    if ($env:PLAY_FRAMEGEN_X -match '^[2-6]$') { $opts.FrameGenX = [int]$env:PLAY_FRAMEGEN_X }
-    elseif ($gpuName -match 'RTX\s*50\d\d') { $opts.FrameGenX = 4 }
-    $fgx = if ($opts.FrameGenX) { $opts.FrameGenX } else { 2 }
-    Write-Host ('GPU: {0}; frame generation {1}x' -f $gpuName, $fgx)
-}
+if ($opts.FrameGen) { Write-Host 'AMD FSR frame generation 2x' }
 if ($Mode -in @('5', '6')) {
     # Raise the game to High priority once it is up (the submitting thread is the limit).
     $null = Start-Job -ArgumentList $repo -ScriptBlock {

@@ -492,6 +492,9 @@ fn backlog() -> Option<u64> {
 /// is the first time a draw or dispatch asks for it.
 fn wait(p: &Pending, frame: u64, first: bool) {
     let screen = p.screen && screens_first();
+    // A one-shot pass may never be requested again. On the first use let
+    // its requested worker have the existing shared frame budget.
+    let keep_first = first && crate::asked_for!("VICTORY_PIPELINE_KEEP_FIRST");
     let budget = if screen { screen_budget() } else { wait_budget() };
     if budget.is_zero() {
         return;
@@ -502,7 +505,7 @@ fn wait(p: &Pending, frame: u64, first: bool) {
     // minutes while 470 were queued (about 290 ms a frame, two frames in
     // the line), run 10 sat at 3 fps with 600 queued. passes over the
     // screen keep their own budget and workers.
-    if !screen && backlog().is_some_and(|most| WAITING.load(Ordering::Relaxed) > most) {
+    if !screen && !keep_first && backlog().is_some_and(|most| WAITING.load(Ordering::Relaxed) > most) {
         return;
     }
     // `VICTORY_PIPELINE_WAIT_ONCE=1` (off by default): a wait that cannot end
@@ -521,7 +524,7 @@ fn wait(p: &Pending, frame: u64, first: bool) {
     // screen keep their own budget. Compiled and tested, not yet seen in a
     // run; the line of [`waits_said`] is what a run shows it by.
     let counted = !screen && waits_counted();
-    if !screen && p.made.get().is_none() && crate::asked_for!("VICTORY_PIPELINE_WAIT_ONCE") {
+    if !screen && !keep_first && p.made.get().is_none() && crate::asked_for!("VICTORY_PIPELINE_WAIT_ONCE") {
         let now = stamp();
         let skip = skip_wait(
             p.queue_state.load(Ordering::Relaxed) == MAKING,

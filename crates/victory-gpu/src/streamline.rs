@@ -53,6 +53,7 @@
 pub(crate) mod abi;
 pub mod plan;
 mod reflex;
+pub use fsr::has_pinned_fsr_sdk;
 pub(crate) mod targets;
 
 pub use plan::Mode;
@@ -854,27 +855,6 @@ pub fn d3d12_core_path() -> Option<PathBuf> {
         let mut buf = [0u16; 1024];
         let len = GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) as usize;
         (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len])))
-    }
-}
-
-/// Loads a mod's DLL into this process for good, logged as `what` (MFG Unlocker: it wraps
-/// NVIDIA's frame generation, so it is loaded before a device is made or Streamline loaded).
-/// `Err`: Windows' error code.
-pub fn load_mod(what: &str, path: &Path) -> Result<(), u32> {
-    use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
-    let name = wide(path);
-    // SAFETY: a NUL-terminated path; the module stays loaded for the life of the process.
-    let (module, code) = unsafe {
-        let module = LoadLibraryW(name.as_ptr());
-        (module, if module.is_null() { GetLastError() } else { 0 })
-    };
-    if module.is_null() {
-        tracing::warn!(dll = %path.display(), code, "{what}: did not load");
-        Err(code)
-    } else {
-        tracing::info!(dll = %path.display(), "{what}: loaded");
-        Ok(())
     }
 }
 
@@ -2781,7 +2761,6 @@ fn check_run(output: [u32; 2], device: bool, present: bool) -> Vec<String> {
         Err(why) => return vec![why],
     };
     asked.dlss = true;
-    // (`VICTORY_STREAMLINE_PRESENT=1` is for DLSS without frame generation.)
     asked.framegen = !asked.present_hook;
     let available = match load_and_init(&asked, false) {
         Ok(available) => available,

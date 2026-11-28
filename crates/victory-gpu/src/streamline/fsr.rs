@@ -1,13 +1,11 @@
-//! AMD FSR 3 frame generation (the FidelityFX API's frame generation and its
-//! frame interpolation swap chain), for cards DLSS Frame Generation does not
-//! run on. Off by default; loaded at run time from a folder of the user's.
+//! AMD FSR frame generation via the FidelityFX SDK's interpolation swap chain.
+//! The signed SDK 2.4.0 DLLs are loaded from the user's AMD runtime folder.
 //!
 //! - `VICTORY_FSR_FRAMEGEN=1`: our swap chain is FidelityFX's frame
 //!   interpolation swap chain, and every present is told the depth and motion
 //!   vectors of the last upscaling submitted before it (the same inputs DLSS
 //!   Frame Generation is given), so that one frame is generated between each
-//!   two the title renders. With `VICTORY_FRAMEGEN=1` as well, DLSS Frame
-//!   Generation is used where it runs, this where it does not; never both.
+//!   two the title renders.
 //! - `VICTORY_FIDELITYFX_DIR`: the folder of `amd_fidelityfx_loader_dx12.dll`
 //!   and `amd_fidelityfx_framegeneration_dx12.dll` (AMD's signed DLLs of the
 //!   FidelityFX SDK's `bin`; default: a `fidelityfx` folder beside our exe).
@@ -15,8 +13,7 @@
 //! Anything missing (the folder, a signature, the swap chain) leaves our plain
 //! present as it was, with a warning in the log. Like DLSS Frame Generation,
 //! it needs the line of submissions (`VICTORY_THIN=1` or
-//! `VICTORY_ASYNC_SUBMIT=1`), and the title's upscaling has to run (its own
-//! FidelityFX at the Series S sizes, or DLSS).
+//! `VICTORY_ASYNC_SUBMIT=1`) and DLSS upscaling.
 
 use std::ffi::{CStr, c_void};
 use std::path::{Path, PathBuf};
@@ -76,6 +73,18 @@ const USAGE_DEPTHTARGET: u32 = 1 << 2;
 const USAGE_STENCILTARGET: u32 = 1 << 5;
 
 const OK: u32 = 0;
+
+// BLAKE3 of the two files installed by scripts/get-amd-fsr.ps1 (SDK 2.4.0).
+pub fn has_pinned_fsr_sdk(dir: &Path) -> bool {
+    [
+        (LOADER, "caad22187ba608284ec912135202ae15506be944ad2e3c1689ad944631c417c7"),
+        (FRAMEGEN, "b396b2a6655e810516ba9bb2f18ede931cbcd1271b789e92d9887cfe759c4ae9"),
+    ]
+    .iter()
+    .all(|(name, hash)| {
+        std::fs::read(dir.join(name)).is_ok_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == *hash)
+    })
+}
 
 #[repr(C)]
 struct Header {
@@ -333,6 +342,9 @@ fn load(dir: &Path) -> Result<Ffx, String> {
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
+    if !has_pinned_fsr_sdk(dir) {
+        return Err("AMD FSR SDK 2.4.0 files missing or mismatched (run victory get-fsr)".into());
+    }
     let open = |name: &str| -> Result<Library, String> {
         let path = dir.join(name);
         if !path.is_file() {
