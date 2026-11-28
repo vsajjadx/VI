@@ -5085,8 +5085,7 @@ impl State {
         None
     }
 
-    /// With a 1440p output (`VICTORY_NATIVE_1440P=1`, set by the runner when
-    /// it patches the image for it): the frontend's last triangle is drawn
+    /// With a patched 1080p or 1440p output: the frontend's last triangle is drawn
     /// in output pixels, but some screens project it against the legacy
     /// 3840x2160 canvas; for that draw the viewport is the canvas, so that
     /// the projection lands on the output-sized target. The scissor and target
@@ -5096,7 +5095,10 @@ impl State {
     /// GPL-3.0-or-later).
     fn native_frontend_viewport(&self) -> Option<D3D12_VIEWPORT> {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ENABLED.get_or_init(|| std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1"))
+        if !*ENABLED.get_or_init(|| {
+            std::env::var_os("VICTORY_NATIVE_1440P").is_some_and(|v| v == "1")
+                || std::env::var_os("VICTORY_NATIVE_1080P").is_some_and(|v| v == "1")
+        })
             || self.depth != 0
         {
             return None;
@@ -5139,7 +5141,7 @@ impl State {
             return None;
         }
         static FIRST: std::sync::Once = std::sync::Once::new();
-        FIRST.call_once(|| tracing::info!("the frontend's legacy 4K projection drawn on the 1440p target"));
+        FIRST.call_once(|| tracing::info!(width = out_w, height = out_h, "the frontend's legacy 4K projection drawn on the patched target"));
         Some(D3D12_VIEWPORT { Width: 3840.0, Height: 2160.0, ..*viewport })
     }
 

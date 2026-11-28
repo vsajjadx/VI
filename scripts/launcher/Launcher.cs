@@ -20,7 +20,7 @@ internal sealed class Launcher : Form
     private readonly TextBox engine = new TextBox();
     private readonly TextBox game = new TextBox();
     private readonly ComboBox console = Choices("Series X", "Series S");
-    private readonly ComboBox resolution = Choices("1440p", "1080p to 1440p", "4K", "5120 × 1440", "3440 × 1440");
+    private readonly ComboBox resolution = Choices("1440p", "1080p to 1440p", "4K", "5120 × 1440", "3440 × 1440", "1080p (1920 × 1080)");
     private readonly ComboBox quality = Choices("Quality", "Balanced", "Performance", "DLAA", "Off");
     private readonly ComboBox fg = Choices("Off", "Ready, off", "FSR 2×", "Multi FG 2×", "Multi FG 3×",
         "Multi FG 4×", "Multi FG 5×", "Multi FG 6×");
@@ -245,7 +245,7 @@ internal sealed class Launcher : Form
             if (fg.SelectedIndex >= 2 && quality.SelectedIndex == 4) throw new InvalidOperationException("Select a DLSS upscaling mode to supply frame generation inputs.");
             if (MultiSelected && hdr.Checked) throw new InvalidOperationException("Multi FG uses SDR. Turn off HDR10 or select another frame generation mode.");
             SaveSettings();
-            var args = new List<string> { "play", game.Text, "--launcher-options", "--res", new[] { "1440", "1080to1440", "4k", "wide", "ultrawide" }[resolution.SelectedIndex], "--dlss", new[] { "quality", "balanced", "performance", "dlaa", "off" }[quality.SelectedIndex], "--fps", new[] { "1000", "30", "60", "120", "144" }[cap.SelectedIndex] };
+            var args = new List<string> { "play", game.Text, "--launcher-options", "--res", new[] { "1440", "1080to1440", "4k", "wide", "ultrawide", "1080" }[resolution.SelectedIndex], "--dlss", new[] { "quality", "balanced", "performance", "dlaa", "off" }[quality.SelectedIndex], "--fps", new[] { "1000", "30", "60", "120", "144" }[cap.SelectedIndex] };
             if (console.SelectedIndex == 1) args.Add("--series-s");
             if (fg.SelectedIndex == 0) args.Add("--no-framegen-ready");
             string backend = MultiSelected ? "multi" : (Equals(fg.SelectedItem, DlssFgOption) ? "dlss" : "fsr");

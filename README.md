@@ -36,7 +36,7 @@ The measurements below were taken on earlier builds of the upstream RT project.
 
 Enter starts with the recommended settings, or with your last ones. **C** walks through ten choices:
 
-1. **Resolution:** 2560x1440, 1920x1080 upscaled to 1440, 3840x2160, **5120x1440 (32:9)**, **3440x1440 (21:9)**, or any width from 2560 to 7680 at 1440 high. (The game's output can only be patched at 1440 high so far: 16:10 and 2560x1080 are not possible yet.)
+1. **Resolution:** 1920x1080, 2560x1440, 1920x1080 upscaled to 2560x1440, 3840x2160, **5120x1440 (32:9)**, **3440x1440 (21:9)**, or any width from 2560 to 7680 at 1440 high. The output options apply to Series X. Series S already outputs 1920x1080.
 2. **Window:** fullscreen with no border (default) or in a window.
 3. **Console profile:** Series X, the default and the one to use. Series S (1280x720 inside, much softer) is only for weaker cards.
 4. **DLSS:** Quality, Balanced, Performance, DLAA or off.
@@ -455,6 +455,7 @@ fork has always had; its options:
 | `-Fps 60` | a frame rate cap (30 is the title's own) |
 | `-SeriesS` | the Series S profile: 1280x720 inside, faster, softer |
 | `-Res 1080to1440` / `4k` | scene at 1080p upscaled by the title / the stock 3840x2160 output |
+| `-Res 1080` | 1920x1080 output |
 | `-Res wide` | Series X at 5120x1440 (32:9): the title's own camera, culling and motion vectors made for the wide picture, the interface kept 16:9 in the middle; another wide size: `-Res 1440 -More @{VICTORY_DISPLAY_WIDE='3440x1440'}` |
 | `-NoFrameGenReady` | frame generation only with `-FrameGen` (it is otherwise made ready at every start, so the menu can switch it) |
 | `-Build diag` | the diagnostics build (slower; captures, timelines, recording time in the F3 panel) |

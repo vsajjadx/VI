@@ -40,7 +40,7 @@ fn check_cpu_features() -> Result<()> {
 
 /// The executable a run was pointed at: the file itself, or, given a folder, the one
 /// executable in it (of several, the one whose name begins with `game`).
-/// What to tell when the executable is not the retail build that the 1440p
+/// What to tell when the executable is not the retail build that the display
 /// and DLSS patches know: often it is that build, changed in place by
 /// another tool (an FPS unlock changed 6 bytes and kept the stock file as
 /// `.exe.bak`: issue #6 of the public repository). A file beside it whose
@@ -64,12 +64,12 @@ fn changed_copy(exe: &Path) -> String {
         .find(|p| std::fs::read(p).is_ok_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == native_1440p::RETAIL_BUILD));
     match stock {
         Some(stock) => format!(
-            "{} is not the unchanged retail executable: it was changed in place (for example by an FPS patch). The unchanged one is {}: copy it back over the changed one, or choose the 1080p class or DLSS off. (For more than 30 fps use the launcher's frame-rate setting.)",
+            "{} is not the unchanged retail executable: it was changed in place (for example by an FPS patch). The unchanged one is {}. Restore that file to use the patched display modes, or choose Series S with DLSS disabled. (For more than 30 fps use the launcher's frame-rate setting.)",
             exe.display(),
             stock.display()
         ),
         None => format!(
-            "{} is not the unchanged retail executable of version 1.0.2.1 (another build, or changed in place, for example by an FPS patch). 1440p output and DLSS need the unchanged file: restore it, or choose the 1080p class or DLSS off.",
+            "{} is not the unchanged retail executable of version 1.0.2.1 (another build, or changed in place, for example by an FPS patch). The patched display modes need the unchanged file. Restore it, or choose Series S with DLSS disabled.",
             exe.display()
         ),
     }
@@ -161,40 +161,44 @@ pub fn run(
         None => println!("build          unknown ({hash})"),
     }
 
-    // A 1440p output instead of the Series X's 4K one (`native_1440p`): the
-    // patched image goes to a folder of its own, beside the stock one.
+    // The Series X display patch changes the mode the title produces before
+    // it allocates render targets or scanout buffers. Series S already
+    // presents at 1920x1080, so its launcher option needs no such patch.
     let render_1080p = std::env::var("VICTORY_RENDER_1080P").as_deref() == Ok("1");
+    let native_1080p = std::env::var("VICTORY_NATIVE_1080P").as_deref() == Ok("1");
     // `VICTORY_DISPLAY_WIDE=WxH` is read once, here. A bad value is an error
     // for every run that sets it, not only the 1440p ones.
     let asked_wide = native_1440p::wide_asked()?;
-    // a wide output is a 1440p-class output (same patch, same Series X
-    // image), so asking for it is asking for the path; before this, `-Res 4k`
-    // or a missing VICTORY_NATIVE_1440P left VICTORY_DISPLAY_WIDE silently
-    // ignored.
-    let native_1440p = render_1080p
-        || asked_wide.is_some()
-        || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
-    let images = if native_1440p {
-        anyhow::ensure!(matches!(console, Console::SeriesX), "1440p output needs the Series X profile");
+    let full_hd = native_1440p::FULL_HD;
+    let qhd = (native_1440p::WIDTH, native_1440p::HEIGHT);
+    let output = asked_wide
+        .or(native_1080p.then_some(full_hd))
+        .or_else(|| {
+            (render_1080p || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1")).then_some(qhd)
+        });
+    let images = if let Some((out_w, out_h)) = output {
+        anyhow::ensure!(matches!(console, Console::SeriesX), "patched display modes need the Series X profile");
+        let is_wide = (out_w, out_h) != qhd && (out_w, out_h) != full_hd;
+        let render_1080p = render_1080p && (out_w, out_h) == qhd;
         if upscaler.is_some() && render_1080p {
             println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size");
         }
-        // `VICTORY_DISPLAY_WIDE=5120x1440`: the output patched to that size
-        // in place of 2560x1440 (`native_1440p::wide_asked`); a patched image
-        // of another size goes to a folder of its own (`wide`, empty at 16:9).
-        let (out_w, out_h) = asked_wide.unwrap_or((native_1440p::WIDTH, native_1440p::HEIGHT));
-        let is_wide = (out_w, out_h) != (native_1440p::WIDTH, native_1440p::HEIGHT);
-        let wide = if is_wide { format!("-{out_w}x{out_h}") } else { String::new() };
-        if is_wide && render_1080p {
-            println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DISPLAY_WIDE's scene is the output's size");
-        }
-        let (w, h) = native_1440p::prepare_sized(&mut prepared, (out_w, out_h), render_1080p && upscaler.is_none() && !is_wide)
+        let profile = if is_wide {
+            format!("native-1440p-{out_w}x{out_h}")
+        } else if (out_w, out_h) == full_hd {
+            "native-1080p".to_owned()
+        } else {
+            "native-1440p".to_owned()
+        };
+        let (w, h) = native_1440p::prepare_sized(&mut prepared, (out_w, out_h), render_1080p && upscaler.is_none())
             .map_err(|e| if victory_game::identify(&hash).is_some() { e } else { e.context(changed_copy(exe)) })?;
         // SAFETY: nothing else runs yet; the title and the display mode list
         // read these later.
         unsafe {
             std::env::set_var("VICTORY_DISPLAY_MODE", format!("{out_w}x{out_h}"));
-            std::env::set_var("VICTORY_NATIVE_1440P", "1");
+            if (out_w, out_h) != full_hd {
+                std::env::set_var("VICTORY_NATIVE_1440P", "1");
+            }
             // the interface is a 16:9 canvas; stretched over 32:9 it is
             // unreadable, so the wide path keeps it at 16:9 in the middle
             // (`crate::compose::ui_band`, used by draw.rs).
@@ -218,17 +222,17 @@ pub fn run(
                     "display        {out_w}x{out_h} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})",
                     mode.name()
                 );
-                cfg.cache_subdir(&format!("images/native-1440p{wide}-upscaler-{}-sdr", mode.name()))?
+                cfg.cache_subdir(&format!("images/{profile}-upscaler-{}-sdr", mode.name()))?
             }
             other => {
                 if let Some((_, Err(e))) = other {
                     println!("upscaling      the title's FidelityFX path was not patched in: {e:#}");
                 }
                 println!("display        {out_w}x{out_h} SDR, scene {w}x{h}");
-                cfg.cache_subdir(&if render_1080p && !is_wide {
+                cfg.cache_subdir(&if render_1080p {
                     "images/1080p-to-1440p-sdr".to_owned()
                 } else {
-                    format!("images/native-1440p{wide}-sdr")
+                    format!("images/{profile}-sdr")
                 })?
             }
         }

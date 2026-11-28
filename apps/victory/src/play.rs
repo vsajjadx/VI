@@ -53,6 +53,15 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_UPLOAD_AHEAD", "1"),
     ("VICTORY_SHOW_AFTER", "1"),
     ("VICTORY_MAP_THREADS", "1"),
+    // Group refreshes across lists and keep small flushes on the submitting
+    // thread. In the 1080p opening scene the fast path took 11-31 ms of
+    // refresh work per frame where the earlier run took about 32-39 ms.
+    ("VICTORY_REFRESH_SET", "1"),
+    ("VICTORY_TITLE_WRITE_RANGE", "1"),
+    ("VICTORY_DECLARE_ACROSS_LISTS", "1"),
+    ("VICTORY_REFRESH_PROBE_US", "300"),
+    ("VICTORY_REFRESH_PROBE_TEXTURES", "1"),
+    ("VICTORY_TEXTURE_READ_AHEAD", "1"),
     // A frame's texture passes within 8 ms together; helpers woken at each submission's start
     // (foxhound 0.2.0-pre.4, from its PR #13; its launcher sets 8 and 1)
     ("VICTORY_TEXSPK_PASS_MS", "8"),
@@ -107,7 +116,7 @@ const KEPT: &[&str] = &[
     "VICTORY_LOG",
 ];
 
-const RESOLUTIONS: [&str; 5] = ["1440", "1080to1440", "4k", "wide", "ultrawide"];
+const RESOLUTIONS: [&str; 6] = ["1440", "1080to1440", "4k", "wide", "ultrawide", "1080"];
 const DLSS_MODES: [&str; 5] = ["off", "dlaa", "quality", "balanced", "performance"];
 const FG_TYPES: [&str; 4] = ["auto", "dlss", "fsr", "multi"];
 
@@ -119,10 +128,11 @@ pub(crate) struct Play {
     /// The Series S profile (1280x720 inside: faster, softer).
     #[arg(long)]
     series_s: bool,
-    /// 1440: output and scene 2560x1440; 1080to1440: scene 1920x1080
-    /// upscaled by the title; 4k: the stock 3840x2160 output; wide: the Series X
+    /// 1080: output 1920x1080; 1440: output 2560x1440; 1080to1440: scene
+    /// 1920x1080 upscaled to 2560x1440; 4k: the stock 3840x2160 output.
+    /// DLSS selects the internal scene size when enabled. Wide: the Series X
     /// output and scene made for 5120x1440 (32:9), the interface kept 16:9 in the
-    /// middle (VICTORY_DISPLAY_WIDE; another size: --set VICTORY_DISPLAY_WIDE=2560x1080
+    /// middle (VICTORY_DISPLAY_WIDE; another size: --set VICTORY_DISPLAY_WIDE=3840x1440
     /// with --res 1440); ultrawide: the same at 3440x1440 (21:9).
     #[arg(long, default_value = "1440", value_parser = RESOLUTIONS)]
     res: String,
@@ -274,6 +284,7 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     if !series_s {
         match res {
+            "1080" => set("VICTORY_NATIVE_1080P", "1"),
             "1440" => set("VICTORY_NATIVE_1440P", "1"),
             "1080to1440" => set("VICTORY_RENDER_1080P", "1"),
             "wide" => {
@@ -766,6 +777,26 @@ mod tests {
             more: Vec::new(),
             preload: false,
         }
+    }
+
+    #[test]
+    fn full_hd_output_is_distinct_from_a_1080p_scene_upscaled_to_1440p() {
+        let mut o = options();
+        o.res = "1080".to_owned();
+        let (settings_1080, _) = settings(&o, &[], None);
+        assert_eq!(settings_1080.get("VICTORY_NATIVE_1080P").map(String::as_str), Some("1"));
+        assert!(!settings_1080.contains_key("VICTORY_RENDER_1080P"));
+
+        let saved = parse_menu("VICTORY_MENU_RES=1080to1440\n");
+        let (settings_1440, _) = settings(&o, &saved, None);
+        assert_eq!(settings_1440.get("VICTORY_RENDER_1080P").map(String::as_str), Some("1"));
+        assert!(!settings_1440.contains_key("VICTORY_NATIVE_1080P"));
+
+        o.series_s = true;
+        let (series_s, is_series_s) = settings(&o, &[], None);
+        assert!(is_series_s);
+        assert!(!series_s.contains_key("VICTORY_NATIVE_1080P"));
+        assert_eq!(series_s.get("VICTORY_MENU_RES").map(String::as_str), Some("1080"));
     }
 
     #[test]

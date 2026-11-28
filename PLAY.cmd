@@ -64,6 +64,7 @@ echo   3. 3840x2160  16:9  (4K)
 echo   4. 5120x1440  32:9  super ultrawide
 echo   5. 3440x1440  21:9  ultrawide
 echo   6. other width, 1440 high (2560 to 7680, in steps of 8)
+echo   7. 1920x1080  16:9  (1080p output)
 set "A="
 set /p A=Choice [1]:
 if "%A%"=="" set A=1
@@ -79,6 +80,7 @@ if "%A%"=="6" (
   set /p C_W=Width, for example 3840:
 )
 if "%A%"=="6" set "C_WIDE=!C_W!x1440"
+if "%A%"=="7" set "C_RES=1080"
 
 rem ---- 2. window ----
 cls
@@ -270,6 +272,7 @@ exit /b 0
 set "S_RES=%C_RES%"
 if "%C_RES%"=="1440" set "S_RES=2560x1440"
 if "%C_RES%"=="1080to1440" set "S_RES=1920x1080 upscaled to 2560x1440"
+if "%C_RES%"=="1080" set "S_RES=1920x1080"
 if "%C_RES%"=="4k" set "S_RES=3840x2160"
 if "%C_RES%"=="wide" set "S_RES=5120x1440 (32:9)"
 if not "%C_WIDE%"=="" set "S_RES=%C_WIDE%"
