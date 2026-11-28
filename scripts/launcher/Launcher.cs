@@ -5,11 +5,20 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed class Launcher : Form
 {
+    private static readonly Color Background = Color.FromArgb(16, 19, 25);
+    private static readonly Color Surface = Color.FromArgb(25, 30, 39);
+    private static readonly Color Field = Color.FromArgb(34, 41, 53);
+    private static readonly Color Border = Color.FromArgb(68, 81, 101);
+    private static readonly Color Foreground = Color.FromArgb(235, 241, 250);
+    private static readonly Color Muted = Color.FromArgb(167, 182, 203);
+    private static readonly Color Accent = Color.FromArgb(109, 224, 197);
+    private static readonly Color AccentInk = Color.FromArgb(11, 39, 35);
     private readonly string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VI-Settings");
     private readonly string runtimeHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VI");
     private static readonly string LauncherFolder = AppDomain.CurrentDomain.BaseDirectory;
@@ -32,18 +41,22 @@ internal sealed class Launcher : Form
         "Multi FG 4×", "Multi FG 5×", "Multi FG 6×");
     private readonly ComboBox cap = Choices("Uncapped", "30 FPS", "60 FPS", "120 FPS", "144 FPS");
     private readonly ComboBox reflex = Choices("On + boost", "On", "Off");
-    private readonly CheckBox fullscreen = new CheckBox { Text = "Borderless fullscreen", AutoSize = true, Checked = true };
-    private readonly CheckBox hdr = new CheckBox { Text = "HDR10", AutoSize = true };
-    private readonly CheckBox centerUi = new CheckBox { Text = "Center interface on ultrawide", AutoSize = true, Checked = true };
-    private readonly CheckBox firstScene = new CheckBox { Text = "Prioritize first-scene graphics", AutoSize = true, Checked = true };
-    private readonly CheckBox rayTracing = new CheckBox { Text = "Native ray tracing (experimental)", AutoSize = true };
-    private readonly CheckBox preload = new CheckBox { Text = "Preload shaders before launch", AutoSize = true };
+    private readonly CheckBox fullscreen = Toggle("Borderless fullscreen", true);
+    private readonly CheckBox hdr = Toggle("HDR10");
+    private readonly CheckBox centerUi = Toggle("Center UI on ultrawide", true);
+    private readonly CheckBox firstScene = Toggle("Prioritize first-scene graphics", true);
+    private readonly CheckBox rayTracing = Toggle("Ray tracing (experimental)");
+    private readonly CheckBox preload = Toggle("Shader preload");
     private readonly Button play = new Button { Text = "Play", AutoSize = true };
-    private readonly TextBox activity = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Font = new Font("Consolas", 9) };
-    private readonly Label status = new Label { AutoSize = true, Text = "Select the game executable to begin." };
+    private readonly TextBox activity = new TextBox {
+        Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill,
+        Font = new Font("Consolas", 9), BackColor = Background, ForeColor = Muted,
+        BorderStyle = BorderStyle.None, Margin = Padding.Empty, AccessibleName = "Activity log"
+    };
+    private readonly Label status = new Label { AutoSize = true, ForeColor = Muted };
     private readonly TableLayoutPanel preloadProgress = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Dock = DockStyle.Top, Visible = false };
-    private readonly Label preloadPhase = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
-    private readonly ProgressBar preloadBar = new ProgressBar { Dock = DockStyle.Top, Height = 16, Margin = new Padding(0, 0, 0, 6) };
+    private readonly Label preloadPhase = new Label { AutoSize = true, ForeColor = Foreground, Margin = new Padding(0, 0, 0, 7) };
+    private readonly PreloadMeter preloadBar = new PreloadMeter { Dock = DockStyle.Top, Height = 8, Margin = Padding.Empty };
     private readonly bool direct;
     private Process child;
     private bool preferDlssFg;
@@ -69,10 +82,11 @@ internal sealed class Launcher : Form
     private Launcher(bool direct)
     {
         this.direct = direct;
-        Text = direct ? "VI · Shader preload" : "VI Launcher";
+        Text = direct ? "VI" : "VI Settings";
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 10);
-        BackColor = Color.FromArgb(243, 246, 249);
+        BackColor = Background;
+        ForeColor = Foreground;
         StartPosition = FormStartPosition.CenterScreen;
         InitializeSettings();
         if (direct) {
@@ -80,26 +94,33 @@ internal sealed class Launcher : Form
             return;
         }
 
-        MinimumSize = new Size(660, 665);
-        ClientSize = new Size(760, 710);
-        var outer = new TableLayoutPanel { ColumnCount = 1, RowCount = 8, Dock = DockStyle.Fill, Padding = new Padding(22), AutoScroll = true };
-        for (int i = 0; i < 7; i++) outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        MinimumSize = new Size(760, 670);
+        ClientSize = new Size(850, 710);
+        var outer = new TableLayoutPanel { ColumnCount = 1, RowCount = 7, Dock = DockStyle.Fill, Padding = new Padding(24, 18, 24, 20), AutoScroll = true };
+        outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (int i = 0; i < 6; i++) outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(outer);
-        outer.Controls.Add(new Label { Text = "VI", Font = new Font("Segoe UI Semibold", 24), AutoSize = true, ForeColor = Color.FromArgb(19, 36, 53), Margin = new Padding(0, 0, 0, 12) });
+        outer.Controls.Add(new Label {
+            Text = "VI", Font = new Font("Segoe UI Semibold", 26), AutoSize = true,
+            ForeColor = Accent, Margin = new Padding(0, 0, 0, 12)
+        }, 0, 0);
 
+        var pathsSection = Section("Paths");
         var paths = Grid(3);
-        paths.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
+        paths.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
         paths.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         paths.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         AddPath(paths, 0, "Runtime", engine, "VI runtime|vi-runtime.exe;vi-runtime-win10.exe|All executables|*.exe");
         AddPath(paths, 1, "Game executable", game, "Xbox title|game_scarlett_master.exe|All executables|*.exe");
         AddCachePath(paths);
-        outer.Controls.Add(paths);
+        pathsSection.Controls.Add(paths);
+        outer.Controls.Add(pathsSection, 0, 1);
 
+        var graphicsSection = Section("Graphics");
         var options = Grid(4);
         for (int i = 0; i < 2; i++) {
-            options.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
+            options.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
             options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         }
         AddChoice(options, 0, 0, "Console profile", console);
@@ -108,16 +129,22 @@ internal sealed class Launcher : Form
         AddChoice(options, 2, 1, "Frame generation", fg);
         AddChoice(options, 0, 2, "Frame rate cap", cap);
         AddChoice(options, 2, 2, "NVIDIA Reflex", reflex);
-        outer.Controls.Add(options);
+        graphicsSection.Controls.Add(options);
 
-        var flags = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(0, 8, 0, 8) };
-        flags.Controls.AddRange(new Control[] { fullscreen, hdr, centerUi, firstScene, preload, rayTracing });
-        outer.Controls.Add(flags);
-        var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top };
-        play.BackColor = Color.FromArgb(21, 84, 116);
-        play.ForeColor = Color.White;
-        play.FlatStyle = FlatStyle.Flat;
-        play.Padding = new Padding(12, 2, 12, 2);
+        var flags = Grid(3);
+        flags.Padding = new Padding(0, 4, 0, 0);
+        for (int i = 0; i < 3; i++) flags.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
+        flags.Controls.Add(fullscreen, 0, 0);
+        flags.Controls.Add(centerUi, 1, 0);
+        flags.Controls.Add(firstScene, 2, 0);
+        flags.Controls.Add(hdr, 0, 1);
+        flags.Controls.Add(preload, 1, 1);
+        flags.Controls.Add(rayTracing, 2, 1);
+        graphicsSection.Controls.Add(flags);
+        outer.Controls.Add(graphicsSection, 0, 2);
+
+        var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 8) };
+        StyleButton(play, true);
         play.Click += (s,e) => Launch();
         buttons.Controls.Add(play);
         ButtonAction(buttons, "Save settings", () => {
@@ -131,17 +158,50 @@ internal sealed class Launcher : Form
             Directory.CreateDirectory(dir);
             Process.Start("explorer.exe", Quote(dir));
         });
-        outer.Controls.Add(buttons);
-        if (HasFsr && HasDlss)
-            status.Text = "FSR SDK 2.4.0 and DLSS files are ready.";
-        status.Margin = new Padding(0, 6, 0, 6);
-        outer.Controls.Add(status);
-        AddPreloadProgress(outer);
-        outer.Controls.Add(activity);
-        if (File.Exists(game.Text) && !(HasFsr && HasDlss)) status.Text = "Ready to launch.";
+        outer.Controls.Add(buttons, 0, 3);
+        status.Text = File.Exists(game.Text) ? string.Empty : "Select the game executable.";
+        status.Margin = new Padding(0, 0, 0, 8);
+        status.MaximumSize = new Size(690, 0);
+        status.Visible = status.Text.Length > 0;
+        status.TextChanged += (s,e) => status.Visible = status.Text.Length > 0;
+        outer.Controls.Add(status, 0, 4);
+        AddPreloadProgress(outer, 5);
+        var logSection = Section("Activity", true);
+        var logFrame = new Panel { BackColor = Background, Dock = DockStyle.Fill, Padding = new Padding(10), Margin = Padding.Empty };
+        logFrame.Controls.Add(activity);
+        logSection.Controls.Add(logFrame);
+        outer.Controls.Add(logSection, 0, 6);
+        activity.HandleCreated += (s,e) => SetWindowTheme(activity.Handle, "DarkMode_Explorer", null);
+        game.TextChanged += (s,e) => {
+            if (child == null && status.Text == "Select the game executable." && File.Exists(game.Text))
+                status.Text = string.Empty;
+        };
         Shown += (s,e) => DetectFrameGeneration();
         engine.Validated += (s,e) => DetectFrameGeneration();
         fg.SelectionChangeCommitted += (s,e) => preferDlssFg = false;
+        ActiveControl = play;
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr window, string application, string identifiers);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        const int immersiveDarkMode = 20;
+        const int olderImmersiveDarkMode = 19;
+        const int captionColor = 35;
+        const int captionTextColor = 36;
+        var dark = 1;
+        if (DwmSetWindowAttribute(Handle, immersiveDarkMode, ref dark, sizeof(int)) != 0)
+            DwmSetWindowAttribute(Handle, olderImmersiveDarkMode, ref dark, sizeof(int));
+        var caption = ColorTranslator.ToWin32(Background);
+        var captionText = ColorTranslator.ToWin32(Foreground);
+        DwmSetWindowAttribute(Handle, captionColor, ref caption, sizeof(int));
+        DwmSetWindowAttribute(Handle, captionTextColor, ref captionText, sizeof(int));
     }
 
     private void InitializeSettings()
@@ -164,17 +224,14 @@ internal sealed class Launcher : Form
 
     private void BuildPreloadWindow()
     {
-        ClientSize = new Size(540, 124);
+        ClientSize = new Size(520, 112);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
-        var content = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill, Padding = new Padding(18) };
-        content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var content = Section("Shader preload");
+        content.Dock = DockStyle.Fill;
+        content.Padding = new Padding(18);
         Controls.Add(content);
-        status.Text = "Preparing shader preload…";
-        status.Margin = new Padding(0, 0, 0, 8);
-        content.Controls.Add(status);
-        AddPreloadProgress(content);
+        AddPreloadProgress(content, 1);
         Shown += (s,e) => Launch();
         FormClosing += (s,e) => {
             if (child == null || e.CloseReason != CloseReason.UserClosing) return;
@@ -184,13 +241,15 @@ internal sealed class Launcher : Form
         };
     }
 
-    private void AddPreloadProgress(Control parent)
+    private void AddPreloadProgress(TableLayoutPanel parent, int row)
     {
-        preloadProgress.Margin = Padding.Empty;
+        preloadProgress.BackColor = Surface;
+        preloadProgress.Padding = direct ? Padding.Empty : new Padding(14, 11, 14, 12);
+        preloadProgress.Margin = direct ? Padding.Empty : new Padding(0, 0, 0, 10);
         preloadProgress.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         preloadProgress.Controls.Add(preloadPhase);
         preloadProgress.Controls.Add(preloadBar);
-        parent.Controls.Add(preloadProgress);
+        parent.Controls.Add(preloadProgress, 0, row);
     }
 
     private static bool HasFsr
@@ -268,19 +327,80 @@ internal sealed class Launcher : Form
         catch (AggregateException) { return false; }
     }
 
+    private static TableLayoutPanel Section(string heading, bool fill = false)
+    {
+        var section = Grid(1);
+        section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        section.BackColor = Surface;
+        section.Padding = new Padding(14, 11, 14, 12);
+        section.Margin = new Padding(0, 0, 0, fill ? 0 : 12);
+        if (fill) {
+            section.AutoSize = false;
+            section.Dock = DockStyle.Fill;
+            section.RowCount = 2;
+            section.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            section.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        }
+        section.Controls.Add(new Label {
+            Text = heading, AutoSize = true, Font = new Font("Segoe UI Semibold", 11),
+            ForeColor = Foreground, Margin = new Padding(0, 0, 0, 8)
+        });
+        return section;
+    }
+
     private static TableLayoutPanel Grid(int columns)
     {
-        return new TableLayoutPanel { ColumnCount = columns, AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 3, 0, 5) };
+        return new TableLayoutPanel { ColumnCount = columns, AutoSize = true, Dock = DockStyle.Top, Margin = Padding.Empty };
     }
 
     private static Label Caption(string title)
     {
-        return new Label { Text = title, Anchor = AnchorStyles.Left, AutoSize = true };
+        return new Label { Text = title, Anchor = AnchorStyles.Left, AutoSize = true, ForeColor = Muted, Margin = Padding.Empty };
+    }
+
+    private static CheckBox Toggle(string title, bool selected = false)
+    {
+        var toggle = new CheckBox {
+            Text = title, AutoSize = true, Checked = selected, FlatStyle = FlatStyle.Flat,
+            ForeColor = Foreground, Margin = new Padding(0, 4, 16, 2)
+        };
+        toggle.FlatAppearance.BorderColor = Border;
+        toggle.FlatAppearance.CheckedBackColor = Color.FromArgb(39, 88, 81);
+        return toggle;
+    }
+
+    private static void StyleButton(Button button, bool primary = false)
+    {
+        button.FlatStyle = FlatStyle.Flat;
+        button.BackColor = primary ? Accent : Field;
+        button.ForeColor = primary ? AccentInk : Foreground;
+        button.FlatAppearance.BorderSize = primary ? 0 : 1;
+        button.FlatAppearance.BorderColor = Border;
+        button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(144, 234, 214) : Border;
+        button.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(82, 194, 169) : Border;
+        button.Font = new Font("Segoe UI Semibold", 10);
+        button.Padding = new Padding(primary ? 18 : 7, 0, primary ? 18 : 7, 0);
+        button.MinimumSize = new Size(primary ? 100 : 0, 31);
+        button.Margin = new Padding(0, 0, 7, 4);
     }
 
     private static ComboBox Choices(params string[] choices)
     {
-        var result = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+        var result = new DarkChoice {
+            DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat,
+            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 21, BackColor = Field, ForeColor = Foreground,
+            Margin = new Padding(0, 3, 12, 3)
+        };
+        result.DrawItem += (s,e) => {
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            using (var background = new SolidBrush(selected ? Border : Field))
+                e.Graphics.FillRectangle(background, e.Bounds);
+            if (e.Index < 0) return;
+            var text = Rectangle.Inflate(e.Bounds, -5, 0);
+            TextRenderer.DrawText(e.Graphics, result.GetItemText(result.Items[e.Index]), e.Font, text, Foreground,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            e.DrawFocusRectangle();
+        };
         result.Items.AddRange(choices);
         result.SelectedIndex = 0;
         return result;
@@ -288,16 +408,18 @@ internal sealed class Launcher : Form
 
     private static void AddChoice(TableLayoutPanel grid, int column, int row, string title, ComboBox choice)
     {
+        choice.AccessibleName = title;
         grid.Controls.Add(Caption(title), column, row);
         grid.Controls.Add(choice, column + 1, row);
     }
 
     private void AddPath(TableLayoutPanel grid, int row, string title, TextBox box, string filter)
     {
-        box.Dock = DockStyle.Fill;
+        StylePath(box, title);
         grid.Controls.Add(Caption(title), 0, row);
         grid.Controls.Add(box, 1, row);
         var browse = new Button { Text = "Browse…", AutoSize = true };
+        StyleButton(browse);
         browse.Click += (s,e) => {
             using (var dialog = new OpenFileDialog { Filter = filter, CheckFileExists = true })
                 if (dialog.ShowDialog(this) == DialogResult.OK) box.Text = dialog.FileName;
@@ -305,11 +427,20 @@ internal sealed class Launcher : Form
         grid.Controls.Add(browse, 2, row);
     }
 
+    private static void StylePath(TextBox box, string title)
+    {
+        box.Dock = DockStyle.Fill;
+        box.AccessibleName = title;
+        box.BackColor = Field;
+        box.ForeColor = Foreground;
+        box.BorderStyle = BorderStyle.FixedSingle;
+        box.Margin = new Padding(0, 4, 8, 4);
+    }
+
     private void AddCachePath(TableLayoutPanel grid)
     {
         grid.Controls.Add(Caption("Cache folder"), 0, 2);
-        cacheFolder.Dock = DockStyle.Fill;
-        cacheFolder.AccessibleName = "Cache folder";
+        StylePath(cacheFolder, "Cache folder");
         grid.Controls.Add(cacheFolder, 1, 2);
         var buttons = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
         ButtonAction(buttons, "Browse…", () => {
@@ -321,7 +452,7 @@ internal sealed class Launcher : Form
         });
         ButtonAction(buttons, "Default", () => cacheFolder.Clear());
         grid.Controls.Add(buttons, 2, 2);
-        var hint = new Label { Text = "Leave blank to use VI-Cache beside the game executable.", AutoSize = true };
+        var hint = new Label { Text = "Default: VI-Cache beside the game.", AutoSize = true, ForeColor = Muted, Margin = Padding.Empty };
         grid.Controls.Add(hint, 1, 3);
         grid.SetColumnSpan(hint, 2);
     }
@@ -341,6 +472,7 @@ internal sealed class Launcher : Form
     private void ButtonAction(FlowLayoutPanel panel, string label, Action action)
     {
         var button = new Button { Text = label, AutoSize = true };
+        StyleButton(button);
         button.Click += (s,e) => { try { action(); } catch (Exception ex) { status.Text = ex.Message; } };
         panel.Controls.Add(button);
     }
@@ -446,7 +578,7 @@ internal sealed class Launcher : Form
             if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => {
                 if (child != current) return;
                 preloadProgress.Visible = false;
-                status.Text = code == 0 ? "Runtime task finished." : "Runtime exited with code " + code + ". See the log.";
+                status.Text = code == 0 ? "Finished." : "VI exited with code " + code + ". See the log.";
                 play.Enabled = true;
                 child = null;
                 current.Dispose();
@@ -461,11 +593,10 @@ internal sealed class Launcher : Form
         current.Start();
         child = current;
         play.Enabled = false;
-        status.Text = showPreload ? "Preloading shaders…" : "Runtime is starting…";
+        status.Text = showPreload ? string.Empty : "Starting…";
         if (showPreload) {
-            preloadPhase.Text = "Preparing shader preload…";
-            preloadBar.Style = ProgressBarStyle.Marquee;
-            preloadBar.Value = 0;
+            preloadPhase.Text = "Preparing shaders…";
+            preloadBar.SetProgress(null);
             preloadProgress.Visible = true;
         }
         current.BeginErrorReadLine();
@@ -495,15 +626,14 @@ internal sealed class Launcher : Form
         }
 
         if (total == 0) {
-            preloadBar.Style = ProgressBarStyle.Marquee;
+            preloadBar.SetProgress(null);
             preloadPhase.Text = done == 0 ? phase + "…" : string.Format("{0} · {1:N0} processed", phase, done);
             return;
         }
 
         done = Math.Min(done, total);
         int percentage = (int)(100m * done / total);
-        preloadBar.Style = ProgressBarStyle.Continuous;
-        preloadBar.Value = percentage;
+        preloadBar.SetProgress(percentage);
         preloadPhase.Text = string.Format("{0} · {1:N0} / {2:N0} ({3}%)", phase, done, total, percentage);
     }
 
@@ -531,7 +661,7 @@ internal sealed class Launcher : Form
                 if (line.StartsWith("Shaders preloaded in ", StringComparison.Ordinal)) FinishPreload(true);
                 if (line.StartsWith("The preload stopped (", StringComparison.Ordinal) ||
                     line.StartsWith("The preload did not start (", StringComparison.Ordinal)) FinishPreload(false);
-            } else if (line.StartsWith("Log: ", StringComparison.Ordinal)) status.Text = "Running · " + line;
+            } else if (line.StartsWith("Log: ", StringComparison.Ordinal)) status.Text = "Running.";
         })); } catch (InvalidOperationException) { }
     }
 
@@ -591,6 +721,85 @@ internal sealed class Launcher : Form
             File.Replace(pending, profile, null);
         } finally {
             if (File.Exists(pending)) File.Delete(pending);
+        }
+    }
+
+    private sealed class PreloadMeter : Control
+    {
+        private readonly Timer animation = new Timer { Interval = 24 };
+        private int? percent = 0;
+        private int segment;
+
+        public PreloadMeter()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            AccessibleRole = AccessibleRole.ProgressBar;
+            AccessibleName = "Shader preload progress";
+            TabStop = false;
+            animation.Tick += (sender, args) => {
+                segment += 5;
+                if (segment >= Width) segment = -Math.Max(18, Width / 4);
+                Invalidate();
+            };
+        }
+
+        public void SetProgress(int? value)
+        {
+            if (percent.HasValue && !value.HasValue) segment = 0;
+            percent = value;
+            animation.Enabled = Visible && !percent.HasValue;
+            Invalidate();
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            animation.Enabled = Visible && !percent.HasValue;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Field);
+            int width = percent.HasValue ? Width * percent.Value / 100 : Math.Max(18, Width / 4);
+            using (var fill = new SolidBrush(Accent))
+                e.Graphics.FillRectangle(fill, percent.HasValue ? 0 : segment, 0, width, Height);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) animation.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class DarkChoice : ComboBox
+    {
+        protected override void WndProc(ref Message message)
+        {
+            base.WndProc(ref message);
+            const int paint = 0x000f;
+            const int print = 0x0317;
+            const int printClient = 0x0318;
+            bool printing = message.Msg == print || message.Msg == printClient;
+            if (message.Msg != paint && !printing) return;
+            if (!IsHandleCreated || Width < 4 || Height < 4) return;
+            using (var graphics = printing && message.WParam != IntPtr.Zero
+                ? Graphics.FromHdc(message.WParam) : Graphics.FromHwnd(Handle)) {
+                var width = SystemInformation.VerticalScrollBarWidth;
+                int centerX = Width - width / 2 - 1;
+                int centerY = Height / 2;
+                using (var background = new SolidBrush(Field))
+                    graphics.FillRectangle(background, Width - width - 2, 1, width + 1, Height - 2);
+                using (var border = new Pen(Focused ? Accent : Border)) {
+                    graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+                    graphics.DrawRectangle(border, 1, 1, Width - 3, Height - 3);
+                }
+                using (var arrow = new Pen(Foreground))
+                    graphics.DrawLines(arrow, new[] {
+                        new Point(centerX - 4, centerY - 2), new Point(centerX, centerY + 2),
+                        new Point(centerX + 4, centerY - 2)
+                    });
+            }
         }
     }
 }
