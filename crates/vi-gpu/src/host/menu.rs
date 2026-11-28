@@ -22,9 +22,8 @@
 //! makes it that control's key at once (Esc gives up), Left/Right put the
 //! default back. Those are saved as `VI_KEY_...` with the rest.
 //!
-//! In every build, as the stats panel is. Drawn as
-//! that panel is: white text on a black box, copied onto the swap chain's
-//! buffer, in the middle of the picture.
+//! The upper-left panel is painted on demand into a mapped upload buffer,
+//! then kept on the card for copies onto subsequent back buffers.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -44,22 +43,17 @@ use super::{Host, HostList, transition};
 const GLYPH: (u32, u32) = (5, 7);
 const CELL: (u32, u32) = (6, 9);
 const COLUMNS: u32 = 60;
-/// Lines of the box: a title, a help line, a blank, the settings shown, a
-/// blank, what the line picked does (`ABOUT`, else blank), a note and the
-/// repository's link.
-const ROWS: usize = 20;
-const LINES: u32 = ROWS as u32 + 9;
-/// The action that preloads shaders, and what is said of it while it is picked.
+const ROWS: usize = 14;
+const HEADER: u32 = 52;
+const ROW_HEIGHT: u32 = 13;
+const FOOTER: u32 = 28;
+const PANEL_WIDTH: u32 = COLUMNS * CELL.0 + 8;
+const PANEL_HEIGHT: u32 = HEADER + ROWS as u32 * ROW_HEIGHT + FOOTER;
+const MARGIN: u32 = 10;
+/// The action that preloads shaders.
 const PRELOAD: usize = 2;
-const ABOUT_PRELOAD: [&str; 3] = [
-    "MAKES EVERY SHADER AHEAD, THEN STARTS THE GAME AGAIN.",
-    "TAKES A WHILE: MAYBE A LONG TIME, DEPENDING ON HARDWARE.",
-    "A LATER UPDATE OF THIS BUILD MAY NEED A NEW PRELOAD.",
-];
 /// The note after the first Enter on it: the second one does it.
 const CONFIRM_PRELOAD: &str = "ENTER AGAIN: SAVE, CLOSE THE GAME AND PRELOAD";
-/// The last line of the box: where this build comes from.
-const REPO: &str = "GITHUB.COM/VSAJJADX/VI";
 const RIM: u32 = 4;
 const UPLOADS: usize = 4;
 
@@ -328,42 +322,169 @@ fn keys() -> &'static Mutex<Vec<u16>> {
     })
 }
 
-/// The box's size in pixels.
+/// The shared texture footprint fits the largest panel as well as the FPS line.
 const fn size(scale: u32) -> (u32, u32) {
-    ((COLUMNS * CELL.0 + 2 * RIM) * scale, (LINES * CELL.1 + 2 * RIM) * scale)
+    (PANEL_WIDTH * scale, PANEL_HEIGHT * scale)
 }
 
-fn lit(lines: &[String], x: u32, y: u32) -> bool {
-    let (Some(x), Some(y)) = (x.checked_sub(RIM), y.checked_sub(RIM)) else {
-        return false;
-    };
-    if x % CELL.0 >= GLYPH.0 || y % CELL.1 >= GLYPH.1 || x / CELL.0 >= COLUMNS {
-        return false;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Layout {
+    margin: u32,
+    scale: u32,
+    width: u32,
+    rows: usize,
+}
+
+impl Layout {
+    fn fit(width: u32, height: u32) -> Option<Self> {
+        let scale = (height / 540).max(1).min((width / (PANEL_WIDTH + 2 * MARGIN)).max(1));
+        let smallest_height = HEADER + ROW_HEIGHT + FOOTER;
+        if width < 96 * scale || height < smallest_height * scale {
+            return None;
+        }
+        let margin = (MARGIN * scale)
+            .min(width.saturating_sub(PANEL_WIDTH * scale) / 2)
+            .min((height - smallest_height * scale) / 2);
+        let width = ((width - 2 * margin) / scale).min(PANEL_WIDTH);
+        let rows = (((height - 2 * margin) / scale - HEADER - FOOTER) / ROW_HEIGHT) as usize;
+        Some(Self { margin, scale, width, rows: rows.min(ROWS) })
     }
-    let Some(&c) = lines.get((y / CELL.1) as usize).and_then(|l| l.as_bytes().get((x / CELL.0) as usize)) else {
-        return false;
-    };
-    (glyph(c.to_ascii_uppercase())[(y % CELL.1) as usize] >> (GLYPH.0 - 1 - x % CELL.0)) & 1 != 0
+
+    fn height(self) -> u32 {
+        HEADER + self.rows as u32 * ROW_HEIGHT + FOOTER
+    }
+
+    fn first_row(self, at: usize) -> usize {
+        at.saturating_sub(self.rows / 2).min(TOTAL.saturating_sub(self.rows))
+    }
 }
 
-fn painted(lines: &[String], scale: u32, colours: [&[u8]; 2], pitch: usize) -> Vec<u8> {
-    let (width, height) = size(scale);
-    let bytes = colours[0].len();
-    let mut out = vec![0; pitch * height as usize];
-    for y in 0..height / scale {
-        let top = pitch * (y * scale) as usize;
-        for x in 0..width / scale {
-            let colour = colours[usize::from(lit(lines, x, y))];
-            for i in 0..scale {
-                let at = top + (x * scale + i) as usize * bytes;
-                out[at..at + bytes].copy_from_slice(colour);
+/// Coordinates are in unscaled dots. This is the mapped upload itself.
+struct Canvas<'a> {
+    pixels: &'a mut [u8],
+    pitch: usize,
+    bytes: usize,
+    scale: u32,
+}
+
+impl Canvas<'_> {
+    fn rect(&mut self, (x, y, width, height): (u32, u32, u32, u32), colour: &[u8]) {
+        let x_end = (x + width).min(PANEL_WIDTH);
+        let y_end = (y + height).min(PANEL_HEIGHT);
+        if x >= x_end || y >= y_end {
+            return;
+        }
+        let left = (x * self.scale) as usize * self.bytes;
+        let right = (x_end * self.scale) as usize * self.bytes;
+        let colour = &colour[..self.bytes];
+        for line in y * self.scale..y_end * self.scale {
+            let row = line as usize * self.pitch;
+            for pixel in self.pixels[row + left..row + right].chunks_exact_mut(self.bytes) {
+                pixel.copy_from_slice(colour);
             }
         }
-        for i in 1..scale as usize {
-            out.copy_within(top..top + pitch, top + i * pitch);
+    }
+
+    fn text(&mut self, (x, y): (u32, u32), width: u32, text: &str, weight: u32, colour: &[u8]) {
+        let advance = CELL.0 * weight;
+        for (c, x) in text.bytes().zip((x..x + width).step_by(advance as usize).take((width / advance) as usize)) {
+            for (yy, bits) in glyph(c.to_ascii_uppercase()).into_iter().enumerate() {
+                for xx in 0..GLYPH.0 {
+                    if bits >> (GLYPH.0 - 1 - xx) & 1 != 0 {
+                        self.rect((x + xx * weight, y + yy as u32 * weight, weight, weight), colour);
+                    }
+                }
+            }
         }
     }
-    out
+}
+
+fn text_width(text: &str) -> u32 {
+    text.len() as u32 * CELL.0
+}
+
+fn corner_size(line: &str) -> (u32, u32) {
+    let longest = line.split('\n').map(text_width).max().unwrap_or(0);
+    let rows = line.split('\n').count() as u32;
+    (
+        (longest + 2 * RIM).min(PANEL_WIDTH),
+        (rows * CELL.1 + 2 * RIM).min(PANEL_HEIGHT),
+    )
+}
+
+fn paint_corner(canvas: &mut Canvas<'_>, line: &str, colours: [&[u8]; 2]) {
+    let (width, height) = corner_size(line);
+    canvas.rect((0, 0, width, height), colours[0]);
+    for (i, row) in line.split('\n').enumerate() {
+        canvas.text((RIM, RIM + i as u32 * CELL.1), width - 2 * RIM, row, 1, colours[1]);
+    }
+}
+
+type Texel = [u8; 8];
+
+fn texel(format: DXGI_FORMAT, rgb: [u8; 3]) -> Texel {
+    let [r, g, b] = rgb;
+    let mut pixel = [0_u8; 8];
+    match format {
+        DXGI_FORMAT_B8G8R8A8_UNORM => pixel[..4].copy_from_slice(&[b, g, r, 255]),
+        DXGI_FORMAT_R10G10B10A2_UNORM => {
+            let [r, g, b] = rgb.map(|v| f32::from(v) / 255.0);
+            let rgb = if crate::hdr::active() {
+                // Match the composition shader: Rec.709 gamma to linear Rec.2020
+                // at the user's paper white, then encode the HDR10 signal.
+                let [r, g, b] = [r, g, b].map(|v| v.powf(2.2));
+                [
+                    0.627_403_9 * r + 0.329_283 * g + 0.043_313_1 * b,
+                    0.069_097_3 * r + 0.919_540_4 * g + 0.011_362_3 * b,
+                    0.016_391_4 * r + 0.088_013_3 * g + 0.895_595_3 * b,
+                ]
+                .map(|v| crate::hdr::pq_encode(v * crate::hdr::paper_white_nits()))
+            } else {
+                [r, g, b]
+            };
+            let [r, g, b] = rgb.map(|v| (v * 1023.0).round() as u32);
+            pixel[..4].copy_from_slice(&(r | g << 10 | b << 20 | 3 << 30).to_le_bytes());
+        }
+        DXGI_FORMAT_R16G16B16A16_FLOAT => {
+            let rgb = rgb.map(|v| (f32::from(v) / 255.0).powf(2.2));
+            for (part, value) in pixel.chunks_exact_mut(2).zip(rgb.into_iter().chain([1.0])) {
+                part.copy_from_slice(&crate::primitive::f32_to_half(value).to_le_bytes());
+            }
+        }
+        _ => pixel[..4].copy_from_slice(&[r, g, b, 255]),
+    }
+    pixel
+}
+
+struct Theme {
+    panel: Texel,
+    header: Texel,
+    border: Texel,
+    selected: Texel,
+    value: Texel,
+    selected_value: Texel,
+    text: Texel,
+    muted: Texel,
+    accent: Texel,
+    warning: Texel,
+}
+
+impl Theme {
+    fn new(format: DXGI_FORMAT) -> Self {
+        let c = |rgb| texel(format, rgb);
+        Self {
+            panel: c([20, 26, 34]),
+            header: c([26, 35, 46]),
+            border: c([53, 68, 83]),
+            selected: c([30, 58, 58]),
+            value: c([34, 46, 59]),
+            selected_value: c([39, 77, 71]),
+            text: c([237, 245, 247]),
+            muted: c([162, 181, 194]),
+            accent: c([116, 228, 193]),
+            warning: c([247, 197, 113]),
+        }
+    }
 }
 
 struct Buffers {
@@ -409,12 +530,15 @@ impl Buffers {
         Some(Buffers { format, scale, pitch, uploads, card: card?, turn: 0, fresh: false, used: false })
     }
 
-    fn write(&mut self, lines: &[String]) {
+    fn write(&mut self, paint: impl FnOnce(&mut Canvas<'_>)) {
         let Some(colours) = colours(self.format) else { return };
-        let picture = painted(lines, self.scale, colours, self.pitch as usize);
         self.turn = (self.turn + 1) % UPLOADS;
-        // SAFETY: a mapped upload buffer of the picture's size, which the card read frames ago.
-        unsafe { std::ptr::copy_nonoverlapping(picture.as_ptr(), self.uploads[self.turn].1, picture.len()) };
+        let pitch = self.pitch as usize;
+        // SAFETY: the mapped upload's footprint, in a ring slot last read frames ago.
+        let pixels = unsafe {
+            std::slice::from_raw_parts_mut(self.uploads[self.turn].1, pitch * size(self.scale).1 as usize)
+        };
+        paint(&mut Canvas { pixels, pitch, bytes: colours[0].len(), scale: self.scale });
         self.fresh = true;
     }
 }
@@ -431,6 +555,7 @@ pub(super) struct Menu {
     changed: bool,
     /// What the buffer holds: the frame-rate line, or (none) the menu's lines.
     painted: Option<String>,
+    layout: Option<Layout>,
     buffers: Option<Buffers>,
     failed: bool,
     /// The control (a place in `BINDS`) waiting for its new key.
@@ -450,6 +575,13 @@ fn bound_key(j: usize, value: &str) -> u8 {
     keybinds::parse(value).unwrap_or(BINDS[j].default)
 }
 
+struct Row {
+    label: &'static str,
+    value: String,
+    live: bool,
+    changed: bool,
+}
+
 impl Menu {
     pub(super) fn new() -> Menu {
         // Start the key thread now: F1 must be seen while the menu is closed.
@@ -459,51 +591,128 @@ impl Menu {
             crate::SETTINGS_MENU_OPEN.store(true, Ordering::Relaxed);
         }
         let values: Vec<String> = ITEMS.iter().map(|i| i.var).chain(BINDS.iter().map(|b| b.var)).map(get).collect();
-        Menu { started: values.clone(), values, at: 0, note: String::new(), changed: true, painted: None, buffers: None, failed: false, capturing: None }
+        Menu { started: values.clone(), values, at: 0, note: String::new(), changed: true, painted: None, layout: None, buffers: None, failed: false, capturing: None }
     }
 
-    fn open() -> bool {
+    pub(super) fn open() -> bool {
         crate::SETTINGS_MENU_OPEN.load(Ordering::Relaxed)
     }
 
-    fn lines(&self) -> Vec<String> {
-        let total = TOTAL;
-        let first = self.at.saturating_sub(ROWS / 2).min(total.saturating_sub(ROWS));
-        let mut out = vec![
-            "SETTINGS                       F1 OR ESC CLOSES".to_owned(),
-            "UP/DOWN PICK  LEFT/RIGHT CHANGE  ENTER DOES IT".to_owned(),
-            String::new(),
-        ];
-        for row in first..(first + ROWS).min(total) {
-            let cursor = if row == self.at { '>' } else { ' ' };
-            let line = if let Some(item) = ITEMS.get(row) {
-                let value = &self.values[row];
-                let shown = shown_value(item, value);
-                let mark = if *value != self.started[row] { if live(item) { " *LIVE" } else { " *" } } else if live(item) { " LIVE" } else { "" };
-                format!("{cursor} {:<27} < {shown} >{mark}", item.label)
-            } else if let Some(j) = bind_at(row) {
-                // the keys apply at once, so they are always live
-                let shown = if self.capturing == Some(j) { "PRESS A KEY".to_owned() } else { keybinds::name(bound_key(j, &self.values[row])) };
-                let mark = if self.values[row] != self.started[row] { " *LIVE" } else { " LIVE" };
-                format!("{cursor} {:<27} < {shown} >{mark}", BINDS[j].label)
+    fn row(&self, index: usize) -> Row {
+        if let Some(item) = ITEMS.get(index) {
+            let value = &self.values[index];
+            Row {
+                label: item.label,
+                value: shown_value(item, value),
+                live: live(item),
+                changed: *value != self.started[index],
+            }
+        } else if let Some(j) = bind_at(index) {
+            let value = if self.capturing == Some(j) {
+                "PRESS A KEY".to_owned()
             } else {
-                format!("{cursor} {}", ACTIONS[row - ITEMS.len() - BINDS.len()])
+                keybinds::name(bound_key(j, &self.values[index]))
             };
-            out.push(line.chars().take(COLUMNS as usize).collect());
-        }
-        while out.len() < 3 + ROWS {
-            out.push(String::new());
-        }
-        out.push(String::new());
-        let about = if self.at == ITEMS.len() + BINDS.len() + PRELOAD {
-            ABOUT_PRELOAD
+            Row { label: BINDS[j].label, value, live: true, changed: self.values[index] != self.started[index] }
         } else {
-            [""; 3]
+            Row {
+                label: ACTIONS[index - ITEMS.len() - BINDS.len()],
+                value: if index == self.at { "ENTER".to_owned() } else { String::new() },
+                live: false,
+                changed: false,
+            }
+        }
+    }
+
+    fn paint(&self, canvas: &mut Canvas<'_>, layout: Layout, format: DXGI_FORMAT) {
+        let theme = Theme::new(format);
+        let width = layout.width;
+        let height = layout.height();
+        canvas.rect((0, 0, width, height), &theme.border);
+        canvas.rect((1, 1, width - 2, height - 2), &theme.panel);
+        canvas.rect((1, 1, width - 2, 35), &theme.header);
+        canvas.rect((1, 1, 2, 35), &theme.accent);
+        let close_key = "F1 / ESC";
+        let close_width = text_width(close_key);
+        let close_x = width - close_width - 14;
+        let title_width = if width >= 206 { close_x - 20 } else { width - 24 };
+        canvas.text((12, 11), title_width, "SETTINGS", 2, &theme.text);
+        if width >= 206 {
+            canvas.rect((close_x - 5, 10, close_width + 10, 16), &theme.value);
+            canvas.text((close_x, 15), close_width, close_key, 1, &theme.muted);
+        }
+        canvas.rect((1, 36, width - 2, 1), &theme.border);
+
+        let section = if self.at < ITEMS.len() {
+            "OPTIONS"
+        } else if bind_at(self.at).is_some() {
+            "KEY BINDINGS"
+        } else {
+            "ACTIONS"
         };
-        out.extend(about.iter().map(|l| (*l).to_owned()));
-        out.push(if self.note.is_empty() { "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE".to_owned() } else { self.note.chars().take(COLUMNS as usize).collect() });
-        out.push(REPO.to_owned());
-        out
+        let position = format!("{:02} / {TOTAL:02}", self.at + 1);
+        let position_width = text_width(&position);
+        canvas.text((12, 42), width.saturating_sub(24 + position_width), section, 1, &theme.accent);
+        canvas.text((width - position_width - 12, 42), position_width, &position, 1, &theme.muted);
+
+        let first = layout.first_row(self.at);
+        for (i, index) in (first..(first + layout.rows).min(TOTAL)).enumerate() {
+            self.paint_row(canvas, &theme, width, HEADER + i as u32 * ROW_HEIGHT, index);
+        }
+        let rail_height = layout.rows as u32 * ROW_HEIGHT;
+        let thumb_height = (rail_height * layout.rows as u32 / TOTAL as u32).max(5);
+        let thumb_y = HEADER + (rail_height - thumb_height) * first as u32 / (TOTAL - layout.rows) as u32;
+        canvas.rect((width - 8, HEADER, 2, rail_height), &theme.value);
+        canvas.rect((width - 8, thumb_y, 2, thumb_height), &theme.accent);
+
+        let footer_y = HEADER + rail_height;
+        canvas.rect((1, footer_y, width - 2, FOOTER - 1), &theme.header);
+        canvas.rect((1, footer_y, width - 2, 1), &theme.border);
+        let hint = if self.capturing.is_some() {
+            "ESC CANCEL"
+        } else if self.at < ITEMS.len() {
+            "UP/DOWN SELECT     LEFT/RIGHT CHANGE"
+        } else {
+            "UP/DOWN SELECT     ENTER CONFIRM"
+        };
+        let note_color = if self.note == CONFIRM_PRELOAD { &theme.warning } else { &theme.text };
+        let hint_y = footer_y + if self.note.is_empty() { 11 } else { 16 };
+        canvas.text((12, hint_y), width - 24, hint, 1, &theme.muted);
+        canvas.text((12, footer_y + 5), width - 24, &self.note, 1, note_color);
+    }
+
+    fn paint_row(&self, canvas: &mut Canvas<'_>, theme: &Theme, width: u32, y: u32, index: usize) {
+        let selected = index == self.at;
+        if selected {
+            canvas.rect((6, y, width - 19, ROW_HEIGHT - 1), &theme.selected);
+            canvas.rect((6, y, 2, ROW_HEIGHT - 1), &theme.accent);
+        }
+        let row = self.row(index);
+        let mut right = width - 18;
+        if width >= 275 && (row.live || row.changed) {
+            let (status, colour) = if row.live {
+                (if row.changed { "LIVE*" } else { "LIVE" }, &theme.accent)
+            } else {
+                ("NEXT", &theme.warning)
+            };
+            let status_width = text_width(status);
+            right -= status_width;
+            canvas.text((right, y + 3), status_width, status, 1, colour);
+            right -= 8;
+        }
+        const LABEL_X: u32 = 13;
+        if !row.value.is_empty() {
+            let room = right - LABEL_X;
+            let min_value = text_width(&row.value).min(7 * CELL.0) + 8;
+            let label_width = text_width(row.label).min(room.saturating_sub(min_value + 8));
+            let value_width = text_width(&row.value).min(room.saturating_sub(label_width + 16));
+            let chip_x = right - value_width - 8;
+            let (fill, ink) = if selected { (&theme.selected_value, &theme.text) } else { (&theme.value, &theme.muted) };
+            canvas.rect((chip_x, y + 1, value_width + 8, ROW_HEIGHT - 3), fill);
+            canvas.text((chip_x + 4, y + 3), value_width, &row.value, 1, ink);
+            right = chip_x - 5;
+        }
+        canvas.text((LABEL_X, y + 3), right - LABEL_X, row.label, 1, &theme.text);
     }
 
     /// Changes item `i` by `step` (+1 / -1) through its values.
@@ -799,10 +1008,25 @@ impl Menu {
         if !open && line.is_none() {
             return;
         }
+        let layout = if open {
+            let Some(layout) = Layout::fit(width, height) else { return };
+            Some(layout)
+        } else {
+            None
+        };
+        let (x, y, w, h, scale) = if let Some(layout) = layout {
+            (layout.margin, layout.margin, layout.width * layout.scale, layout.height() * layout.scale, layout.scale)
+        } else {
+            let scale = (height / 540).max(1);
+            let (w, h) = corner_size(line.as_deref().unwrap_or_default());
+            (0, 0, (w * scale).min(width), (h * scale).min(height), scale)
+        };
+        if w == 0 || h == 0 {
+            return;
+        }
         // Our own copies are not part of a recorded frame (the recorder is in diagnostics builds).
         #[cfg(feature = "diagnostics")]
         let _ours = crate::replay::record::unrecorded();
-        let scale = (height / 540).max(1);
         if self.buffers.as_ref().is_none_or(|b| (b.format, b.scale) != (format, scale)) {
             std::mem::forget(self.buffers.take());
             self.buffers = Buffers::new(host, format, scale);
@@ -810,32 +1034,23 @@ impl Menu {
             self.changed = true;
         }
         if self.painted != line {
-            self.painted = line.clone();
+            self.painted.clone_from(&line);
             self.changed = true;
         }
-        // (the corner line may hold a second line, split at its newline)
-        let lines = if self.changed {
-            Some(line.as_ref().map_or_else(|| self.lines(), |l| l.split('\n').map(String::from).collect()))
-        } else {
-            None
-        };
-        let Some(buffers) = &mut self.buffers else { return };
-        if let Some(lines) = lines {
-            self.changed = false;
-            buffers.write(&lines);
+        if self.layout != layout {
+            self.layout = layout;
+            self.changed = true;
         }
-        // The whole box in the middle, or of it the first line's part in the corner.
-        let (w, h) = match &line {
-            Some(l) => {
-                // as wide as its longest line, as tall as its lines
-                let widest = l.split('\n').map(str::len).max().unwrap_or(0) as u32;
-                let rows = l.split('\n').count() as u32;
-                ((widest * CELL.0 + 2 * RIM) * scale, (rows * CELL.1 + 2 * RIM) * scale)
-            }
-            None => size(scale),
-        };
-        let (w, h) = (w.min(width), h.min(height));
-        let (x, y) = if line.is_some() { (0, 0) } else { ((width - w) / 2, (height - h) / 2) };
+        let Some(mut buffers) = self.buffers.take() else { return };
+        if std::mem::take(&mut self.changed) {
+            buffers.write(|canvas| {
+                if let Some(layout) = layout {
+                    self.paint(canvas, layout, format);
+                } else if let (Some(line), Some(colours)) = (line.as_deref(), colours(format)) {
+                    paint_corner(canvas, line, colours);
+                }
+            });
+        }
         let list = &list.list;
         // SAFETY: an open list and live resources; the box lies within both.
         unsafe {
@@ -864,6 +1079,7 @@ impl Menu {
             let part = D3D12_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
             list.CopyTextureRegion(&to, x, y, 0, &from, Some(&part));
         }
+        self.buffers = Some(buffers);
     }
 }
 
@@ -871,6 +1087,22 @@ impl Menu {
 mod tests {
     use super::*;
     use crate::keybinds::control as bind;
+
+    fn fixture() -> Menu {
+        let values = vec![String::new(); ITEMS.len() + BINDS.len()];
+        Menu {
+            started: values.clone(),
+            values,
+            at: 0,
+            note: String::new(),
+            changed: false,
+            painted: None,
+            layout: None,
+            buffers: None,
+            failed: false,
+            capturing: None,
+        }
+    }
 
     #[test]
     fn a_change_is_saved_at_once_however_the_game_was_started() {
@@ -881,8 +1113,7 @@ mod tests {
             std::env::remove_var("VI_MENU_FILE");
             std::env::set_var("VI_HOME", &home);
         }
-        let mut menu = Menu { values: vec![String::new(); ITEMS.len() + BINDS.len()], started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None };
-        menu.started = menu.values.clone();
+        let mut menu = fixture();
         let dlss = ITEMS.iter().position(|i| i.var == "VI_MENU_DLSS").expect("in the menu");
         menu.change_and_save(dlss, 1);
         let text = std::fs::read_to_string(home.join("vi-settings.txt")).expect("saved without a save line");
@@ -897,15 +1128,14 @@ mod tests {
     }
 
     #[test]
-    fn every_line_fits_and_every_character_has_a_picture() {
-        let mut menu = Menu { values: vec![String::new(); ITEMS.len() + BINDS.len()], started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None };
-        menu.started = menu.values.clone();
+    fn every_row_has_a_label_and_its_characters_have_a_picture() {
+        let mut menu = fixture();
         for at in 0..TOTAL {
             menu.at = at;
-            // a key's line both as it is and while it waits for a key
             menu.capturing = bind_at(at);
-            for line in menu.lines() {
-                assert!(line.len() <= COLUMNS as usize, "{line}");
+            let row = menu.row(at);
+            assert!(!row.label.is_empty());
+            for line in [row.label, row.value.as_str()] {
                 for c in line.bytes() {
                     assert_ne!(glyph(c.to_ascii_uppercase()), glyph(b'#'), "{line}: {}", c as char);
                 }
@@ -925,34 +1155,37 @@ mod tests {
     }
 
     #[test]
-    fn the_link_is_always_right_under_the_note() {
-        let mut menu = Menu { values: vec![String::new(); ITEMS.len() + BINDS.len()], started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None };
-        menu.started = menu.values.clone();
-        for note in ["", "SAVED"] {
-            menu.note = note.to_owned();
+    fn fits_in_the_upper_left_and_keeps_every_selected_row_visible() {
+        let mut menu = fixture();
+        for (width, height) in [(1920, 1080), (5120, 1440), (640, 360), (320, 180), (96, 93)] {
+            let layout = Layout::fit(width, height).expect("fits");
+            assert!(layout.width * layout.scale + 2 * layout.margin <= width);
+            assert!(layout.height() * layout.scale + 2 * layout.margin <= height);
+            assert!(layout.margin > 0 || width < PANEL_WIDTH + 2 * MARGIN);
             for at in 0..TOTAL {
-                menu.at = at;
-                let lines = menu.lines();
-                assert_eq!(lines.len(), LINES as usize);
-                let n = lines.len();
-                assert!(lines[n - 2].starts_with("* = CHANGED") || lines[n - 2] == note, "{}", lines[n - 2]);
-                assert_eq!(lines[n - 1], REPO);
-                // Describe the preload while it is selected.
-                let about = &lines[n - 5..n - 2];
-                if at == ITEMS.len() + BINDS.len() + PRELOAD {
-                    assert_eq!(about, ABOUT_PRELOAD);
-                } else {
-                    assert!(about.iter().all(String::is_empty), "{about:?}");
-                }
+                let first = layout.first_row(at);
+                assert!((first..first + layout.rows).contains(&at), "{at} not in {layout:?}");
             }
+            menu.at = TOTAL - ACTIONS.len() + PRELOAD;
+            menu.note = CONFIRM_PRELOAD.to_owned();
+            let (w, h) = size(layout.scale);
+            let pitch = (w * 4).next_multiple_of(256) as usize;
+            let mut pixels = vec![0; pitch * h as usize];
+            let mut canvas = Canvas { pixels: &mut pixels, pitch, bytes: 4, scale: layout.scale };
+            menu.paint(&mut canvas, layout, DXGI_FORMAT_R8G8B8A8_UNORM);
+            let bottom = (layout.height() * layout.scale - 1) as usize * pitch;
+            let last = (layout.width * layout.scale - 1) as usize * 4;
+            assert_eq!(pixels[bottom + last + 3], 255);
         }
+        assert!(Layout::fit(1, 1).is_none());
         assert_eq!(ACTIONS[PRELOAD], "PRELOAD SHADERS (RESTARTS THE GAME)");
-        assert!(CONFIRM_PRELOAD.len() <= COLUMNS as usize);
+        assert!(text_width(CONFIRM_PRELOAD) <= PANEL_WIDTH - 24);
     }
 
     #[test]
     fn values_cycle_both_ways() {
-        let mut menu = Menu { values: ITEMS.iter().map(|i| i.values[0].0.to_owned()).chain(BINDS.iter().map(|_| String::new())).collect(), started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None };
+        let mut menu = fixture();
+        menu.values = ITEMS.iter().map(|i| i.values[0].0.to_owned()).chain(BINDS.iter().map(|_| String::new())).collect();
         menu.started = menu.values.clone();
         let n = ITEMS[0].values.len();
         for _ in 0..n {
@@ -965,14 +1198,14 @@ mod tests {
 
     #[test]
     fn every_key_name_and_note_has_a_picture() {
-        let mut menu = Menu { values: vec![String::new(); ITEMS.len() + BINDS.len()], started: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, capturing: None };
-        menu.started = menu.values.clone();
+        let mut menu = fixture();
         // each usable key on the longest label, and the note it leaves
         for vk in (0..=0xFF_u8).filter(|&vk| keybinds::usable(vk)) {
             menu.values[ITEMS.len() + bind::RIGHT_STICK_RIGHT] = keybinds::value(vk);
             menu.at = ITEMS.len() + bind::RIGHT_STICK_RIGHT;
             menu.note = format!("{} IS ALSO {}", keybinds::name(vk), "RIGHT STICK RIGHT");
-            for line in menu.lines() {
+            let row = menu.row(menu.at);
+            for line in [row.label, row.value.as_str(), &menu.note] {
                 assert!(line.len() <= COLUMNS as usize, "{line}");
                 for c in line.bytes() {
                     assert_ne!(glyph(c.to_ascii_uppercase()), glyph(b'#'), "{line}: {}", c as char);

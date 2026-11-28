@@ -63,7 +63,7 @@ pub fn paper_white_nits() -> f32 {
 
 /// SMPTE ST 2084 inverse EOTF: absolute nits (clamped to 0..=10000) to the
 /// 0..=1 PQ signal.
-fn pq_encode(nits: f32) -> f32 {
+pub(crate) fn pq_encode(nits: f32) -> f32 {
     const M1: f64 = 2610.0 / 16384.0;
     const M2: f64 = 2523.0 / 4096.0 * 128.0;
     const C1: f64 = 3424.0 / 4096.0;

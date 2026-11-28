@@ -167,7 +167,7 @@ trait Source: Send {
     /// Keys held down; none while the title's window lacks focus.
     fn keys(&mut self) -> Vec<KeyState>;
     /// Motor speeds: low frequency (left), high frequency (right).
-    fn rumble(&mut self, slot: usize, low: u16, high: u16);
+    fn rumble(&mut self, slot: usize, motors: [u16; 4]);
 }
 
 /// The stand-in pad's buttons by control of `vi_gpu::keybinds`, whose
@@ -645,7 +645,7 @@ fn host() -> Box<dyn Source> {
         fn keys(&mut self) -> Vec<KeyState> {
             Vec::new()
         }
-        fn rumble(&mut self, _: usize, _: u16, _: u16) {}
+        fn rumble(&mut self, _: usize, _: [u16; 4]) {}
     }
     Box::new(Nothing)
 }
@@ -1042,10 +1042,7 @@ extern "system" fn device_status(this: *const Device) -> u32 {
         0
     }
 }
-// shortcut: trigger motors are dropped (XInput has none). The host API that
-// drives them without a redistributable is Windows.Gaming.Input (WinRT
-// `Gamepad.Vibration`), which needs WinRT bindings this crate lacks outside
-// diagnostics builds; the title sends trigger levels in slot 0x50.
+// keep the four GameInput motor channels until the host controller is known.
 extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // SAFETY: one of our devices.
     let device = unsafe { &*this };
@@ -1053,23 +1050,23 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if device.index >= PADS && !(one_pad && device.index == FALLBACK) {
         return;
     }
-    let [low, high, ..] = if params.is_null() {
+    let levels = if params.is_null() {
         [0.0; 4]
     } else {
         // SAFETY: checked non-null; four motor levels.
         unsafe { *params }
     };
-    let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
+    let motors = levels.map(|level| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16);
     let mut source = lock(&device.hub().source);
     if one_pad {
         // The one pad is every host pad.
         for slot in 0..PADS {
             if source.pad(slot).is_some() {
-                source.rumble(slot, speed(low), speed(high));
+                source.rumble(slot, motors);
             }
         }
     } else {
-        source.rumble(device.index, speed(low), speed(high));
+        source.rumble(device.index, motors);
     }
 }
 extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {
@@ -1323,12 +1320,18 @@ mod host {
             // (`VI_DUALSENSE`: 0 off, 1 both).
             if slot == 0 {
                 let xinput = std::array::from_fn(|slot| self.xinput(slot));
+                let previous = self.hid_slots;
                 self.pads = super::playstation::slots(
                     super::playstation::mode(),
                     xinput,
                     &mut self.hid_slots,
                     super::playstation::pads,
                 );
+                for id in previous.into_iter().flatten() {
+                    if !self.hid_slots.contains(&Some(id)) {
+                        super::playstation::rumble(id, [0; 4]);
+                    }
+                }
             }
             #[allow(unused_mut)]
             let mut pad = self.pads[slot]?;
@@ -1374,12 +1377,13 @@ mod host {
                 .collect()
         }
 
-        fn rumble(&mut self, slot: usize, low: u16, high: u16) {
+        fn rumble(&mut self, slot: usize, motors: [u16; 4]) {
             // A slot a HID pad has is one XInput left empty.
             if let Some(id) = self.hid_slots[slot] {
-                super::playstation::rumble(id, low, high);
+                super::playstation::rumble(id, motors);
                 return;
             }
+            let [low, high, ..] = motors;
             let speeds = XINPUT_VIBRATION {
                 wLeftMotorSpeed: low,
                 wRightMotorSpeed: high,
@@ -1591,7 +1595,7 @@ mod tests {
         mouse: Option<MouseState>,
         pads: [Option<PadState>; PADS],
         keys: Vec<KeyState>,
-        rumble: Vec<(usize, u16, u16)>,
+        rumble: Vec<(usize, [u16; 4])>,
     }
 
     struct Fake(Arc<Mutex<FakeHost>>);
@@ -1604,8 +1608,8 @@ mod tests {
         fn keys(&mut self) -> Vec<KeyState> {
             self.0.lock().unwrap().keys.clone()
         }
-        fn rumble(&mut self, slot: usize, low: u16, high: u16) {
-            self.0.lock().unwrap().rumble.push((slot, low, high));
+        fn rumble(&mut self, slot: usize, motors: [u16; 4]) {
+            self.0.lock().unwrap().rumble.push((slot, motors));
         }
     }
 
@@ -1895,7 +1899,7 @@ mod tests {
         assert_eq!((p.buttons, p.left_x, p.left_y), (A, 1.0, -0.5));
         let device: *const Device = &hub.devices[FALLBACK];
         set_rumble(device, &[1.0, 0.0, 0.0, 0.0]);
-        assert_eq!(host.lock().unwrap().rumble, [(2, u16::MAX, 0)]);
+        assert_eq!(host.lock().unwrap().rumble, [(2, [u16::MAX, 0, 0, 0])]);
         // And off again.
         host.lock().unwrap().pads[2] = None;
         host.lock().unwrap().keys.clear();
@@ -2006,6 +2010,9 @@ mod tests {
         rumble(device, &[0.5, 1.0, 1.0, 1.0]);
         rumble(&hub.devices[FALLBACK], &[1.0; 4]);
         rumble(device, std::ptr::null());
-        assert_eq!(host.lock().unwrap().rumble, [(2, 32767, 65535), (2, 0, 0)]);
+        assert_eq!(
+            host.lock().unwrap().rumble,
+            [(2, [32767, 65535, 65535, 65535]), (2, [0; 4])]
+        );
     }
 }

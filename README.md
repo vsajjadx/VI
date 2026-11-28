@@ -17,10 +17,12 @@ VI accepts a compatible title dump supplied by the user. Windows 10 or 11 x64, a
 - Direct play and settings use the same saved profile.
 - Optional shader preload with progress for each stage. A successful preload is reused on subsequent launches when the title, runtime and graphics driver remain compatible.
 - The first-scene graphics option prioritizes visible textures and pipelines while the title starts.
+- A dark in-game settings panel opens in the upper-left corner with **F1**.
+- DualSense and DualSense Edge gameplay controls and vibration over USB and Bluetooth.
 
 By default VI keeps its cache in `VI-Cache` beside the selected title executable. Use **Cache folder** in VI Settings to choose a different location. Save the settings to use the same location from **VI.exe**. CLI users can set `VI_CACHE_DIR` or `[paths].cache_dir` in `vi.toml`.
 
-Runtime data and logs live under `%LOCALAPPDATA%\VI`. Launcher settings live under `%LOCALAPPDATA%\VI-Settings`. **Open logs** in VI Settings opens the play log folder.
+Runtime data and logs live under `%LOCALAPPDATA%\VI`. Launcher settings live under `%LOCALAPPDATA%\VI-Settings`.
 
 ## Build from source
 
@@ -44,3 +46,5 @@ VI was rebranded and published independently on 2026-11-28. This modified source
 VI builds on [Kemerd/VIctory-NVIDIA-RT](https://github.com/Kemerd/VIctory-NVIDIA-RT), [trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA), [readmet3xt-lab/foxhound](https://github.com/readmet3xt-lab/foxhound), and [Marvisak/VIctory](https://github.com/Marvisak/VIctory). Further contributions came from [fxceless](https://github.com/fxceless/victory-fork), [avatarmanz](https://github.com/avatarmanz/VIctory-7900XTX), [codec-d](https://github.com/codec-d/cool_fox), [DexNom](https://github.com/DexNom/VIctory), [Belobug](https://github.com/Belobug/VIctory-Belobug-AMD), and contributors recorded in the Git history and original [foxhound](docs/README-foxhound.md) and [fxceless](docs/README-fxceless.md) notices.
 
 NVIDIA Streamline, DLSS and Reflex are NVIDIA products. AMD FidelityFX and FSR are AMD products. Their respective notices accompany their runtime files. Much of the inherited code was written with [Claude Code](https://claude.com/claude-code).
+
+The [KytyPS5 controller implementation](https://github.com/vsajjadx/KytyPS5/tree/ca5727929e2c2649fb2e2f850fc1d9f0c3f9ce5c/src/libs) was a behavioral reference for the DualSense work.

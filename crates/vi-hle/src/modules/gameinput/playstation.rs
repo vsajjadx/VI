@@ -13,6 +13,10 @@
 //! marquezini), GPL-3.0 like this crate. Its report layouts are the ones
 //! Linux's `hid-playstation` and `hid-sony` drivers read and write. Its
 //! generic HID pads are not ported: this reader opens Sony's pads only.
+//!
+//! KytyPS5's DualSense handling is a reference for transport and feedback
+//! behavior. An Xbox GameInput pad exposes two motor channels here, so
+//! trigger motor feedback is folded into the corresponding body motor.
 
 use super::{
     A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
@@ -29,6 +33,7 @@ const DONGLE: u16 = 0x0BA0;
 pub(super) enum Sony {
     DualShock4,
     DualSense,
+    DualSenseEdge,
 }
 
 impl Sony {
@@ -38,7 +43,8 @@ impl Sony {
             // Both revisions, and the wireless adapter.
             (SONY, 0x05C4 | 0x09CC | DONGLE) => Some(Sony::DualShock4),
             // DualSense and DualSense Edge.
-            (SONY, 0x0CE6 | 0x0DF2) => Some(Sony::DualSense),
+            (SONY, 0x0CE6) => Some(Sony::DualSense),
+            (SONY, 0x0DF2) => Some(Sony::DualSenseEdge),
             _ => None,
         }
     }
@@ -49,7 +55,7 @@ impl Sony {
     fn full_reports_feature(self) -> u8 {
         match self {
             Sony::DualShock4 => 0x02,
-            Sony::DualSense => 0x05,
+            Sony::DualSense | Sony::DualSenseEdge => 0x05,
         }
     }
 
@@ -59,7 +65,7 @@ impl Sony {
     fn pairing_feature(self) -> u8 {
         match self {
             Sony::DualShock4 => 0x12,
-            Sony::DualSense => 0x09,
+            Sony::DualSense | Sony::DualSenseEdge => 0x09,
         }
     }
 
@@ -68,6 +74,7 @@ impl Sony {
         match self {
             Sony::DualShock4 => "DualShock 4",
             Sony::DualSense => "DualSense",
+            Sony::DualSenseEdge => "DualSense Edge",
         }
     }
 }
@@ -118,9 +125,11 @@ pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadStat
     // Offsets of the sticks (LX LY RX RY), the triggers (L2 R2) and the
     // three button bytes.
     let (sticks, triggers, buttons) = match (pad, report.first()?, bluetooth) {
-        (Sony::DualSense, 0x01, false) => (1, 5, 8),
-        (Sony::DualSense, 0x31, true) => (2, 6, 9),
-        (Sony::DualSense, 0x01, true) => (1, 8, 5),
+        (Sony::DualSense | Sony::DualSenseEdge, 0x01, false) if report.len() >= 64 => (1, 5, 8),
+        (Sony::DualSense | Sony::DualSenseEdge, 0x31, true) if intact_dualsense_bt(report) => {
+            (2, 6, 9)
+        }
+        (Sony::DualSense | Sony::DualSenseEdge, 0x01, true) => (1, 8, 5),
         (Sony::DualShock4, 0x01, _) => (1, 8, 5),
         (Sony::DualShock4, 0x11, _) => (3, 10, 7),
         _ => return None,
@@ -129,8 +138,11 @@ pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadStat
         return None;
     }
     let bytes = &report[buttons..buttons + 3];
-    // 0 to 255 with 128 centred; down is positive on the pad, up here.
-    let axis = |v: u8| ((f32::from(v) - 127.5) / 127.5).clamp(-1.0, 1.0);
+    // map both ends and the DualSense center exactly, without a dead zone.
+    let axis = |v: u8| match pad {
+        Sony::DualShock4 => (f32::from(v) - 127.5) / 127.5,
+        _ => (f32::from(v) - 128.0) / if v > 128 { 127.0 } else { 128.0 },
+    };
     Some(PadState {
         buttons: BUTTONS
             .iter()
@@ -194,6 +206,36 @@ fn crc32(parts: &[&[u8]]) -> u32 {
     !crc
 }
 
+/// Windows can pad a HID report. The checksum still covers the Sony packet
+/// and the Bluetooth input header, up to the fixed offset of its checksum.
+fn intact_dualsense_bt(report: &[u8]) -> bool {
+    report.get(..78).is_some_and(|packet| {
+        packet[74..] == crc32(&[&[0xA1], &packet[..74]]).to_le_bytes()
+    })
+}
+
+/// Sony enables the improved compatible vibration flag on Edge and on
+/// standard DualSense firmware with feature version 2.21 or later.
+fn improved_vibration(pad: Sony, firmware: &[u8]) -> bool {
+    pad == Sony::DualSenseEdge
+        || pad == Sony::DualSense
+            && firmware.get(44..46).is_some_and(|version| {
+                u16::from_le_bytes([version[0], version[1]]) >= 0x0221
+            })
+}
+
+/// Xbox requests main and trigger motors separately. DualSense has no
+/// equivalent trigger rumble motors, so carry that intensity into its
+/// corresponding body motor instead of treating it as trigger resistance.
+fn compatible_motors(pad: Sony, [low, high, left, right]: [u16; 4]) -> (u16, u16) {
+    match pad {
+        Sony::DualShock4 => (low, high),
+        Sony::DualSense | Sony::DualSenseEdge => {
+            (low.saturating_add(left), high.saturating_add(right))
+        }
+    }
+}
+
 /// The output report that sets the motors (`low` the left, heavy one;
 /// `high` the right, light one); lights and the DualSense's adaptive
 /// triggers are left as they are. Over Bluetooth the report is 78 bytes
@@ -205,20 +247,22 @@ pub(super) fn rumble_report(
     pad: Sony,
     bluetooth: bool,
     length: usize,
-    low: u16,
-    high: u16,
+    (low, high): (u16, u16),
+    sequence: u8,
+    improved: bool,
 ) -> Vec<u8> {
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
-    let mut r = vec![0u8; if bluetooth { 78 } else { length.max(32) }];
+    let min_usb = if pad == Sony::DualShock4 { 32 } else { 48 };
+    let mut r = vec![0u8; if bluetooth { 78 } else { length.max(min_usb) }];
     // Where the part both transports share (flags, then the motors) starts.
     let common = match (pad, bluetooth) {
-        (Sony::DualSense, false) => {
+        (Sony::DualSense | Sony::DualSenseEdge, false) => {
             r[0] = 0x02;
             1
         }
-        (Sony::DualSense, true) => {
+        (Sony::DualSense | Sony::DualSenseEdge, true) => {
             r[0] = 0x31;
-            r[1] = 0x00; // sequence 0
+            r[1] = (sequence & 0x0F) << 4;
             r[2] = 0x10; // the tag Sony's driver sends
             3
         }
@@ -234,13 +278,18 @@ pub(super) fn rumble_report(
     };
     // DualSense: compatible vibration and haptics select. DualShock 4: the
     // motors only (not the light bar).
-    r[common] = match pad {
-        Sony::DualSense => 0x03,
-        Sony::DualShock4 => 0x01,
-    };
     let motors = match pad {
-        Sony::DualSense => common + 2,
-        Sony::DualShock4 => common + 3,
+        Sony::DualSense | Sony::DualSenseEdge => {
+            r[common] = if improved { 0x02 } else { 0x03 };
+            if improved {
+                r[common + 38] = 0x04;
+            }
+            common + 2
+        }
+        Sony::DualShock4 => {
+            r[common] = 0x01;
+            common + 3
+        }
     };
     r[motors] = high;
     r[motors + 1] = low;
@@ -316,7 +365,7 @@ pub(super) fn slots(
 mod host {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{LazyLock, Mutex, PoisonError};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
         DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
@@ -342,7 +391,8 @@ mod host {
     use windows_sys::Win32::System::Threading::CreateEventW;
 
     use super::{
-        DONGLE, PadState, SONY, Sony, dongle_empty, mac, parse, rumble_report, serial_mac,
+        DONGLE, PadState, SONY, Sony, compatible_motors, dongle_empty, improved_vibration,
+        mac, parse, rumble_report, serial_mac,
     };
 
     /// How often to look for newly connected pads.
@@ -357,11 +407,13 @@ mod host {
     /// The longest a reader waits for a rumble report to go out before it
     /// gives up on it and reads on.
     const WRITE_MS: u32 = 100;
+    const RETRY_WRITE: Duration = Duration::from_millis(100);
 
     struct Pad {
         /// This connection's: a pad that reconnects gets a new one.
         id: u64,
         path: Vec<u16>,
+        kind: Sony,
         /// The pad's Bluetooth address, the same over USB and Bluetooth:
         /// one pad seen through both is opened once.
         mac: Option<[u8; 6]>,
@@ -406,9 +458,9 @@ mod host {
     /// Asks pad `id` (a connection id from [`pads`]) to run its motors at
     /// these speeds; its reader sends them with the next report. A pad that
     /// went away is ignored.
-    pub(in super::super) fn rumble(id: u64, low: u16, high: u16) {
+    pub(in super::super) fn rumble(id: u64, motors: [u16; 4]) {
         if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
-            pad.rumble = (low, high);
+            pad.rumble = compatible_motors(pad.kind, motors);
         }
     }
 
@@ -435,7 +487,7 @@ mod host {
     }
 
     impl Reports {
-        fn for_device(handle: HANDLE) -> Option<Self> {
+        fn for_device(handle: HANDLE, writable: bool) -> Option<Self> {
             let mut data = 0;
             // SAFETY: the device is open and the output is writable.
             if !unsafe { HidD_GetPreparsedData(handle, &mut data) } {
@@ -447,14 +499,21 @@ mod host {
             unsafe { HidD_FreePreparsedData(data) };
             if status != HIDP_STATUS_SUCCESS
                 || caps.InputReportByteLength == 0
-                || caps.FeatureReportByteLength == 0
+                // only the Generic Desktop gamepad/joystick collection
+                // carries gameplay input, even for multi-interface pads.
+                || (caps.UsagePage, caps.Usage) != (0x01, 0x05)
+                    && (caps.UsagePage, caps.Usage) != (0x01, 0x04)
             {
                 return None;
             }
             Some(Self {
                 input: vec![0; usize::from(caps.InputReportByteLength)],
                 feature: vec![0; usize::from(caps.FeatureReportByteLength)],
-                output: usize::from(caps.OutputReportByteLength),
+                output: if writable {
+                    usize::from(caps.OutputReportByteLength)
+                } else {
+                    0
+                },
             })
         }
     }
@@ -463,6 +522,9 @@ mod host {
     /// pad did not answer. A round trip to the pad, so over Bluetooth it also
     /// tells whether the pad is still there.
     fn feature(handle: HANDLE, id: u8, buffer: &mut [u8]) -> bool {
+        if buffer.is_empty() {
+            return false;
+        }
         buffer.fill(0);
         buffer[0] = id;
         // SAFETY: the buffer is as long as we say.
@@ -477,28 +539,29 @@ mod host {
         feature(handle, pad.full_reports_feature(), buffer)
     }
 
-    /// The pad's Bluetooth address, `None` when it does not tell: from its
-    /// pairing report, or for a DualShock 4 on Bluetooth (no pairing report
-    /// there) from the serial number Windows gives the device.
+    /// Use the Bluetooth address from the pairing report when available,
+    /// or the serial number Windows supplies for a Bluetooth HID device.
     fn address(handle: HANDLE, pad: Sony, bluetooth: bool, buffer: &mut [u8]) -> Option<[u8; 6]> {
-        if pad == Sony::DualShock4 && bluetooth {
-            let mut serial = [0u16; 128];
-            // SAFETY: the buffer is as long as we say, in bytes.
-            let ok = unsafe {
-                HidD_GetSerialNumberString(
-                    handle,
-                    serial.as_mut_ptr().cast(),
-                    size_of_val(&serial) as u32,
-                )
-            };
-            let end = serial.iter().position(|&c| c == 0).unwrap_or(serial.len());
-            return ok
-                .then(|| serial_mac(&String::from_utf16_lossy(&serial[..end])))
-                .flatten();
+        if !(pad == Sony::DualShock4 && bluetooth)
+            && feature(handle, pad.pairing_feature(), buffer)
+            && let Some(address) = mac(buffer)
+        {
+            return Some(address);
         }
-        feature(handle, pad.pairing_feature(), buffer)
-            .then(|| mac(buffer))
-            .flatten()
+        if !bluetooth {
+            return None;
+        }
+        let mut serial = [0u16; 128];
+        // SAFETY: the buffer is as long as we say, in bytes.
+        let ok = unsafe {
+            HidD_GetSerialNumberString(
+                handle,
+                serial.as_mut_ptr().cast(),
+                size_of_val(&serial) as u32,
+            )
+        };
+        let end = serial.iter().position(|&c| c == 0).unwrap_or(serial.len());
+        ok.then(|| serial_mac(&String::from_utf16_lossy(&serial[..end]))).flatten()
     }
 
     /// Writes one output report, waiting at most [`WRITE_MS`] for it;
@@ -526,7 +589,7 @@ mod host {
         }
         // SAFETY: the write started above.
         if unsafe { GetOverlappedResultEx(handle, &overlapped, &mut put, WRITE_MS, 0) } != 0 {
-            return true;
+            return put as usize == report.len();
         }
         // SAFETY: cancel the write and wait for it to end, so nothing reads
         // the report once we return.
@@ -573,22 +636,27 @@ mod host {
             // The Bluetooth HID service in the path; reports longer than USB's
             // 64 bytes are Bluetooth's too.
             let bluetooth = lower.contains("{00001124-") || reports.input.len() > 64;
-            let link = Link {
-                pad,
-                dongle,
-                bluetooth,
-            };
             let name = pad.name();
-            // A paired pad that is switched off can still be listed over
-            // Bluetooth, and the DualShock 4 adapter without a pad: it does
-            // not answer.
-            if !full_reports(handle, pad, &mut reports.feature) {
-                tracing::debug!(path = %lower, pad = name, "PlayStation pad listed but not answering");
+            // Keep DualSense input available if its calibration request is
+            // unavailable. A valid short report still contains gamepad state.
+            let calibrated = full_reports(handle, pad, &mut reports.feature);
+            if !calibrated && pad == Sony::DualShock4 {
                 // SAFETY: just opened, nothing else has it.
                 unsafe { CloseHandle(handle) };
                 continue;
             }
             let mac = address(handle, pad, bluetooth, &mut reports.feature);
+            let improved = pad == Sony::DualSenseEdge
+                || pad == Sony::DualSense
+                    && reports.output != 0
+                    && feature(handle, 0x20, &mut reports.feature)
+                    && improved_vibration(pad, &reports.feature);
+            let link = Link {
+                pad,
+                dongle,
+                bluetooth,
+                improved,
+            };
             static NEXT_ID: AtomicU64 = AtomicU64::new(0);
             let id = {
                 let mut pads = lock();
@@ -598,6 +666,7 @@ mod host {
                     pads.push(Pad {
                         id,
                         path: path.clone(),
+                        kind: pad,
                         mac,
                         state: None,
                         rumble: (0, 0),
@@ -617,7 +686,7 @@ mod host {
                 unsafe { CloseHandle(handle) };
                 continue;
             };
-            tracing::info!(path = %lower, pad = name, bluetooth, "PlayStation pad connected");
+            tracing::debug!(path = %lower, pad = name, bluetooth, calibrated, "PlayStation interface opened");
             let raw = handle as usize;
             if let Err(error) = std::thread::Builder::new()
                 .name("PlayStation pad reader".into())
@@ -638,6 +707,7 @@ mod host {
         /// The DualShock 4 adapter, which reports while no pad is paired.
         dongle: bool,
         bluetooth: bool,
+        improved: bool,
     }
 
     /// Reads reports until the pad goes away, then forgets it. Between
@@ -649,10 +719,14 @@ mod host {
             pad: kind,
             dongle,
             bluetooth,
+            improved,
         } = link;
         // Sets the state, and tells the motor speeds the title wants.
         let set = |state: Option<PadState>| {
             lock().iter_mut().find(|pad| pad.id == id).map(|pad| {
+                if state.is_none() {
+                    pad.rumble = (0, 0);
+                }
                 pad.state = state;
                 pad.rumble
             })
@@ -667,21 +741,31 @@ mod host {
         // The speeds the pad was sent last (a new connection's motors are
         // still) and the ones the title wants.
         let (mut sent, mut wanted) = ((0, 0), (0, 0));
+        let mut sequence = 0u8;
+        let mut next_write = Instant::now();
+        let mut reported = false;
         let mut write_failed = false;
         let why = 'pad: loop {
             if event.is_null() {
                 break 'pad "no event";
             }
-            if wanted != sent && reports.output > 0 && !wrote.is_null() {
-                sent = wanted;
-                let report = rumble_report(kind, bluetooth, reports.output, wanted.0, wanted.1);
-                if !write(handle, wrote, &report) && !write_failed {
-                    write_failed = true;
-                    tracing::info!(
-                        pad = kind.name(),
-                        bluetooth,
-                        "a PlayStation pad rumble report did not go out"
-                    );
+            if wanted != sent
+                && reports.output > 0
+                && !wrote.is_null()
+                && Instant::now() >= next_write
+            {
+                let report =
+                    rumble_report(kind, bluetooth, reports.output, wanted, sequence, improved);
+                sequence = sequence.wrapping_add(1);
+                if write(handle, wrote, &report) {
+                    sent = wanted;
+                    write_failed = false;
+                } else {
+                    next_write = Instant::now() + RETRY_WRITE;
+                    if !write_failed {
+                        write_failed = true;
+                        tracing::debug!(pad = kind.name(), bluetooth, "PlayStation vibration write failed");
+                    }
                 }
             }
             // SAFETY: plain data; only the event is set.
@@ -720,6 +804,7 @@ mod host {
                 // Silent: whatever was held is not held any more, and the
                 // pad may be gone without the read failing.
                 set(None);
+                wanted = (0, 0);
                 if !full_reports(handle, kind, &mut reports.feature) {
                     // SAFETY: cancel the read and wait for it to end, so
                     // nothing writes into the input buffer once we return.
@@ -740,6 +825,15 @@ mod host {
             if let Some(state) = state
                 && let Some(asked) = set(state)
             {
+                if !reported && state.is_some() {
+                    reported = true;
+                    tracing::info!(
+                        pad = kind.name(),
+                        bluetooth,
+                        rumble = reports.output != 0,
+                        "PlayStation pad connected"
+                    );
+                }
                 wanted = asked;
             }
         };
@@ -750,6 +844,10 @@ mod host {
             "PlayStation pad disconnected"
         );
         lock().retain(|pad| pad.id != id);
+        if sent != (0, 0) && !wrote.is_null() {
+            let stop = rumble_report(kind, bluetooth, reports.output, (0, 0), sequence, improved);
+            let _ = write(handle, wrote, &stop);
+        }
         // SAFETY: ours, and nothing uses them any more.
         unsafe {
             for event in [event, wrote] {
@@ -761,17 +859,17 @@ mod host {
         }
     }
 
-    /// The pad at `path` opened for reading and writing, which pad it is and
+    /// The pad at `path` opened for reading, with writing if available, and
     /// whether it is the DualShock 4 adapter; `None` when it is something
     /// else or cannot be opened.
     fn open(path: &[u16]) -> Option<(HANDLE, Reports, Sony, bool)> {
         let mut name = path.to_vec();
         name.push(0);
-        // SAFETY: a terminated path; no security attributes or template.
-        let handle = unsafe {
+        let with_access = |access| unsafe {
+            // SAFETY: a terminated path; no security attributes or template.
             CreateFileW(
                 name.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
+                access,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 std::ptr::null(),
                 OPEN_EXISTING,
@@ -779,6 +877,11 @@ mod host {
                 std::ptr::null_mut(),
             )
         };
+        let mut handle = with_access(GENERIC_READ | GENERIC_WRITE);
+        let writable = handle != INVALID_HANDLE_VALUE;
+        if !writable {
+            handle = with_access(GENERIC_READ);
+        }
         if handle == INVALID_HANDLE_VALUE {
             return None;
         }
@@ -791,7 +894,7 @@ mod host {
             .then(|| Sony::of(attributes.VendorID, attributes.ProductID))
             .flatten();
         if let Some(pad) = ours
-            && let Some(reports) = Reports::for_device(handle)
+            && let Some(reports) = Reports::for_device(handle, writable)
         {
             let dongle = attributes.VendorID == SONY && attributes.ProductID == DONGLE;
             return Some((handle, reports, pad, dongle));
@@ -968,12 +1071,38 @@ mod tests {
     }
 
     #[test]
+    fn dualsense_center_is_neutral_and_truncated_usb_is_rejected() {
+        let report = dualsense_usb([128; 4], [0; 2], [8, 0, 0]);
+        assert_eq!(
+            parse(Sony::DualSense, &report, false),
+            Some(PadState::default())
+        );
+        assert_eq!(parse(Sony::DualSense, &report[..11], false), None);
+    }
+
+    #[test]
+    fn a_full_bluetooth_report_rejects_corruption_and_accepts_windows_padding() {
+        let mut report = [0u8; 547];
+        report[0] = 0x31;
+        report[2..6].fill(128);
+        report[9] = 0x20 | 8;
+        let crc = crc32(&[&[0xA1], &report[..74]]);
+        report[74..78].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(parse(Sony::DualSense, &report, true).unwrap().buttons, A);
+        assert_eq!(parse(Sony::DualSense, &report[..77], true), None);
+        report[9] ^= 0x20;
+        assert_eq!(parse(Sony::DualSense, &report, true), None);
+    }
+
+    #[test]
     fn bluetooth_reports_read_one_byte_further_in() {
         let mut report = [0u8; 78];
         report[0] = 0x31;
         report[2..6].copy_from_slice(&[128, 0, 255, 128]); // left up, right right
         report[7] = 255; // R2
         report[9] = 0x80 | 8; // triangle, D-pad centred
+        let crc = crc32(&[&[0xA1], &report[..74]]);
+        report[74..78].copy_from_slice(&crc.to_le_bytes());
         let pad = parse(Sony::DualSense, &report, true).unwrap();
         assert_eq!(pad.buttons, Y);
         assert_eq!(
@@ -997,8 +1126,7 @@ mod tests {
         assert!((pad.left_trigger - 0.5).abs() < 0.01);
     }
 
-    // Ported from VIscosity's hid.rs tests (commit d8db7a0), adapted to
-    // this reader: sticks centre at 127.5 here, so 128 reads as nearly 0.
+    // Ported from VIscosity's hid.rs tests (commit d8db7a0).
 
     /// A DualSense USB report: sticks, triggers, counter, three button
     /// bytes, the rest zero.
@@ -1034,8 +1162,11 @@ mod tests {
         let mut full = vec![0x31, 0x00];
         full.extend(&usb[1..]);
         full.resize(78, 0);
+        let crc = crc32(&[&[0xA1], &full[..74]]);
+        full[74..78].copy_from_slice(&crc.to_le_bytes());
         let pad = parse(Sony::DualSense, &full, true).unwrap();
         assert_eq!(pad, parse(Sony::DualSense, &usb, false).unwrap());
+        assert_eq!(parse(Sony::DualSenseEdge, &full, true), Some(pad));
         assert_eq!(pad.buttons, Y | LEFT_STICK | VIEW);
         assert_eq!(
             (pad.left_x, pad.left_y, pad.right_x, pad.right_y),
@@ -1114,33 +1245,62 @@ mod tests {
 
     #[test]
     fn rumble_reports_put_the_motors_where_sony_reads_them() {
-        let r = rumble_report(Sony::DualSense, false, 48, 0xFF00, 0x8000);
+        let r = rumble_report(Sony::DualSense, false, 48, (0xFF00, 0x8000), 0, false);
         assert_eq!(r.len(), 48);
         assert_eq!(&r[..5], &[0x02, 0x03, 0x00, 0x80, 0xFF]);
-        let r = rumble_report(Sony::DualShock4, false, 32, 0x1000, 0x2000);
+        let r = rumble_report(Sony::DualShock4, false, 32, (0x1000, 0x2000), 0, false);
         assert_eq!(r.len(), 32);
         assert_eq!(&r[..6], &[0x05, 0x01, 0x00, 0x00, 0x20, 0x10]);
         // Over Bluetooth the CRC ends the 78-byte report however long the
         // write is.
-        for pad in [Sony::DualSense, Sony::DualShock4] {
+        for pad in [Sony::DualSense, Sony::DualSenseEdge, Sony::DualShock4] {
             for length in [78, 547] {
-                let r = rumble_report(pad, true, length, 0xFFFF, 0);
+                let r = rumble_report(pad, true, length, (0xFFFF, 0), 0, false);
                 assert_eq!(r.len(), length);
                 let crc = crc32(&[&[0xA2], &r[..74]]);
                 assert_eq!(&r[74..78], &crc.to_le_bytes());
                 assert!(r[78..].iter().all(|&b| b == 0));
             }
         }
-        let r = rumble_report(Sony::DualSense, true, 547, 0xFFFF, 0);
+        let r = rumble_report(Sony::DualSense, true, 547, (0xFFFF, 0), 0, false);
         assert_eq!(&r[..7], &[0x31, 0x00, 0x10, 0x03, 0x00, 0x00, 0xFF]);
-        let r = rumble_report(Sony::DualShock4, true, 547, 0xFFFF, 0);
+        let r = rumble_report(Sony::DualShock4, true, 547, (0xFFFF, 0), 0, false);
         assert_eq!(&r[..8], &[0x11, 0xC0, 0x00, 0x01, 0x00, 0x00, 0x00, 0xFF]);
+    }
+
+    #[test]
+    fn dualsense_rumble_uses_current_firmware_encoding_and_bluetooth_sequence() {
+        let mut firmware = [0; 64];
+        assert!(!improved_vibration(Sony::DualSense, &firmware));
+        firmware[44..46].copy_from_slice(&0x0221u16.to_le_bytes());
+        assert!(improved_vibration(Sony::DualSense, &firmware));
+        assert!(!improved_vibration(Sony::DualSense, &firmware[..45]));
+        assert!(improved_vibration(Sony::DualSenseEdge, &[]));
+        assert!(!improved_vibration(Sony::DualShock4, &firmware));
+
+        let r = rumble_report(Sony::DualSenseEdge, true, 78, (0x2300, 0x7200), 17, true);
+        assert_eq!(&r[..7], &[0x31, 0x10, 0x10, 0x02, 0, 0x72, 0x23]);
+        assert_eq!(r[41], 0x04);
+        assert_eq!(&r[74..], &crc32(&[&[0xA2], &r[..74]]).to_le_bytes());
+    }
+
+    #[test]
+    fn dualsense_carries_trigger_motor_intensity_without_overflow() {
+        assert_eq!(
+            compatible_motors(Sony::DualSense, [0, 0x1000, 0x4000, 0xEFFF]),
+            (0x4000, u16::MAX)
+        );
+        assert_eq!(
+            compatible_motors(Sony::DualSenseEdge, [u16::MAX, 0x1000, 1, 0]),
+            (u16::MAX, 0x1000)
+        );
+        assert_eq!(compatible_motors(Sony::DualShock4, [1, 2, 3, 4]), (1, 2));
     }
 
     #[test]
     fn sony_pads_are_known_by_vendor_and_product() {
         assert_eq!(Sony::of(0x054C, 0x0CE6), Some(Sony::DualSense));
-        assert_eq!(Sony::of(0x054C, 0x0DF2), Some(Sony::DualSense));
+        assert_eq!(Sony::of(0x054C, 0x0DF2), Some(Sony::DualSenseEdge));
         assert_eq!(Sony::of(0x054C, 0x05C4), Some(Sony::DualShock4));
         assert_eq!(Sony::of(0x054C, 0x09CC), Some(Sony::DualShock4));
         assert_eq!(Sony::of(0x054C, 0x0BA0), Some(Sony::DualShock4));
@@ -1152,7 +1312,7 @@ mod tests {
     /// prints every change of state for `VI_PAD_SECONDS` (default 20).
     #[cfg(windows)]
     #[test]
-    #[ignore = "needs a pad: cargo test -p vi-runtime-hle connected_playstation_pads -- --ignored --nocapture"]
+    #[ignore = "needs a pad: cargo test -p vi-hle connected_playstation_pads -- --ignored --nocapture"]
     fn connected_playstation_pads() {
         use std::time::{Duration, Instant};
         let found = Instant::now();
@@ -1162,11 +1322,11 @@ mod tests {
         let ids: Vec<u64> = pads().iter().map(|&(id, _)| id).collect();
         eprintln!("PlayStation pads: {ids:?}");
         for &id in &ids {
-            rumble(id, 0xFFFF, 0x8000);
+            rumble(id, [0xFFFF, 0x8000, 0, 0]);
         }
         std::thread::sleep(Duration::from_secs(1));
         for &id in &ids {
-            rumble(id, 0, 0);
+            rumble(id, [0; 4]);
         }
         let seconds = std::env::var("VI_PAD_SECONDS")
             .ok()

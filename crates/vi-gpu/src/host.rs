@@ -10854,8 +10854,10 @@ impl Host {
             } else {
                 crate::popwatch::take(&self.device, list, texture)
             };
-            p.panel.draw(self, copy, &back, (width, height), format);
-            p.notice.draw(self, copy, &back, (width, height), format);
+            if !menu::Menu::open() {
+                p.panel.draw(self, copy, &back, (width, height), format);
+                p.notice.draw(self, copy, &back, (width, height), format);
+            }
             p.menu.draw(self, copy, &back, (width, height), format);
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
