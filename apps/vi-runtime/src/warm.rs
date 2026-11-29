@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use vi_hle::known_pipelines as known;
 
+pub(crate) const DONE_FILE: &str = "warm-done-v2.txt";
+
 /// Pipelines a process makes before another takes its place: the compiler's
 /// and the translations' memory goes with it.
 const AT_ONCE: usize = 40;
@@ -65,6 +67,14 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
+fn optional_text(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
 pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
@@ -84,27 +94,28 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         h.update(program.as_bytes());
         h.finalize().to_hex()[..16].to_owned()
     };
-    let done_file = dir.join("warm-done.txt");
-    let bad_file = dir.join("warm-bad.txt");
-    let keys = known::keys(&dir);
-    let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
+    // The old book also recorded refusals as successes. Keep its caches
+    // available, but certify only genuinely successful results in this book.
+    let done_file = dir.join(DONE_FILE);
+    let keys = known::WarmCatalog::open(&dir).context("opening the pipeline catalog")?.keys();
+    let listed = optional_text(&done_file)?;
     let mut done: HashSet<&str> = HashSet::new();
     for line in listed.lines() {
         if let Some((of, key)) = line.split_once(' ')
             && of == fingerprint
+            && key.len() == 32
+            && key.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             done.insert(key);
         }
     }
-    let bad = std::fs::read_to_string(&bad_file).unwrap_or_default();
-    let bad: HashSet<&str> = bad.lines().filter_map(|l| l.split(' ').next()).collect();
-    let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
+    let early = optional_text(&dir.join("early-pipelines.txt"))?;
     let early: HashSet<&str> = early.lines().collect();
     // Those earlier runs drew with first, the others in no order (by key).
     let mut all: Vec<usize> = (0..keys.len())
         .filter(|&n| {
             let key = keys[n].as_str();
-            (again || !done.contains(key)) && !bad.contains(key) && (!used || early.contains(key))
+            (again || !done.contains(key)) && (!used || early.contains(key))
         })
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
@@ -115,28 +126,35 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
     println!(
-        "{} pipelines known, {} made before ({fingerprint}), {} bad; {} to make, {jobs} processes",
+        "{} pipelines known, {} made before ({fingerprint}); {} to make, {jobs} processes",
         keys.len(),
         done.len(),
-        bad.len(),
         all.len()
     );
     let chunks: Vec<&[usize]> = all.chunks(AT_ONCE).collect();
     let next = AtomicUsize::new(0);
     let state = Mutex::new((Vec::<f64>::new(), 0usize, 0usize));
+    let failure = Mutex::new(None);
     let done_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?);
     // (Read back by the runs: these are made beside the others, not before.)
     let slow_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?);
-    let bad_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&bad_file)?);
     std::thread::scope(|s| {
         for _ in 0..jobs.min(chunks.len()) {
             s.spawn(|| {
                 while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if lock(&failure).is_some() {
+                        return;
+                    }
                     let mut rest = chunk;
                     while !rest.is_empty() {
-                        let (made, ended) = child(rest, |n, ms, there| {
-                            if ms >= SLOW_MS {
-                                let _ = writeln!(lock(&slow_out), "\n{} {ms:.0}", keys[n]);
+                        let outcome = child(rest, |n, ms, there| {
+                            if there {
+                                if ms >= SLOW_MS {
+                                    lock(&slow_out).write_all(format!("\n{} {ms:.0}\n", keys[n]).as_bytes())
+                                        .context("recording a slow pipeline")?;
+                                }
+                                lock(&done_out).write_all(format!("\n{fingerprint} {}\n", keys[n]).as_bytes())
+                                    .context("recording a warmed pipeline's result")?;
                             }
                             let mut state = lock(&state);
                             state.0.push(ms);
@@ -147,17 +165,23 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                             }
                             let processed = count + state.2;
                             drop(state);
-                            let _ = writeln!(lock(&done_out), "{fingerprint} {}", keys[n]);
                             if let Some(progress) = &progress {
                                 progress.report(processed, false);
                             }
+                            Ok(())
                         });
+                        let (made, ended) = match outcome {
+                            Ok(outcome) => outcome,
+                            Err(error) => {
+                                lock(&failure).get_or_insert(error);
+                                return;
+                            }
+                        };
                         rest = &rest[made.min(rest.len())..];
                         match (ended, rest.split_first()) {
                             (Some(why), Some((&n, after))) => {
                                 // The one it was at.
                                 println!("pipeline {n} {}: {why}", keys[n]);
-                                let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
                                 let mut state = lock(&state);
                                 state.2 += 1;
                                 let processed = state.0.len() + state.2;
@@ -174,6 +198,11 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
             });
         }
     });
+    lock(&slow_out).sync_data().context("saving slow pipelines")?;
+    lock(&done_out).sync_data().context("saving progress of warmed pipelines")?;
+    if let Some(error) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(error);
+    }
     let (mut times, refused, crashed) = state.into_inner().unwrap_or_else(|e| e.into_inner());
     if let Some(progress) = &progress {
         progress.report(times.len() + crashed, true);
@@ -182,7 +211,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let at = |q: f64| times.get((times.len() as f64 * q) as usize).copied().unwrap_or(0.0);
     println!(
         "{} made in {:.0} s ({refused} have no host pipeline, {crashed} ended their process); ms each: median {:.1}, p90 {:.1}, p99 {:.1}, most {:.0}, sum {:.0} s",
-        times.len(),
+        times.len() - refused,
         began.elapsed().as_secs_f64(),
         at(0.5),
         at(0.9),
@@ -190,6 +219,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         times.last().copied().unwrap_or(0.0),
         times.iter().sum::<f64>() / 1e3
     );
+    anyhow::ensure!(crashed == 0, "{crashed} pipeline warm-up attempts were interrupted and can be retried");
     Ok(())
 }
 
@@ -205,16 +235,15 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
     let dir = folder()?;
     let cfg = vi_core::Config::load()?;
     known::use_library(cfg.cache_subdir("shaders")?);
-    let keys = known::keys(&dir);
-    let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap_or_default();
-    let (bad, early, slow) = (read("warm-bad.txt"), read("early-pipelines.txt"), read("slow-pipelines.txt"));
-    let bad: HashSet<&str> = bad.lines().filter_map(|l| l.split(' ').next()).collect();
+    let catalog = known::WarmCatalog::open(&dir).context("opening the pipeline catalog for the library")?;
+    let keys = catalog.keys();
+    let (early, slow) = (optional_text(&dir.join("early-pipelines.txt"))?, optional_text(&dir.join("slow-pipelines.txt"))?);
     let early: HashSet<&str> = early.lines().collect();
     let slow: HashSet<&str> = slow.lines().filter_map(|l| l.split(' ').next()).filter(|k| !k.is_empty()).collect();
     let mut all: Vec<usize> = (0..keys.len())
         .filter(|&n| {
             let key = keys[n].as_str();
-            !bad.contains(key) && (early.contains(key) || slow.contains(key))
+            early.contains(key) || slow.contains(key)
         })
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
@@ -225,12 +254,13 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
     println!("into the pipeline library: {} pipelines (loading and slow ones), {threads} threads", all.len());
     let began = Instant::now();
     let (count, made) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let failure = Mutex::new(None);
     std::thread::scope(|s| {
         for t in 0..threads {
             let these: Vec<usize> = all.iter().copied().skip(t).step_by(threads).collect();
-            let (count, made, total, dir, progress) = (&count, &made, all.len(), &dir, &progress);
+            let (count, made, total, catalog, progress, failure) = (&count, &made, all.len(), &catalog, &progress, &failure);
             s.spawn(move || {
-                known::make(dir, &these, |_, came| {
+                let result = catalog.make(&these, |_, came| {
                     let Some((_, there)) = came else { return };
                     made.fetch_add(usize::from(there), Ordering::Relaxed);
                     let n = count.fetch_add(1, Ordering::Relaxed) + 1;
@@ -244,10 +274,19 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
                         progress.report(n, false);
                     }
                 });
+                if let Err(error) = result {
+                    lock(failure).get_or_insert(error);
+                }
             });
         }
     });
-    known::keep_library();
+    if let Some(error) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(error).context("building the host pipeline library");
+    }
+    anyhow::ensure!(count.load(Ordering::Relaxed) == all.len(), "the host pipeline library did not process every selected pipeline");
+    if made.load(Ordering::Relaxed) != 0 {
+        known::keep_library().context("saving the host pipeline library")?;
+    }
     if let Some(progress) = &progress {
         progress.report(count.load(Ordering::Relaxed), true);
     }
@@ -265,26 +304,35 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Has a process make `these`; how many it made, and how it ended if not well.
-fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Option<String>) {
+fn child(
+    these: &[usize],
+    mut each: impl FnMut(usize, f64, bool) -> Result<()>,
+) -> Result<(usize, Option<String>)> {
     let list: Vec<String> = these.iter().map(usize::to_string).collect();
-    let spawned = std::env::current_exe().and_then(|exe| {
-        use std::os::windows::process::CommandExt;
-        const IDLE_PRIORITY_CLASS: u32 = 0x40;
-        Command::new(exe)
-            .args(["warm", "--these", &list.join(",")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(IDLE_PRIORITY_CLASS)
-            .spawn()
-    });
-    let Ok(mut process) = spawned else { return (these.len(), None) };
-    let Some(out) = process.stdout.take() else { return (these.len(), None) };
+    let mut process = std::env::current_exe()
+        .and_then(|exe| {
+            use std::os::windows::process::CommandExt;
+            const IDLE_PRIORITY_CLASS: u32 = 0x40;
+            Command::new(exe)
+                .args(["warm", "--these", &list.join(",")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .creation_flags(IDLE_PRIORITY_CLASS)
+                .spawn()
+        })
+        .context("starting the pipeline warm-up child")?;
+    let Some(out) = process.stdout.take() else {
+        let _ = process.kill();
+        let _ = process.wait();
+        anyhow::bail!("the pipeline warm-up child has no result pipe");
+    };
     let process = Mutex::new(process);
     let (heard, over) = (Mutex::new(Instant::now()), AtomicBool::new(false));
     let hung = AtomicBool::new(false);
     let mut made = 0;
-    std::thread::scope(|s| {
+    let mut current = None;
+    let reports = std::thread::scope(|s| {
         s.spawn(|| {
             while !over.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(500));
@@ -295,30 +343,69 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
                 }
             }
         });
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            *lock(&heard) = Instant::now();
-            let mut words = line.split(' ');
-            if words.next() == Some("made")
-                && let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
-                && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
-            {
-                made += 1;
-                each(n, ms, there == "1");
+        let reports = (|| -> Result<()> {
+            for line in BufReader::new(out).lines() {
+                let line = line.context("reading the pipeline warm-up results")?;
+                *lock(&heard) = Instant::now();
+                let expected = these.get(made).copied();
+                if let Some(at) = line.strip_prefix("at ") {
+                    let n = at.parse::<usize>().context("reading the active warm pipeline index")?;
+                    anyhow::ensure!(Some(n) == expected, "unexpected active warm pipeline {n}");
+                    current = Some(n);
+                }
+                if let Some((n, ms, there)) = made_record(&line, expected)? {
+                    anyhow::ensure!(current == Some(n), "warm-up child reported a result without starting pipeline {n}");
+                    each(n, ms, there)?;
+                    made += 1;
+                    current = None;
+                }
             }
-        }
+            Ok(())
+        })();
         over.store(true, Ordering::Relaxed);
+        if reports.is_err() {
+            let _ = lock(&process).kill();
+        }
+        reports
     });
     let status = lock(&process).wait();
-    let well = status.as_ref().is_ok_and(|s| s.success());
-    if well {
-        return (these.len(), None);
+    reports?;
+    let status = status.context("waiting for the pipeline warm-up child")?;
+    if status.success() {
+        anyhow::ensure!(
+            made == these.len(),
+            "warm-up child reported {made} of {} results",
+            these.len()
+        );
+        return Ok((made, None));
     }
     let why = if hung.load(Ordering::Relaxed) {
         format!("hung for {} s", LONGEST.as_secs())
     } else {
-        status.map_or_else(|e| e.to_string(), |s| format!("{s}"))
+        status.to_string()
     };
-    (made, Some(why))
+    anyhow::ensure!(current.is_some(), "pipeline warm-up stopped between results ({why})");
+    Ok((made, Some(why)))
+}
+
+fn made_record(line: &str, expected: Option<usize>) -> Result<Option<(usize, f64, bool)>> {
+    let mut words = line.split_ascii_whitespace();
+    if words.next() != Some("made") {
+        return Ok(None);
+    }
+    let n: usize = words.next().context("missing warm pipeline index")?.parse()?;
+    let ms: f64 = words.next().context("missing warm pipeline time")?.parse()?;
+    let there = match words.next() {
+        Some("1") => true,
+        Some("0") => false,
+        _ => anyhow::bail!("missing or invalid warm pipeline result"),
+    };
+    anyhow::ensure!(Some(n) == expected, "out-of-order warm pipeline result {n}");
+    anyhow::ensure!(
+        ms.is_finite() && ms >= 0.0 && words.next().is_none(),
+        "invalid warm pipeline record"
+    );
+    Ok(Some((n, ms, there)))
 }
 
 /// What such a process does.
@@ -336,8 +423,24 @@ fn make(dir: &Path, these: &str) -> Result<()> {
             // Whoever asked is gone.
             std::process::exit(1);
         }
-    });
+    }).context("warming pipelines from the recorded catalog")?;
     // Without what a run's end does (nothing to save, the host's threads).
     let _ = out.flush();
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::made_record;
+
+    #[test]
+    fn warm_child_records_keep_refusals_and_check_the_requested_index() {
+        assert_eq!(made_record("at 4", Some(4)).unwrap(), None);
+        assert_eq!(made_record("made 4 1.50 0", Some(4)).unwrap(), Some((4, 1.5, false)));
+        assert_eq!(made_record("made 4 1.50 1", Some(4)).unwrap(), Some((4, 1.5, true)));
+        assert!(made_record("made 4 1.50 1", Some(5)).is_err());
+        assert!(made_record("made 4 1.50 1", None).is_err());
+        assert!(made_record("made 4 1.50", Some(4)).is_err());
+        assert!(made_record("made 4 1.50 2", Some(4)).is_err());
+    }
 }

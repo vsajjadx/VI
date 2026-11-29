@@ -184,6 +184,27 @@ pub struct Layout {
 type SwizzlePattern = [Vec<u32>; 3];
 static EMPTY_PATTERN: SwizzlePattern = [const { Vec::new() }; 3];
 
+#[derive(PartialEq, Eq)]
+struct RowKey {
+    pattern: *const SwizzlePattern,
+    block_width: u32,
+    block_log2: u32,
+    element_bytes: u32,
+    width: u32,
+    tail_x: u32,
+}
+
+#[derive(Default)]
+struct RowPlan {
+    runs: Vec<(usize, usize, usize)>,
+    chunk_size: Option<usize>,
+}
+
+thread_local! {
+    static ROW_PLANS: std::cell::RefCell<std::collections::VecDeque<(RowKey, RowPlan)>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
 /// Micro tile (256 bytes) patterns by log2 of the element size: for each
 /// address bit, the element coordinate bit it takes (`x0`, `y1`, `z0`...),
 /// `--` for the bits inside an element. Thin `S`, thin `D`, thick `S`
@@ -639,7 +660,21 @@ impl Layout {
         row_pitch: usize,
         depth_pitch: usize,
     ) -> Result<(), Error> {
-        self.walk::<true>(tiled, linear, mip, slice, row_pitch, depth_pitch)
+        self.walk::<true, false>(tiled, linear, mip, slice, row_pitch, depth_pitch)
+    }
+
+    /// Detiles like [`Layout::detile`], reusing small column-run plans on
+    /// this thread across calls with the same layout and mip geometry.
+    pub fn detile_cached(
+        &self,
+        tiled: &[u8],
+        mip: u32,
+        slice: u32,
+        linear: &mut [u8],
+        row_pitch: usize,
+        depth_pitch: usize,
+    ) -> Result<(), Error> {
+        self.walk::<true, true>(tiled, linear, mip, slice, row_pitch, depth_pitch)
     }
 
     /// The reverse of [`Layout::detile`]: linear rows into tiled memory.
@@ -652,12 +687,12 @@ impl Layout {
         row_pitch: usize,
         depth_pitch: usize,
     ) -> Result<(), Error> {
-        self.walk::<false>(linear, tiled, mip, slice, row_pitch, depth_pitch)
+        self.walk::<false, false>(linear, tiled, mip, slice, row_pitch, depth_pitch)
     }
 
     /// Copies contiguous runs in one direction between the two layouts.
     #[allow(clippy::too_many_arguments)]
-    fn walk<const DETILE: bool>(
+    fn walk<const DETILE: bool, const CACHE: bool>(
         &self,
         src: &[u8],
         dst: &mut [u8],
@@ -708,57 +743,101 @@ impl Layout {
             return Err(Error::TooSmall);
         }
         let linear = self.desc.swizzle == Swizzle::LINEAR;
-        // The row and depth contribute one common base to every column, so
-        // the same contiguous runs repeat on every row, including mip tails.
-        let mut runs = Vec::new();
-        if !linear {
-            let mut first_linear = 0;
-            let mut first_tiled = self.column(m, 0) as usize;
-            for x in 1..m.width {
-                let offset = self.column(m, x) as usize;
-                let at = x as usize * n;
-                if offset != first_tiled + (at - first_linear) {
-                    runs.push((first_tiled, first_linear, at - first_linear));
-                    first_tiled = offset;
-                    first_linear = at;
+        let mut copy = |plan: &RowPlan| {
+            let (body, last) = plan.runs.split_at(plan.runs.len().saturating_sub(1));
+            for z in 0..depth {
+                let (s, inner) = self.split(first + z);
+                let base = u64::from(s) * self.slice_size + m.offset;
+                for y in 0..m.height {
+                    let linear_row = z as usize * depth_pitch + y as usize * row_pitch;
+                    if linear {
+                        let tiled_row = base + u64::from(y) * u64::from(m.pitch) * n as u64;
+                        copy_run::<DETILE>(src, dst, tiled_row as usize, linear_row, bytes);
+                    } else {
+                        let tiled_row = (base + self.row(m, y, inner)) as usize;
+                        match plan.chunk_size {
+                            Some(8) if tiled_row.is_multiple_of(8) => {
+                                copy_runs::<8, DETILE>(src, dst, body, tiled_row, linear_row)
+                            }
+                            Some(16) if tiled_row.is_multiple_of(16) => {
+                                copy_runs::<16, DETILE>(src, dst, body, tiled_row, linear_row)
+                            }
+                            Some(32) if tiled_row.is_multiple_of(32) => {
+                                copy_runs::<32, DETILE>(src, dst, body, tiled_row, linear_row)
+                            }
+                            _ => copy_runs::<0, DETILE>(src, dst, body, tiled_row, linear_row),
+                        }
+                        copy_runs::<0, DETILE>(src, dst, last, tiled_row, linear_row);
+                    }
                 }
             }
-            runs.push((first_tiled, first_linear, bytes - first_linear));
+        };
+
+        if linear {
+            copy(&RowPlan::default());
+        } else if CACHE {
+            self.with_row_plan(m, copy);
+        } else {
+            copy(&self.row_plan(m));
         }
+        Ok(())
+    }
+
+    fn with_row_plan(&self, m: &Mip, copy: impl FnOnce(&RowPlan)) {
+        const ENTRIES: usize = 8;
+        const MAX_RUNS: usize = 1024;
+        // Every input to `column`, plus the element count and width used to
+        // join columns into runs. Row, depth and slice still use the live layout.
+        let key = RowKey {
+            pattern: std::ptr::from_ref(self.pattern),
+            block_width: self.block[0],
+            block_log2: self.alignment.trailing_zeros(),
+            element_bytes: self.desc.element_bytes,
+            width: m.width,
+            tail_x: m.tail.map_or(0, |t| t.x),
+        };
+        ROW_PLANS.with_borrow_mut(|plans| {
+            if let Some((_, plan)) = plans.iter().find(|(other, _)| *other == key) {
+                copy(plan);
+                return;
+            }
+            let plan = self.row_plan(m);
+            copy(&plan);
+            if plan.runs.capacity() <= MAX_RUNS {
+                if plans.len() == ENTRIES {
+                    plans.pop_front();
+                }
+                plans.push_back((key, plan));
+            }
+        });
+    }
+
+    fn row_plan(&self, m: &Mip) -> RowPlan {
+        // The row and depth contribute one common base to every column, so
+        // the same contiguous runs repeat on every row, including mip tails.
+        let n = self.desc.element_bytes as usize;
+        let bytes = m.width as usize * n;
+        let mut runs = Vec::new();
+        let mut first_linear = 0;
+        let mut first_tiled = self.column(m, 0) as usize;
+        for x in 1..m.width {
+            let offset = self.column(m, x) as usize;
+            let at = x as usize * n;
+            if offset != first_tiled + (at - first_linear) {
+                runs.push((first_tiled, first_linear, at - first_linear));
+                first_tiled = offset;
+                first_linear = at;
+            }
+        }
+        runs.push((first_tiled, first_linear, bytes - first_linear));
         // A mip can end partway through the last run. Check the other runs
         // once so each row can copy them as fixed-size chunks.
-        let (body, last) = runs.split_at(runs.len().saturating_sub(1));
+        let body = &runs[..runs.len() - 1];
         let chunk_size = body.first().map(|run| run.2).filter(|&size| {
             body.iter()
                 .all(|&(offset, _, len)| len == size && offset.is_multiple_of(size))
         });
-        for z in 0..depth {
-            let (s, inner) = self.split(first + z);
-            let base = u64::from(s) * self.slice_size + m.offset;
-            for y in 0..m.height {
-                let linear_row = z as usize * depth_pitch + y as usize * row_pitch;
-                if linear {
-                    let tiled_row = base + u64::from(y) * u64::from(m.pitch) * n as u64;
-                    copy_run::<DETILE>(src, dst, tiled_row as usize, linear_row, bytes);
-                } else {
-                    let tiled_row = (base + self.row(m, y, inner)) as usize;
-                    match chunk_size {
-                        Some(8) if tiled_row.is_multiple_of(8) => {
-                            copy_runs::<8, DETILE>(src, dst, body, tiled_row, linear_row)
-                        }
-                        Some(16) if tiled_row.is_multiple_of(16) => {
-                            copy_runs::<16, DETILE>(src, dst, body, tiled_row, linear_row)
-                        }
-                        Some(32) if tiled_row.is_multiple_of(32) => {
-                            copy_runs::<32, DETILE>(src, dst, body, tiled_row, linear_row)
-                        }
-                        _ => copy_runs::<0, DETILE>(src, dst, body, tiled_row, linear_row),
-                    }
-                    copy_runs::<0, DETILE>(src, dst, last, tiled_row, linear_row);
-                }
-            }
-        }
-        Ok(())
+        RowPlan { runs, chunk_size }
     }
 }
 
@@ -1122,6 +1201,10 @@ mod tests {
                         l.detile(&tiled, mip, slice, &mut linear, pitch, len)
                             .unwrap();
                         assert_eq!(linear, expected, "{swizzle:?} {n} mip {mip} slice {slice}");
+                        linear.fill(0xcc);
+                        l.detile_cached(&tiled, mip, slice, &mut linear, pitch, len)
+                            .unwrap();
+                        assert_eq!(linear, expected, "cached {swizzle:?} {n} mip {mip} slice {slice}");
                         l.tile(&mut retiled, mip, slice, &expected, pitch, len)
                             .unwrap();
                     }
@@ -1343,7 +1426,7 @@ mod tests {
             let needs: Vec<u64> = (0..9).map(|mip| l.bytes_from(mip)).collect();
             assert!(needs.windows(2).all(|w| w[0] >= w[1]), "{needs:?}");
             assert!(needs[3] * 4 < l.size, "{needs:?}");
-            let tiled: Vec<u8> = (0..l.size).map(|i| (i * 7 >> 3) as u8).collect();
+            let tiled: Vec<u8> = (0..l.size).map(|i| ((i * 7) >> 3) as u8).collect();
             for mip in 1..9 {
                 let m = l.mips[mip as usize];
                 let pitch = m.width as usize * 8;
@@ -1419,6 +1502,11 @@ mod tests {
                     Err(Error::TooSmall),
                     "{swizzle:?}, pitch {pitch}"
                 );
+                assert_eq!(
+                    l.detile_cached(&tiled, 0, 0, &mut linear, 20, pitch),
+                    Err(Error::TooSmall),
+                    "cached {swizzle:?}, pitch {pitch}"
+                );
 
                 assert_eq!(linear, [0xcc; 72]);
             }
@@ -1460,6 +1548,9 @@ mod tests {
                 l.tile(&mut tiled, 0, 0, &linear, 20, pitch).unwrap();
 
                 l.detile(&tiled, 0, 0, &mut back, 20, pitch).unwrap();
+                let mut cached = vec![0xcc; len];
+                l.detile_cached(&tiled, 0, 0, &mut cached, 20, pitch).unwrap();
+                assert_eq!(cached, back);
 
                 for z in 0..2 {
                     for y in 0..2 {

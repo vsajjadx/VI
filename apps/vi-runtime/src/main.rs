@@ -20,6 +20,8 @@ mod warm;
 
 use std::path::PathBuf;
 
+#[cfg(windows)]
+use anyhow::Context;
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -303,6 +305,11 @@ enum Command {
     Preload {
         /// The title's folder (default: the configured game folder).
         paths: Vec<PathBuf>,
+        /// The title exe whose cache receipt this preload should record.
+        #[arg(long, hide = true, value_name = "EXE")]
+        record_for: Option<PathBuf>,
+        #[arg(long, hide = true, requires = "record_for")]
+        reuse: bool,
     },
     /// Play: the title with this fork's settings, as a start with no
     /// command at all does (a double click on the program beside the
@@ -409,8 +416,15 @@ fn main() -> Result<()> {
         // (Read before `prepare` clears the `VI_...` variables: the menu's restart sets it.)
         let preload = options.preload || std::env::var_os("VI_PRELOAD").is_some_and(|v| v == "1");
         let done = play::prepare(options).and_then(|ready| {
+            if let Some(previous) = options.migrate_preload_from.as_deref() {
+                return play::migrate_preload(&ready.exe, previous);
+            }
+            if options.preload_only {
+                return play::preload(&ready.exe, false, false);
+            }
             if preload {
-                play::preload(&ready.exe, options.preload);
+                // The title can still start after a reported preload error.
+                let _ = play::preload(&ready.exe, options.preload, true);
             }
             vi_core::logging::init("info");
             let console = if ready.series_s { Console::SeriesS } else { Console::SeriesX };
@@ -425,7 +439,7 @@ fn main() -> Result<()> {
         return done;
     }
     #[cfg(windows)]
-    if let Command::Preload { paths } = &cli.command
+    if let Command::Preload { paths, .. } = &cli.command
         && let [path] = paths.as_slice()
         && let Ok(path) = path.canonicalize()
     {
@@ -476,13 +490,30 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm { jobs, limit, again, used, these } => {
+            let _lock = if these.is_none() { Some(preload_cache::lock()?) } else { None };
+            warm::run(jobs, limit, again, used, these)
+        }
         #[cfg(windows)]
-        Command::Preload { paths } => {
+        Command::Preload { paths, record_for, reuse } => {
+            let _lock = preload_cache::lock()?;
+            let executable = std::env::current_exe()?;
+            let saved = record_for.as_deref()
+                .map(|title| preload_cache::Saved::for_launch(&executable, title))
+                .transpose()?;
+            if reuse && saved.as_ref().is_some_and(|saved| saved.complete()) {
+                preload_progress::emit("cached", 1, 1);
+                println!("Using saved shader preload.");
+                return Ok(());
+            }
             play::explain_preload();
             translate::precompile(paths, None)?;
             warm::run(None, None, false, false, None)?;
             warm::into_library(None)?;
+            if let (Some(title), Some(saved)) = (record_for.as_deref(), saved) {
+                saved.verify_sources(title)?;
+                saved.save().context("saving shader preload completion")?;
+            }
             preload_progress::emit("complete", 1, 1);
             Ok(())
         }

@@ -393,6 +393,59 @@ pub fn run(
     Ok(())
 }
 
+fn shader_files<'a>(
+    paths: &'a [PathBuf],
+    cache: &'a Path,
+) -> impl Iterator<Item = Result<(PathBuf, std::fs::Metadata)>> + 'a {
+    paths.iter()
+        .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
+        .flat_map(move |root| {
+            walkdir::WalkDir::new(root).into_iter().filter_entry(move |entry| {
+                if entry.depth() == 0 {
+                    return true;
+                }
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                // Do not scan our own caches, runtime or crash output as title assets.
+                if entry.file_type().is_dir() {
+                    entry.path() != cache && name != vi_core::config::TITLE_CACHE_DIR.to_ascii_lowercase()
+                        && name != "vi-runtime"
+                } else {
+                    !name.starts_with("crash-") && !matches!(&*name, "vi.exe" | "vi-settings.exe" | "vi-autostart.exe")
+                }
+            })
+        })
+        .filter_map(|entry| match entry {
+            Err(error) => Some(Err(error).context("enumerating shader inputs")),
+            Ok(entry) if entry.file_type().is_file() => {
+                let metadata = match entry.metadata() {
+                    Ok(metadata) => metadata,
+                    Err(error) => return Some(Err(error).context("reading a shader input's metadata")),
+                };
+                (metadata.len() <= MAX_FILE).then(|| Ok((entry.into_path(), metadata)))
+            }
+            _ => None,
+        })
+}
+
+#[cfg(windows)]
+pub(crate) fn source_fingerprint(title: &Path, cache: &Path) -> Result<blake3::Hash> {
+    let directory = title.parent().context("the title executable has no parent folder")?;
+    let cache = cache.canonicalize().context("resolving the shader cache")?;
+    let roots = [directory.to_owned()];
+    let mut files = shader_files(&roots, &cache).collect::<Result<Vec<_>>>()?;
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut hash = blake3::Hasher::new();
+    for (path, metadata) in files {
+        let path = path.as_os_str().as_encoded_bytes();
+        let modified = metadata.modified()?.duration_since(std::time::UNIX_EPOCH)?;
+        hash.update(&(path.len() as u64).to_le_bytes());
+        hash.update(path);
+        hash.update(&metadata.len().to_le_bytes());
+        hash.update(&modified.as_nanos().to_le_bytes());
+    }
+    Ok(hash.finalize())
+}
+
 /// Every shader found into the cache runs translate from.
 pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     let cfg = vi_core::Config::load()?;
@@ -404,25 +457,11 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     let seen = Mutex::new(HashSet::new());
     let done = AtomicUsize::new(0);
     let failed = Mutex::new(BTreeMap::<String, (usize, String)>::new());
+    let cache_error = Mutex::new(None);
     let report = crate::preload_progress::enabled();
     let cache = cfg.cache_dir.canonicalize()
         .with_context(|| format!("resolving cache directory {}", cfg.cache_dir.display()))?;
-    let mut inputs = paths
-        .iter()
-        .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
-        .flat_map(|root| {
-            let cache = &cache;
-            walkdir::WalkDir::new(root).into_iter().filter_entry(move |entry| {
-                // An override may leave the previous local cache beside the title.
-                !entry.file_type().is_dir()
-                    || (entry.path() != cache
-                        && (entry.depth() == 0
-                            || !entry.file_name().eq_ignore_ascii_case(vi_core::config::TITLE_CACHE_DIR)))
-            })
-        })
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_file() && entry.metadata().map_or(0, |m| m.len()) <= MAX_FILE)
-        .map(walkdir::DirEntry::into_path);
+    let mut inputs = shader_files(&paths, &cache);
     let interval = std::time::Duration::from_millis(250);
     let mut last_report = started;
     let measured = if report {
@@ -430,8 +469,8 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
         // Enumerate paths and metadata only. The translation loop still
         // reads each input once. The progress unit is an input file.
         let mut found = Vec::new();
-        for path in inputs.by_ref() {
-            found.push(path);
+        for entry in inputs.by_ref() {
+            found.push(Ok(entry?));
             if last_report.elapsed() >= interval {
                 crate::preload_progress::emit("scan", found.len(), 0);
                 last_report = std::time::Instant::now();
@@ -446,14 +485,13 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
         crate::preload_progress::emit("translate", 0, total);
         last_report = std::time::Instant::now();
     }
-    for (completed, path) in measured.into_iter().chain(inputs).enumerate() {
+    for (completed, entry) in measured.into_iter().chain(inputs).enumerate() {
+        let (path, _) = entry?;
         if report && last_report.elapsed() >= interval {
             crate::preload_progress::emit("translate", completed, total);
             last_report = std::time::Instant::now();
         }
-        let Ok(data) = std::fs::read(path) else {
-            continue;
-        };
+        let data = std::fs::read(&path).with_context(|| format!("reading shader source {}", path.display()))?;
         let jobs = sources(&data);
         let next = AtomicUsize::new(0);
         std::thread::scope(|s| {
@@ -473,6 +511,12 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
                                 }
                             }
                             Err(why) => {
+                                // The offline converter has the same host settings. A
+                                // shader it can translate failed in the cache path.
+                                if cfg!(windows) && emit::translate(&bytes).is_ok() {
+                                    lock(&cache_error).get_or_insert(why);
+                                    return;
+                                }
                                 let mut failed = lock(&failed);
                                 failed.entry(why).or_insert_with(|| (0, hash.to_hex()[..16].to_owned())).0 += 1;
                             }
@@ -481,6 +525,9 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
                 });
             }
         });
+        if let Some(error) = lock(&cache_error).take() {
+            anyhow::bail!("could not cache a shader from {}: {error}", path.display());
+        }
     }
     if report {
         crate::preload_progress::emit("translate", total, total);

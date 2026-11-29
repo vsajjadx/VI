@@ -117,12 +117,14 @@ pub(crate) fn know(samplers: &[StaticSampler]) {
     sync(&host.device, &words);
 }
 
-fn aniso_point_mip(device: &ID3D12Device) -> bool {
+/// The host device's anisotropy capability, shared by the sampler list
+/// and all pipeline workers instead of querying it for every pipeline.
+pub(super) fn aniso_point_mip(device: &ID3D12Device) -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
     *SUPPORTED.get_or_init(|| {
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
-        // SAFETY: the feature query writes the structure of the given size
-        // (as `host::HostPipeline::new` asks it).
+        // SAFETY: the feature query writes the structure of the given size.
+        // Older runtimes may not recognize OPTIONS19; that means no support.
         unsafe {
             device.CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS19,

@@ -196,7 +196,23 @@ fn host_override(module: *mut c_void, name: *const u8) -> Option<*mut c_void> {
     let len = host::get_module_file_name_w(module, path.as_mut_ptr(), path.len() as u32) as usize;
     let path = String::from_utf16_lossy(&path[..len.min(path.len())]);
     let file = path.rsplit('\\').next()?;
-    crate::registry::lookup(file, &symbol).map(|address| address as *mut c_void)
+    if let Some(address) = crate::registry::lookup(file, &symbol) {
+        return Some(address as *mut c_void);
+    }
+    #[cfg(windows)]
+    if file.eq_ignore_ascii_case("xaudio2_9.dll") || symbol == "CoCreateInstance" {
+        let import = if (name as usize) < 0x1_0000 {
+            vi_pe::ImportSymbol::Ordinal(name as usize as u16)
+        } else {
+            vi_pe::ImportSymbol::Name { hint: 0, name: symbol }
+        };
+        return crate::modules::audio::mute::wrap(file, &import, || {
+            let address = host::get_proc_address(module, name) as usize;
+            (address != 0).then_some(address)
+        })
+        .map(|address| address as *mut c_void);
+    }
+    None
 }
 
 /// Our pseudo modules and the title's images stay loaded: `LoadLibrary`

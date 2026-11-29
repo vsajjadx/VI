@@ -19,6 +19,7 @@ use std::ffi::{CStr, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -281,6 +282,121 @@ static FAILED: AtomicU64 = AtomicU64::new(0);
 /// Presents with frame generation on given the colour without the interface.
 static HUDLESS_GIVEN: AtomicU64 = AtomicU64::new(0);
 
+/// A gap between valid FSR prepares long enough to discard interpolation history.
+fn hitch_gap(previous: Option<Duration>, interval: Option<Duration>) -> Option<Duration> {
+    let gap = interval?;
+    let late = if previous.is_some() {
+        late_interpolation(previous, interval)
+    } else {
+        gap >= Duration::from_millis(120)
+    };
+    late.then_some(gap)
+}
+
+/// only the excess over the preceding interval indicates a hitch at a
+/// steady low base rate, even if both intervals are longer than 50 ms.
+fn late_interpolation(previous: Option<Duration>, interval: Option<Duration>) -> bool {
+    previous.zip(interval).is_some_and(|(previous, interval)| {
+        interval.saturating_sub(previous) > Duration::from_millis(50)
+    })
+}
+
+#[derive(Default)]
+struct HistoryReset {
+    pending: bool,
+    prepared: bool,
+}
+
+impl HistoryReset {
+    fn real_only(&self, enabled: bool, camera_reset: bool) -> bool {
+        enabled && (!self.prepared || camera_reset)
+    }
+
+    fn prepare(&mut self, requested: bool) -> bool {
+        self.pending |= requested;
+        self.pending
+    }
+
+    fn configured(&mut self, enabled: bool) {
+        if enabled {
+            self.pending = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod hitch_tests {
+    use super::*;
+
+    #[test]
+    fn resets_after_a_long_gap_before_cadence_is_known() {
+        let ms = |n| Some(Duration::from_millis(n));
+        assert_eq!(hitch_gap(None, None), None);
+        assert_eq!(hitch_gap(None, ms(50)), None);
+        assert_eq!(hitch_gap(None, ms(119)), None);
+        assert_eq!(hitch_gap(None, ms(120)), ms(120));
+    }
+
+    #[test]
+    fn resets_on_an_interval_spike_but_not_at_a_steady_slow_rate() {
+        let ms = |n| Some(Duration::from_millis(n));
+        assert_eq!(hitch_gap(ms(170), ms(170)), None);
+        assert_eq!(hitch_gap(ms(130), ms(180)), None);
+        assert_eq!(hitch_gap(ms(130), ms(181)), ms(181));
+        assert_eq!(hitch_gap(ms(30), ms(95)), ms(95));
+        assert_eq!(hitch_gap(ms(181), ms(130)), None);
+    }
+
+    #[test]
+    fn skips_a_late_interpolation_without_cutting_regular_slow_frames() {
+        let ms = |n| Some(Duration::from_millis(n));
+        assert!(!late_interpolation(None, ms(100)));
+        assert!(!late_interpolation(ms(90), ms(100)));
+        assert!(!late_interpolation(ms(90), ms(140)));
+        assert!(late_interpolation(ms(90), ms(141)));
+        assert!(!late_interpolation(ms(141), ms(90)));
+    }
+
+    #[test]
+    fn keeps_the_reset_until_an_enabled_frame_is_configured() {
+        let mut reset = HistoryReset::default();
+        assert!(!reset.prepare(false));
+
+        // The late frame is prepared but its interpolation is skipped.
+        assert!(reset.prepare(true));
+        reset.configured(false);
+
+        // The next attempt can also fail to prepare or configure.
+        assert!(reset.prepare(false));
+        reset.configured(false);
+
+        assert!(reset.prepare(false));
+        reset.configured(true);
+        assert!(!reset.prepare(false));
+    }
+
+    #[test]
+    fn only_scene_cuts_and_the_first_prepared_frame_are_real_only() {
+        let mut reset = HistoryReset::default();
+        assert!(!reset.real_only(false, true));
+        assert!(reset.real_only(true, false));
+        assert!(reset.prepare(true));
+        reset.prepared = true;
+        reset.configured(false);
+
+        assert!(!reset.real_only(true, false));
+        assert!(reset.prepare(false));
+        reset.configured(true);
+
+        let cut = reset.real_only(true, true);
+        assert!(cut && reset.prepare(cut));
+        reset.configured(false);
+        assert!(reset.prepare(false));
+        reset.configured(true);
+        assert!(!reset.prepare(false));
+    }
+}
+
 /// What is kept from present to present: the contexts (boxed, for their
 /// addresses are handed out: the frame generation one to the swap chain's
 /// callback), the sizes the frame generation context was made for, and the
@@ -294,6 +410,9 @@ struct Live {
     /// interface (unknown: none was known).
     framegen: Option<(Box<Context>, [u32; 2], [u32; 2], DXGI_FORMAT, u32, DXGI_FORMAT)>,
     frame_id: u64,
+    last_prepared_at: Option<Instant>,
+    last_prepare_interval: Option<Duration>,
+    history_reset: HistoryReset,
     /// The frame generation context could not be made for these sizes.
     refused: Option<([u32; 2], [u32; 2])>,
 }
@@ -448,7 +567,16 @@ pub(crate) fn swap_chain(
             return None;
         }
     };
-    *live() = Some(Live { swap_chain_context: context, swap_chain: swap_chain.as_raw(), framegen: None, frame_id: 0, refused: None });
+    *live() = Some(Live {
+        swap_chain_context: context,
+        swap_chain: swap_chain.as_raw(),
+        framegen: None,
+        frame_id: 0,
+        last_prepared_at: None,
+        last_prepare_interval: None,
+        history_reset: HistoryReset::default(),
+        refused: None,
+    });
     SWAP_CHAIN.store(true, Release);
     // The colour without the interface is copied in front of the title's interface composite, as for DLSS
     // Frame Generation (`VI_FRAMEGEN_HUDLESS=0`: not).
@@ -505,6 +633,9 @@ fn retire(ffx: &Ffx, live: &mut Live) -> bool {
         (ffx.destroy)(&mut *context, std::ptr::null());
     }
     live.refused = None;
+    live.last_prepared_at = None;
+    live.last_prepare_interval = None;
+    live.history_reset = HistoryReset::default();
     ON.store(false, Relaxed);
     true
 }
@@ -615,8 +746,26 @@ pub(crate) fn before_present(
     let frame_id = live.frame_id;
     let debug = debug_flags();
     let mut prepared = false;
+    let mut skip_generated = false;
+    let mut real_only = false;
     if let Some(inputs) = &fresh {
         let camera = inputs.camera;
+        // the guest's frame delta can miss a host-side stall. on recovery,
+        // VI_FSR_HITCH_RESET=1 resets only FSR's history on the render queue.
+        // the real frame, its dependencies and the swap chain stay in order.
+        let reset_hitch = crate::asked_for!("VI_FSR_HITCH_RESET");
+        // VI_FSR_SKIP_STALE=1 presents the next real frame alone if its
+        // prepare interval exceeded the previous one by over 50 ms.
+        let skip_stale = crate::asked_for!("VI_FSR_SKIP_STALE");
+        let now = (reset_hitch || skip_stale).then(Instant::now);
+        let interval = now.zip(live.last_prepared_at).and_then(|(now, last)| now.checked_duration_since(last));
+        // Once cadence is known, steady slow frames keep their history.
+        let gap = if reset_hitch { hitch_gap(live.last_prepare_interval, interval) } else { None };
+        skip_generated = skip_stale && late_interpolation(live.last_prepare_interval, interval);
+        real_only = live.history_reset.real_only(crate::asked_for!("VI_FSR_REAL_ON_RESET"), camera.reset);
+        // The generation callback reads the reset for its own frame ID.
+        // Keep a skipped frame's reset for the next enabled frame as well.
+        let reset = live.history_reset.prepare(camera.reset || gap.is_some() || skip_generated || real_only);
         let depth = Resource::texture(&inputs.depth.0, inputs.depth.1);
         let motion = Resource::texture(&inputs.motion.0, inputs.motion.1);
         let mut prepare = PrepareV2 {
@@ -628,7 +777,7 @@ pub(crate) fn before_present(
             jitter_offset: Floats { x: camera.jitter[0], y: camera.jitter[1] },
             motion_vector_scale: Floats { x: camera.motion_scale[0], y: camera.motion_scale[1] },
             frame_time_delta: inputs.frame_ms,
-            reset: camera.reset,
+            reset,
             // As the title gives them to its upscaler (FidelityFX's terms).
             camera_near: camera.near,
             camera_far: camera.far,
@@ -646,6 +795,18 @@ pub(crate) fn before_present(
         let code = unsafe { (ffx.dispatch)(&mut **context, (&raw mut prepare).cast()) };
         if code == OK {
             prepared = true;
+            live.history_reset.prepared = true;
+            live.last_prepared_at = now;
+            live.last_prepare_interval = interval;
+            if skip_generated {
+                once!(info, "FSR frame generation skipped a late interpolation and showed the real frame");
+            }
+            if real_only {
+                once!(info, frame_id, "FSR frame generation showed the real frame at an interpolation reset (VI_FSR_REAL_ON_RESET=1)");
+            }
+            if let Some(gap) = gap {
+                once!(info, gap_ms = gap.as_millis() as u64, "FSR frame generation reset its history after a present gap");
+            }
             once!(
                 info,
                 render = ?camera.render,
@@ -666,7 +827,7 @@ pub(crate) fn before_present(
             once!(warn, code, "FSR 3 frame generation: the prepare dispatch failed");
         }
     }
-    let on = prepared && wanted;
+    let on = prepared && wanted && !skip_generated && !real_only;
     let mut configure = ConfigureFrameGeneration {
         header: Header::new(CONFIGURE_FRAMEGENERATION),
         swap_chain: swap_chain.as_raw(),
@@ -691,6 +852,7 @@ pub(crate) fn before_present(
         once!(warn, code, "FSR 3 frame generation: the configuration failed");
     }
     let on = on && code == OK;
+    live.history_reset.configured(on);
     if ON.swap(on, Relaxed) != on {
         tracing::info!(on, frame_id, "FSR 3 frame generation switched");
     }

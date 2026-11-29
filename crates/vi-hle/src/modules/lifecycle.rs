@@ -96,6 +96,8 @@ pub extern "system" fn UnregisterAppConstrainedChangeNotification(registration: 
 
 /// The window procedure a title window had before ours.
 const TITLE_PROC: PCWSTR = w!("vi.wndproc");
+/// The first show of a top-level window requested to start in the background.
+const FIRST_SHOW_BEHIND: PCWSTR = w!("vi.first_show_behind");
 
 /// Fullscreen, the English keyboard and the mouse capture are asked for
 /// (`=1`, or the F1 menu): left unset, the window and input stay as before.
@@ -206,6 +208,63 @@ fn mouse_motion(reference: &mut Option<(i32, i32)>, point: (i32, i32), warped: O
     delta
 }
 
+/// `VI_BACKGROUND_WINDOW=1` starts the title behind the foreground
+/// application. The user can still focus it once it is visible.
+fn background_window() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| enabled("VI_BACKGROUND_WINDOW"))
+}
+
+fn window_styles(ex_style: u32, style: u32, behind: bool) -> (u32, u32, Option<bool>) {
+    if behind && style & wm::WS_CHILD == 0 {
+        let ex_style = (ex_style & !(wm::WS_EX_TOPMOST | wm::WS_EX_NOACTIVATE)) | wm::WS_EX_APPWINDOW;
+        return (ex_style, style & !wm::WS_VISIBLE, Some(style & wm::WS_VISIBLE != 0));
+    }
+    (ex_style, style, None)
+}
+
+fn finish_window(hwnd: HWND, first_show: Option<bool>) {
+    if hwnd.is_null() {
+        return;
+    }
+    hook(hwnd);
+    match first_show {
+        Some(true) => { show_behind(hwnd); }
+        Some(false) => {
+            // SAFETY: a live window created by this thread; the value is only a flag.
+            unsafe { wm::SetPropW(hwnd, FIRST_SHOW_BEHIND, 1 as *mut c_void); }
+        }
+        None => {}
+    }
+}
+
+fn show_behind(hwnd: HWND) -> i32 {
+    // SAFETY: the title supplied this window handle; no pointers are dereferenced.
+    unsafe {
+        let was_visible = wm::IsWindowVisible(hwnd);
+        let shown = wm::SetWindowPos(hwnd, wm::HWND_BOTTOM, 0, 0, 0, 0,
+            wm::SWP_NOACTIVATE | wm::SWP_NOMOVE | wm::SWP_NOSIZE | wm::SWP_SHOWWINDOW);
+        tracing::info!(shown = shown != 0, foreground = wm::GetForegroundWindow() == hwnd,
+            "title window shown in the background");
+        was_visible
+    }
+}
+
+pub extern "system" fn ShowWindow(hwnd: HWND, command: i32) -> i32 {
+    // SAFETY: forward a title window handle and a Win32 show command.
+    unsafe {
+        if background_window() && command != wm::SW_HIDE
+            && !wm::RemovePropW(hwnd, FIRST_SHOW_BEHIND).is_null()
+            && wm::IsWindowVisible(hwnd) == 0
+            && matches!(command, wm::SW_SHOWNORMAL | wm::SW_SHOWMAXIMIZED | wm::SW_SHOW
+                | wm::SW_SHOWDEFAULT | wm::SW_SHOWNOACTIVATE | wm::SW_SHOWNA)
+        {
+            return show_behind(hwnd);
+        }
+        wm::ShowWindow(hwnd, command)
+    }
+}
+
 pub extern "system" fn CreateWindowExW(
     ex_style: u32,
     class: PCWSTR,
@@ -221,13 +280,14 @@ pub extern "system" fn CreateWindowExW(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
+    let (ex_style, style, first_show) = window_styles(ex_style, style, background_window() && parent.is_null());
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExW(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
         )
     };
-    hook(hwnd);
+    finish_window(hwnd, first_show);
     hwnd
 }
 
@@ -247,13 +307,14 @@ pub extern "system" fn CreateWindowExA(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
+    let (ex_style, style, first_show) = window_styles(ex_style, style, background_window() && parent.is_null());
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExA(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
         )
     };
-    hook(hwnd);
+    finish_window(hwnd, first_show);
     hwnd
 }
 
@@ -348,6 +409,14 @@ fn hook(hwnd: HWND) {
         wm::SetPropW(hwnd, TITLE_PROC, title as *mut c_void);
         wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, window_proc as *const () as isize);
         if wm::GetParent(hwnd).is_null() {
+            // With no class cursor, default client hit testing can leave the
+            // Windows startup cursor in place. The title can still set its own.
+            if wm::GetClassLongPtrW(hwnd, wm::GCLP_HCURSOR) == 0 {
+                let arrow = wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW);
+                if !arrow.is_null() {
+                    wm::SetClassLongPtrW(hwnd, wm::GCLP_HCURSOR, arrow as isize);
+                }
+            }
             fullscreen(hwnd);
             english_input();
             capture_mouse(hwnd, true);
@@ -361,8 +430,12 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if message == wm::WM_SETCURSOR && vi_gpu::hide_game_cursor(hwnd, Some(lparam as u16)) {
+        return 1;
+    }
     if message == wm::WM_SETFOCUS {
         english_input();
+        vi_gpu::hide_game_cursor(hwnd, None);
     }
     match message {
         wm::WM_KILLFOCUS | wm::WM_NCDESTROY => capture_mouse(hwnd, false),
@@ -390,6 +463,7 @@ extern "system" fn window_proc(
         let title = wm::GetPropW(hwnd, TITLE_PROC);
         if message == wm::WM_NCDESTROY {
             wm::RemovePropW(hwnd, TITLE_PROC);
+            wm::RemovePropW(hwnd, FIRST_SHOW_BEHIND);
         }
         let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
         wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
@@ -524,6 +598,7 @@ pub(crate) fn module() -> HleModule {
             hle_export!(UnregisterAppConstrainedChangeNotification),
             hle_export!(CreateWindowExW),
             hle_export!(CreateWindowExA),
+            hle_export!(ShowWindow),
         ],
     }
 }
@@ -531,6 +606,42 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_window_has_a_cursor_and_can_be_activated() {
+        const CLASS: PCWSTR = w!("vi.lifecycle.test.window");
+        let (ex, style, first_show) = window_styles(
+            wm::WS_EX_TOPMOST | wm::WS_EX_NOACTIVATE,
+            wm::WS_OVERLAPPEDWINDOW,
+            true,
+        );
+        assert_eq!(ex, wm::WS_EX_APPWINDOW);
+        assert_eq!(first_show, Some(false));
+        // SAFETY: this thread creates and destroys a hidden test window.
+        unsafe {
+            let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+            let class = wm::WNDCLASSW {
+                hInstance: instance,
+                lpfnWndProc: Some(wm::DefWindowProcW),
+                lpszClassName: CLASS,
+                ..Default::default()
+            };
+            assert_ne!(wm::RegisterClassW(&class), 0);
+            let hwnd = wm::CreateWindowExW(
+                ex, CLASS, CLASS, style, 0, 0, 80, 80,
+                std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null(),
+            );
+            assert!(!hwnd.is_null());
+            finish_window(hwnd, first_show);
+            let arrow = wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW);
+            assert!(!arrow.is_null());
+            assert_eq!(wm::GetClassLongPtrW(hwnd, wm::GCLP_HCURSOR), arrow as usize);
+            assert_eq!(wm::GetWindowLongW(hwnd, wm::GWL_EXSTYLE) as u32 & wm::WS_EX_NOACTIVATE, 0);
+            assert!(!wm::GetPropW(hwnd, FIRST_SHOW_BEHIND).is_null());
+            assert_ne!(wm::DestroyWindow(hwnd), 0);
+            assert_ne!(wm::UnregisterClassW(CLASS, instance), 0);
+        }
+    }
 
     #[test]
     fn mouse_reference_handles_focus_reset_and_warp() {

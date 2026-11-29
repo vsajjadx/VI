@@ -137,7 +137,7 @@ pub fn run(
     // (FSR 3 frame generation reads the upscaling's inputs as DLSS Frame
     // Generation does: the title renders through its FidelityFX path too.)
     let upscaler = (available.dlss || available.framegen || available.fsr_framegen || fsr_path).then_some(asked.mode);
-    // What this card does for frame generation (also on the picture for the first seconds).
+    // report frame-generation support in the startup log.
     for (i, line) in vi_hle::streamline::notice_at_start().iter().enumerate() {
         println!("{}{line}", if i == 0 { "frame gen      " } else { "               " });
     }
@@ -294,6 +294,7 @@ pub fn run(
         Console::SeriesX => vi_hle::console::Console::SeriesX,
         Console::SeriesS => vi_hle::console::Console::SeriesS,
     });
+    vi_hle::console::set_scanout_size(output.or_else(|| matches!(console, Console::SeriesS).then_some(full_hd)));
     println!("console        {}", vi_hle::console::current().name());
     let dlls = vi_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {

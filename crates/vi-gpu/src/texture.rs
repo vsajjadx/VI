@@ -904,18 +904,36 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     }
     // Once a list for each first level; not again for one that the list's
     // upload of larger ones held too.
-    if !list.first_use(upload_key(resource, first)) {
+    let key = upload_key(resource, first);
+    if !list.first_use(key) {
         return;
     }
-    if !list.first_use(resource as usize) && staged_from(resource) <= first {
+    let first_resource = list.first_use(resource as usize);
+    if !first_resource && staged_from(resource) <= first {
         return;
     }
+    // A deferred allocation has recorded no upload. A later table read
+    // of the same texture in this list can try again when room returns.
+    let retry = || {
+        if crate::descriptor::host::reuse_table_prefixes() {
+            list.forget_use(key);
+            if first_resource {
+                list.forget_use(resource as usize);
+            }
+        }
+    };
     let Some(copy) = crate::resource::host_copy(resource) else {
+        if crate::residency::upload_refused() {
+            retry();
+        }
         return;
     };
     let texture = &copy.texture;
     ahead::listed(&copy);
     let Some(staging) = staging(resource, &copy, first) else {
+        if crate::residency::staging_deferred() || crate::residency::upload_refused() {
+            retry();
+        }
         return;
     };
     UPLOAD_STAGED.set(true);
@@ -968,6 +986,9 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         let Some(source) = list.plane_upload(bytes as u64, (at, len), move |dst| {
             fill_plane(&plane.layout, at, len, dst, bytes, pitch);
         }) else {
+            UPLOAD_STAGED.set(false);
+            crate::residency::note_staging_deferred();
+            retry();
             once!("no upload buffer for a CPU-written movie plane");
             return;
         };
@@ -1619,7 +1640,7 @@ impl Staging {
     }
 
     fn movie_plane(&self) -> bool {
-        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8_UNORM;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8_TYPELESS, DXGI_FORMAT_R8_UNORM};
         let desc = &self.layout.desc;
         !self.on_demand
             && desc.dimension == vi_formats::texture::Dimension::Tex2d
@@ -1629,7 +1650,7 @@ impl Staging {
             && desc.samples == 1
             && self.footprints.len() == 1
             && self.footprints[0].Offset == 0
-            && self.footprints[0].Footprint.Format == DXGI_FORMAT_R8_UNORM
+            && matches!(self.footprints[0].Footprint.Format, DXGI_FORMAT_R8_UNORM | DXGI_FORMAT_R8_TYPELESS)
     }
 
     /// Returns the bytes of title memory read.
@@ -1972,6 +1993,7 @@ impl Staging {
         }
         // (Never set without `VI_STAGING_NO_ZERO`.)
         let unzeroed = self.unzeroed.load(std::sync::atomic::Ordering::Relaxed);
+        let cached_rows = crate::asked_for!("VI_TEXTURE_ROW_PLAN");
         let mut failed = false;
         for (i, (footprint, &rows)) in self.footprints.iter().zip(&self.rows).enumerate() {
             let (mip, slice) = self.part(i);
@@ -1998,10 +2020,13 @@ impl Staging {
                 linear.fill(0);
                 continue;
             }
-            if let Err(e) =
-                self.layout
-                    .detile(tiled, mip, slice, linear, pitch, pitch * rows as usize)
-            {
+            let depth_pitch = pitch * rows as usize;
+            let copied = if cached_rows {
+                self.layout.detile_cached(tiled, mip, slice, linear, pitch, depth_pitch)
+            } else {
+                self.layout.detile(tiled, mip, slice, linear, pitch, depth_pitch)
+            };
+            if let Err(e) = copied {
                 tracing::warn!(?e, mip, slice, "texture not detiled");
                 if !unzeroed {
                     return;

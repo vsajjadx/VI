@@ -56,6 +56,10 @@ fn parts_on() -> bool {
 }
 
 impl Journal {
+    fn ahead_covers(&self, first: usize, last: usize) -> bool {
+        ahead_covers(&self.ahead, first, last, indexed_ahead())
+    }
+
     /// Page `page` was found written by asking `now`: the parts in `parts`
     /// (a bit each). The asking that found it written before (0: none).
     fn note(&mut self, page: usize, parts: u16, now: u64) -> u64 {
@@ -135,6 +139,39 @@ struct Journal {
     /// other ahead asking is made, and `ahead` stays, until
     /// [`ask_once_end`].
     kept: bool,
+}
+
+const AHEAD_LINEAR: usize = 8;
+
+/// VI_WATCH_AHEAD_INDEX=1 indexes large published ahead lists. The setting
+/// is fixed because publication and readers must agree on the list's order.
+fn indexed_ahead() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VI_WATCH_AHEAD_INDEX").is_some_and(|v| v == "1"))
+}
+
+/// Sort by start and keep the greatest end of a range starting at or before
+/// each entry. This answers whether one original range covers a query; it
+/// does not join touching or overlapping asks. This only indexes journal
+/// metadata and moves no title or GPU bytes.
+fn index_ahead(ahead: &mut [(usize, usize)], indexed: bool) {
+    if !indexed || ahead.len() <= AHEAD_LINEAR {
+        return;
+    }
+    ahead.sort_unstable();
+    let mut end = 0;
+    for (_, past) in ahead {
+        end = end.max(*past);
+        *past = end;
+    }
+}
+
+fn ahead_covers(ahead: &[(usize, usize)], first: usize, last: usize, indexed: bool) -> bool {
+    if !indexed || ahead.len() <= AHEAD_LINEAR {
+        return ahead.iter().any(|&(a, b)| a <= first && last <= b);
+    }
+    let i = ahead.partition_point(|&(start, _)| start <= first);
+    i != 0 && last <= ahead[i - 1].1
 }
 
 /// Read by many threads at once (a submission's refreshes run on several),
@@ -332,13 +369,18 @@ const AHEAD_MAX: usize = (1 << 30) / PAGE;
 /// submissions refresh thousands of host copies (6,664 askings a frame,
 /// 456 ms, in run 14). Ranges that are not write-watched, or lie alone, are
 /// left to `writes`.
-pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
+pub(crate) fn ask_ahead(ranges: impl IntoIterator<Item = (usize, usize)>) {
+    // The submission already asked for itself. Do not walk or sort the
+    // flush's ranges; anything outside that answer still goes to writes.
+    if journal().kept {
+        return;
+    }
     let mut pieces: Vec<(usize, usize)> = ranges
-        .iter()
+        .into_iter()
         // Not view memory known by its bits: the kernel would refuse the
         // asking (and, asked together with others, theirs).
         .filter(|r| r.0 < r.1 && !published(r.0, r.1))
-        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
+        .map(|(start, end)| (start / PAGE, end.div_ceil(PAGE)))
         .collect();
     if pieces.len() < 2 {
         return;
@@ -367,6 +409,7 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
         i = k;
     }
     note_hot(&written);
+    index_ahead(&mut asked, indexed_ahead());
     let mut j = journal_mut();
     j.ahead_asked = next_asking();
     j.ahead = asked;
@@ -556,7 +599,7 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     IN_ASK_ONCE.with(|f| f.set(true));
     let began = std::time::Instant::now();
     ask_once_end();
-    ask_ahead(ranges);
+    ask_ahead(ranges.iter().copied());
     ask_rest(ranges);
     IN_ASK_ONCE.with(|f| f.set(false));
     ASK_ONCE[0].fetch_add(1, Ordering::Relaxed);
@@ -621,6 +664,10 @@ fn ask_rest(ranges: &[(usize, usize)]) {
         }
     }
     note_hot(&written);
+    // The previous prefix ends are also valid here: each is backed by a
+    // retained range starting no later than its entry. Only additions were
+    // made, so indexing again cannot broaden coverage.
+    index_ahead(&mut ahead, indexed_ahead());
     let mut j = journal_mut();
     // A number of its own, and the one this asking stands under: between
     // the two parts another thread may have asked about a range of the
@@ -728,9 +775,7 @@ fn ask_run(pieces: &[(usize, usize)], asked: &mut Vec<(usize, usize)>, written: 
 pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)> {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     let j = journal();
-    j.ahead
-        .iter()
-        .any(|&(a, b)| a <= first && last <= b)
+    j.ahead_covers(first, last)
         .then(|| (j.ahead_asked, j.written.range(first..last).map(|(&p, &w)| (p, w)).collect()))
 }
 
@@ -749,7 +794,7 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     let of = |j: &Journal| -> Vec<(usize, u64)> { j.written.range(first..last).map(|(&p, &w)| (p, w)).collect() };
     // Asked ahead with the submission's other ranges: the journal has it.
-    let ahead = |j: &Journal| j.ahead.iter().any(|&(a, b)| a <= first && last <= b).then(|| (j.ahead_asked, of(j)));
+    let ahead = |j: &Journal| j.ahead_covers(first, last).then(|| (j.ahead_asked, of(j)));
     if let Some(known) = ahead(&journal()) {
         return Some(known);
     }
@@ -833,14 +878,28 @@ pub(crate) fn nothing_new(start: usize, end: usize, base: usize, copied: &[u64],
         crate::faultbook::note(crate::faultbook::What::Known, first, last, 1);
     }
     let j = journal();
-    if !known && !j.ahead.iter().any(|&(a, b)| a <= first && last <= b) {
+    if !known && !j.ahead_covers(first, last) {
         return false;
     }
     let Some(taken) = first.checked_sub(base).and_then(|from| copied.get(from..last - base)) else {
         return false;
     };
+    pages_unchanged(&j.written, first, last, taken, ranged, crate::asked_for!("VI_WATCH_SINGLE_PAGE"))
+}
+
+/// `taken` is the copy's stamps for exactly `first..last`. With
+/// `VI_WATCH_SINGLE_PAGE=1`, one page needs only its exact journal entry.
+/// The copy and journal locks and the test of write-watch coverage are the
+/// same either way. This only reads stamps; it moves no title or GPU bytes.
+fn pages_unchanged(written: &BTreeMap<usize, u64>, first: usize, last: usize, taken: &[u64], ranged: u64, single_page: bool) -> bool {
+    if let [page_stamp] = taken
+        && single_page
+    {
+        let stamp = (*page_stamp).max(ranged);
+        return stamp != 0 && written.get(&first).is_none_or(|&write| write <= stamp);
+    }
     (ranged != 0 || taken.iter().all(|&at| at != 0))
-        && j.written.range(first..last).all(|(&page, &write)| write <= taken[page - first].max(ranged))
+        && written.range(first..last).all(|(&page, &write)| write <= taken[page - first].max(ranged))
 }
 
 impl Tracked {
@@ -3370,6 +3429,60 @@ mod tests {
     }
 
     #[test]
+    fn ahead_index_matches_single_range_containment() {
+        let ranges = [(20, 32), (10, 25), (3, 20), (5, 8), (5, 6), (32, 38), (34, 42), (45, 48), (48, 50)];
+        let mut indexed = ranges.to_vec();
+        index_ahead(&mut indexed, true);
+        assert!(ahead_covers(&indexed, 6, 18, true)); // Nested inside the earlier range.
+        assert!(ahead_covers(&indexed, 23, 32, true)); // Inside one overlapping range.
+        assert!(!ahead_covers(&indexed, 19, 27, true)); // Needs two overlapping ranges.
+        assert!(!ahead_covers(&indexed, 31, 33, true)); // Needs two adjoining ranges.
+        assert!(ahead_covers(&indexed, 48, 48, true)); // Old empty-boundary behavior.
+        assert!(!ahead_covers(&indexed, 43, 43, true)); // The gap is still a gap.
+
+        let check = |actual: &[(usize, usize)], original: &[(usize, usize)]| {
+            for first in 0..=51 {
+                for last in first..=51 {
+                    assert_eq!(
+                        ahead_covers(actual, first, last, true),
+                        ahead_covers(original, first, last, false),
+                        "[{first}, {last})"
+                    );
+                }
+            }
+        };
+        check(&indexed, &ranges);
+
+        let added = [(2, 4), (7, 18), (39, 46)];
+        indexed.extend(added);
+        index_ahead(&mut indexed, true);
+        check(&indexed, &[&ranges[..], &added].concat());
+
+        let mut short = [(3, 20), (2, 4)];
+        index_ahead(&mut short, true);
+        assert_eq!(short, [(3, 20), (2, 4)]);
+        check(&short, &short);
+    }
+
+    #[test]
+    fn one_page_poll_matches_the_range_scan() {
+        let written = BTreeMap::from([(1, 30), (3, 7), (4, 15)]);
+        for page in 0..=5 {
+            for copied in [0, 6, 7, 8, 15, 30, 31] {
+                for ranged in [0, 6, 7, 8, 15, 30, 31] {
+                    assert_eq!(
+                        pages_unchanged(&written, page, page + 1, &[copied], ranged, true),
+                        pages_unchanged(&written, page, page + 1, &[copied], ranged, false),
+                        "page {page}, copied {copied}, ranged {ranged}"
+                    );
+                }
+            }
+        }
+        assert!(pages_unchanged(&written, 2, 4, &[8, 7], 0, true));
+        assert!(!pages_unchanged(&written, 2, 4, &[8, 6], 0, true));
+    }
+
+    #[test]
     fn written_pages_are_reported_to_every_asker() {
         // SAFETY: a fresh write-watched allocation, freed at the end.
         let p = unsafe {
@@ -3746,7 +3859,7 @@ mod tests {
         assert_ne!(p, 0);
         // One range: `ask_ahead` leaves it.
         let ranges = [(p, p + 4 * PAGE)];
-        ask_ahead(&ranges);
+        ask_ahead(ranges.iter().copied());
         let (copied, _) = writes(p, p + 4 * PAGE, false).expect("watched");
         // SAFETY: committed pages of ours.
         unsafe { ((p + PAGE) as *mut u8).write_volatile(1) };

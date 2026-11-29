@@ -209,7 +209,7 @@ impl<B: Clone> Pool<B> {
     /// A piece of `len` bytes and the memory it lies in, and whether that
     /// part was ever used before; `make` makes a block when none has room.
     fn take(&mut self, len: u64, align: u64, now: u64, make: impl FnMut() -> Option<B>) -> Option<(Piece, B, bool)> {
-        self.take_ripe(len, align, now, Ripe::ALL, make)
+        self.take_ripe(len, align, now, Ripe::ALL, true, make)
     }
 
     /// The same from a block that is ripe, if one has room; `make` makes one
@@ -220,6 +220,7 @@ impl<B: Clone> Pool<B> {
         align: u64,
         now: u64,
         ripe: Ripe,
+        grow: bool,
         mut make: impl FnMut() -> Option<B>,
     ) -> Option<(Piece, B, bool)> {
         // With blocks made ahead, what would be an allocation of its own (and
@@ -232,13 +233,14 @@ impl<B: Clone> Pool<B> {
         for (i, block) in self.blocks.iter_mut().enumerate() {
             if let Some(block) = block
                 && ripe.is(block)
+                && (grow || block.made <= ripe.finished)
                 && let Some(start) = block.free.take(len, align)
             {
                 found = Some((i, start));
                 break;
             }
         }
-        if found.is_none() && ripe.ahead > 0 {
+        if grow && found.is_none() && ripe.ahead > 0 {
             // The one that has been there the longest.
             let mut unripe: Vec<(u64, usize)> =
                 self.blocks.iter().enumerate().filter_map(|(i, b)| Some((b.as_ref()?.made, i))).collect();
@@ -249,13 +251,14 @@ impl<B: Clone> Pool<B> {
         // small texture. Existing free ranges remain usable during backoff.
         let (i, start) = match found {
             Some(found) => found,
-            None => {
+            None if grow => {
                 let memory = self.grow(now, &mut make)?;
                 let i = self.add(memory, ripe.started);
                 (i, self.blocks[i].as_mut()?.free.take(len, align)?)
             }
+            None => return None,
         };
-        if ripe.ahead > 0 {
+        if grow && ripe.ahead > 0 {
             if !ripe.is(self.blocks[i].as_ref()?) {
                 let n = UNRIPE.fetch_add(1, Ordering::Relaxed) + 1;
                 if n.is_power_of_two() {
@@ -671,6 +674,29 @@ pub(crate) unsafe fn texture(
     desc: *const D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
 ) -> Option<ID3D12Resource> {
+    // SAFETY: the caller's description.
+    unsafe { texture_with_growth(device, desc, state, true) }
+}
+
+/// The same exact allocation using only a piece already held by the pool.
+///
+/// # Safety
+/// `desc` is a valid description.
+pub(crate) unsafe fn existing_texture(
+    device: &ID3D12Device,
+    desc: *const D3D12_RESOURCE_DESC,
+    state: D3D12_RESOURCE_STATES,
+) -> Option<ID3D12Resource> {
+    // SAFETY: the caller's description.
+    unsafe { texture_with_growth(device, desc, state, false) }
+}
+
+unsafe fn texture_with_growth(
+    device: &ID3D12Device,
+    desc: *const D3D12_RESOURCE_DESC,
+    state: D3D12_RESOURCE_STATES,
+    grow: bool,
+) -> Option<ID3D12Resource> {
     if !on() {
         return None;
     }
@@ -682,7 +708,10 @@ pub(crate) unsafe fn texture(
     d.Alignment = if small_placement() { u64::from(D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT) } else { 0 };
     // SAFETY: plain queries.
     let mut info = unsafe { device.GetResourceAllocationInfo(0, &[d]) };
-    if info.SizeInBytes == u64::MAX || info.Alignment != d.Alignment {
+    // With automatic alignment the returned alignment is concrete, even
+    // though the description uses zero. Only a rejected explicit alignment
+    // needs another query: with zero it would ask the driver the same thing.
+    if d.Alignment != 0 && (info.SizeInBytes == u64::MAX || info.Alignment != d.Alignment) {
         d.Alignment = 0;
         info = unsafe { device.GetResourceAllocationInfo(0, &[d]) };
     }
@@ -690,7 +719,7 @@ pub(crate) unsafe fn texture(
         return None;
     }
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
-    let (piece, heap, again) = lock(&TEXTURES).take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), || {
+    let (piece, heap, again) = lock(&TEXTURES).take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), grow, || {
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: BLOCK,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
@@ -751,6 +780,20 @@ pub(crate) unsafe fn texture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_texture_pieces_never_grow_or_take_an_unripe_block() {
+        let mut pool = Pool::new(4);
+        pool.add(1, 0);
+        pool.add(2, 10);
+        let ripe = Ripe { started: 10, finished: 9, ahead: 2 };
+        let grow = || panic!("an existing-only request must not grow the pool");
+        assert_eq!(pool.take_ripe(BLOCK, 65536, 0, ripe, false, grow).unwrap().1, 1);
+        assert!(pool.take_ripe(BLOCK, 65536, 0, ripe, false, grow).is_none());
+        let no_prefill = Ripe { ahead: 0, ..ripe };
+        assert!(pool.take_ripe(BLOCK / 2, 65536, 0, no_prefill, false, grow).is_none());
+        assert_eq!(pool.retry_growth_at, 0);
+    }
 
     #[test]
     fn ranges_are_cut_aligned_and_join_again() {
@@ -853,7 +896,7 @@ mod tests {
             Some(made.get())
         };
         let at = |started, finished| Ripe { started, finished, ahead: 2 };
-        let take = |pool: &mut Pool<u64>, ripe| pool.take_ripe(BLOCK / 2, 65536, 0, ripe, make).unwrap().1;
+        let take = |pool: &mut Pool<u64>, ripe| pool.take_ripe(BLOCK / 2, 65536, 0, ripe, true, make).unwrap().1;
         // Nothing runs: at once, and two are made ahead, one a time.
         assert_eq!(take(&mut pool, at(0, 0)), 1);
         assert_eq!(made.get(), 2);
@@ -869,7 +912,7 @@ mod tests {
         assert_eq!(take(&mut pool, at(7, 4)), 4);
         assert_eq!(take(&mut pool, at(7, 5)), 4);
         // A whole block's worth too.
-        assert_eq!(pool.take_ripe(BLOCK, 65536, 0, at(8, 7), make).unwrap().1, 5);
+        assert_eq!(pool.take_ripe(BLOCK, 65536, 0, at(8, 7), true, make).unwrap().1, 5);
         // Off: the first with room, whatever its age, none ahead.
         let n = made.get();
         assert_eq!(pool.take(BLOCK / 2, 65536, 0, make).unwrap().1, 6);

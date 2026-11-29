@@ -979,12 +979,24 @@ impl Lanes {
     /// its lane that has started the fewest bytes, if the staging buffer
     /// has room for it (or nothing else holds any).
     fn start(&mut self) -> Option<Job> {
-        let busy = || self.lanes.iter().filter(|(_, l)| !l.reads.is_empty());
-        let (_, class) = busy().map(|(_, l)| (self.clock[l.class], l.class)).min()?;
-        let (_, _, id) = busy()
-            .filter(|(_, l)| l.class == class)
-            .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.0, id)))
-            .min()?;
+        // choose the class ahead of choosing its lane, but rank both in
+        // one walk while holding the scheduler lock.
+        let mut best = None;
+        for (&id, lane) in self.lanes.iter() {
+            if lane.reads.is_empty() {
+                continue;
+            }
+            let priority = (self.clock[lane.class], lane.class, lane.clock);
+            if best.is_some_and(|(chosen, _, _)| priority > chosen) {
+                continue;
+            }
+            let seq = lane.reads.front()?.0;
+            let candidate = (priority, seq, id);
+            if best.is_none_or(|chosen| candidate < chosen) {
+                best = Some(candidate);
+            }
+        }
+        let ((_, class, _), _, id) = best?;
         let lane = self.lanes.get_mut(&id)?;
         let &(seq, Read { request, note }) = lane.reads.front()?;
         let staging = staging_bytes(&request);
@@ -1563,10 +1575,13 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
     let source = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
-    // The console's order: zlib first, then BCPack.
+    // The console's order: zlib first, then BCPack. Once the intermediate
+    // buffer is filled, only it is read by BCPack. Release the file's input
+    // buffer before decoding and writing the destination.
     let source = if bc != 0 && options & ZLIB != 0 {
         let mut packed = vec![0; request.intermediate_size as usize];
         let n = inflate(&source, &mut packed).map_err(|hr| fail(hr, "zlib"))?;
+        drop(source);
         packed.truncate(n);
         Cow::Owned(packed)
     } else {

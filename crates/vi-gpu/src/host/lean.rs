@@ -1,5 +1,5 @@
-//! The submitting thread's work in a submission, done less: two switches, both
-//! off by default, and the counters that say where the thread's steps go.
+//! The submitting thread's work in a submission, with optional scheduling
+//! switches and the counters that say where the thread's steps go.
 //!
 //! One thread prepares every submission (`queue::behind`), so what it does
 //! between a list closing and the lists going to the card is the frame. Run 9
@@ -11,6 +11,7 @@
 //! of the lists' steps that `host.rs` does itself.
 //!
 //! - [`spread`] (`VI_REFRESH_PROBE_US`): a small flush is tried here first.
+//! - `VI_REFRESH_OWN_BATCH=1` gives refreshes their own small worker pool.
 //! - [`Declared`] (`VI_DECLARE_ACROSS_LISTS=1`): a range shaders write is
 //!   declared once to a copy per submission, not once per list.
 //! - [`ours`] and [`declared`] only count, and only while a switch of this file
@@ -131,15 +132,22 @@ struct Spread {
     went: bool,
 }
 
+/// Completes the supplied refresh work. The separate pool keeps a flush from
+/// pulling unrelated snapshot and merge jobs from the shared work queue.
+fn run_refreshes(n: usize, own_batch: bool, work: impl Fn(usize) + Send + Sync + 'static) {
+    if own_batch {
+        crate::land::each_refresh(n, &work);
+    } else {
+        crate::shadow::wide_each(n, work);
+    }
+}
+
 /// Calls `work` with every number below `n`, on this thread while the clock
 /// says less than `probe` has passed since the first, and with what is left on
-/// the kept threads and this one (`crate::shadow::wide_each`).
-///
-/// With no `probe`, or `small` false, or fewer than two to do: all of it goes
-/// to `wide_each` as it did.
-fn spread_with(n: usize, small: bool, probe: Option<Duration>, work: impl Fn(usize) + Send + Sync + 'static) -> Spread {
+/// the kept threads and this one.
+fn spread_with(n: usize, small: bool, probe: Option<Duration>, own_batch: bool, work: impl Fn(usize) + Send + Sync + 'static) -> Spread {
     let Some(probe) = probe.filter(|_| small && n >= 2) else {
-        crate::shadow::wide_each(n, work);
+        run_refreshes(n, own_batch, work);
         return Spread { here: 0, went: true };
     };
     let started = std::time::Instant::now();
@@ -148,7 +156,7 @@ fn spread_with(n: usize, small: bool, probe: Option<Duration>, work: impl Fn(usi
         return Spread { here, went: false };
     }
     // What the thread did not get to: numbers from `here` on.
-    crate::shadow::wide_each(n - here, move |i| work(here + i));
+    run_refreshes(n - here, own_batch, move |i| work(here + i));
     Spread { here, went: true }
 }
 
@@ -170,26 +178,27 @@ fn serial_first(n: usize, probe: Duration, mut elapsed: impl FnMut() -> Duration
 /// the probe is for (few spans, and no textures due, or with
 /// `VI_REFRESH_PROBE_TEXTURES=1` only light ones: [`textures_small`]).
 pub(super) fn spread(n: usize, small: bool, work: impl Fn(usize) + Send + Sync + 'static) {
+    let own_batch = crate::asked_for!("VI_REFRESH_OWN_BATCH");
     let Some(probe) = probe().filter(|_| small && n >= 2) else {
         // (with the split switch off no clock is read and no counter touched.)
         if !crate::shadow::refresh_split() {
-            crate::shadow::wide_each(n, work);
+            run_refreshes(n, own_batch, work);
             return;
         }
         if n == 0 {
             SPLIT[0].fetch_add(1, Ordering::Relaxed);
-            crate::shadow::wide_each(n, work);
+            run_refreshes(n, own_batch, work);
             return;
         }
         let started = std::time::Instant::now();
-        crate::shadow::wide_each(n, work);
+        run_refreshes(n, own_batch, work);
         SPLIT[1].fetch_add(1, Ordering::Relaxed);
         SPLIT[2].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         SPLIT[3].fetch_add(n as u64, Ordering::Relaxed);
         return;
     };
     let started = std::time::Instant::now();
-    let done = spread_with(n, small, Some(probe), work);
+    let done = spread_with(n, small, Some(probe), own_batch, work);
     // (The time is the whole call: the part on this thread is what the probe
     // bounds, and when the rest went out the call is longer. The line says so.)
     let k = usize::from(done.went);
@@ -712,20 +721,24 @@ mod tests {
             (37, true, Some(Duration::from_nanos(1))),
             (500, true, Some(Duration::from_nanos(1))),
         ] {
-            let called = tally(n);
-            let work = {
-                let called = called.clone();
-                move |i: usize| {
-                    called[i].fetch_add(1, Ordering::Relaxed);
+            for own_batch in [false, true] {
+                let called = tally(n);
+                let work = {
+                    let called = called.clone();
+                    move |i: usize| {
+                        called[i].fetch_add(1, Ordering::Relaxed);
+                    }
+                };
+                let done = spread_with(n, small, probe, own_batch, work);
+                assert!(
+                    called.iter().all(|c| c.load(Ordering::Relaxed) == 1),
+                    "n {n}, small {small}, probe {probe:?}, own_batch {own_batch}",
+                );
+                match (n, small, probe) {
+                    (37, true, Some(p)) if p >= Duration::from_secs(60) => assert_eq!(done, Spread { here: 37, went: false }),
+                    (37 | 500, true, Some(_)) => assert!(done.went && done.here >= 1),
+                    _ => assert!(done.went && done.here == 0),
                 }
-            };
-            let done = spread_with(n, small, probe, work);
-            assert!(called.iter().all(|c| c.load(Ordering::Relaxed) == 1), "n {n}, small {small}, probe {probe:?}");
-            // Where it went.
-            match (n, small, probe) {
-                (37, true, Some(p)) if p >= Duration::from_secs(60) => assert_eq!(done, Spread { here: 37, went: false }),
-                (37 | 500, true, Some(_)) => assert!(done.went && done.here >= 1),
-                _ => assert!(done.went && done.here == 0),
             }
         }
     }

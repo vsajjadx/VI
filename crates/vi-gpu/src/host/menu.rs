@@ -1,5 +1,6 @@
 //! The F1 settings menu. F1 shows and hides it while our window has the
-//! focus; Up/Down pick a setting, Left/Right change it, Enter runs the line
+//! focus. F10 toggles the FPS line, which starts hidden. Up/Down pick a
+//! setting, Left/Right change it, Enter runs the line
 //! picked (save, save and restart, preload shaders, reset, close), Esc
 //! closes. Preloading saves, ends this run and has the launcher make every
 //! shader before the title starts again (`VI_PRELOAD=1`, `vi
@@ -32,7 +33,7 @@ use std::time::Duration;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_F1, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
+    GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_F1, VK_F10, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -77,7 +78,6 @@ const ITEMS: &[Item] = &[
     Item { var: "VI_MENU_DLSS", label: "DLSS", values: &[("quality", "QUALITY"), ("balanced", "BALANCED"), ("performance", "PERFORMANCE"), ("dlaa", "DLAA (NATIVE)"), ("off", "OFF")], live: false },
     Item { var: "VI_MENU_FRAMEGEN", label: "FRAME GENERATION", values: &[("0", "OFF"), ("2", "2X"), ("3", "3X"), ("4", "4X"), ("5", "5X"), ("6", "6X")], live: false },
     Item { var: "VI_MENU_FPS", label: "FRAME RATE CAP", values: &[("1000", "NONE"), ("120", "120"), ("60", "60"), ("30", "30 (THE GAME)")], live: false },
-    Item { var: "VI_FPS_LINE", label: "FPS AT THE TOP", values: &[("1", "ON"), ("0", "OFF")], live: true },
     Item { var: "VI_PANEL", label: "STATS PANEL (F3)", values: &[("0", "OFF"), ("1", "ON")], live: true },
     Item { var: "VI_FULLSCREEN", label: "FULLSCREEN (NO BORDER)", values: UNSET_ON, live: false },
     Item { var: "VI_MOUSE_CAPTURE", label: "MOUSE CAPTURE", values: UNSET_ON, live: false },
@@ -210,17 +210,13 @@ fn live(item: &Item) -> bool {
     item.live || (item.var == "VI_MENU_FRAMEGEN" && crate::streamline::framegen_live())
 }
 
-/// Whether the frame-rate line is shown at the top while the menu is closed
-/// (`VI_FPS_LINE=0`: not; the menu changes it).
-fn fps_line_on() -> &'static AtomicBool {
-    static ON: OnceLock<AtomicBool> = OnceLock::new();
-    ON.get_or_init(|| AtomicBool::new(std::env::var_os("VI_FPS_LINE").is_none_or(|v| v != "0")))
-}
+/// The F10 choice for this run, while the menu is closed.
+static FPS_LINE_ON: AtomicBool = AtomicBool::new(false);
 
 /// That line: the frames rendered a second and, while frame generation shows more, those shown.
 /// It also carries the loading lines (`crate::loading`).
 fn fps_line() -> Option<String> {
-    if !fps_line_on().load(Ordering::Relaxed) {
+    if !FPS_LINE_ON.load(Ordering::Relaxed) {
         return None;
     }
     // The stats panel has that corner (F3), and says the same.
@@ -248,7 +244,7 @@ fn fps_line() -> Option<String> {
     // while its number is not zero (taken once a second by the meter, so this
     // is four atomic loads): directstorage rate and queue, textures waiting
     // for upload, uploads in flight. they are part of this line, so
-    // VI_FPS_LINE=0 and the stats panel hide them with it.
+    // F10 and the stats panel hide them with it.
     line.push_str(&crate::loading::lines());
     Some(line)
 }
@@ -281,7 +277,7 @@ fn keys() -> &'static Mutex<Vec<u16>> {
     static KEYS: OnceLock<Mutex<Vec<u16>>> = OnceLock::new();
     KEYS.get_or_init(|| {
         let _ = std::thread::Builder::new().name("settings menu keys".into()).spawn(|| {
-            const WATCHED: [u16; 7] = [VK_F1, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE];
+            const WATCHED: [u16; 8] = [VK_F1, VK_F10, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE];
             let mut was = [false; WATCHED.len()];
             // while capturing, every key the input module reports; the
             // first scan only takes the keys' state, so that the Enter that
@@ -295,9 +291,10 @@ fn keys() -> &'static Mutex<Vec<u16>> {
                 unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
                 let ours = process == std::process::id();
                 for (i, &vk) in WATCHED.iter().enumerate() {
+                    // Remember F10 across focus changes so a held key never toggles twice.
                     // SAFETY: a plain query.
-                    let down = ours && unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
-                    if down && !was[i] {
+                    let down = (ours || vk == VK_F10) && unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+                    if ours && down && !was[i] {
                         keys().lock().unwrap_or_else(|e| e.into_inner()).push(vk);
                     }
                     was[i] = down;
@@ -777,7 +774,6 @@ impl Menu {
         match var {
             // Off (0) or the frames shown for each one rendered, from the next present on.
             "VI_MENU_FRAMEGEN" => crate::streamline::set_framegen(value.parse().unwrap_or(0)),
-            "VI_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
             "VI_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
             _ => {}
         }
@@ -796,7 +792,7 @@ impl Menu {
             .unwrap_or_default()
             .lines()
             .filter_map(|l| l.split_once('=').map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())))
-            .filter(|(k, _)| k.starts_with("VI_"))
+            .filter(|(k, _)| k.starts_with("VI_") && k != "VI_FPS_LINE")
             .collect();
         // the settings, then the keys, by the same places as `values`
         let vars = ITEMS.iter().map(|i| i.var).chain(BINDS.iter().map(|b| b.var));
@@ -930,6 +926,10 @@ impl Menu {
         }
         let total = TOTAL;
         for vk in pressed {
+            if vk == VK_F10 {
+                FPS_LINE_ON.fetch_xor(true, Ordering::Relaxed);
+                continue;
+            }
             let open = Self::open();
             // waiting for a key: only the keys the capture saw count, and F1
             if let Some(j) = self.capturing {

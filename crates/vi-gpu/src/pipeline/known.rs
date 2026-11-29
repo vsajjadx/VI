@@ -61,7 +61,9 @@ fn book() -> Option<&'static Mutex<Book>> {
         let mut keys = HashSet::new();
         let mut shaders = HashSet::new();
         let ends = [
-            walk_shaders(&dir, |_, hash, _, _| drop(shaders.insert(hash))),
+            walk_shaders(&dir, |_, hash, _, _| {
+                shaders.insert(hash);
+            }),
             walk_pipelines(&dir, |_, bytes| {
                 keys.extend(bytes.first_chunk::<16>().copied());
             }),
@@ -282,12 +284,18 @@ pub(super) fn program_named(program: &vi_shader::pieces::ProgramHash, name: &[u8
 /// ends.
 fn walk_pipelines(dir: &Path, mut f: impl FnMut(usize, &[u8])) -> u64 {
     let bytes = std::fs::read(dir.join(PIPELINES)).unwrap_or_default();
+    walk_pipeline_bytes(&bytes, |n, at, end| f(n, &bytes[at..end]))
+}
+
+/// The complete entries of a snapshot, numbered as they are in the book.
+fn walk_pipeline_bytes(bytes: &[u8], mut f: impl FnMut(usize, usize, usize)) -> u64 {
     let (mut at, mut n) = (0, 0);
     while let Some(head) = bytes.get(at..at + 4) {
         let size = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
-        let Some(entry) = bytes.get(at + 4..at + 4 + size) else { break };
-        f(n, entry);
-        (at, n) = (at + 4 + size, n + 1);
+        let from = at + 4;
+        let Some(end) = from.checked_add(size).filter(|&end| end <= bytes.len()) else { break };
+        f(n, from, end);
+        (at, n) = (end, n + 1);
     }
     at as u64
 }
@@ -303,9 +311,13 @@ pub fn count(dir: &Path) -> usize {
 pub fn keys(dir: &Path) -> Vec<String> {
     let mut all = Vec::new();
     walk_pipelines(dir, |_, e| {
-        all.push(e.get(..16).unwrap_or_default().iter().map(|b| format!("{b:02x}")).collect());
+        all.push(pipeline_key(e));
     });
     all
+}
+
+fn pipeline_key(entry: &[u8]) -> String {
+    entry.get(..16).unwrap_or_default().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// What a driver's cached pipelines depend on besides the title's: the
@@ -368,65 +380,122 @@ pub fn use_library(shaders: PathBuf) {
 }
 
 /// Writes the library [`use_library`] filled.
-pub fn keep_library() {
-    super::library::save(true);
+pub fn keep_library() -> std::io::Result<()> {
+    super::library::save_checked()
+}
+
+/// An offline warm-up's copy of the pipeline book and the shader offsets.
+/// The library workers share these bytes and indexes. Each opens its own
+/// shader reader, so a container is still read only when it is needed.
+pub struct WarmCatalog {
+    shader_path: PathBuf,
+    places: HashMap<[u8; 32], (u64, u32)>,
+    pipelines: Vec<u8>,
+    entries: Vec<(usize, usize)>,
+}
+
+impl WarmCatalog {
+    pub fn open(dir: &Path) -> std::io::Result<Self> {
+        use std::io::{Error, ErrorKind};
+        let shader_path = dir.join(SHADERS);
+        let mut places = HashMap::new();
+        let pipelines = match std::fs::read(dir.join(PIPELINES)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        let mut entries = Vec::new();
+        let end = walk_pipeline_bytes(&pipelines, |_, at, end| entries.push((at, end)));
+        if end != pipelines.len() as u64 {
+            return Err(Error::new(ErrorKind::InvalidData, "the pipeline book ends in an incomplete record"));
+        }
+        if entries.is_empty() {
+            return Ok(Self { shader_path, places, pipelines, entries });
+        }
+        let length = shader_path.metadata()?.len();
+        let end = walk_shaders(dir, |_, hash, at, len| {
+            places.insert(hash, (at, len));
+        });
+        if length != end {
+            return Err(Error::new(ErrorKind::InvalidData, "the pipeline shader book could not be read in full"));
+        }
+        Ok(Self { shader_path, places, pipelines, entries })
+    }
+
+    pub fn keys(&self) -> Vec<String> {
+        self.entries.iter().map(|&(at, end)| pipeline_key(&self.pipelines[at..end])).collect()
+    }
+
+    pub fn make(&self, which: &[usize], mut each: impl FnMut(usize, Option<(f64, bool)>)) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        if which.is_empty() {
+            return Ok(());
+        }
+        let mut file = std::fs::File::open(&self.shader_path)?;
+        let mut read = |hash: &[u8; 32]| {
+            let &(at, len) = self.places.get(hash)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "the pipeline's shader is missing from the book"))?;
+            let mut bytes = vec![0; len as usize];
+            file.seek(SeekFrom::Start(at))?;
+            file.read_exact(&mut bytes)?;
+            Ok(bytes)
+        };
+        for &n in which {
+            let &(at, end) = self.entries.get(n)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "a requested pipeline is missing from the book"))?;
+            let (shaders, graphics) = parse(&self.pipelines[at..end], &mut read)?;
+            each(n, None);
+            let began = std::time::Instant::now();
+            let made = HostPipeline::new(&shaders, graphics.as_deref()).is_some();
+            each(n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
+        }
+        Ok(())
+    }
 }
 
 /// Makes the host pipelines of those of `which` (numbers in the file) and
 /// lets each go again: the driver's cache on disk keeps them. `each` is told
 /// the number before, and what came of it after: milliseconds and whether
 /// there is one.
-pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64, bool)>)) {
-    let mut places = HashMap::new();
-    walk_shaders(dir, |stage, hash, at, len| drop(places.insert(hash, (stage, at, len))));
-    let Ok(mut file) = std::fs::File::open(dir.join(SHADERS)) else { return };
-    let wanted: HashSet<usize> = which.iter().copied().collect();
-    let mut entries = HashMap::new();
-    walk_pipelines(dir, |n, bytes| {
-        if wanted.contains(&n) {
-            entries.insert(n, bytes.to_vec());
-        }
-    });
-    let mut read = |hash: &[u8; 32]| {
-        let &(_, at, len) = places.get(hash)?;
-        let mut bytes = vec![0; len as usize];
-        file.seek(SeekFrom::Start(at)).ok()?;
-        file.read_exact(&mut bytes).ok()?;
-        Some(bytes)
-    };
-    for n in which {
-        let Some(entry) = entries.get(n) else { continue };
-        each(*n, None);
-        let began = std::time::Instant::now();
-        let made = parse(entry, &mut read)
-            .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
-            .is_some();
-        each(*n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
-    }
+pub fn make(dir: &Path, which: &[usize], each: impl FnMut(usize, Option<(f64, bool)>)) -> std::io::Result<()> {
+    WarmCatalog::open(dir)?.make(which, each)
+}
+
+#[cfg(test)]
+#[test]
+fn indexes_only_complete_pipeline_records() {
+    let bytes = [3u32.to_le_bytes().as_slice(), &[1, 2, 3], &1u32.to_le_bytes(), &[4], &2u32.to_le_bytes(), &[5]].concat();
+    let mut entries = Vec::new();
+    let end = walk_pipeline_bytes(&bytes, |n, start, end| entries.push((n, &bytes[start..end])));
+    assert_eq!(entries, [(0, &[1, 2, 3][..]), (1, &[4][..])]);
+    assert_eq!(end, 12);
 }
 
 #[allow(clippy::type_complexity)]
 fn parse(
     entry: &[u8],
-    read: &mut impl FnMut(&[u8; 32]) -> Option<Vec<u8>>,
-) -> Option<(Vec<Arc<Shader>>, Option<Box<GraphicsState>>)> {
-    let mut rest = entry.get(16..)?;
-    let (&count, after) = rest.split_first()?;
+    read: &mut impl FnMut(&[u8; 32]) -> std::io::Result<Vec<u8>>,
+) -> std::io::Result<(Vec<Arc<Shader>>, Option<Box<GraphicsState>>)> {
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid pipeline book entry");
+    let mut rest = entry.get(16..).ok_or_else(invalid)?;
+    let (&count, after) = rest.split_first().ok_or_else(invalid)?;
     rest = after;
     let mut shaders = Vec::new();
     for _ in 0..count {
-        let (head, after) = rest.split_first_chunk::<33>()?;
+        let (head, after) = rest.split_first_chunk::<33>().ok_or_else(invalid)?;
         rest = after;
         let mut hash = [0; 32];
         hash.copy_from_slice(&head[1..]);
-        shaders.push(super::shader(STAGES.get(usize::from(head[0]))?, &read(&hash)?));
+        let stage = STAGES.get(usize::from(head[0])).ok_or_else(invalid)?;
+        shaders.push(super::shader(stage, &read(&hash)?));
     }
-    let (&graphics, rest) = rest.split_first()?;
+    let (&graphics, rest) = rest.split_first().ok_or_else(invalid)?;
     let g = match graphics {
         0 => None,
-        _ => Some(Box::new(GraphicsState::get(rest)?)),
+        1 => Some(Box::new(GraphicsState::get(rest).ok_or_else(invalid)?)),
+        _ => return Err(invalid()),
     };
-    Some((shaders, g))
+    Ok((shaders, g))
 }
 
 /// Calls `$f` with each number of a graphics state but its input elements',

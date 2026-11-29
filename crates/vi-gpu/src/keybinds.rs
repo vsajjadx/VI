@@ -129,7 +129,7 @@ pub fn set(control: usize, vk: u8) {
 
 /// Whether the input module reports `vk` and nothing else of ours owns it.
 pub fn usable(vk: u8) -> bool {
-    vk >= 0x08 && !(0x10..=0x12).contains(&vk) && vk != 0x70 && vk != 0x72 && vk != 0xFF
+    vk >= 0x08 && !matches!(vk, 0x10..=0x12 | 0x70 | 0x72 | 0x79 | 0xFF)
 }
 
 /// A variable's value as a key: `0x57` (hexadecimal), or one letter or digit.
@@ -228,6 +228,7 @@ mod tests {
         assert_eq!(parse("7"), Some(b'7'));
         assert_eq!(parse(""), None);
         assert_eq!(parse("0x70"), None, "F1 is the menu's");
+        assert_eq!(parse("0x79"), None, "F10 is the FPS display's");
         assert_eq!(parse("0x01"), None, "mouse buttons are not reported");
         assert_eq!(parse("WW"), None);
     }

@@ -235,22 +235,28 @@ enum Blob {
 }
 
 impl Blob {
-    /// The library file in `dir`: a library a save left beside it
-    /// ([`NEXT_FILE`]) takes its place first.
-    fn of(dir: &std::path::Path) -> Blob {
+    /// The newest library in `dir`, promoting a pending save when possible.
+    fn of(dir: &std::path::Path) -> std::io::Result<Blob> {
         let path = dir.join(LIBRARY_FILE);
         let next = dir.join(NEXT_FILE);
-        if next.exists() && std::fs::rename(&next, &path).is_err() {
-            tracing::warn!("the host pipeline library saved last could not take the old one's place");
-        }
+        let path = match std::fs::rename(&next, &path) {
+            Ok(()) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => path,
+            // A mapped library can keep the old file from being replaced.
+            // The pending file itself already contains the complete save.
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) => next,
+            Err(error) => return Err(error),
+        };
         if mapped()
             && let Some(file) = Mapped::open(&path)
         {
-            return Blob::Mapped(file);
+            return Ok(Blob::Mapped(file));
         }
         match std::fs::read(&path) {
-            Ok(bytes) if !bytes.is_empty() => Blob::Held(bytes),
-            _ => Blob::None,
+            Ok(bytes) if !bytes.is_empty() => Ok(Blob::Held(bytes)),
+            Ok(_) => Ok(Blob::None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Blob::None),
+            Err(error) => Err(error),
         }
     }
 
@@ -487,6 +493,30 @@ struct Library {
     /// Stores share it and a save takes it alone: the size the library
     /// asks for must still be its size when it is written out.
     saving: RwLock<()>,
+    /// Last published files seen while holding the cache's writer lock.
+    published: Mutex<Revision>,
+}
+
+type Revision = [Option<(u64, std::time::SystemTime)>; 2];
+
+fn revision(dir: &std::path::Path) -> std::io::Result<Revision> {
+    let stamp = |name| match std::fs::metadata(dir.join(name)) {
+        Ok(file) => Ok(Some((file.len(), file.modified()?))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    Ok([stamp(LIBRARY_FILE)?, stamp(NEXT_FILE)?])
+}
+
+fn publication_lock(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(dir.join("host-pipelines.lock"))
 }
 
 // SAFETY: D3D12 objects are free-threaded, and the library synchronises
@@ -528,8 +558,26 @@ fn library() -> Option<&'static Library> {
     LIBRARY
         .get_or_init(|| {
             let device = crate::host::host()?.device.cast::<ID3D12Device1>().ok()?;
-            let blob = DIR.get().map_or(Blob::None, |d| Blob::of(d));
+            let (blob, published) = if let Some(dir) = DIR.get() {
+                let disk = (|| {
+                    std::fs::create_dir_all(dir)?;
+                    let _lock = publication_lock(dir)?;
+                    Ok::<_, std::io::Error>((Blob::of(dir)?, revision(dir)?))
+                })();
+                match disk {
+                    Ok(disk) => disk,
+                    Err(error) => {
+                        tracing::warn!(%error, "host pipeline library could not be opened consistently");
+                        return None;
+                    }
+                }
+            } else {
+                (Blob::None, [None; 2])
+            };
             let library = open(&device, blob);
+            if let Some(library) = &library {
+                *library.published.lock().unwrap_or_else(|e| e.into_inner()) = published;
+            }
             if library.is_none() {
                 tracing::warn!("no host pipeline library: pipelines are not kept");
             }
@@ -563,6 +611,7 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
                     _blob: blob,
                     added: AtomicU64::new(0),
                     saving: RwLock::new(()),
+                    published: Mutex::new([None; 2]),
                 });
             }
             Err(e) => tracing::info!(error = %e, "host pipeline library rejected; starting an empty one"),
@@ -579,6 +628,7 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
         _blob: Blob::None,
         added: AtomicU64::new(0),
         saving: RwLock::new(()),
+        published: Mutex::new([None; 2]),
     })
 }
 
@@ -660,21 +710,36 @@ pub(crate) fn pipeline(
 /// Writes the library and the early list if pipelines were added since the
 /// last save and `SAVE_EVERY` has passed (or `now`).
 pub(crate) fn save(now: bool) {
+    if let Err(error) = save_inner(now, false) {
+        tracing::warn!(%error, "host pipeline library not saved");
+    }
+}
+
+pub(super) fn save_checked() -> std::io::Result<()> {
+    save_inner(true, true)
+}
+
+fn save_inner(now: bool, required: bool) -> std::io::Result<()> {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
-    let (Some(dir), Some(library)) = (DIR.get(), library()) else { return };
+    let (Some(dir), Some(library)) = (DIR.get(), library()) else {
+        return if required { Err(std::io::Error::other("host pipeline library is unavailable")) } else { Ok(()) };
+    };
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         if !now && last.is_some_and(|t| t.elapsed() < SAVE_EVERY) {
-            return;
+            return Ok(());
         }
         *last = Some(std::time::Instant::now());
     }
-    if let Err(e) = std::fs::create_dir_all(dir) {
-        tracing::warn!(error = %e, "host pipeline library not saved");
-        return;
+    std::fs::create_dir_all(dir)?;
+    // Keep the library snapshot intact across competing publishers.
+    let mut published = library.published.lock().unwrap_or_else(|e| e.into_inner());
+    let _publication = publication_lock(dir)?;
+    if revision(dir)? != *published {
+        return Err(std::io::Error::other("host pipeline library changed in another process"));
     }
-    let tmp = dir.join(LIBRARY_FILE).with_extension("tmp");
+    let tmp = dir.join(format!("host-pipelines.tmp-{}", std::process::id()));
     // The bytes of the library written to `tmp`; 0 when no pipeline was
     // added: the library on disk is then what it was, and only the early
     // list is written (a title pipeline first drawn with wrote all 1,352 MB
@@ -684,8 +749,9 @@ pub(crate) fn save(now: bool) {
         // No store between asking the size and writing; loads go on.
         let _alone = library.saving.write().unwrap_or_else(|e| e.into_inner());
         let added = library.added.load(Ordering::Relaxed);
-        if !USED_CHANGED.swap(false, Ordering::Relaxed) && added == 0 {
-            return;
+        let used_changed = USED_CHANGED.swap(false, Ordering::Relaxed);
+        if !used_changed && added == 0 {
+            return Ok(());
         }
         if added == 0 {
             0
@@ -693,21 +759,28 @@ pub(crate) fn save(now: bool) {
             // SAFETY: a plain query.
             let size = unsafe { library.library.GetSerializedSize() };
             let _call = call("serialise", "the whole library");
-            if let Err(e) = serialise(&library.library, &tmp, size) {
-                tracing::warn!(error = %e, "host pipeline library not serialised");
+            let saved = if size == 0 {
+                Err(std::io::Error::other("driver returned an empty host pipeline library"))
+            } else {
+                serialise(&library.library, &tmp, size)
+                    .and_then(|()| std::fs::OpenOptions::new().write(true).open(&tmp)?.sync_all())
+                    .and_then(|()| replace_library(dir, &tmp))
+            };
+            if let Err(error) = saved {
                 let _ = std::fs::remove_file(&tmp);
-                return;
+                USED_CHANGED.fetch_or(used_changed, Ordering::Relaxed);
+                return Err(error);
             }
             library.added.store(0, Ordering::Relaxed);
             SAVED.store(size as u64, Ordering::Relaxed);
+            *published = revision(dir)?;
             size
         }
     };
     // Through `used`: a process that asked for none yet (`vi-runtime shaders`)
     // must not write the earlier runs' list over with nothing.
     let used: Vec<String> = used().iter().flatten().cloned().collect();
-    let library_written = if bytes > 0 { replace_library(dir, &tmp) } else { Ok(()) };
-    if bytes > 0 && library_written.is_ok() {
+    if bytes > 0 {
         // In place unless the system refused and the new one waits beside it.
         let in_place = !dir.join(NEXT_FILE).exists();
         if in_place && VIEW[0].load(Ordering::Relaxed) != 0 {
@@ -722,11 +795,13 @@ pub(crate) fn save(now: bool) {
         });
     }
     let slow: Vec<String> = slow_ones().iter().flatten().map(|(key, ms)| format!("{key} {ms}")).collect();
-    let written = library_written
-        .and_then(|()| write_atomically(&dir.join(SLOW_FILE), slow.join("\n").as_bytes()))
+    let written = write_atomically(&dir.join(SLOW_FILE), slow.join("\n").as_bytes())
         .and_then(|()| write_atomically(&dir.join(EARLY_FILE), used.join("\n").as_bytes()));
-    match written {
-        Ok(()) => tracing::info!(
+    if let Err(error) = written {
+        USED_CHANGED.store(true, Ordering::Relaxed);
+        return Err(error);
+    }
+    tracing::info!(
             bytes,
             early = used.len(),
             made = MADE.load(Ordering::Relaxed),
@@ -743,9 +818,8 @@ pub(crate) fn save(now: bool) {
             // left static, draws dropped for want of room in the heap.
             sampler_tables = ?crate::pipeline::host::sampler_stats(),
             "host pipeline library saved"
-        ),
-        Err(e) => tracing::warn!(error = %e, "host pipeline library not saved"),
-    }
+    );
+    Ok(())
 }
 
 /// Writes the library's `size` serialised bytes to the file `tmp`: through
@@ -759,7 +833,14 @@ fn serialise(library: &ID3D12PipelineLibrary1, tmp: &std::path::Path, size: usiz
         && let Some(mut file) = Mapped::create(tmp, size)
     {
         // SAFETY: a buffer of the size the library asks for.
-        return unsafe { library.Serialize(file.bytes_mut()) }.map_err(failed);
+        // SAFETY: the file view remains mapped until after the flush.
+        unsafe {
+            library.Serialize(file.bytes_mut()).map_err(failed)?;
+            if windows_sys::Win32::System::Memory::FlushViewOfFile(file.at.Value, size) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        return Ok(());
     }
     let mut bytes = vec![0u8; size];
     // SAFETY: a buffer of the size the library asks for.
@@ -774,13 +855,20 @@ fn serialise(library: &ID3D12PipelineLibrary1, tmp: &std::path::Path, size: usiz
 /// stay: the rest read as zeros). Where a system refuses, the new library
 /// is left beside it as [`NEXT_FILE`] for the next start.
 fn replace_library(dir: &std::path::Path, tmp: &std::path::Path) -> std::io::Result<()> {
-    std::fs::rename(tmp, dir.join(LIBRARY_FILE)).or_else(|_| std::fs::rename(tmp, dir.join(NEXT_FILE)))
+    let next = dir.join(NEXT_FILE);
+    // Once a save is pending, replace it. Leaving an older pending save
+    // beside a newer primary file would roll the library back on next start.
+    if next.try_exists()? {
+        return std::fs::rename(tmp, next);
+    }
+    std::fs::rename(tmp, dir.join(LIBRARY_FILE)).or_else(|_| std::fs::rename(tmp, next))
 }
 
 /// Writes `bytes` to a temporary file beside `path`, then renames it over
 /// `path`: a reader never sees a part. Serialised so concurrent worker and
 /// shutdown saves do not race on the same staging file or target rename.
 fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     use std::sync::atomic::AtomicU64;
     static WRITING: Mutex<()> = Mutex::new(());
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -789,7 +877,13 @@ fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".tmp-{}-{n}", std::process::id()));
     let tmp = path.with_file_name(name);
-    let res = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    let res = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -953,12 +1047,12 @@ mod tests {
     fn the_library_file_is_mapped_and_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(LIBRARY_FILE);
-        assert!(matches!(Blob::of(dir.path()), Blob::None), "no file yet");
+        assert!(matches!(Blob::of(dir.path()).unwrap(), Blob::None), "no file yet");
         std::fs::write(&path, b"").unwrap();
-        assert!(matches!(Blob::of(dir.path()), Blob::None), "an empty file");
+        assert!(matches!(Blob::of(dir.path()).unwrap(), Blob::None), "an empty file");
         let old: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
         std::fs::write(&path, &old).unwrap();
-        let blob = Blob::of(dir.path());
+        let blob = Blob::of(dir.path()).unwrap();
         assert!(matches!(blob, Blob::Mapped(_)) || !mapped());
         assert_eq!(blob.bytes(), &old[..]);
         // A save while the old file is mapped.
@@ -975,8 +1069,16 @@ mod tests {
         assert_eq!(blob.bytes(), &old[..]);
         drop(blob);
         // The next start reads the new one, wherever the save left it.
-        assert_eq!(Blob::of(dir.path()).bytes(), &new[..]);
+        assert_eq!(Blob::of(dir.path()).unwrap().bytes(), &new[..]);
         assert!(!dir.path().join(NEXT_FILE).exists());
+
+        // If a prior save is still pending, it must never supersede a newer save.
+        let pending = dir.path().join(NEXT_FILE);
+        std::fs::write(&pending, b"older pending library").unwrap();
+        std::fs::write(&tmp, b"latest library").unwrap();
+        replace_library(dir.path(), &tmp).unwrap();
+        assert_eq!(std::fs::read(&pending).unwrap(), b"latest library");
+        assert_eq!(Blob::of(dir.path()).unwrap().bytes(), b"latest library");
     }
 
     /// The bytes at `at` of the pattern the test below writes.

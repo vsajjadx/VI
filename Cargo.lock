@@ -629,26 +629,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
-name = "vi-runtime"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "clap",
- "memchr",
- "vi-core",
- "vi-formats",
- "vi-game",
- "vi-hle",
- "vi-loader",
- "vi-pe",
- "vi-shader",
- "walkdir",
-]
-
-[[package]]
 name = "vi-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -660,11 +642,11 @@ dependencies = [
 
 [[package]]
 name = "vi-formats"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "vi-game"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "memchr",
  "zlib-rs",
@@ -672,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "vi-gpu"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -688,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "vi-hle"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "opus-pure",
  "tempfile",
@@ -705,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "vi-loader"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -719,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "vi-pe"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "object",
  "thiserror",
@@ -727,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "vi-pipeline"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -737,8 +719,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "vi-runtime"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "memchr",
+ "vi-core",
+ "vi-formats",
+ "vi-game",
+ "vi-hle",
+ "vi-loader",
+ "vi-pe",
+ "vi-shader",
+ "walkdir",
+]
+
+[[package]]
 name = "vi-shader"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "thiserror",
  "windows",
@@ -892,7 +892,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",

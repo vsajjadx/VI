@@ -8411,6 +8411,47 @@ impl<'a> Lower<'a> {
         Ok(Some((int, signed)))
     }
 
+    /// A whole-dword format load can still feed nothing but half-float
+    /// operands. The face blend-shape reader uses this form with UINT views.
+    /// Follow phis, but do not count the old value kept under EXEC as a use.
+    fn read_only_as_half(&self, value: Value) -> bool {
+        let p = self.x.p;
+        let mut seen = HashSet::from([value]);
+        let mut pending = vec![value];
+        let mut used = false;
+        while let Some(value) = pending.pop() {
+            for block in &p.blocks {
+                for phi in &block.phis {
+                    if phi.args.contains(&value) && seen.insert(phi.value) {
+                        pending.push(phi.value);
+                    }
+                }
+                for inst in block.insts.iter().filter(|i| i.reads.iter().any(|r| r.1 == value)) {
+                    let operands = crate::ir::operand_reads(p, inst);
+                    let reads_value = |reg| operands.contains(&reg) && inst.read(reg) == Some(value);
+                    if !operands.iter().any(|&reg| reads_value(reg)) {
+                        continue;
+                    }
+                    used = true;
+                    let Fields::Valu(v) = &inst.fields else { return false };
+                    match inst.name() {
+                        "v_cvt_f32_f16" => {}
+                        "v_fma_mix_f32" | "v_fma_mixlo_f16" | "v_fma_mixhi_f16" => {
+                            if v.src.iter().enumerate().any(|(i, op)| {
+                                matches!(op, Operand::Vector { reg, .. } if reads_value(Reg::V(*reg)))
+                                    && v.opsel_hi >> i & 1 == 0
+                            }) {
+                                return false;
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+            }
+        }
+        used
+    }
+
     /// The host's word for the buffer view `src` names: its stride and
     /// format kind ([`super::shader::SLOT_STRIDES`] for `ResourceHeap`,
     /// [`super::shader::SLOT_TABLE_STRIDES`] for `Table` when `allow_table`).
@@ -13052,8 +13093,53 @@ impl<'a> Lower<'a> {
             if uav {
                 self.s.flags |= flags::TYPED_UAV_LOADS;
             }
-            let h = self.handle(site, src, false, (10 | u, 0x409))?;
             let index = index.unwrap_or(self.s.m.i32(0));
+            if !d16
+                && matches!(src, Source::Loaded { .. })
+                && let Some(Operand::Vector { reg, .. }) = *data
+                && (0..count).all(|ch| {
+                    inst.write(Reg::V(reg + ch as u8)).is_some_and(|v| self.read_only_as_half(v))
+                })
+                && let Some((integer, signed)) = self.integer_view(src)?
+            {
+                // Keep the descriptor in its original format. Binding a
+                // UINT/SINT view to a float load is undefined on D3D12 even
+                // when some drivers pass the low bits through unchanged.
+                let float = self.s.m.new_block();
+                let kind = self.s.m.new_block();
+                let uint = self.s.m.new_block();
+                let sint = self.s.m.new_block();
+                let join = self.s.m.new_block();
+                self.s.m.terminate(c, Term::CondBr(integer, kind, float));
+                self.s.m.terminate(kind, Term::CondBr(signed, sint, uint));
+                let i32t = self.s.t.i32;
+                let int_ret = self.s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
+                let mut channels = vec![Vec::new(); count as usize];
+                for (block, component, is_float) in [(float, 9, true), (uint, 5, false), (sint, 4, false)] {
+                    self.cur = block;
+                    let h = self.handle(site, src, false, (10 | u, 0x400 | component))?;
+                    let (name, ret) = if is_float {
+                        ("bufferLoad.f32", self.s.t.res_ret)
+                    } else {
+                        ("bufferLoad.i32", int_ret)
+                    };
+                    let loaded = self.s.op(self.cur, name, Attr::ReadOnly, ret, 68, &[h, index, iu]);
+                    for (ch, incoming) in channels.iter_mut().enumerate() {
+                        let x = self.s.m.extract(self.cur, loaded, ch as u32);
+                        let x = if is_float { self.as_int(x) } else { x };
+                        incoming.push((x, self.cur));
+                    }
+                    self.s.m.terminate(self.cur, Term::Br(join));
+                }
+                self.cur = join;
+                for (ch, incoming) in channels.into_iter().enumerate() {
+                    let value = self.s.m.phi(join, i32t);
+                    self.s.m.set_phi(value, incoming);
+                    self.write(inst, Reg::V(reg + ch as u8), value, guard);
+                }
+                return Ok(());
+            }
+            let h = self.handle(site, src, false, (10 | u, 0x409))?;
             self.s.op(
                 c,
                 "bufferLoad.f32",

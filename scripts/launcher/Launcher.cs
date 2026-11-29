@@ -48,7 +48,9 @@ internal sealed class Launcher : Form
     private readonly CheckBox firstScene = Toggle("Prioritize first-scene graphics", true);
     private readonly CheckBox rayTracing = Toggle("Ray tracing (experimental)");
     private readonly CheckBox preload = Toggle("Shader preload");
+    private readonly CheckBox vsync = Toggle("VSync", true);
     private readonly Button play = new Button { Text = "Play", AutoSize = true };
+    private readonly Button startPreload = new Button { Text = "Start", AutoSize = true };
     private readonly Label status = new Label { AutoSize = true, ForeColor = Muted };
     private readonly TableLayoutPanel preloadProgress = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Dock = DockStyle.Top, Visible = false };
     private readonly Label preloadPhase = new Label { AutoSize = true, ForeColor = Foreground, Margin = new Padding(0, 0, 0, 7) };
@@ -56,7 +58,13 @@ internal sealed class Launcher : Form
     private readonly bool direct;
     private Process child;
     private bool preferDlssFg;
+    private bool automaticFrameGeneration;
+    private string probedEngine;
+    private UpscalerSupport probedSupport;
     private int detection;
+
+    [Flags]
+    private enum UpscalerSupport { None = 0, Dlss = 1, FrameGeneration = 2 }
 
     [STAThread]
     private static void Main()
@@ -131,6 +139,7 @@ internal sealed class Launcher : Form
         flags.Controls.Add(hdr, 0, 1);
         flags.Controls.Add(preload, 1, 1);
         flags.Controls.Add(rayTracing, 2, 1);
+        flags.Controls.Add(vsync, 0, 2);
         graphicsSection.Controls.Add(flags);
         outer.Controls.Add(graphicsSection, 0, 1);
 
@@ -161,7 +170,10 @@ internal sealed class Launcher : Form
         RefreshCacheSpace();
         Shown += (s,e) => DetectFrameGeneration();
         engine.Validated += (s,e) => DetectFrameGeneration();
-        fg.SelectionChangeCommitted += (s,e) => preferDlssFg = false;
+        fg.SelectionChangeCommitted += (s,e) => {
+            preferDlssFg = false;
+            automaticFrameGeneration = false;
+        };
         ActiveControl = play;
     }
 
@@ -187,8 +199,12 @@ internal sealed class Launcher : Form
     private void InitializeSettings()
     {
         engine.Text = Path.Combine(Package, "vi-runtime.exe");
-        if (HasFsr && HasDlss) fg.SelectedIndex = 2;
-        LoadSettings();
+        if (!LoadSettings()) {
+            automaticFrameGeneration = true;
+            console.SelectedIndex = 1;
+            resolution.SelectedIndex = 5;
+            centerUi.Checked = false;
+        }
         string nearby = Path.Combine(LauncherFolder, "game_scarlett_master.exe");
         if (!File.Exists(game.Text) && File.Exists(nearby)) game.Text = nearby;
         if (!File.Exists(game.Text)) {
@@ -232,49 +248,68 @@ internal sealed class Launcher : Form
         parent.Controls.Add(preloadProgress, 0, row);
     }
 
-    private static bool HasFsr
+    private bool HasFsr
     {
-        get { return FilesPresent(BundledFsr, "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"); }
+        get { return FsrDirectory(engine.Text) != null; }
     }
 
-    private static bool HasDlss
+    private bool HasDlss
     {
-        get { return FilesPresent(BundledDlss, "sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll", "nvngx_dlss.dll", "nvngx_dlssg.dll"); }
+        get { return DlssDirectory(engine.Text) != null; }
     }
 
-    private static bool FilesPresent(string directory, params string[] files)
+    private string FsrDirectory(string enginePath)
     {
-        return files.All(file => File.Exists(Path.Combine(directory, file)));
+        string runtime = RuntimeDirectory(enginePath);
+        return FindSdk(new[] { BundledFsr, Path.Combine(runtimeHome, "amd-fidelityfx"), Path.Combine(runtime, "fidelityfx"), runtime },
+            "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll");
+    }
+
+    private string DlssDirectory(string enginePath)
+    {
+        string runtime = RuntimeDirectory(enginePath);
+        return FindSdk(new[] { BundledDlss, Path.Combine(runtimeHome, "nvidia-sdk", "Streamline", "bin", "x64"),
+            Path.Combine(runtime, "nvidia-sdk", "Streamline", "bin", "x64"), runtime },
+            "sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "nvngx_dlss.dll");
+    }
+
+    private static string RuntimeDirectory(string enginePath)
+    {
+        return File.Exists(enginePath) ? Path.GetDirectoryName(Path.GetFullPath(enginePath)) : Package;
+    }
+
+    private static string FindSdk(string[] directories, params string[] files)
+    {
+        return directories.FirstOrDefault(directory => files.All(file => File.Exists(Path.Combine(directory, file))));
     }
 
     private async void DetectFrameGeneration()
     {
         var exe = engine.Text;
         var request = ++detection;
-        if (!File.Exists(exe)) {
-            RemoveDlssFgOption();
-            return;
-        }
-        bool supported = await Task.Run(() => CanRunDlssFrameGeneration(exe));
+        var supported = await Task.Run(() => ProbeUpscaler(exe));
         if (IsDisposed || request != detection) return;
-        ApplyFrameGenerationSupport(supported);
+        probedEngine = exe;
+        probedSupport = supported;
+        ApplyUpscalerSupport(supported);
     }
 
-    private void ApplyFrameGenerationSupport(bool supported)
+    private void ApplyUpscalerSupport(UpscalerSupport supported)
     {
-        if (supported) {
+        const UpscalerSupport dlssFrameGeneration = UpscalerSupport.Dlss | UpscalerSupport.FrameGeneration;
+        if ((supported & dlssFrameGeneration) == dlssFrameGeneration) {
             if (!fg.Items.Contains(DlssFgOption)) fg.Items.Add(DlssFgOption);
             if (preferDlssFg) fg.SelectedItem = DlssFgOption;
+            preferDlssFg = false;
         } else {
-            RemoveDlssFgOption();
+            if (Equals(fg.SelectedItem, DlssFgOption)) {
+                preferDlssFg = true;
+                fg.SelectedIndex = 0;
+            }
+            fg.Items.Remove(DlssFgOption);
         }
-        preferDlssFg = false;
-    }
-
-    private void RemoveDlssFgOption()
-    {
-        if (Equals(fg.SelectedItem, DlssFgOption)) fg.SelectedIndex = 2;
-        fg.Items.Remove(DlssFgOption);
+        if (automaticFrameGeneration)
+            fg.SelectedIndex = quality.SelectedIndex != 4 && (supported & UpscalerSupport.Dlss) != 0 && HasFsr ? 2 : 0;
     }
 
     private bool MultiSelected
@@ -282,29 +317,48 @@ internal sealed class Launcher : Form
         get { return fg.SelectedIndex >= FirstMulti && fg.SelectedIndex <= LastMulti; }
     }
 
-    private bool CanRunDlssFrameGeneration(string enginePath)
+    private UpscalerSupport ProbeUpscaler(string enginePath)
     {
         try {
+            if (!File.Exists(enginePath) || DlssDirectory(enginePath) == null)
+                return UpscalerSupport.None;
             var exe = Path.GetFullPath(enginePath);
             var start = new ProcessStartInfo(exe, "upscaler-check") {
                 WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false,
                 CreateNoWindow = true, RedirectStandardOutput = true
             };
-            SetRuntimePaths(start);
+            SetRuntimePaths(start, enginePath);
             start.EnvironmentVariables.Remove("VI_STREAMLINE_PRESENT");
+            start.EnvironmentVariables["VI_DLSS_MODE"] = "quality";
             using (var probe = Process.Start(start)) {
-                if (probe == null) return false;
+                if (probe == null) return UpscalerSupport.None;
+                var elapsed = Stopwatch.StartNew();
                 var output = probe.StandardOutput.ReadToEndAsync();
                 if (!probe.WaitForExit(10000)) {
                     probe.Kill();
-                    return false;
+                    return UpscalerSupport.None;
                 }
-                return probe.ExitCode == 0 && output.Result.Contains("frame generation supported on this GPU");
+                if (probe.ExitCode == 0 && output.Wait(Math.Max(0, 10000 - (int)elapsed.ElapsedMilliseconds)))
+                    return ReadUpscalerSupport(output.Result);
             }
-        } catch (IOException) { return false; }
-        catch (System.ComponentModel.Win32Exception) { return false; }
-        catch (InvalidOperationException) { return false; }
-        catch (AggregateException) { return false; }
+        } catch (IOException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+        catch (InvalidOperationException) { }
+        catch (AggregateException) { }
+        return UpscalerSupport.None;
+    }
+
+    private static UpscalerSupport ReadUpscalerSupport(string output)
+    {
+        // The runtime reports Super Resolution and NVIDIA Frame Generation separately.
+        foreach (string line in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
+            if (!line.StartsWith("Streamline loaded from ", StringComparison.Ordinal)) continue;
+            var support = line.Contains(": DLSS supported, ") ? UpscalerSupport.Dlss : UpscalerSupport.None;
+            if (line.EndsWith("frame generation supported on this GPU", StringComparison.Ordinal))
+                support |= UpscalerSupport.FrameGeneration;
+            return support;
+        }
+        return UpscalerSupport.None;
     }
 
     private static TableLayoutPanel Section(string heading)
@@ -425,6 +479,10 @@ internal sealed class Launcher : Form
             }
         });
         ButtonAction(buttons, "Default", () => cacheFolder.Clear());
+        StyleButton(startPreload);
+        startPreload.AccessibleDescription = "Preload shaders without starting the game.";
+        startPreload.Click += (s,e) => Launch(preloadOnly: true);
+        buttons.Controls.Add(startPreload);
         grid.Controls.Add(buttons, 2, 2);
         grid.Controls.Add(cacheSpace, 1, 3);
         grid.SetColumnSpan(cacheSpace, 2);
@@ -474,30 +532,38 @@ internal sealed class Launcher : Form
         panel.Controls.Add(button);
     }
 
-    private void Launch()
+    private void Launch(bool preloadOnly = false)
     {
         try {
             if (!File.Exists(game.Text)) throw new IOException("Select the installed game executable.");
-            if (preferDlssFg) {
-                if (!File.Exists(engine.Text)) throw new IOException("Select a built vi-runtime.exe first.");
-                bool supported = CanRunDlssFrameGeneration(engine.Text);
-                if (direct && !supported)
-                    throw new InvalidOperationException("The saved DLSS Frame Generation setting is unavailable on this GPU. Select a supported mode in VI-Settings.exe and save the settings.");
-                ApplyFrameGenerationSupport(supported);
+            if (!File.Exists(engine.Text)) throw new IOException("Select a built vi-runtime.exe first.");
+            ++detection;
+            var supported = UpscalerSupport.None;
+            if (quality.SelectedIndex != 4 || preferDlssFg) {
+                supported = probedSupport != UpscalerSupport.None &&
+                    string.Equals(probedEngine, engine.Text, StringComparison.OrdinalIgnoreCase) && HasDlss
+                    ? probedSupport : ProbeUpscaler(engine.Text);
+                probedEngine = engine.Text;
+                probedSupport = supported;
+                ApplyUpscalerSupport(supported);
             }
-            if (fg.SelectedIndex >= 2 && quality.SelectedIndex == 4) throw new InvalidOperationException("Select a DLSS upscaling mode to supply frame generation inputs.");
-            if (MultiSelected && hdr.Checked) throw new InvalidOperationException("Multi FG uses SDR. Turn off HDR10 or select another frame generation mode.");
+            bool useDlss = quality.SelectedIndex != 4 && (supported & UpscalerSupport.Dlss) != 0;
+            string backend = MultiSelected ? "multi" : (Equals(fg.SelectedItem, DlssFgOption) ? "dlss" : "fsr");
+            bool ready = useDlss && fg.SelectedIndex > 0 && (backend != "fsr" || HasFsr);
+            if (ready && MultiSelected && hdr.Checked) throw new InvalidOperationException("Multi FG uses SDR. Turn off HDR10 or select another frame generation mode.");
             string launchCache = EffectiveCachePath();
             if (!direct) SaveSettings();
-            var args = new List<string> { "play", game.Text, "--launcher-options", "--res", new[] { "1440", "1080to1440", "4k", "wide", "ultrawide", "1080" }[resolution.SelectedIndex], "--dlss", new[] { "quality", "balanced", "performance", "dlaa", "off" }[quality.SelectedIndex], "--fps", new[] { "1000", "30", "60", "120", "144" }[cap.SelectedIndex] };
+            string dlssMode = useDlss ? new[] { "quality", "balanced", "performance", "dlaa", "off" }[quality.SelectedIndex] : "off";
+            var args = new List<string> { "play", game.Text, "--launcher-options", "--res", new[] { "1440", "1080to1440", "4k", "wide", "ultrawide", "1080" }[resolution.SelectedIndex], "--dlss", dlssMode, "--fps", new[] { "1000", "30", "60", "120", "144" }[cap.SelectedIndex] };
             if (console.SelectedIndex == 1) args.Add("--series-s");
-            if (fg.SelectedIndex == 0) args.Add("--no-framegen-ready");
-            string backend = MultiSelected ? "multi" : (Equals(fg.SelectedItem, DlssFgOption) ? "dlss" : "fsr");
+            if (!ready) args.Add("--no-framegen-ready");
             args.AddRange(new[] { "--fg-type", backend });
-            if (fg.SelectedIndex >= 2)
+            if (ready && fg.SelectedIndex >= 2)
                 args.AddRange(new[] { "--framegen", MultiSelected ? (fg.SelectedIndex - FirstMulti + 2).ToString() : "2" });
-            if (preload.Checked) args.Add("--preload");
+            if (preloadOnly) args.Add("--preload-only");
+            else if (preload.Checked) args.Add("--preload");
             Set(args, "FULLSCREEN", fullscreen.Checked ? "1" : "0");
+            Set(args, "VSYNC", vsync.Checked ? "1" : "0");
             Set(args, "HDR", hdr.Checked ? "1" : "0");
             Set(args, "UI_LETTERBOX", centerUi.Checked ? "1" : "0");
             Set(args, "REFLEX", new[] { "boost", "1", "0" }[reflex.SelectedIndex]);
@@ -506,10 +572,12 @@ internal sealed class Launcher : Form
             Set(args, "STARTUP_TEXTURES", firstScene.Checked ? "1" : "0");
             if (firstScene.Checked) {
                 Set(args, "PIPELINE_WAIT_ONCE", "1");
-                Set(args, "PIPELINE_WAIT_BACKLOG", "64");
+                bool tuned = console.SelectedIndex == 1 && resolution.SelectedIndex == 5 && dlssMode == "quality"
+                    && ready && backend == "fsr" && fg.SelectedIndex == 2;
+                if (!tuned) Set(args, "PIPELINE_WAIT_BACKLOG", "64");
             }
             Set(args, "WARMUP_RESTART", "0");
-            Run(args, showPreload: preload.Checked, launchCache: launchCache);
+            Run(args, showPreload: preloadOnly || preload.Checked, launchCache: launchCache, preloadOnly: preloadOnly);
         } catch (Exception ex) {
             status.Text = ex.Message;
             if (direct) {
@@ -535,18 +603,15 @@ internal sealed class Launcher : Form
         return "\"" + value + "\"";
     }
 
-    private void SetRuntimePaths(ProcessStartInfo start)
+    private void SetRuntimePaths(ProcessStartInfo start, string enginePath)
     {
-        if (HasFsr) start.EnvironmentVariables["VI_FIDELITYFX_DIR"] = BundledFsr;
-        if (HasDlss) start.EnvironmentVariables["VI_STREAMLINE_DIR"] = BundledDlss;
-        else {
-            string installed = Path.Combine(runtimeHome, "nvidia-sdk", "Streamline", "bin", "x64");
-            if (File.Exists(Path.Combine(installed, "sl.interposer.dll")))
-                start.EnvironmentVariables["VI_STREAMLINE_DIR"] = installed;
-        }
+        string fsr = FsrDirectory(enginePath);
+        string dlss = DlssDirectory(enginePath);
+        if (fsr != null) start.EnvironmentVariables["VI_FIDELITYFX_DIR"] = fsr;
+        if (dlss != null) start.EnvironmentVariables["VI_STREAMLINE_DIR"] = dlss;
     }
 
-    private void Run(IEnumerable<string> args, bool refreshGpu = false, bool showPreload = false, string launchCache = null)
+    private void Run(IEnumerable<string> args, bool refreshGpu = false, bool showPreload = false, string launchCache = null, bool preloadOnly = false)
     {
         if (child != null) { status.Text = "A runtime task is already active."; return; }
         if (!File.Exists(engine.Text)) throw new IOException("Select a built vi-runtime.exe first.");
@@ -556,7 +621,7 @@ internal sealed class Launcher : Form
             WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardError = !detached, RedirectStandardOutput = !detached
         };
-        SetRuntimePaths(start);
+        SetRuntimePaths(start, exe);
         if (launchCache != null) start.EnvironmentVariables["VI_CACHE_DIR"] = launchCache;
         if (detached) {
             using (Process.Start(start)) { }
@@ -564,16 +629,25 @@ internal sealed class Launcher : Form
         }
         if (showPreload) start.EnvironmentVariables["VI_PRELOAD_PROGRESS"] = "1";
         var current = new Process { StartInfo = start };
-        current.OutputDataReceived += (s,e) => Report(current, e.Data);
-        current.ErrorDataReceived += (s,e) => Report(current, e.Data);
+        current.OutputDataReceived += (s,e) => Report(current, e.Data, preloadOnly);
+        current.ErrorDataReceived += (s,e) => Report(current, e.Data, preloadOnly);
         current.Exited += (s,e) => {
             current.WaitForExit();
             int code = current.ExitCode;
             if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => {
                 if (child != current) return;
+                if (preloadOnly) {
+                    if (code != 0)
+                        status.Text = "Shader preload failed (exit code " + code + ").";
+                    else if (preloadProgress.Visible)
+                        status.Text = "Shaders preloaded.";
+                    RefreshCacheSpace();
+                } else {
+                    status.Text = code == 0 ? "Finished." : "VI exited with code " + code + ".";
+                }
                 preloadProgress.Visible = false;
-                status.Text = code == 0 ? "Finished." : "VI exited with code " + code + ".";
                 play.Enabled = true;
+                startPreload.Enabled = true;
                 child = null;
                 current.Dispose();
                 if (direct) {
@@ -587,6 +661,7 @@ internal sealed class Launcher : Form
         current.Start();
         child = current;
         play.Enabled = false;
+        startPreload.Enabled = false;
         status.Text = showPreload ? string.Empty : "Starting…";
         if (showPreload) {
             preloadPhase.Text = "Preparing shaders…";
@@ -598,7 +673,7 @@ internal sealed class Launcher : Form
         current.EnableRaisingEvents = true;
     }
 
-    private void UpdatePreloadProgress(string line)
+    private void UpdatePreloadProgress(string line, bool preloadOnly)
     {
         if (!preloadProgress.Visible) return;
         string[] fields = line.Split('|');
@@ -613,9 +688,9 @@ internal sealed class Launcher : Form
             case "translate": phase = "Translating shader files"; break;
             case "pipelines": phase = "Building recorded pipelines"; break;
             case "library": phase = "Building startup pipeline library"; break;
-            case "complete": FinishPreload(true); return;
-            case "cached": FinishPreload(true, "Using saved shader preload. Starting the game…"); return;
-            case "failed": FinishPreload(false); return;
+            case "complete": FinishPreload(true, preloadOnly); return;
+            case "cached": FinishPreload(true, preloadOnly, "Using saved shader preload."); return;
+            case "failed": FinishPreload(false, preloadOnly); return;
             default: return;
         }
 
@@ -631,31 +706,33 @@ internal sealed class Launcher : Form
         preloadPhase.Text = string.Format("{0} · {1:N0} / {2:N0} ({3}%)", phase, done, total, percentage);
     }
 
-    private void FinishPreload(bool success, string message = null)
+    private void FinishPreload(bool success, bool preloadOnly, string message = null)
     {
         preloadProgress.Visible = false;
-        status.Text = message ?? (success ? "Shaders preloaded. Starting the game…" : "Shader preload stopped. Starting the game…");
+        string result = message ?? (success ? "Shaders preloaded." : "Shader preload stopped.");
+        status.Text = preloadOnly ? result : result + " Starting the game…";
         if (direct) Hide();
     }
 
-    private void Report(Process source, string line)
+    private void Report(Process source, string line, bool preloadOnly)
     {
         if (string.IsNullOrWhiteSpace(line) || !IsHandleCreated || IsDisposed) return;
         try { BeginInvoke((Action)(() => {
             if (child != source) return;
             if (line.StartsWith(PreloadProgressPrefix, StringComparison.Ordinal)) {
-                UpdatePreloadProgress(line);
+                UpdatePreloadProgress(line, preloadOnly);
                 return;
             }
+            if (preloadOnly) return;
             if (preloadProgress.Visible) {
-                if (line.StartsWith("Shaders preloaded in ", StringComparison.Ordinal)) FinishPreload(true);
+                if (line.StartsWith("Shaders preloaded in ", StringComparison.Ordinal)) FinishPreload(true, false);
                 if (line.StartsWith("The preload stopped (", StringComparison.Ordinal) ||
-                    line.StartsWith("The preload did not start (", StringComparison.Ordinal)) FinishPreload(false);
+                    line.StartsWith("The preload did not start (", StringComparison.Ordinal)) FinishPreload(false, false);
             } else if (line.StartsWith("Log: ", StringComparison.Ordinal)) status.Text = "Running.";
         })); } catch (InvalidOperationException) { }
     }
 
-    private void LoadSettings()
+    private bool LoadSettings()
     {
         try {
             var rows = new List<string>();
@@ -665,9 +742,10 @@ internal sealed class Launcher : Form
                 string line;
                 while ((line = reader.ReadLine()) != null) rows.Add(line);
             }
-            if (rows.Count < 13 || rows.Count > 15) return;
+            if (rows.Count < 13 || rows.Count > 16) return false;
             if (!File.Exists(engine.Text) && File.Exists(rows[0])) engine.Text = rows[0];
             game.Text = rows[1];
+            automaticFrameGeneration = rows[5] == "auto";
             preferDlssFg = rows[5] == "3";
             ComboBox[] lists = { console, resolution, quality, fg, cap, reflex };
             for (int i = 0; i < lists.Length; i++) {
@@ -684,21 +762,25 @@ internal sealed class Launcher : Form
             CheckBox[] flags = { fullscreen, hdr, centerUi, firstScene, preload };
             for (int i = 0; i < flags.Length; i++) flags[i].Checked = rows[i + 8] == "1";
             if (rows.Count >= 14) rayTracing.Checked = rows[13] == "1";
-            if (rows.Count == 15) cacheFolder.Text = rows[14];
+            if (rows.Count >= 15) cacheFolder.Text = rows[14];
+            if (rows.Count >= 16) vsync.Checked = rows[15] == "1";
+            return true;
         } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        return false;
     }
 
     private void SaveSettings()
     {
         string savedCache = CustomCachePath();
         Directory.CreateDirectory(home);
-        var savedFg = MultiSelected ? "multi:" + (fg.SelectedIndex - FirstMulti + 2)
+        var savedFg = automaticFrameGeneration ? "auto"
+            : MultiSelected ? "multi:" + (fg.SelectedIndex - FirstMulti + 2)
             : (preferDlssFg || Equals(fg.SelectedItem, DlssFgOption) ? "3" : fg.SelectedIndex.ToString());
         IEnumerable<string> rows = new[] { engine.Text, game.Text }
             .Concat(new[] { console.SelectedIndex.ToString(), resolution.SelectedIndex.ToString(), quality.SelectedIndex.ToString(),
                 savedFg, cap.SelectedIndex.ToString(), reflex.SelectedIndex.ToString() })
             .Concat(new[] { fullscreen, hdr, centerUi, firstScene, preload, rayTracing }.Select(box => box.Checked ? "1" : "0"))
-            .Concat(new[] { savedCache });
+            .Concat(new[] { savedCache, vsync.Checked ? "1" : "0" });
         string profile = Path.Combine(home, "profile.txt");
         string pending = Path.Combine(home, Path.GetRandomFileName());
         try {

@@ -4,9 +4,18 @@
 //! size. Only in builds with diagnostics.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+
+static REQUESTED_FRAME: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn check_request(presented: u64) {
+    if folder().is_some_and(|folder| std::fs::remove_file(folder.join("next-frame")).is_ok()) {
+        REQUESTED_FRAME.store(presented + 1, Ordering::Relaxed);
+    }
+}
 
 /// The folder frames go to, if capturing.
 pub(crate) fn folder() -> Option<&'static PathBuf> {
@@ -47,7 +56,8 @@ pub(crate) fn listed(n: u64) -> bool {
     });
     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
     let after = n.wrapping_sub(first);
-    named || first != u64::MAX && ([2, 6, 30, 80].contains(&after) || also.contains(&after))
+    named || REQUESTED_FRAME.load(Ordering::Relaxed) == n && n != 0
+        || first != u64::MAX && ([2, 6, 30, 80].contains(&after) || also.contains(&after))
 }
 
 /// With a capture folder, for the frames [`listed`]: `what` is added to

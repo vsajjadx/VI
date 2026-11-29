@@ -2,6 +2,7 @@
 //! two rendered frames. Inspired by the KytyPS5 Multi FG presentation path.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::streamline::{self, plan};
@@ -10,6 +11,7 @@ use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 const SOURCE: &str = include_str!("multi_frame.hlsl");
 const MAX_FACTOR: u32 = 6;
 const MAX_IN_FLIGHT: usize = 2 * MAX_FACTOR as usize;
+const PHASE_LIMIT: Duration = Duration::from_millis(50);
 const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 static SHOWN: AtomicU32 = AtomicU32::new(1);
 
@@ -20,6 +22,23 @@ pub(crate) fn enabled() -> bool {
 
 pub(crate) fn shown_per_frame() -> u32 {
     SHOWN.load(Ordering::Relaxed)
+}
+
+/// `VI_MULTI_FG_ANTI_STALL=1`: skip optional phases when the real-frame
+/// arrival interval grows by over 50 ms, or an individual phase exceeds
+/// that time. Normal VSync pacing and the real frame keep their order.
+fn anti_stall() -> bool {
+    crate::asked_for!("VI_MULTI_FG_ANTI_STALL")
+}
+
+fn past_phase_limit(since: Option<Instant>, now: Instant) -> bool {
+    since.is_some_and(|since| now.saturating_duration_since(since) > PHASE_LIMIT)
+}
+
+fn late_real_frame(previous: Option<Duration>, current: Option<Duration>) -> bool {
+    previous.zip(current).is_some_and(|(previous, current)| {
+        current.saturating_sub(previous) > PHASE_LIMIT
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +76,8 @@ pub(super) struct MultiFrame {
     flights: Vec<Flight>,
     history: Option<History>,
     save: Option<(u64, plan::Camera)>,
+    last_real_presented: Option<Instant>,
+    last_arrival: Option<Duration>,
     descriptor_step: usize,
     reported: u32,
 }
@@ -84,6 +105,8 @@ impl MultiFrame {
             flights: Vec::new(),
             history: None,
             save: None,
+            last_real_presented: None,
+            last_arrival: None,
             descriptor_step: descriptor_step as usize,
             reported: 0,
         })
@@ -114,11 +137,21 @@ impl MultiFrame {
         count != 0
     }
 
+    /// Mark the successful real flip after it returns. Measuring from before
+    /// its phases would count normal VSync pacing as a stall in 3× mode.
+    pub(super) fn real_presented(&mut self) {
+        if anti_stall() {
+            self.last_real_presented = Some(Instant::now());
+        }
+    }
+
     /// The presenter has settled every flight before resizing its buffers.
     pub(super) fn resizing(&mut self) {
         self.flights.clear();
         self.history = None;
         self.save = None;
+        self.last_real_presented = None;
+        self.last_arrival = None;
         SHOWN.store(1, Ordering::Relaxed);
     }
 
@@ -132,6 +165,10 @@ impl MultiFrame {
         frame: u64,
     ) -> u32 {
         self.save = None;
+        let started = anti_stall().then(Instant::now);
+        let arrival = started.zip(self.last_real_presented).map(|(now, last)| now.saturating_duration_since(last));
+        let late = late_real_frame(self.last_arrival, arrival);
+        self.last_arrival = arrival;
         let factor = streamline::framegen_wanted().min(MAX_FACTOR);
         // SAFETY: compares the current foreground window, no pointer access.
         if factor < 2
@@ -206,6 +243,13 @@ impl MultiFrame {
         {
             return 0;
         }
+        // Keep saving the current real scene even when its predecessor is
+        // too old to interpolate. The next normal frame can use this one.
+        if late {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| tracing::info!(frame, "Multi FG: skipped phases after a gap over 50 ms"));
+            return 0;
+        }
         let size = [source.Width as u32, source.Height];
         let old = history.texture.clone();
         let images = [
@@ -245,6 +289,7 @@ impl MultiFrame {
         let encode_srgb = overlay.is_none()
             && matches!(colour_format, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
         let mut shown = 0;
+        let mut phase_started = started;
         for step in 1..factor {
             let constants = [
                 scale[0].to_bits(),
@@ -257,10 +302,19 @@ impl MultiFrame {
                 u32::from(camera.flags & plan::FFX_DEPTH_INVERTED != 0),
                 u32::from(encode_srgb),
             ];
-            if !self.present_phase(host, chain, images, size, constants) {
+            if !self.present_phase(host, chain, images, size, constants, phase_started) {
                 break;
             }
             shown += 1;
+            if let Some(since) = phase_started {
+                let now = Instant::now();
+                if past_phase_limit(Some(since), now) {
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| tracing::info!(frame, step, "Multi FG: skipped remaining phases after 50 ms"));
+                    break;
+                }
+                phase_started = Some(now);
+            }
         }
         shown
     }
@@ -272,6 +326,7 @@ impl MultiFrame {
         images: [View<'_>; 5],
         size: [u32; 2],
         constants: [u32; 9],
+        started: Option<Instant>,
     ) -> bool {
         let finished = FINISHED.load(Ordering::Acquire);
         let slot = self
@@ -393,6 +448,14 @@ impl MultiFrame {
                 0
             };
             send_thread::wait_idle();
+            if started.is_some_and(|since| past_phase_limit(Some(since), Instant::now())) {
+                // Without a flip this buffer stays current. The phase list
+                // restored PRESENT, and the real copy overwrites it on the
+                // same queue. The phase's resources still retire by fence.
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| tracing::info!("Multi FG: skipped a phase flip after 50 ms"));
+                return false;
+            }
             // With sync interval zero DXGI can replace intermediate flips
             // with the final frame before scanout ever sees them.
             chain.Present(1, DXGI_PRESENT(0)).0 == 0
@@ -493,5 +556,43 @@ fn input_format(desc: &D3D12_RESOURCE_DESC, depth: bool) -> Option<DXGI_FORMAT> 
             DXGI_FORMAT_R16G16_SNORM | DXGI_FORMAT_R16G16_UNORM | DXGI_FORMAT_R16G16B16A16_FLOAT,
         ) => Some(desc.Format),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generation_can_resume_after_the_real_frame_recovers_from_a_hitch() {
+        let start = Instant::now();
+        let recovered = start + Duration::from_millis(200);
+        assert!(!past_phase_limit(None, recovered));
+        assert!(!past_phase_limit(Some(start), start + Duration::from_millis(50)));
+        assert!(past_phase_limit(Some(start), start + Duration::from_millis(51)));
+        assert!(past_phase_limit(Some(start), recovered));
+        assert!(!past_phase_limit(Some(recovered), recovered + Duration::from_millis(14)));
+    }
+
+    #[test]
+    fn both_phases_of_regular_3x_fit_before_the_real_frame() {
+        let start = Instant::now();
+        let last_real = start + Duration::from_millis(34);
+        let ready = last_real + Duration::from_millis(17);
+        assert!(past_phase_limit(Some(start), ready));
+        assert!(!past_phase_limit(Some(last_real), ready));
+        assert!(!past_phase_limit(Some(ready), ready + Duration::from_millis(17)));
+        assert!(!past_phase_limit(Some(ready), ready + Duration::from_millis(34)));
+        assert!(past_phase_limit(Some(ready), ready + Duration::from_millis(65)));
+    }
+
+    #[test]
+    fn a_slow_steady_real_frame_does_not_age_the_phases() {
+        let ms = |n| Some(Duration::from_millis(n));
+        assert!(!late_real_frame(None, ms(130)));
+        assert!(!late_real_frame(ms(115), ms(130)));
+        assert!(!late_real_frame(ms(90), ms(140)));
+        assert!(late_real_frame(ms(90), ms(141)));
+        assert!(!late_real_frame(ms(141), ms(90)));
     }
 }

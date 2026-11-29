@@ -29,7 +29,7 @@
 //! [`crate::watch::landed_beside`] notes the blocks written afterwards, so
 //! that the next refresh takes them as before.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
 /// The unit pieces are cut in (of title memory), and the guards' blocks.
@@ -238,7 +238,9 @@ impl Pool {
         for i in 1..threads {
             // (A helper that is not there is only missed.)
             let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
-                if name == "vi-land" {
+                // VI_REFRESH_FAST_CORES=1 gives the refresh helpers the
+                // same fast-core preference as other submission-critical work.
+                if name == "vi-land" || name == "vi-refresh" && crate::asked_for!("VI_REFRESH_FAST_CORES") {
                     crate::cores::keep_helper_on_fast_cores(name);
                 } else {
                     crate::cores::keep_many_on_fast_cores(name);
@@ -340,6 +342,35 @@ pub(crate) fn each_under(count: usize, f: &(dyn Fn(usize) + Sync)) {
         Pool::new("vi-under", threads.clamp(1, 16))
     })
     .each(count, f);
+}
+
+/// A refresh batch uses its own helpers and the submitting thread.
+/// VI_REFRESH_THREADS can change the total from the default four.
+pub(crate) fn each_refresh(count: usize, f: &(dyn Fn(usize) + Sync)) {
+    if count < 2 {
+        (0..count).for_each(f);
+        return;
+    }
+    static POOL: OnceLock<&'static Pool> = OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let threads = std::env::var("VI_REFRESH_THREADS")
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(4);
+        Pool::new("vi-refresh", threads.clamp(1, 16))
+    });
+    // The pool claims one worker loop per thread. The loops claim the actual
+    // refreshes without a pool lock, including flushes with hundreds of spans.
+    let next = AtomicUsize::new(0);
+    pool.each(count.min(pool.threads), &|_| {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= count {
+                break;
+            }
+            f(i);
+        }
+    });
 }
 
 /// Calls `f` with every number below `count`, on this thread and on threads

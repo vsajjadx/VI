@@ -57,6 +57,17 @@ impl Object {
             refs: AtomicU32::new(0),
         }
     }
+
+    /// Keeps an object whose allocation is already protected by the caller.
+    /// The last release may have begun even while its storage is accessible.
+    #[cfg(windows)]
+    pub(crate) fn try_add_ref(&self) -> bool {
+        self.refs
+            .fetch_update(Ordering::Acquire, Ordering::Relaxed, |n| {
+                if n == 0 { None } else { n.checked_add(1) }
+            })
+            .is_ok()
+    }
 }
 
 pub(crate) type This = *const Object;
@@ -132,10 +143,17 @@ pub(crate) fn hand_out<T>(
 
 /// Release for objects made by [`hand_out`]: the last reference frees it.
 pub(crate) fn release_boxed<T>(this: This) -> u32 {
+    release_boxed_with::<T>(this, || {})
+}
+
+/// Removes the object's external registration after the last reference
+/// drops and before the box is reconstructed for destruction.
+pub(crate) fn release_boxed_with<T>(this: This, before_drop: impl FnOnce()) -> u32 {
     // SAFETY: `this` is the header of a boxed `T`.
     let refs = &unsafe { &*this }.refs;
     match refs.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) {
         Ok(1) => {
+            before_drop();
             let address = this as usize;
             let keys = (address, [u8::MIN; 16])..=(address, [u8::MAX; 16]);
             {
@@ -384,6 +402,30 @@ mod tests {
 
     const TAG: Iid = [1; 16];
     const OTHER_TAG: Iid = [2; 16];
+
+    #[cfg(windows)]
+    #[test]
+    fn a_temporary_owner_cannot_revive_a_released_object() {
+        static TABLE: Table<0> = Table([]);
+        let object = Object::new(&TABLE);
+        assert!(!object.try_add_ref());
+        object.refs.store(1, Ordering::Relaxed);
+        assert!(object.try_add_ref());
+        assert_eq!(object.refs.load(Ordering::Relaxed), 2);
+        object.refs.store(u32::MAX, Ordering::Relaxed);
+        assert!(!object.try_add_ref());
+    }
+
+    #[test]
+    fn only_the_last_release_unregisters_a_boxed_object() {
+        let object = new_test_object();
+        let unregistered = std::cell::Cell::new(false);
+        add_ref(object);
+        assert_eq!(release_boxed_with::<Object>(object, || unregistered.set(true)), 1);
+        assert!(!unregistered.get());
+        assert_eq!(release_boxed_with::<Object>(object, || unregistered.set(true)), 0);
+        assert!(unregistered.get());
+    }
 
     extern "system" fn release_test_object(this: This) -> u32 {
         release_boxed::<Object>(this)

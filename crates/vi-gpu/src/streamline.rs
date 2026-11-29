@@ -368,6 +368,7 @@ struct Calls {
     /// the frame whose simulation began.
     framegen_on: bool,
     framegen_times: u32,
+    framegen_vsync: bool,
     simulating: Option<u32>,
 }
 
@@ -376,6 +377,7 @@ static CALLS: Mutex<Calls> = Mutex::new(Calls {
     last: None,
     framegen_on: false,
     framegen_times: 0,
+    framegen_vsync: false,
     simulating: None,
 });
 
@@ -497,16 +499,8 @@ enum NoDlss {
 
 static FACTS: OnceLock<Facts> = OnceLock::new();
 
-/// What this card does for frame generation, in a few lines of at most 52
-/// characters: printed at the start and shown on the picture for its first
-/// seconds. Nothing if no frame generation was asked or made ready.
-pub fn notice() -> Vec<String> {
-    let Some(f) = FACTS.get() else { return Vec::new() };
-    notice_of(f, FG_READY.load(Acquire) && SWAP_CHAIN_PROXIED.load(Acquire), fsr::live_swap_chain())
-}
-
-/// [`notice`] as it is expected at the start, before the swap chain is made
-/// (DLSS Frame Generation where it is supported, else FSR 3 if loaded).
+/// What this card is expected to do for frame generation, for the startup
+/// diagnostics before the swap chain is made.
 pub fn notice_at_start() -> Vec<String> {
     let Some(f) = FACTS.get() else { return Vec::new() };
     notice_of(f, f.dlss_fg_supported, f.fsr_loaded && !f.dlss_fg_supported)
@@ -1509,7 +1503,7 @@ fn reflex_present_begins(present: u64) -> Option<Presenting> {
     // What the frame still owes (all of it, if the title began no frame for
     // this present), the end of its submissions, the present's start.
     reflex_reach(index, reflex::Stage::PresentStart);
-    Some(Presenting { token: std::ptr::null_mut(), frame: index })
+    Some(Presenting { token: std::ptr::null_mut(), frame: index, allows_vsync: true })
 }
 
 /// Reflex by itself, about every ten seconds, on the presenting thread
@@ -2291,6 +2285,8 @@ pub(crate) struct Presenting {
     token: *mut abi::FrameToken,
     /// The index the frame's tokens are made from.
     frame: u32,
+    /// Whether the current DLSS-G state accepts a nonzero present interval.
+    pub(crate) allows_vsync: bool,
 }
 
 /// Before our swap chain's Present of title frame `frame`: with frame
@@ -2470,12 +2466,15 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
         // than this card and driver generate (the state says how many: 5 on an RTX 50).
         let mut generated = wanted.max(2) - 1;
         if on
-            && generated > 1
+            && (generated > 1 || crate::host::vsync_requested())
             && let Some(get_state) = functions.dlssg_get_state
         {
             let mut state = abi::DlssgState::default();
             // SAFETY: a structure to fill, no options.
             let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
+            if code == 0 {
+                calls.framegen_vsync = state.is_vsync_support_available != 0;
+            }
             let most = if code == 0 { state.num_frames_to_generate_max.max(1) } else { 1 };
             if generated > most {
                 tracing::warn!(asked = generated + 1, given = most + 1, "DLSS Frame Generation: more frames asked than this card generates");
@@ -2525,6 +2524,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
     } else {
         FG_OFF.fetch_add(1, Relaxed);
     }
+    let allows_vsync = !calls.framegen_on || calls.framegen_vsync;
     drop(calls);
     if marking {
         reflex_reach(frame, reflex::Stage::PresentStart);
@@ -2533,7 +2533,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>) -> Option<Presentin
     }
     spent(T_BEFORE, began);
     // (The token is read at the present's end without the switch only.)
-    Some(Presenting { token: made_first, frame })
+    Some(Presenting { token: made_first, frame, allows_vsync })
 }
 
 // Since the last frame-rate line, microseconds: on the presenting thread
@@ -2642,11 +2642,11 @@ pub(crate) fn shown_per_frame() -> u32 {
 /// the next frame's first marker is not sent here, and about every ten
 /// seconds its state is logged.
 pub(crate) fn present_ends(presenting: Option<Presenting>) {
-    let Some(Presenting { token, frame }) = presenting else { return };
+    let Some(Presenting { token, frame, .. }) = presenting else { return };
     let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get()) else { return };
     let Some(marker) = functions.pcl_set_marker else { return };
     let began = std::time::Instant::now();
-    let calls = if reflex_marking() {
+    let mut calls = if reflex_marking() {
         // Reflex by itself: the frame's last marker, and the frame is over.
         // The next frame's simulation start is not marked here: it is marked
         // where that frame's sleep returns ([`input_sampling`] or
@@ -2685,6 +2685,10 @@ pub(crate) fn present_ends(presenting: Option<Presenting>) {
         let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
         spent(T_STATE, asked);
         if code == 0 {
+            calls.framegen_vsync = state.is_vsync_support_available != 0;
+            if crate::host::vsync_requested() && !calls.framegen_vsync {
+                once!(warn, "DLSS Frame Generation: this setup does not support application-controlled VSync");
+            }
             FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
             FG_SHOWN.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
             FG_SHOWN_ALL.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);

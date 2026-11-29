@@ -2392,6 +2392,32 @@ fn typed_non_d16_table_load_preserves_integer_bits() {
     }
 }
 
+#[test]
+fn typed_table_load_read_as_a_half_checks_the_view_kind() {
+    let mut body = Vec::new();
+    body.extend_from_slice(&s_load_dwordx4_off(8, 4, 0));
+    body.extend_from_slice(&s_load_dwordx4_off(12, 4, 32));
+    body.extend_from_slice(&mubuf_idxen(0x00, 2, 0, 8));
+    body.push(vop1(0x00b, 2, vgpr(2))); // v_cvt_f32_f16 v2, v2
+    body.extend_from_slice(&buffer_store_dword(2, 12, 0));
+    let used = [ResourceType::Srv, ResourceType::Uav]
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| UsedResource {
+            kind,
+            root: RootType::Table,
+            table_offset_dwords: 8 * i as u32,
+            lower_bound: i as u32,
+            stride: 4,
+            dwords: 4,
+            user_data: 4,
+            slot: 0,
+        })
+        .collect();
+    let shader = build_table_typed_cs(&body, used);
+    assert!(shader.root_srvs.contains(&super::SLOT_TABLE_STRIDES));
+}
+
 /// `s_pack_ll_b32_b16` joins the low halves of its sources and leaves SCC
 /// alone (the compare before it sets SCC, the select after it reads it).
 #[test]

@@ -167,6 +167,7 @@ fn scene_input(shaders: &[Arc<Shader>]) -> bool {
         SCENE_INPUT
             .iter()
             .chain(crate::draw::BAKE_PIXEL_SHADERS.iter())
+            .chain(crate::draw::BAKE_GEOMETRY_SHADERS.iter())
             .any(|h| s.is(h))
     })
 }
@@ -329,6 +330,19 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     p.made.get()?.as_ref()
 }
 
+pub(super) fn miss(p: &Pending) -> super::PipelineMiss {
+    use super::PipelineMiss;
+
+    if p.left_out.is_some() {
+        return PipelineMiss::LeftOut;
+    }
+    match p.made.get() {
+        None => PipelineMiss::Pending,
+        Some(None) => PipelineMiss::Refused,
+        Some(Some(_)) => PipelineMiss::BecameReady,
+    }
+}
+
 /// [`crate::host::now_ms`], never 0 (its first call returns 0): 0 stands for
 /// "never" where these are kept.
 fn stamp() -> u64 {
@@ -462,11 +476,21 @@ pub(super) fn ahead(p: &Arc<Pending>) {
 
 /// On the title recording thread, a first pipeline bind comes before the
 /// host list is translated. With the first-scene option, let the workers
-/// use that lead time. The render thread still follows its normal budget.
+/// use that lead time. The draw or dispatch promotes an ordinary bind when
+/// the host actually needs its pipeline. Otherwise a burst of speculative
+/// binds fills the requested queue before the first draws can reach it.
 pub(super) fn first_bind(p: &Arc<Pending>) {
-    if crate::asked_for!("VI_PIPELINE_KEEP_FIRST") && workers() {
-        ahead(p);
+    if p.left_out.is_none()
+        && !p.shaders.is_empty()
+        && crate::asked_for!("VI_PIPELINE_KEEP_FIRST")
+        && workers()
+    {
+        start(p, bind_priority(p));
     }
+}
+
+fn bind_priority(p: &Pending) -> u8 {
+    if p.screen { REQUESTED } else { EARLY }
 }
 
 /// Whether the frame's budget is one for all threads together: a thread
@@ -501,9 +525,12 @@ fn backlog() -> Option<u64> {
 /// is the first time a draw or dispatch asks for it.
 fn wait(p: &Pending, frame: u64, first: bool) {
     let screen = p.screen && screens_first();
-    // A one-shot pass may never be requested again. On the first use let
-    // its requested worker have the existing shared frame budget.
-    let keep_first = first && crate::asked_for!("VI_PIPELINE_KEEP_FIRST");
+    // A known opening-scene producer may run only once. Keep its first-use
+    // wait with VI_PIPELINE_KEEP_FIRST=1. Ordinary draws still use the lead
+    // time from first_bind, but honor the backlog rule: at scene entry in
+    // the 2026-11-28 run, 14 ordinary waits each spent 500 ms without a
+    // pipeline while more than a thousand were queued.
+    let keep_first = first && p.scene_input && crate::asked_for!("VI_PIPELINE_KEEP_FIRST");
     let budget = if screen { screen_budget() } else { wait_budget() };
     if budget.is_zero() {
         return;
@@ -1040,6 +1067,29 @@ mod tests {
         assert_eq!(queue.push(&promoted, REQUESTED), None);
         assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &earlier));
         assert!(queue.pop(false, 1).is_none());
+    }
+
+    #[test]
+    fn speculative_binds_leave_the_requested_queue_for_draws_and_scene_producers() {
+        let speculative = Arc::new(Pending::new(Vec::new(), None));
+        let used = Arc::new(Pending::new(Vec::new(), None));
+        let mut producer = Pending::new(Vec::new(), None);
+        producer.screen = true;
+        let producer = Arc::new(producer);
+        let mut queue = Queue::new();
+
+        queue.push_as(&speculative, bind_priority(&speculative), false);
+        queue.push_as(&used, REQUESTED, false);
+        queue.push_as(&producer, bind_priority(&producer), false);
+
+        if screens_first() {
+            assert!(Arc::ptr_eq(&queue.pop(true, 1).unwrap(), &producer));
+        }
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &used));
+        if !screens_first() {
+            assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &producer));
+        }
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &speculative));
     }
 
     #[test]

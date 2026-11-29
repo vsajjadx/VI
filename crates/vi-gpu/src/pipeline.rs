@@ -605,6 +605,25 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(&pipeline(this).host)
 }
 
+/// State observed immediately after a draw could not get its host pipeline.
+#[cfg(windows)]
+pub(crate) enum PipelineMiss {
+    Unbound,
+    Pending,
+    Refused,
+    LeftOut,
+    BecameReady,
+}
+
+#[cfg(windows)]
+pub(crate) fn pipeline_miss(this: This) -> PipelineMiss {
+    if this.is_null() {
+        PipelineMiss::Unbound
+    } else {
+        make::miss(&pipeline(this).host)
+    }
+}
+
 /// Host pipelines queued and not made yet.
 #[cfg(windows)]
 pub(crate) fn making() -> u64 {

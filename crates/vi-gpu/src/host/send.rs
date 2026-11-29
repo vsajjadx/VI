@@ -21,6 +21,7 @@
 
 use super::*;
 use crate::shadow::Shadow;
+use std::sync::atomic::AtomicU64;
 
 pub(super) fn own() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -118,6 +119,46 @@ unsafe impl Send for Memory {}
 /// What submissions that have run gave back.
 static SPARE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
 
+/// One-time startup stock, separate from the steady-state pool. Small
+/// submissions must not take it before the first large scene upload.
+static STARTUP_SPARE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
+static STARTUP_UNTIL: AtomicU64 = AtomicU64::new(0);
+const STARTUP_SMALL: u64 = 512 << 20;
+
+/// VI_SEND_WARM_STARTUP=1 makes the two large upload classes in the
+/// background while the title displays its intro. The 1080p run with
+/// pid 2728 spent 384 and 649 ms making a 512 MiB and an 880 MiB upload
+/// on its submitting thread. VI_SEND_WARM_STARTUP_LARGE_MB can cover the
+/// larger workload, within the same pressure check and a 1024 MiB cap.
+pub(super) fn warm_startup(host: &'static Host) {
+    if !crate::asked_for!("VI_SEND_WARM_STARTUP") || !own() || on_card() {
+        return;
+    }
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let large_mib = std::env::var("VI_SEND_WARM_STARTUP_LARGE_MB")
+            .ok()
+            .and_then(|mib| mib.parse::<u64>().ok())
+            .filter(|mib| (800..=1024).contains(mib))
+            .unwrap_or(800);
+        STARTUP_UNTIL.store(coarse_ms().saturating_add(180_000), Ordering::Release);
+        if let Err(error) = std::thread::Builder::new().name("vi-upload-startup".into()).spawn(move || {
+            for size in [STARTUP_SMALL, large_mib << 20] {
+                crate::residency::refresh();
+                if crate::residency::pressured()
+                    || crate::residency::headroom().is_none_or(|left| left < (6 << 30) + size)
+                {
+                    break;
+                }
+                let Some(memory) = allocate(host, size) else { break };
+                STARTUP_SPARE.lock().unwrap_or_else(|e| e.into_inner()).push(memory);
+            }
+        }) {
+            tracing::warn!(%error, "initial upload buffers will be made on demand");
+        }
+    });
+}
+
 /// At most this much is kept (of the card's memory, with [`on_card`]).
 fn kept() -> u64 {
     if on_card() { 256 << 20 } else { 768 << 20 }
@@ -135,23 +176,69 @@ fn on_card() -> bool {
     *ON.get_or_init(|| std::env::var_os("VI_SEND_BAR").is_some_and(|v| v == "1"))
 }
 
+/// `VI_SEND_FIT_LARGE=1` keeps the reusable power-of-two classes, but
+/// rounds a send above the pool's limit to a D3D12 buffer alignment. The
+/// title's dirty bytes still go to the same staging offsets and through
+/// the same GPU copies, without committing unused pages in a giant class.
+fn allocation_size(bytes: u64, limit: u64, fit_large: bool) -> u64 {
+    let bytes = bytes.max(8 << 20);
+    let class = bytes.next_power_of_two();
+    if fit_large && class > limit {
+        bytes.next_multiple_of(64 << 10)
+    } else {
+        class
+    }
+}
+
 fn memory(host: &Host, size: u64) -> Option<Memory> {
+    let until = STARTUP_UNTIL.load(Ordering::Acquire);
+    if until > 0 && (coarse_ms() >= until || crate::residency::pressured()) {
+        let discarded = std::mem::take(&mut *STARTUP_SPARE.lock().unwrap_or_else(|e| e.into_inner()));
+        drop(discarded);
+    }
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
-        let fit = spare.iter().enumerate().filter(|(_, m)| m.size >= size).min_by_key(|(_, m)| m.size).map(|(i, _)| i);
-        if let Some(i) = fit {
-            return Some(spare.swap_remove(i));
+        if let Some(m) = take_fitting(&mut spare, size) {
+            return Some(m);
         }
     }
-    // By doubles, so that the next of about this size finds it: what
-    // submissions send differs from frame to frame.
-    let size = size.max(8 << 20).next_power_of_two();
+    if until > 0 && size > STARTUP_SMALL / 2 {
+        let mut spare = STARTUP_SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = take_fitting(&mut spare, size) {
+            tracing::info!(needed_mib = size >> 20, reserved_mib = m.size >> 20, "reused an upload buffer prepared during startup");
+            return Some(m);
+        }
+    }
+    static FIT_LARGE: OnceLock<bool> = OnceLock::new();
+    let fit_large = *FIT_LARGE.get_or_init(|| std::env::var_os("VI_SEND_FIT_LARGE").is_some_and(|v| v == "1"));
+    allocate(host, allocation_size(size, kept(), fit_large))
+}
+
+fn take_fitting(spare: &mut Vec<Memory>, size: u64) -> Option<Memory> {
+    let fit = spare.iter().enumerate().filter(|(_, m)| m.size >= size).min_by_key(|(_, m)| m.size).map(|(i, _)| i)?;
+    Some(spare.swap_remove(fit))
+}
+
+fn allocate(host: &Host, size: u64) -> Option<Memory> {
+    let started = std::time::Instant::now();
     let mapped = if on_card() { host.mapped_card_buffer(size, false) } else { None };
+    // VI_SEND_NO_ZERO_LARGE=1 lets the driver skip the initial clear of a
+    // large snapshot. take fills every byte named by a copy or scatter
+    // pair, and the GPU never reads the alignment padding.
+    let flags = if size >= 256 << 20 && crate::asked_for!("VI_SEND_NO_ZERO_LARGE") {
+        D3D12_HEAP_FLAG_CREATE_NOT_ZEROED
+    } else {
+        D3D12_HEAP_FLAG_NONE
+    };
     let (buffer, data) = match mapped {
         Some(made) => made,
-        None => host.upload_buffer(size)?,
+        None => host.upload_buffer_with_flags(size, flags)?,
     };
     name(&buffer, || "bytes a submission sends up".into());
+    let elapsed = started.elapsed();
+    if elapsed.as_millis() >= 5 {
+        tracing::info!(mib = size >> 20, ms = elapsed.as_secs_f64() * 1000.0, "a new submission upload buffer took time to allocate");
+    }
     Some(Memory {
         buffer,
         data: data as usize,
@@ -159,14 +246,44 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::allocation_size;
+
+    #[test]
+    fn large_sends_fit_the_pool_or_use_the_requested_aligned_size() {
+        let mib = 1 << 20;
+        let limit = 768 * mib;
+        assert_eq!(allocation_size(3 * mib, limit, true), 8 * mib);
+        assert_eq!(allocation_size(257 * mib, limit, true), 512 * mib);
+        assert_eq!(allocation_size(640 * mib, limit, true), 640 * mib);
+        assert_eq!(allocation_size(1100 * mib + 1, limit, true), 1100 * mib + (64 << 10));
+        assert_eq!(allocation_size(1100 * mib + 1, limit, false), 2048 * mib);
+    }
+}
+
 /// The submission has run.
 pub(super) fn give_back(memory: Memory) {
     let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
     spare.push(memory);
     spare.sort_by_key(|m| std::cmp::Reverse(m.size));
-    while spare.iter().map(|m| m.size).sum::<u64>() > kept() {
-        spare.remove(0);
+    let mut excess = spare.iter().map(|m| m.size).sum::<u64>().saturating_sub(kept());
+    if excess == 0 {
+        return;
     }
+    let mut count = 0;
+    for m in &*spare {
+        if excess == 0 {
+            break;
+        }
+        excess = excess.saturating_sub(m.size);
+        count += 1;
+    }
+    // Dropping the GPU resource may wait inside the driver. The next
+    // submission can already take the buffers that stay in the pool.
+    let discarded: Vec<_> = spare.drain(..count).collect();
+    drop(spare);
+    drop(discarded);
 }
 
 /// Since the last frame-rate line: bytes copied, runs copied, words stored,
@@ -189,22 +306,84 @@ pub(super) struct Own {
 /// Runs whose pairs are one piece of work.
 const RUNS_AT_A_TIME: usize = 4096;
 
+const BULK_JOB_BYTES: usize = 1 << 20;
+
+/// Keeps small copies together and splits large copies at the job boundary.
+fn bulk_jobs(moves: &[(usize, usize, usize)]) -> Vec<Vec<(usize, usize, usize)>> {
+    let mut jobs = Vec::new();
+    let mut job = Vec::new();
+    let mut bytes = 0;
+    for &(source, destination, len) in moves {
+        let mut offset = 0;
+        while offset < len {
+            let count = (BULK_JOB_BYTES - bytes).min(len - offset);
+            job.push((source + offset, destination + offset, count));
+            offset += count;
+            bytes += count;
+            if bytes == BULK_JOB_BYTES {
+                jobs.push(std::mem::take(&mut job));
+                bytes = 0;
+            }
+        }
+    }
+    if !job.is_empty() {
+        jobs.push(job);
+    }
+    jobs
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::{BULK_JOB_BYTES, bulk_jobs};
+
+    #[test]
+    fn bulk_jobs_copy_each_range_exactly_with_its_original_destination() {
+        let bytes = BULK_JOB_BYTES;
+        let source = 10 * bytes;
+        let destination = 20 * bytes;
+        let jobs = bulk_jobs(&[(100, 200, 3), (source, destination, 2 * bytes + 1), (300, 400, 2)]);
+        assert_eq!(jobs, [
+            vec![(100, 200, 3), (source, destination, bytes - 3)],
+            vec![(source + bytes - 3, destination + bytes - 3, bytes)],
+            vec![(source + 2 * bytes - 3, destination + 2 * bytes - 3, 4), (300, 400, 2)],
+        ]);
+    }
+}
+
 /// Takes what `dirty` sends up out of the CPU sides.
 pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, usize)>)]) -> Option<Own> {
     let began = std::time::Instant::now();
     pass(host)?;
     // Runs of whole words of the copy: only those are pairs. (A byte beside
     // them in a word may be the card's.)
-    let short = |&(a, b): &(usize, usize)| short(a, b - a);
     let mut at = 0u64;
     let mut copies = Vec::with_capacity(dirty.len());
-    for (_, ranges) in dirty {
+    let mut work = Vec::new();
+    for (shadow, ranges) in dirty {
         let mut runs = Vec::new();
-        for &(a, b) in ranges.iter().filter(|r| !short(r)) {
-            runs.push((a, at, b - a));
-            at += ((b - a) as u64).next_multiple_of(16);
+        let mut words = 0usize;
+        let first = work.len();
+        let from = shadow.card_data() as usize;
+        for chunk in ranges.chunks(RUNS_AT_A_TIME) {
+            let before = words;
+            for &(a, b) in chunk {
+                let bytes = b - a;
+                if short(a, bytes) {
+                    words += bytes / 4;
+                } else {
+                    runs.push((a, at, bytes));
+                    at += (bytes as u64).next_multiple_of(16);
+                }
+            }
+            if words > before {
+                work.push((from, chunk, before as u64 * 8));
+            }
         }
-        let words: usize = ranges.iter().filter(|r| short(r)).map(|r| (r.1 - r.0) / 4).sum();
+        // The pairs go after this copy's long runs. Fix their chunk
+        // offsets now instead of walking the dirty ranges again.
+        for (_, _, offset) in &mut work[first..] {
+            *offset += at;
+        }
         copies.push(Copy { runs, pairs: (at, words as u32) });
         at += (words as u64 * 8).next_multiple_of(16);
     }
@@ -213,24 +392,14 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     }
     let memory = memory(host, at)?;
     let mut moves: Vec<(usize, usize, usize)> = Vec::new();
-    let mut work: Vec<(usize, &[(usize, usize)], usize)> = Vec::new();
-    for ((shadow, ranges), copy) in dirty.iter().zip(&copies) {
+    for ((shadow, _), copy) in dirty.iter().zip(&copies) {
         let from = shadow.card_data() as usize;
         moves.extend(copy.runs.iter().map(|&(a, to, n)| (from + a, memory.data + to as usize, n)));
-        // (80,000 runs of some words a frame: in pieces of work.)
-        let mut to = memory.data + copy.pairs.0 as usize;
-        for ranges in ranges.chunks(RUNS_AT_A_TIME) {
-            let words: usize = ranges.iter().filter(|r| short(r)).map(|r| (r.1 - r.0) / 4).sum();
-            if words > 0 {
-                work.push((from, ranges, to));
-                to += words * 8;
-            }
-        }
     }
     let one = |i: usize| {
         let (from, ranges, to) = work[i];
-        let mut to = to as *mut [u32; 2];
-        for &(a, b) in ranges.iter().filter(|r| short(r)) {
+        let mut to = (memory.data + to as usize) as *mut [u32; 2];
+        for &(a, b) in ranges.iter().filter(|&&(a, b)| short(a, b - a)) {
             for offset in (a..b).step_by(4) {
                 // SAFETY: inside the copy's mapping (its CPU side, which
                 // the thread that asked, and waits, alone writes in these
@@ -244,11 +413,34 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
             }
         }
     };
-    crate::land::each_under(work.len(), &one);
-    STATS[0].fetch_add(moves.iter().map(|m| m.2 as u64).sum(), Ordering::Relaxed);
+    let bulk_bytes: u64 = moves.iter().map(|m| m.2 as u64).sum();
+    STATS[0].fetch_add(bulk_bytes, Ordering::Relaxed);
     STATS[1].fetch_add(moves.len() as u64, Ordering::Relaxed);
     STATS[2].fetch_add(copies.iter().map(|c| u64::from(c.pairs.1)).sum(), Ordering::Relaxed);
-    crate::shadow::copy_all(moves);
+    // VI_SEND_PACK_TOGETHER=1 also sends large bulk-only snapshots to
+    // the scoped pool. Its caller finishes its own batch before leaving,
+    // while copy_all can take unrelated work from the shared queue.
+    // copy_all may rewrite projection bytes at the source in wide mode.
+    if !moves.is_empty()
+        && (!work.is_empty() || bulk_bytes > 4 << 20)
+        && crate::asked_for!("VI_SEND_PACK_TOGETHER")
+        && crate::aspect::target().is_none()
+    {
+        let jobs = bulk_jobs(&moves);
+        crate::land::each_under(work.len() + jobs.len(), &|i| {
+            if let Some(bulk) = i.checked_sub(work.len()) {
+                for &(source, destination, len) in &jobs[bulk] {
+                    // SAFETY: the bulk ranges and pair ranges occupy disjoint slices of this submission's upload buffer.
+                    unsafe { std::ptr::copy_nonoverlapping(source as *const u8, destination as *mut u8, len) };
+                }
+            } else {
+                one(i);
+            }
+        });
+    } else {
+        crate::land::each_under(work.len(), &one);
+        crate::shadow::copy_all(moves);
+    }
     STATS[3].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
     Some(Own { memory, copies })
 }

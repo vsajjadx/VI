@@ -409,9 +409,8 @@ const NOTICE_FOR: Duration = Duration::from_secs(30);
 /// The longest notice line, in characters.
 const NOTICE_COLUMNS: u32 = 52;
 
-/// What this card does for frame generation, said at the top of the picture
-/// for the first [`NOTICE_FOR`] of a run (`crate::streamline::notice`); in
-/// every build, nothing without a notice.
+/// The optional one-time restart notice shown during the first
+/// [`NOTICE_FOR`] of a warm-up run.
 pub(super) struct Notice {
     lines: Vec<String>,
     shape: Shape,
@@ -424,9 +423,7 @@ pub(super) struct Notice {
 impl Notice {
     pub(super) fn new() -> Notice {
         // The first start of a new vi-runtime.exe says first that it restarts by itself (menu.rs).
-        let warmup = super::menu::warmup_seconds().map(super::menu::warmup_notice).unwrap_or_default();
-        let lines: Vec<String> =
-            warmup.into_iter().chain(crate::streamline::notice()).map(|l| l.to_ascii_uppercase()).collect();
+        let lines = super::menu::warmup_seconds().map(super::menu::warmup_notice).unwrap_or_default();
         let columns = lines.iter().map(|l| l.len() as u32).max().unwrap_or(0).min(NOTICE_COLUMNS);
         let shape = Shape { columns, lines: lines.len() as u32 };
         Notice { done: lines.is_empty(), lines, shape, since: None, buffers: None, written: false }

@@ -1410,12 +1410,17 @@ fn alias_as(to: u64, from: u64, len: u64, runs_in_one: bool, lazy: bool) -> bool
             }
         }
     }
-    let runs = runs_of(&slices);
-    if super::dstorage::stream_log::on() {
+    let coalesce = runs_in_one && lazy.is_none();
+    let trace = super::dstorage::stream_log::on();
+    // Soft copies are kept one page at a time. With no trace, grouping
+    // those pages would allocate and scan them under the remapping lock
+    // without changing how they are placed.
+    let runs = if coalesce || trace { runs_of(&slices) } else { Vec::new() };
+    if trace {
         MAPPING[15].fetch_add(slices.len() as u64, Ordering::Relaxed);
         MAPPING[16].fetch_add((slices.len() - runs.len()) as u64, Ordering::Relaxed);
     }
-    if runs_in_one && lazy.is_none() {
+    if coalesce {
         // One view per run of consecutive section pages, where its
         // addresses are one placeholder or can be joined into one; else a
         // view a page, as before.

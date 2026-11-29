@@ -79,6 +79,10 @@ impl HostPolicy {
             return None;
         }
         let address = imp::resolve(dll, symbol)?;
+        #[cfg(windows)]
+        if let Some(ours) = crate::modules::audio::mute::wrap(dll, symbol, || Some(address)) {
+            return Some(ours);
+        }
         // The title's copies of memory look where they write.
         #[cfg(windows)]
         if let ImportSymbol::Name { name, .. } = symbol {

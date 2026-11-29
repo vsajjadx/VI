@@ -1001,6 +1001,8 @@ extern "system" fn present(
         release_held(forces());
     }
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    #[cfg(all(windows, feature = "diagnostics"))]
+    crate::capture::check_request(frame);
     // the colour space of each plane, for the host's HDR10 composition; with
     // `VI_HDR` off nothing is read and the host sees unknown spaces
     #[cfg(windows)]

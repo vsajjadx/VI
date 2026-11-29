@@ -398,15 +398,17 @@ fn plan(does: &[Does], stage: u32, by_order: bool, behind: &mut Option<(usize, u
             takes(&does[i])?;
             taken[i] = true;
             if let Some((r, w)) = reads_writes(&does[i]) {
-                if w.0 < w.1 && meet(r, w) {
-                    return Err("a copy onto itself");
+                if w.0 < w.1 {
+                    if meet(r, w) {
+                        return Err("a copy onto itself");
+                    }
+                    writes.push(w);
                 }
                 reads.push(r);
-                writes.push(w);
             }
         }
         join_ranges(&mut read, reads);
-        if writes.iter().any(|w| w.0 < w.1) {
+        if !writes.is_empty() {
             join_ranges(&mut written, writes);
         }
         if taken.iter().filter(|t| **t).count() > MOST {
@@ -476,11 +478,11 @@ fn plan(does: &[Does], stage: u32, by_order: bool, behind: &mut Option<(usize, u
         let writes = w.0 < w.1;
         let mut level = 0;
         // Behind what writes what this reads or writes, and, if this
-        // writes, behind what reads it.
-        let ahead: Box<dyn Iterator<Item = usize>> =
-            if writes { Box::new(0..out.len()) } else { Box::new(copies.iter().copied()) };
-        for k in ahead {
-            let (j, at): (usize, u32) = out[k];
+        // writes, behind what reads it. A frame with thousands of fills
+        // and no copies has no earlier steps to check for any fill.
+        let ahead = if writes { out.len() } else { copies.len() };
+        for k in 0..ahead {
+            let (j, at) = out[if writes { k } else { copies[k] }];
             let Some((jr, jw)) = reads_writes(&does[j]) else {
                 continue;
             };
@@ -690,6 +692,36 @@ enum To {
     Slot(usize, u32),
     /// A buffer's beginning.
     Buffer(ID3D12Resource),
+}
+
+const SLOT_SHARDS: usize = 8;
+
+/// Keep the order of every original shard's scan, including repeated slots.
+fn shard_slots<T>(writes: impl IntoIterator<Item = (u32, T)>) -> [Vec<(u32, T)>; SLOT_SHARDS] {
+    let mut shards = [const { Vec::new() }; SLOT_SHARDS];
+    for (index, write) in writes {
+        shards[index as usize / 4 % SLOT_SHARDS].push((index, write));
+    }
+    shards
+}
+
+type SlotWrite = (u32, (usize, u64, usize));
+const SLOT_BATCH_LIMIT: usize = 8;
+
+/// Visits consecutive writes to one heap in order. A longer run gives the
+/// registry writer a chance to acquire the lock between groups.
+fn slot_batches(mut slots: &[SlotWrite]) -> impl Iterator<Item = (usize, &[SlotWrite])> {
+    std::iter::from_fn(move || {
+        let &(_, (heap, _, _)) = slots.first()?;
+        let count = slots
+            .iter()
+            .take(SLOT_BATCH_LIMIT)
+            .take_while(|&&(_, (candidate, _, _))| candidate == heap)
+            .count();
+        let (batch, rest) = slots.split_at(count);
+        slots = rest;
+        Some((heap, batch))
+    })
 }
 
 /// Records a level of what [`stage`] describes into `list` (open): `reads`
@@ -1038,17 +1070,41 @@ impl Host {
         // (11,000 slots a frame in a street, two descriptors each: on
         // several threads, a slot always on the same one, in the steps'
         // order.)
-        let parts = if ops.len() < 256 { 1 } else { 8 };
-        crate::land::each_under(parts, &|part| {
-            for op in &ops {
-                if let To::Slot(heap, index) = &op.to
-                    && *index as usize / 4 % parts == part
-                {
-                    // (A heap that is gone: nothing can read the slot.)
-                    crate::descriptor::constant_slot(*heap, *index, &own.between, gpu + op.at, op.len as u32);
+        let parts = if ops.len() < 256 { 1 } else { SLOT_SHARDS };
+        let write_slot = |heap, index, at, len: usize| {
+            // A heap that is gone has no slot to update.
+            crate::descriptor::constant_slot(heap, index, &own.between, gpu + at, len as u32);
+        };
+        let batch_slots = crate::asked_for!("VI_CARD_STEP_SLOT_BATCH");
+        if parts == SLOT_SHARDS && (batch_slots || crate::asked_for!("VI_CARD_STEP_SLOT_SHARDS")) {
+            let shards = shard_slots(ops.iter().filter_map(|op| match &op.to {
+                To::Slot(heap, index) => Some((*index, (*heap, op.at, op.len))),
+                _ => None,
+            }));
+            crate::land::each_under(parts, &|part| {
+                let slots = &shards[part];
+                if batch_slots {
+                    for (heap, batch) in slot_batches(slots) {
+                        let writes = batch.iter().map(|&(index, (_, at, len))| (index, gpu + at, len as u32));
+                        crate::descriptor::constant_slots(heap, &own.between, writes);
+                    }
+                } else {
+                    for &(index, (heap, at, len)) in slots {
+                        write_slot(heap, index, at, len);
+                    }
                 }
-            }
-        });
+            });
+        } else {
+            crate::land::each_under(parts, &|part| {
+                for op in &ops {
+                    if let To::Slot(heap, index) = &op.to
+                        && *index as usize / 4 % parts == part
+                    {
+                        write_slot(*heap, *index, op.at, op.len);
+                    }
+                }
+            });
+        }
         let copies = ops.iter().filter(|op| matches!(op.to, To::Copy(..))).count();
         DONE[0].fetch_add((ops.len() - copies) as u64, Ordering::Relaxed);
         DONE[1].fetch_add(copies as u64, Ordering::Relaxed);
@@ -1154,6 +1210,29 @@ pub(super) fn log(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slot_shards_match_the_order_of_each_original_scan() {
+        let writes = [(u32::MAX, 0), (0, 1), (32, 2), (4, 3), (0, 4), (3, 5), (31, 6), (4, 7), (u32::MAX, 8)];
+        let shards = shard_slots(writes);
+        for (part, shard) in shards.iter().enumerate() {
+            let expected: Vec<_> = writes.into_iter().filter(|&(index, _)| index as usize / 4 % 8 == part).collect();
+            assert_eq!(*shard, expected);
+        }
+    }
+
+    #[test]
+    fn slot_batches_bound_the_lock_and_keep_the_original_order() {
+        let mut writes: Vec<SlotWrite> = (0..SLOT_BATCH_LIMIT as u64 + 2)
+            .map(|at| (32, (3, at, 16)))
+            .collect();
+        writes.extend([(0, (7, 50, 32)), (32, (3, 60, 16))]);
+        let batches: Vec<_> = slot_batches(&writes).collect();
+        let sizes: Vec<_> = batches.iter().map(|(heap, batch)| (*heap, batch.len())).collect();
+        assert_eq!(sizes, [(3, SLOT_BATCH_LIMIT), (3, 2), (7, 1), (3, 1)]);
+        assert!(batches.iter().flat_map(|(_, batch)| batch.iter()).eq(writes.iter()));
+        assert!(slot_batches(&[]).next().is_none());
+    }
 
     fn copy(dst: usize, src: usize, len: usize, asked: bool) -> Does {
         Does::Copy { dst, src, len, asked }

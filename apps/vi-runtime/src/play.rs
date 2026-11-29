@@ -86,6 +86,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VI_TABLED_REREAD", "1"),
     ("VI_QUEUE_HOST_TEXTURES", "0"),
     // Descriptor heaps' records
+    ("VI_DESCRIPTOR_MIRROR_BATCH", "1"),
     ("VI_HEAP_SYNC_FIRST", "1"),
     ("VI_SYNC_IN_PLACE", "1"),
     ("VI_SPANS_QUICK", "1"),
@@ -97,10 +98,51 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VI_AMBIENT_SPECULAR", "1"),
     // Pixel programs keep the console's early depth test
     ("VI_EARLY_DEPTH", "1"),
+    ("VI_HIDE_GAME_CURSOR", "1"),
     // Left out: the decal heap's defragmentation and the heat-haze pass
     ("VI_LEAVE_OUT", "02384a60fda6f2d0,731a39171b568298"),
     // Pipelines the title makes are written down, for `vi-runtime warm`
     ("VI_PIPELINE_BOOK", "1"),
+];
+
+/// The tested Series S, 1080p, DLSS Quality and FSR 2× combination.
+/// The initial upload worker still checks host memory pressure before allocating.
+/// Saved graphics settings and explicit CLI overrides are applied afterwards.
+const SERIES_S_FULL_HD_FSR: &[(&str, &str)] = &[
+    ("VI_AMBIENT_ONCE", "1"),
+    ("VI_AMBIENT_SPECULAR", "0.35"),
+    ("VI_BATCH_DYNAMIC_RELEASE", "1"),
+    ("VI_CARD_ROOM_FOR_TARGETS_MB", "1792"),
+    ("VI_CARD_STEP_SLOT_BATCH", "1"),
+    ("VI_DESCRIPTOR_RELEASE_ON_FENCE", "1"),
+    ("VI_DYNAMIC_BEST_FIT", "1"),
+    ("VI_FAULT_UNLOCKED", "1"),
+    ("VI_FSR_REAL_ON_RESET", "1"),
+    ("VI_FSR_SKIP_STALE", "1"),
+    ("VI_LINEAR_READBACK_HAZARDS", "1"),
+    ("VI_PIPELINE_KEEP_FIRST", "1"),
+    ("VI_PIPELINE_WAIT_MS", "12"),
+    ("VI_PIPELINE_WAIT_ONCE", "1"),
+    ("VI_READ_THERE_NO_ZERO", "1"),
+    ("VI_REFRESH_FAST_CORES", "1"),
+    ("VI_REFRESH_OWN_BATCH", "1"),
+    ("VI_RELAY_CARD_PREP_UNLOCK", "1"),
+    ("VI_RELAY_DEFER_BURY", "1"),
+    ("VI_SEND_FIT_LARGE", "1"),
+    ("VI_SEND_NO_ZERO_LARGE", "1"),
+    ("VI_SEND_PACK_TOGETHER", "1"),
+    ("VI_SEND_RELEASE_ON_FENCE", "1"),
+    ("VI_SEND_WARM_STARTUP", "1"),
+    ("VI_SEND_WARM_STARTUP_LARGE_MB", "960"),
+    ("VI_SHADOW_PENDING_FAST", "1"),
+    ("VI_STALE_TEXTURES", "packed"),
+    ("VI_STARTUP_TEXTURES", "1"),
+    ("VI_TEXTURE_POOL_REUSE_WHEN_FULL", "1"),
+    ("VI_TEXTURE_REUSE_RETRY", "1"),
+    ("VI_TEXTURE_ROW_PLAN", "1"),
+    ("VI_UNDER_PARTS", "1"),
+    ("VI_WATCH_AHEAD_INDEX", "1"),
+    ("VI_WATCH_SINGLE_PAGE", "1"),
 ];
 
 /// Path settings a start keeps from its surroundings; every other
@@ -163,6 +205,12 @@ pub(crate) struct Play {
     /// compatible. The F1 menu and `vi-runtime preload` can refresh it.
     #[arg(long)]
     pub(crate) preload: bool,
+    /// Prepare the shader cache for this profile, then exit.
+    #[arg(long)]
+    pub(crate) preload_only: bool,
+    /// Import the completion marker from the runtime being replaced.
+    #[arg(long, hide = true, requires = "preload_only", value_name = "EXE")]
+    pub(crate) migrate_preload_from: Option<PathBuf>,
 }
 
 /// What a preload is, said before it begins.
@@ -178,44 +226,74 @@ pub(crate) fn explain_preload() {
 }
 
 /// Runs `vi-runtime preload` over the title's folder with this start's settings
-/// (the translations depend on them), then lets the start go on, whatever came of it.
-pub(crate) fn preload(exe: &Path, reuse: bool) {
+/// (the translations depend on them).
+pub(crate) fn preload(exe: &Path, reuse: bool, play_after: bool) -> Result<()> {
     let folder = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let began = std::time::Instant::now();
     let program = std::env::current_exe();
-    let saved = program.as_deref().ok().and_then(|program| crate::preload_cache::Saved::for_launch(program, exe));
-    if reuse && saved.as_ref().is_some_and(|mark| mark.complete()) {
+    let next = if play_after { " Starting the game." } else { "" };
+    if reuse
+        && let Ok(program) = &program
+        && let Ok(saved) = crate::preload_cache::Saved::for_launch(program, exe)
+        && saved.complete()
+    {
         crate::preload_progress::emit("cached", 1, 1);
-        println!("Using saved shader preload. Starting the game.");
-        return;
+        println!("Using saved shader preload.{next}");
+        return Ok(());
     }
     let done = program.and_then(|program| {
-        std::process::Command::new(program)
+        // The child owns the cache lock for the whole preload, even if
+        // its launcher goes away before the result arrives.
+        let mut child = std::process::Command::new(program);
+        child
             .arg("preload")
+            .arg("--record-for")
+            .arg(exe)
             .arg(&folder)
             // Its own lines in this window; the start's log is the title's.
-            .env_remove("VI_LOG_FILE")
-            .status()
+            .env_remove("VI_LOG_FILE");
+        if reuse {
+            child.arg("--reuse");
+        }
+        child.status()
     });
     let minutes = began.elapsed().as_secs_f64() / 60.0;
     match done {
         Ok(s) if s.success() => {
-            if let Some(mark) = saved
-                && let Err(e) = mark.save()
-            {
-                println!("Could not save shader preload completion: {e}");
-            }
-            println!("Shaders preloaded in {minutes:.1} min. Starting the game.");
+            println!("Shaders preloaded in {minutes:.1} min.{next}");
+            Ok(())
         }
         Ok(s) => {
             crate::preload_progress::emit("failed", 0, 0);
-            println!("The preload stopped ({s}) after {minutes:.1} min; what it did is kept. Starting the game.");
+            let message = format!("The preload stopped ({s}) after {minutes:.1} min; what it did is kept.{next}");
+            if play_after {
+                println!("{message}");
+            }
+            Err(anyhow::Error::msg(message))
         }
         Err(e) => {
             crate::preload_progress::emit("failed", 0, 0);
-            println!("The preload did not start ({e}). Starting the game.");
+            if play_after {
+                println!("The preload did not start ({e}).{next}");
+            }
+            Err(e).context("starting shader preload")
         }
     }
+}
+
+/// During an upgrade, verify the old marker without running another preload.
+pub(crate) fn migrate_preload(exe: &Path, previous: &Path) -> Result<()> {
+    let program = std::env::current_exe()?;
+    let saved = crate::preload_cache::Saved::for_launch(&program, exe)?;
+    if !saved.complete() {
+        if saved.has_legacy(&program, previous, exe)? {
+            anyhow::bail!("the old shader cache can be reused, but its completion must be checked with --preload-only");
+        }
+        anyhow::bail!("no matching completed shader preload was found");
+    }
+    crate::preload_progress::emit("cached", 1, 1);
+    println!("Using saved shader preload.");
+    Ok(())
 }
 
 /// `%LOCALAPPDATA%\VI`, or the folder `VI_HOME` names.
@@ -330,6 +408,11 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     let dlss_fg = !o.no_framegen_ready && matches!(fg_type, "auto" | "dlss") && streamline.is_some();
     let fsr_fg = !o.no_framegen_ready && matches!(fg_type, "auto" | "fsr");
     let multi_fg = !o.no_framegen_ready && fg_type == "multi";
+    if series_s && res == "1080" && dlss == "quality" && streamline.is_some() && fg_type == "fsr" && factor == 2 {
+        for &(key, value) in SERIES_S_FULL_HD_FSR {
+            set(key, value);
+        }
+    }
     // Multi FG keeps one GPU-local scene history. It does not allocate a
     // vendor interpolation heap, so title textures keep their usual budget.
     if dlss_fg || fsr_fg {
@@ -356,6 +439,7 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     }
     if fsr_fg {
         s.insert("VI_FSR_FRAMEGEN".to_owned(), "1".to_owned());
+        s.entry("VI_FSR_HITCH_RESET".to_owned()).or_insert_with(|| "1".to_owned());
     }
     if multi_fg {
         s.insert("VI_MULTI_FRAMEGEN".to_owned(), "1".to_owned());
@@ -707,7 +791,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         .find(|(k, _)| !o.launcher_options && k == "VI_MENU_DLSS")
         .map_or(o.dlss.as_str(), |(_, v)| v.as_str())
         != "off";
-    if wants_dlss && streamline_dir(&here).is_none() {
+    if !o.preload_only && wants_dlss && streamline_dir(&here).is_none() {
         offer_dlss();
     }
     let streamline = streamline_dir(&here);
@@ -719,12 +803,15 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         None => vi_core::Config::load_for_title(title_dir)?.cache_dir,
     };
     vi_core::ensure_outside_repo(&cache_dir)?;
-    if s.contains_key("VI_MULTI_FRAMEGEN") && s.get("VI_FRAMEGEN_X").is_some_and(|factor| factor != "0") {
+    if !o.preload_only && s.contains_key("VI_MULTI_FRAMEGEN") && s.get("VI_FRAMEGEN_X").is_some_and(|factor| factor != "0") {
         anyhow::ensure!(s.get("VI_DLSS").is_some_and(|v| v == "1"), "Multi FG requires DLSS upscaling to supply motion vectors and depth");
         anyhow::ensure!(s.get("VI_HDR").is_none_or(|v| v != "1"), "Multi FG currently supports SDR output");
     }
     if s.contains_key("VI_FSR_FRAMEGEN") {
         let dir = fidelityfx_dir(&here).or_else(|| {
+            if o.preload_only {
+                return None;
+            }
             offer_fsr();
             fidelityfx_dir(&here)
         });
@@ -736,7 +823,8 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     // The first start of this vi-runtime.exe (no mark for its bytes yet): the game plays a little
     // and starts again by itself (crates\vi-gpu\src\host\menu.rs, `warmup`), since a new
     // exe's first run stays at about 14 fps. `--set VI_WARMUP_RESTART=0`: not done.
-    if !s.contains_key("VI_WARMUP_RESTART")
+    if !o.preload_only
+        && !s.contains_key("VI_WARMUP_RESTART")
         && let Some(mark) = warmup_mark(&home, &program)
         && !mark.exists()
     {
@@ -812,6 +900,8 @@ mod tests {
             fps: 1000,
             more: Vec::new(),
             preload: false,
+            preload_only: false,
+            migrate_preload_from: None,
         }
     }
 
@@ -821,6 +911,9 @@ mod tests {
         o.res = "1080".to_owned();
         let (settings_1080, _) = settings(&o, &[], None);
         assert_eq!(settings_1080.get("VI_NATIVE_1080P").map(String::as_str), Some("1"));
+        // the opening spent more time waiting for title memory reads when
+        // the placed-read optimization was enabled for this profile.
+        assert!(!settings_1080.contains_key("VI_PLACED_READS"));
         assert!(!settings_1080.contains_key("VI_RENDER_1080P"));
 
         let saved = parse_menu("VI_MENU_RES=1080to1440\n");
@@ -833,6 +926,25 @@ mod tests {
         assert!(is_series_s);
         assert!(!series_s.contains_key("VI_NATIVE_1080P"));
         assert_eq!(series_s.get("VI_MENU_RES").map(String::as_str), Some("1080"));
+    }
+
+    #[test]
+    fn full_hd_series_s_fsr_uses_the_tested_upload_profile() {
+        let mut o = options();
+        o.series_s = true;
+        o.res = "1080".into();
+        o.fg_type = "fsr".into();
+        o.framegen = Some(2);
+        let sdk = Some(Path::new("nvidia"));
+        let (tuned, _) = settings(&o, &[], sdk);
+        assert_eq!(tuned.get("VI_SEND_WARM_STARTUP_LARGE_MB").map(String::as_str), Some("960"));
+        assert_eq!(tuned.get("VI_WATCH_AHEAD_INDEX").map(String::as_str), Some("1"));
+        assert!(!settings(&o, &[], None).0.contains_key("VI_SEND_WARM_STARTUP"));
+        o.more.push("VI_SEND_WARM_STARTUP=0".into());
+        assert_eq!(settings(&o, &[], sdk).0.get("VI_SEND_WARM_STARTUP").map(String::as_str), Some("0"));
+        o.more.clear();
+        o.res = "1440".into();
+        assert!(!settings(&o, &[], sdk).0.contains_key("VI_SEND_WARM_STARTUP"));
     }
 
     #[test]
@@ -885,6 +997,7 @@ mod tests {
         assert_eq!(get("VI_STREAMLINE_DIR"), Some(r"C:\nvidia"));
         // frame generation ready, off, with a little memory held back for it
         assert_eq!((get("VI_FSR_FRAMEGEN"), get("VI_FRAMEGEN_X")), (Some("1"), Some("0")));
+        assert_eq!(get("VI_FSR_HITCH_RESET"), Some("1"));
         assert_eq!(get("VI_TEXTURE_ROOM_PERCENT"), Some("86"));
         assert_eq!(get("VI_FRAME_INTERVAL_US"), Some("1000"));
         assert_eq!((get("VI_MENU_DLSS"), get("VI_MENU_FRAMEGEN")), (Some("quality"), Some("0")));

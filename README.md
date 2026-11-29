@@ -4,9 +4,9 @@ VI is an experimental Windows x64 compatibility layer for Xbox Series titles. It
 
 ## Windows download
 
-Download the [latest release](https://github.com/vsajjadx/VI/releases/latest) and extract the ZIP beside the title's executable. Keep the `VI-Runtime` folder beside both launchers. Open **VI-Settings.exe** to choose the title, resolution and frame generation mode. Select **Save settings** to make those choices available to **VI.exe**, which starts the title directly. **Play** in the settings window also saves the current selection.
+Download the [latest release](https://github.com/vsajjadx/VI/releases/latest) and extract it next to the original `game_scarlett_master.exe`. Keep the `VI-Runtime` folder with both launchers. Open **VI.exe** to play directly. On a fresh setup it finds the title beside it and selects Series S with 1080p output and VSync.
 
-The release includes the signed AMD FidelityFX frame generation runtime. Use **Install DLSS files** in VI Settings to download NVIDIA Streamline from NVIDIA when you want DLSS, Reflex or frame generation modes that require its motion and depth inputs.
+Open **VI-Settings.exe** to change those settings. **Save settings** and **Play** save the same profile used by direct play. A fresh profile uses DLSS Quality and FSR 2× when both are available. With the SDK unavailable, it starts with the title's upscaler. The ZIP includes the signed AMD FidelityFX Frame Generation runtime. **Install DLSS files** in VI Settings fetches NVIDIA Streamline from NVIDIA.
 
 VI accepts a compatible title dump supplied by the user. Windows 10 or 11 x64, an AVX2 CPU and a recent Direct3D 12 driver are required. Available frame generation modes depend on the graphics card and installed runtime files.
 
@@ -17,7 +17,7 @@ VI accepts a compatible title dump supplied by the user. Windows 10 or 11 x64, a
 - Direct play and settings use the same saved profile.
 - Optional shader preload with progress for each stage. A successful preload is reused on subsequent launches when the title, runtime and graphics driver remain compatible.
 - The first-scene graphics option prioritizes visible textures and pipelines while the title starts.
-- A dark in-game settings panel opens in the upper-left corner with **F1**.
+- A dark in-game settings panel opens in the upper-left corner with **F1**. Press **F10** to toggle the FPS display.
 - DualSense and DualSense Edge gameplay controls and vibration over USB and Bluetooth.
 
 By default VI keeps its cache in `VI-Cache` beside the selected title executable. Use **Cache folder** in VI Settings to choose a different location and see the available space. Allow about 10 GiB for the cache. Save the settings to use the same location from **VI.exe**. CLI users can set `VI_CACHE_DIR` or `[paths].cache_dir` in `vi.toml`.
