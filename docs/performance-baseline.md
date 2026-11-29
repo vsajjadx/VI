@@ -67,3 +67,20 @@ A follow-up test enabled VI_PLACED_ORDER on top of the reduced-logging profile.
 It averaged 31.22 displayed FPS with a longest interval of 183.33 ms and three
 intervals above 100 ms. The reduced-logging profile alone remains the better
 measured baseline for further work on this route.
+
+## Follow-up trials
+
+The quieter 32.21 displayed FPS profile is the reference for the following
+24-second runs, with FSR 2× and the same scripted house route.
+
+- Moving submission to a worker (`VI_SEND_THREAD=1`) measured 32.16 displayed
+  FPS. The two runs both had a 50 ms 95th-percentile display interval.
+- Packing small budget buffers (`VI_BUDGET_PACK=1`) measured 32.59 and 30.96
+  displayed FPS in two runs. The latter had no intervals above 100 ms.
+  The FPS increase did not repeat.
+- An experimental fill-only planner handled about 114 fills per frame.
+  The pass measured 27.07 displayed FPS while it still had pending shaders.
+- Reserving a 1,152 MiB upload buffer took 65.43 ms on the startup worker.
+  The scene used only 845 MiB, which fit within the 960 MiB reference reserve.
+  That fresh build measured 27.11 displayed FPS and showed an incomplete
+  character in the sampled view.
