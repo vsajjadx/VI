@@ -3072,16 +3072,34 @@ fn landable(line: &[Option<u64>], completed: u64) -> usize {
 /// 64 KiB piece; the compare hashes the whole piece for each and stores
 /// the hash, so the second of them may find it stored already and not
 /// flag it.
-fn flagged_pieces(flags: &[(usize, u32, bool)]) -> Vec<(usize, u32)> {
-    let mut pieces: Vec<(usize, u32)> = flags.iter().filter(|f| f.2).map(|f| (f.0, f.1)).collect();
+fn flagged_pieces(flags: impl Iterator<Item = (usize, u32, bool)>) -> Vec<(usize, u32)> {
+    let mut pieces: Vec<_> = flags.filter_map(|(copy, piece, flagged)| flagged.then_some((copy, piece))).collect();
     pieces.sort_unstable();
     pieces.dedup();
     pieces
 }
 
+/// The offsets in one declared range, in the same order as walking every
+/// piece and looking it up in the sorted, deduplicated list.
+fn sparse_piece_offsets(
+    fetched: &[(usize, u32)],
+    copy: usize,
+    first: u32,
+    count: u32,
+) -> impl Iterator<Item = u32> + '_ {
+    let start = fetched.partition_point(|&piece| piece < (copy, first));
+    fetched[start..].iter().map_while(move |&(found, piece)| {
+        if found != copy {
+            return None;
+        }
+        let offset = piece - first;
+        (offset < count).then_some(offset)
+    })
+}
+
 #[cfg(test)]
 mod relay_tests {
-    use super::{flagged_pieces, landable, linear_read_back_range};
+    use super::{flagged_pieces, landable, linear_read_back_range, sparse_piece_offsets};
 
     #[test]
     fn linear_read_back_ranges_cover_only_nonempty_representable_spans() {
@@ -3121,12 +3139,47 @@ mod relay_tests {
         // Copy a: piece 3 under two ranges, flagged under the first only;
         // piece 4 not flagged; copy b: piece 3 not flagged, piece 9 flagged.
         let flags = [(a, 3, true), (a, 4, false), (a, 3, false), (b, 3, false), (b, 9, true)];
-        let fetch = flagged_pieces(&flags);
+        let fetch = flagged_pieces(flags.into_iter());
         assert!(fetch.contains(&(a, 3)));
         assert!(!fetch.contains(&(a, 4)));
         assert!(!fetch.contains(&(b, 3)));
         assert!(fetch.contains(&(b, 9)));
         assert_eq!(fetch.len(), 2);
+    }
+
+    #[test]
+    fn sparse_readback_matches_the_old_walk_in_range_order() {
+        let (a, b, c) = (0x1000usize, 0x2000usize, 0x3000usize);
+        let flags = [
+            (b, 3, true),
+            (a, 7, true),
+            (a, 3, true),
+            (a, 4, false),
+            (a, 3, false),
+            (a, 3, true),
+            (b, 7, true),
+            (c, u32::MAX, true),
+        ];
+        let fetched = flagged_pieces(flags.iter().copied());
+        let ranges = [
+            (a, 2, 5),
+            (b, 2, 6),
+            (a, 3, 5),
+            (a, 7, 0),
+            (b, 4, 3),
+            (c, u32::MAX - 1, 2),
+            (a, 0, 3),
+        ];
+        let mut old = Vec::new();
+        let mut sparse = Vec::new();
+        for (range, (copy, first, count)) in ranges.into_iter().enumerate() {
+            old.extend((0..count)
+                .filter(|&p| fetched.binary_search(&(copy, first + p)).is_ok())
+                .map(|p| (range, p)));
+            sparse.extend(sparse_piece_offsets(&fetched, copy, first, count).map(|p| (range, p)));
+        }
+        assert_eq!(sparse, old);
+        assert_eq!(sparse, [(0, 1), (1, 1), (1, 5), (2, 0), (2, 4), (5, 1)]);
     }
 }
 
@@ -5393,6 +5446,10 @@ impl Host {
     fn relay_card_back(&self, plans: &[(&CardPlan, u64)], fetch: &mut Option<RelayFetch>, meanwhile: &mut dyn FnMut()) {
         use crate::land;
         let gathering = std::time::Instant::now();
+        // VI_RELAY_SPARSE_GATHER=1 walks only flagged offsets on the relay.
+        // This changes CPU bookkeeping, not the bytes fetched from card
+        // copies into readback memory and merged for the title's CPU.
+        let sparse = crate::asked_for!("VI_RELAY_SPARSE_GATHER");
         let differs = {
             let work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
             work.as_ref().map(|work| (work.differs.1, (work.differs.2 / 4) as usize))
@@ -5412,7 +5469,7 @@ impl Host {
             let mut seen = std::collections::HashSet::new();
             for &(plan, behind) in plans {
                 plan.picked_found(differs);
-                let flags: Vec<(usize, u32, bool)> = plan
+                let flags = plan
                     .ranges
                     .iter()
                     .filter(|r| !r.picked)
@@ -5422,18 +5479,18 @@ impl Host {
                             let wanted = suspects.map_or(flagged, |s| s.wanted((r.shadow.id(), r.span.first + p), flagged));
                             (std::sync::Arc::as_ptr(&r.shadow) as usize, r.span.first + p, wanted)
                         })
-                    })
-                    .collect();
-                let fetched = flagged_pieces(&flags);
+                    });
+                let fetched = if sparse {
+                    flagged_pieces(flags)
+                } else {
+                    flagged_pieces(flags.collect::<Vec<_>>().into_iter())
+                };
                 for r in plan.ranges.iter().filter(|r| !r.picked) {
                     let copy = std::sync::Arc::as_ptr(&r.shadow) as usize;
                     if upcheck::on() {
                         upcheck::declared(r.shadow.id(), r.span.from as usize, r.span.to as usize);
                     }
-                    for p in 0..r.span.pieces {
-                        if fetched.binary_search(&(copy, r.span.first + p)).is_err() {
-                            continue;
-                        }
+                    let mut take = |p| {
                         let (lo, hi) = r.shadow.card_piece(&r.span, p);
                         if lo < hi && !seen.contains(&(copy, lo, hi)) {
                             let key = (r.shadow.id(), r.shadow.span().0 as usize + lo, hi - lo);
@@ -5441,7 +5498,7 @@ impl Host {
                                 land::count(land::stat::HAD, 1);
                                 land::count(land::stat::HAD_BYTES, (hi - lo) as u64);
                                 if land::skip_on() {
-                                    continue;
+                                    return;
                                 }
                             }
                             if upcheck::on() {
@@ -5450,6 +5507,15 @@ impl Host {
                             seen.insert((copy, lo, hi));
                             pieces.push((r.shadow.clone(), lo, hi, total));
                             total += (hi - lo) as u64;
+                        }
+                    };
+                    if sparse {
+                        sparse_piece_offsets(&fetched, copy, r.span.first, r.span.pieces).for_each(take);
+                    } else {
+                        for p in 0..r.span.pieces {
+                            if fetched.binary_search(&(copy, r.span.first + p)).is_ok() {
+                                take(p);
+                            }
                         }
                     }
                     crate::shadow::CARD_STATS[2].fetch_add(u64::from(r.span.pieces), Ordering::Relaxed);
