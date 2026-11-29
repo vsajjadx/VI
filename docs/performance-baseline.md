@@ -62,3 +62,8 @@ The 95th percentile was about 50 ms in both runs. The sampled room retained
 its visible floor, walls, lighting, furniture, and character detail.
 Full-route base FPS was unavailable with the reduced log filter.
 The result comes from one short comparison on the RTX 3080 system.
+
+A follow-up test enabled VI_PLACED_ORDER on top of the reduced-logging profile.
+It averaged 31.22 displayed FPS with a longest interval of 183.33 ms and three
+intervals above 100 ms. The reduced-logging profile alone remains the better
+measured baseline for further work on this route.
