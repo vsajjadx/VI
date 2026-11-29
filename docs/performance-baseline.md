@@ -25,3 +25,25 @@ An earlier build averaged 14.81 base FPS in 109 samples with a similar range
 of draw counts and no pending pipelines. This baseline averaged 15.06 in 24
 samples under the same filter, with a lower average draw count. Camera
 position varied, so the numbers establish a reference range.
+
+## Experimental relay readback
+
+Use `--set VI_RELAY_SPARSE_GATHER=1` with the experimental runtime. The stable
+release stays at the baseline. The option changes the CPU search for pieces
+that need readback and retains the same GPU comparisons, pieces and merge order.
+
+A 24-second timed path from the same save used the same keyboard sequence and
+graphics settings in both runs. Each trace started about 30 seconds after the
+first upscale. In the pair with zero pending pipelines, four sampled base FPS
+averages per run gave 15.73 for stock and 16.60 for sparse readback. PresentMon
+measured 24.90 and 27.62 displayed FPS with frame generation active. The 95th
+percentile display interval went from 66.64 to 50.04 ms. Intervals above 51 ms
+fell from 36 to 19. Above the exact 50 ms boundary they rose from 71 to 85.
+Intervals above 100 ms fell from five to three. The longest experimental
+interval was 1,317 ms.
+
+The CPU time to choose pieces averaged 1.34 ms in stock and 0.51 ms in the
+experiment across 22 samples each. The sampled interior retained visible floor,
+walls and furniture. Camera position varied slightly with frame timing. An
+earlier experimental pass had hundreds of pending pipelines and lower base
+FPS. The result applies to the warm run and needs broader gameplay coverage.
