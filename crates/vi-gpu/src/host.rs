@@ -11344,7 +11344,7 @@ impl Host {
             let called = crate::streamline::present_called(&presenting);
             // Multi FG already queues one refresh per shown frame. FSR's
             // swap chain takes the interval here for its generated frames too.
-            let synchronized = multi_shown
+            let synchronized = (multi_shown && !multi_frame::prefer_real())
                 || (vsync_requested() && presenting.as_ref().is_none_or(|frame| frame.allows_vsync));
             let result = p.swap_chain.Present(u32::from(synchronized), DXGI_PRESENT(0));
             crate::streamline::present_returned(called);

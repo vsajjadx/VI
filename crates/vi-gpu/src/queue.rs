@@ -465,6 +465,12 @@ pub(crate) fn no_drain_here() {
     behind::no_drain_here();
 }
 
+/// Whether a synthetic flip would get in front of a queued real present.
+#[cfg(windows)]
+pub(crate) fn real_present_waiting() -> bool {
+    behind::real_present_waiting()
+}
+
 /// Submissions the title made that the host has not begun ([`behind`]).
 #[cfg(windows)]
 pub(crate) fn queued() -> u64 {

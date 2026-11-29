@@ -408,6 +408,10 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     let dlss_fg = !o.no_framegen_ready && matches!(fg_type, "auto" | "dlss") && streamline.is_some();
     let fsr_fg = !o.no_framegen_ready && matches!(fg_type, "auto" | "fsr");
     let multi_fg = !o.no_framegen_ready && fg_type == "multi";
+    if multi_fg {
+        set("VI_MULTI_FG_REPROJECTION", "1");
+        set("VI_MULTI_FG_REAL_FIRST", "1");
+    }
     if series_s && res == "1080" && dlss == "quality" && streamline.is_some() && fg_type == "fsr" && factor == 2 {
         for &(key, value) in SERIES_S_FULL_HD_FSR {
             set(key, value);

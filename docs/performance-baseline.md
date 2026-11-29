@@ -110,3 +110,54 @@ build before the launcher and icon packaging changes.
 Both launcher entry points select the tuned profile with the same graphics
 settings listed above. The release leaves diagnostic stall tracing off and
 uses the user's normal audio settings.
+
+## Current house baseline
+
+The corrected Multi FG runtime was tested in the FSR 2× mode on the same
+RTX 3080. The two 24-second PresentMon runs used the same save, scripted
+inputs, warm cache, and Series S 720p to 1080p DLSS Quality profile. They
+varied only `VI_CARD_AWAKE`, which controls the runtime's clock-keeping
+compute workload. Both recordings stayed in the foreground.
+
+The tested local runtime SHA-256 is
+`2cac42fd429ae98cac5f3dcc44eaaf8c92338a3b80ae73d7be9e230199a99c24`.
+
+| Clock-keeping compute | Mean displayed FPS | 95th percentile display interval | Longest interval |
+| --- | ---: | ---: | ---: |
+| Enabled | 33.98 | 50.03 ms | 99.99 ms |
+| Disabled | 36.40 | 33.44 ms | 83.37 ms |
+
+With clock-keeping disabled, the 2–18 second movement window averaged
+35.19 displayed FPS. The sampled interior retained visible textures,
+lighting and geometry. The figures describe displayed frames with FSR
+active. The quiet log did not record the title's base FPS.
+
+## House loading worker trials
+
+The DirectStorage queue and the descriptor workers contend for CPU time
+at scene entry. Following the GDK guidance to keep the loading stages fed
+without oversubscribing the workers, one trial used eight view workers
+and capped DirectStorage at twelve on the twenty-thread test host. Both
+settings change scheduling while keeping asset copies, decompression,
+and status ordering the same.
+
+On the same twenty-thread test system the quiet 24-second route went from
+36.40 to 36.87 displayed FPS with FSR 2×. The 2–18 second movement window
+went from 35.19 to 36.06. The longest display interval was 83.35 ms and
+the sampled view retained the same lighting, geometry, and visible textures.
+
+With storage statistics and stall tracing enabled for both runs, the
+longest title-present gap in the first five seconds after the first
+upscale fell from 1,155 to 1,076 ms. The route with tracing went from
+35.40 to 36.17 displayed FPS. These are short runs of one scene with a
+warm cache.
+
+The quiet repeat from the installed runtime scored 36.17 displayed FPS.
+Running the package beside the test title scored 36.03 with the sampled
+scene intact. Both fell below the 36.40 baseline. Running the same
+executable bytes from a separate drive also reproduced incomplete
+textures and scored 30.36.
+
+Increasing the refresh worker count from four to six in the same trial
+measured 35.84 displayed FPS with tracing, down from 36.17 with four.
+The 36.40 installed profile remains the baseline.

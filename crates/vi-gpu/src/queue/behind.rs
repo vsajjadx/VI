@@ -808,6 +808,12 @@ fn started() -> bool {
     })
 }
 
+/// From the running present job: the count includes that real present.
+/// An optional flip yields immediately if another real present is queued.
+pub(super) fn real_present_waiting() -> bool {
+    LANE.state.try_lock().map_or(true, |state| state.presents > 1)
+}
+
 /// Submissions in the line that the host has not begun
 /// (`crate::host::retire` waits for them too).
 pub(super) fn queued() -> u64 {

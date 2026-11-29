@@ -7,12 +7,16 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::streamline::{self, plan};
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+use windows::core::PCWSTR;
 
 const SOURCE: &str = include_str!("multi_frame.hlsl");
 const MAX_FACTOR: u32 = 6;
 const MAX_IN_FLIGHT: usize = 2 * MAX_FACTOR as usize;
 const PHASE_LIMIT: Duration = Duration::from_millis(50);
+const OPTIONAL_CPU_BUDGET: Duration = Duration::from_millis(4);
 const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+const IMPROVED_SOLVER: u32 = 1;
 static SHOWN: AtomicU32 = AtomicU32::new(1);
 
 /// VI_MULTI_FRAMEGEN=1 uses this stage on the native D3D12 swap chain.
@@ -29,6 +33,32 @@ pub(crate) fn shown_per_frame() -> u32 {
 /// that time. Normal VSync pacing and the real frame keep their order.
 fn anti_stall() -> bool {
     crate::asked_for!("VI_MULTI_FG_ANTI_STALL")
+}
+
+/// VI_MULTI_FG_REAL_FIRST=1 treats factors above 2x as a maximum. The
+/// presentation lane gives available refreshes to synthetic frames only
+/// when it has time before the next real frame.
+pub(super) fn prefer_real() -> bool {
+    streamline::framegen_wanted() >= 3 && crate::asked_for!("VI_MULTI_FG_REAL_FIRST")
+}
+
+fn phase_budget(factor: u32, arrival: Option<Duration>, refresh: Duration) -> u32 {
+    let Some(arrival) = arrival else { return 0 };
+    let slots = arrival.as_nanos() / refresh.as_nanos().max(1);
+    slots.saturating_sub(1).min(u128::from(factor.saturating_sub(1))) as u32
+}
+
+fn display_period(chain: &IDXGISwapChain3) -> Duration {
+    // SAFETY: queries the display device attached to this live swap chain.
+    let hz = unsafe {
+        chain.GetContainingOutput().and_then(|output| output.GetDesc()).ok().and_then(|output| {
+            let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+            EnumDisplaySettingsW(PCWSTR(output.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode)
+                .as_bool().then_some(mode.dmDisplayFrequency)
+        })
+    };
+    let hz = hz.filter(|hz| *hz >= 24).unwrap_or(60);
+    Duration::from_nanos(1_000_000_000u64.div_ceil(u64::from(hz)))
 }
 
 fn past_phase_limit(since: Option<Instant>, now: Instant) -> bool {
@@ -78,6 +108,7 @@ pub(super) struct MultiFrame {
     save: Option<(u64, plan::Camera)>,
     last_real_presented: Option<Instant>,
     last_arrival: Option<Duration>,
+    refresh: Option<Duration>,
     descriptor_step: usize,
     reported: u32,
 }
@@ -107,6 +138,7 @@ impl MultiFrame {
             save: None,
             last_real_presented: None,
             last_arrival: None,
+            refresh: None,
             descriptor_step: descriptor_step as usize,
             reported: 0,
         })
@@ -140,7 +172,7 @@ impl MultiFrame {
     /// Mark the successful real flip after it returns. Measuring from before
     /// its phases would count normal VSync pacing as a stall in 3× mode.
     pub(super) fn real_presented(&mut self) {
-        if anti_stall() {
+        if anti_stall() || prefer_real() {
             self.last_real_presented = Some(Instant::now());
         }
     }
@@ -152,6 +184,7 @@ impl MultiFrame {
         self.save = None;
         self.last_real_presented = None;
         self.last_arrival = None;
+        self.refresh = None;
         SHOWN.store(1, Ordering::Relaxed);
     }
 
@@ -165,11 +198,15 @@ impl MultiFrame {
         frame: u64,
     ) -> u32 {
         self.save = None;
-        let started = anti_stall().then(Instant::now);
+        let real_first = prefer_real();
+        let started = (anti_stall() || real_first).then(Instant::now);
         let arrival = started.zip(self.last_real_presented).map(|(now, last)| now.saturating_duration_since(last));
-        let late = late_real_frame(self.last_arrival, arrival);
+        let previous_arrival = self.last_arrival;
+        let late = late_real_frame(previous_arrival, arrival);
         self.last_arrival = arrival;
         let factor = streamline::framegen_wanted().min(MAX_FACTOR);
+        // VI_MULTI_FG_REPROJECTION=1 rejects inconsistent motion in 3x and up.
+        let improved_solver = factor >= 3 && crate::asked_for!("VI_MULTI_FG_REPROJECTION");
         // SAFETY: compares the current foreground window, no pointer access.
         if factor < 2
             || !crate::queue::line_on()
@@ -212,6 +249,7 @@ impl MultiFrame {
                 .map(|format| View::new(texture, state, format))
         });
         let camera = inputs.camera;
+        let current_depth = View::new(&inputs.depth.0, inputs.depth.1, depth_format);
         if !self
             .history
             .as_ref()
@@ -251,6 +289,10 @@ impl MultiFrame {
             return 0;
         }
         let size = [source.Width as u32, source.Height];
+        let motion_size = camera.motion_size();
+        if improved_solver && (!guide_contains(&motion, motion_size) || !guide_contains(&depth, camera.render)) {
+            return 0;
+        }
         let old = history.texture.clone();
         let images = [
             View {
@@ -260,7 +302,7 @@ impl MultiFrame {
             },
             current,
             View::new(&inputs.motion.0, inputs.motion.1, motion_format),
-            View::new(&inputs.depth.0, inputs.depth.1, depth_format),
+            current_depth,
             overlay.unwrap_or(current),
         ];
         if images[..4 + usize::from(overlay.is_some())]
@@ -288,21 +330,40 @@ impl MultiFrame {
         // sRGB view decodes them, so re-encode when going directly to UNORM.
         let encode_srgb = overlay.is_none()
             && matches!(colour_format, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+        let quality = u32::from(improved_solver) * IMPROVED_SOLVER;
+        let budget = if real_first {
+            let estimate = previous_arrival.zip(arrival).map(|(a, b)| a.min(b));
+            let refresh = *self.refresh.get_or_insert_with(|| display_period(chain));
+            phase_budget(factor, estimate, refresh)
+        } else {
+            factor - 1
+        };
         let mut shown = 0;
         let mut phase_started = started;
-        for step in 1..factor {
+        for step in 1..=budget {
+            if real_first && (!late_free_present()
+                || crate::queue::real_present_waiting()
+                || started.is_some_and(|began| began.elapsed() >= OPTIONAL_CPU_BUDGET))
+            {
+                break;
+            }
             let constants = [
                 scale[0].to_bits(),
                 scale[1].to_bits(),
                 jitter[0].to_bits(),
                 jitter[1].to_bits(),
-                (step as f32 / factor as f32).to_bits(),
+                (step as f32 / (budget + 1) as f32).to_bits(),
                 fit.to_bits(),
                 u32::from(overlay.is_some()),
                 u32::from(camera.flags & plan::FFX_DEPTH_INVERTED != 0),
                 u32::from(encode_srgb),
+                quality,
+                motion_size[0],
+                motion_size[1],
+                camera.render[0],
+                camera.render[1],
             ];
-            if !self.present_phase(host, chain, images, size, constants, phase_started) {
+            if !self.present_phase(host, chain, images, size, constants, phase_started, real_first) {
                 break;
             }
             shown += 1;
@@ -313,7 +374,9 @@ impl MultiFrame {
                     FIRST.call_once(|| tracing::info!(frame, step, "Multi FG: skipped remaining phases after 50 ms"));
                     break;
                 }
-                phase_started = Some(now);
+                if !real_first {
+                    phase_started = Some(now);
+                }
             }
         }
         shown
@@ -325,8 +388,9 @@ impl MultiFrame {
         chain: &IDXGISwapChain3,
         images: [View<'_>; 5],
         size: [u32; 2],
-        constants: [u32; 9],
+        constants: [u32; 14],
         started: Option<Instant>,
+        real_first: bool,
     ) -> bool {
         let finished = FINISHED.load(Ordering::Acquire);
         let slot = self
@@ -362,7 +426,8 @@ impl MultiFrame {
         // SAFETY: the current buffer belongs to the swap chain, and this
         // slot's last GPU use finished before its list and descriptors are reused.
         unsafe {
-            let Ok(back) = chain.GetBuffer::<ID3D12Resource>(chain.GetCurrentBackBufferIndex())
+            let index = chain.GetCurrentBackBufferIndex();
+            let Ok(back) = chain.GetBuffer::<ID3D12Resource>(index)
             else {
                 return false;
             };
@@ -391,10 +456,14 @@ impl MultiFrame {
                 flight.commands.keep(view.texture);
             }
             flight.commands.keep(&back);
-            let sampled = &images[..4 + constants[6] as usize];
-            let mut before = Vec::with_capacity(6);
-            let mut after = Vec::with_capacity(6);
-            for view in sampled {
+            let mut before = Vec::with_capacity(7);
+            let mut after = Vec::with_capacity(7);
+            for (slot, view) in images.iter().enumerate() {
+                // Inactive bindings alias a live SRV to keep the table valid.
+                // Only the active views can need a transition.
+                if slot == 4 && constants[6] == 0 {
+                    continue;
+                }
                 if view.state != READ {
                     before.push(transition(view.texture, view.state, READ));
                     after.push(transition(view.texture, READ, view.state));
@@ -458,7 +527,17 @@ impl MultiFrame {
             }
             // With sync interval zero DXGI can replace intermediate flips
             // with the final frame before scanout ever sees them.
-            chain.Present(1, DXGI_PRESENT(0)).0 == 0
+            if real_first {
+                if crate::queue::real_present_waiting()
+                    || started.is_some_and(|began| began.elapsed() >= OPTIONAL_CPU_BUDGET)
+                {
+                    return false;
+                }
+                chain.Present1(u32::from(vsync_requested()), DXGI_PRESENT_DO_NOT_WAIT, &DXGI_PRESENT_PARAMETERS::default()).is_ok()
+                    && chain.GetCurrentBackBufferIndex() != index
+            } else {
+                chain.Present(1, DXGI_PRESENT(0)).0 == 0
+            }
         }
     }
 
@@ -473,33 +552,44 @@ impl MultiFrame {
         let (Some(history), Some(frame)) = (self.history.as_mut(), self.save.take()) else {
             return;
         };
-        let (from, to) = (
-            D3D12_RESOURCE_STATE_COPY_SOURCE,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-        );
-        // SAFETY: a live texture and matching history on an open direct list.
-        unsafe {
-            if state != from {
-                list.list
-                    .ResourceBarrier(&[transition(texture, state, from)]);
-            }
-            list.list
-                .ResourceBarrier(&[transition(&history.texture, READ, to)]);
-            list.list.CopyResource(&history.texture, texture);
-            list.list
-                .ResourceBarrier(&[transition(&history.texture, to, READ)]);
-            if state != from {
-                list.list
-                    .ResourceBarrier(&[transition(texture, from, state)]);
-            }
-        }
-        list.keep(&history.texture);
+        copy_history(list, &history.texture, texture, state);
         history.frame = Some(frame);
     }
 }
 
+fn copy_history(
+    list: &HostList,
+    destination: &ID3D12Resource,
+    texture: &ID3D12Resource,
+    state: D3D12_RESOURCE_STATES,
+) {
+    let from = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    let to = D3D12_RESOURCE_STATE_COPY_DEST;
+    // SAFETY: live distinct textures with matching layouts on an open direct list.
+    unsafe {
+        if state != from {
+            list.list.ResourceBarrier(&[transition(texture, state, from)]);
+        }
+        list.list.ResourceBarrier(&[transition(destination, READ, to)]);
+        list.list.CopyResource(destination, texture);
+        list.list.ResourceBarrier(&[transition(destination, to, READ)]);
+        if state != from {
+            list.list.ResourceBarrier(&[transition(texture, from, state)]);
+        }
+    }
+    list.keep(destination);
+}
+
 fn same_size(a: D3D12_RESOURCE_DESC, b: D3D12_RESOURCE_DESC) -> bool {
-    a.Width == b.Width && a.Height == b.Height && a.MipLevels == b.MipLevels && a.Format == b.Format
+    a.Dimension == b.Dimension
+        && a.Width == b.Width
+        && a.Height == b.Height
+        && a.DepthOrArraySize == b.DepthOrArraySize
+        && a.MipLevels == b.MipLevels
+        && a.Format == b.Format
+        && a.SampleDesc.Count == b.SampleDesc.Count
+        && a.SampleDesc.Quality == b.SampleDesc.Quality
+        && a.Layout == b.Layout
 }
 
 fn new_history(
@@ -508,7 +598,7 @@ fn new_history(
 ) -> windows::core::Result<ID3D12Resource> {
     source.Flags = D3D12_RESOURCE_FLAG_NONE;
     let mut history = None;
-    // SAFETY: a renderable 2D texture's dimensions, format and mip count
+    // SAFETY: the 2D texture's layout, dimensions, format and mip count
     // are preserved so the GPU can copy the entire resource into history.
     unsafe {
         host.device.CreateCommittedResource(
@@ -524,6 +614,13 @@ fn new_history(
         )?;
     }
     history.ok_or_else(windows::core::Error::empty)
+}
+
+fn guide_contains(desc: &D3D12_RESOURCE_DESC, active: [u32; 2]) -> bool {
+    active[0] != 0
+        && active[1] != 0
+        && u64::from(active[0]) <= desc.Width
+        && active[1] <= desc.Height
 }
 
 fn input_format(desc: &D3D12_RESOURCE_DESC, depth: bool) -> Option<DXGI_FORMAT> {
@@ -562,6 +659,16 @@ fn input_format(desc: &D3D12_RESOURCE_DESC, depth: bool) -> Option<DXGI_FORMAT> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_phases_leave_room_for_the_real_frame() {
+        let refresh = Duration::from_millis(16);
+        assert_eq!(phase_budget(6, None, refresh), 0);
+        assert_eq!(phase_budget(6, Some(Duration::from_millis(25)), refresh), 0);
+        assert_eq!(phase_budget(6, Some(Duration::from_millis(48)), refresh), 2);
+        assert_eq!(phase_budget(3, Some(Duration::from_millis(96)), refresh), 2);
+        assert_eq!(phase_budget(6, Some(Duration::from_millis(96)), refresh), 5);
+    }
 
     #[test]
     fn generation_can_resume_after_the_real_frame_recovers_from_a_hitch() {

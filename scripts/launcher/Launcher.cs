@@ -591,6 +591,8 @@ internal sealed class Launcher : Form
                     Set(args, "DYNAMIC_RECHECK", "1");
                     Set(args, "VIEW_UNIQUE_BATCH", "1");
                     Set(args, "LOAD_BUFFER_PREP", "1");
+                    // the house comparison on rtx 3080 went from 33.98 to 36.40 displayed fps
+                    Set(args, "CARD_AWAKE", "0");
                     Set(args, "TRACE_STALLS", "0");
                     Set(args, "LOG", "warn,vi_hle::modules::gameinput=info,vi_hle::modules::fidelityfx=info");
                 }
