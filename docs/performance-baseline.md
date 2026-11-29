@@ -47,3 +47,18 @@ experiment across 22 samples each. The sampled interior retained visible floor,
 walls and furniture. Camera position varied slightly with frame timing. An
 earlier experimental pass had hundreds of pending pipelines and lower base
 FPS. The result applies to the warm run and needs broader gameplay coverage.
+
+## Reduced gameplay logging
+
+Keep `VI_RELAY_SPARSE_GATHER=1` and use
+`VI_LOG=warn,vi_hle::modules::gameinput=info,vi_hle::modules::fidelityfx=info`.
+This retains warnings and the input and upscaler status while removing
+the high-frequency renderer diagnostics from the play session.
+
+The same runtime binary, save, graphics settings, and keyboard path produced
+32.21 displayed FPS with FSR 2× over a 24-second capture, up from 27.62.
+The longest display interval was 116.70 ms (previously 1,316.67 ms).
+The 95th percentile was about 50 ms in both runs. The sampled room retained
+its visible floor, walls, lighting, furniture, and character detail.
+Full-route base FPS was unavailable with the reduced log filter.
+The result comes from one short comparison on the RTX 3080 system.
