@@ -84,3 +84,11 @@ The quieter 32.21 displayed FPS profile is the reference for the following
   The scene used only 845 MiB, which fit within the 960 MiB reference reserve.
   That fresh build measured 27.11 displayed FPS and showed an incomplete
   character in the sampled view.
+
+## Windows package
+
+The House Readback package uses the tested runtime binary. VI.exe and
+VI-Settings.exe Play select the reduced-logging readback profile with
+Series S, 1080p, DLSS Quality, FSR 2x, VSync, Reflex Boost, borderless
+fullscreen, and first-scene graphics prioritization. It uses SDR, an
+uncapped frame setting, and native ray tracing off.

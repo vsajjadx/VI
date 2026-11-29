@@ -575,6 +575,13 @@ internal sealed class Launcher : Form
                 bool tuned = console.SelectedIndex == 1 && resolution.SelectedIndex == 5 && dlssMode == "quality"
                     && ready && backend == "fsr" && fg.SelectedIndex == 2;
                 if (!tuned) Set(args, "PIPELINE_WAIT_BACKLOG", "64");
+                // The house profile applies the tested settings to both play entry points.
+                if (!preloadOnly && tuned && fullscreen.Checked && vsync.Checked && !hdr.Checked
+                    && !rayTracing.Checked && reflex.SelectedIndex == 0 && cap.SelectedIndex == 0)
+                {
+                    Set(args, "RELAY_SPARSE_GATHER", "1");
+                    Set(args, "LOG", "warn,vi_hle::modules::gameinput=info,vi_hle::modules::fidelityfx=info");
+                }
             }
             Set(args, "WARMUP_RESTART", "0");
             Run(args, showPreload: preloadOnly || preload.Checked, launchCache: launchCache, preloadOnly: preloadOnly);
