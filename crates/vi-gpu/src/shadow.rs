@@ -548,7 +548,8 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
         return None;
     }
     // (one made ahead, if it is of that size and one is in store: `crate::ahead`)
-    let ahead = if size == crate::ahead::SIZE { crate::ahead::card() } else { None };
+    let ahead = crate::ahead::take_card(size)
+        .or_else(|| (size == crate::ahead::SIZE).then(crate::ahead::card).flatten());
     let buffer = ahead.or_else(|| host.uav_buffer(size));
     if buffer.is_none() {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
@@ -5896,6 +5897,25 @@ pub(crate) fn register(resource: usize, start: u64, len: u64) {
     );
 }
 
+/// The title thread knows a buffer's size as soon as it creates the object.
+/// Prepare only empty backing on the worker. The title bytes are still
+/// read by the first ordered refresh, which makes the same copies as before.
+pub(crate) fn prepare_backing(len: u64) {
+    if crate::asked_for!("VI_LOAD_BUFFER_PREP")
+        && !crate::port::on()
+        && let Some(size) = len.checked_next_multiple_of(crate::ahead::SIZE)
+    {
+        crate::ahead::start();
+        crate::ahead::request(size);
+    }
+}
+
+/// The loading worker calls this only after the host device exists, so it
+/// can use the same buffer-size threshold as on-demand card allocations.
+pub(crate) fn ahead_card_eligible(size: u64) -> bool {
+    cards() && size >= card_limits().0 && size < (1 << 30)
+}
+
 /// The title released it; lists that still hold its copy keep it alive.
 pub(crate) fn unregister(resource: usize, start: u64) {
     buffers().remove(&(start, resource));
@@ -6072,7 +6092,8 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
             entry.shadow = Some(Arc::new(shadow));
             return entry.shadow.clone();
         }
-        let (buffer, data) = host()?.shared_buffer(size)?;
+        let host = host()?;
+        let (buffer, data) = crate::ahead::take_shared(size).or_else(|| host.shared_buffer(size))?;
         crate::host::name(&buffer, || format!("title buffer {:#x}+{len:#x}", key.0));
         // A big one, with `cards`: shaders get a buffer in the card's own
         // memory, and the one just made is the CPU's side.

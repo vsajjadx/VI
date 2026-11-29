@@ -580,6 +580,18 @@ internal sealed class Launcher : Form
                     && !rayTracing.Checked && reflex.SelectedIndex == 0 && cap.SelectedIndex == 0)
                 {
                     Set(args, "RELAY_SPARSE_GATHER", "1");
+                    Set(args, "XG_LINEAR_MIP_DEPTH", "1");
+                    Set(args, "TILED_READBACK_HAZARDS", "1");
+                    Set(args, "DSTORAGE_WAIT_COUNT", "1");
+                    Set(args, "SKIP_UNTILEABLE_READBACK", "1");
+                    Set(args, "TEXBACK_REUSE", "1");
+                    Set(args, "CARD_LAZY_REFRESH", "1");
+                    Set(args, "JOIN_PARTS", "6");
+                    Set(args, "VIEW_THREADS", "6");
+                    Set(args, "DYNAMIC_RECHECK", "1");
+                    Set(args, "VIEW_UNIQUE_BATCH", "1");
+                    Set(args, "LOAD_BUFFER_PREP", "1");
+                    Set(args, "TRACE_STALLS", "0");
                     Set(args, "LOG", "warn,vi_hle::modules::gameinput=info,vi_hle::modules::fidelityfx=info");
                 }
             }

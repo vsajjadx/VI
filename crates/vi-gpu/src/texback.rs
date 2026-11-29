@@ -19,6 +19,7 @@
 //! what the list's last write left; a title read in between sees the frame
 //! before, as it would before the console's GPU has run.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -122,16 +123,81 @@ impl Target {
     }
 
     pub(crate) fn owner(&self) -> usize { self.ticket.owner }
+
+    pub(crate) fn can_tile(&self) -> bool {
+        self.layout.addressable()
+    }
 }
 
 /// The readback resources and the allocation the pixels belong to.
 pub(crate) struct Back {
     buffer: ID3D12Resource,
+    reusable_size: Option<u64>,
     footprints: Vec<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>,
     rows: Vec<u32>,
     mips: u32,
     layout: vi_formats::texture::Layout,
     ticket: Arc<Ticket>,
+}
+
+const LARGEST_REUSABLE: u64 = 1 << 20;
+const SPARE_BUFFERS: usize = 32;
+static FREE_BUFFERS: Mutex<Vec<(u64, ID3D12Resource)>> = Mutex::new(Vec::new());
+static REUSE_DISABLED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static TILE_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// VI_TEXBACK_REUSE=1 reuses the GPU's read-back destination between list
+/// recordings and the CPU's tiling scratch between landings. Texture bytes
+/// still travel from the GPU to the read-back heap, then into the title's
+/// tiled memory for its CPU to read. No copy or tiling step is skipped.
+fn reuse() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VI_TEXBACK_REUSE").is_some_and(|v| v == "1"))
+        && !REUSE_DISABLED.load(Ordering::Acquire)
+}
+
+/// A failed GPU wait invalidates the assumptions used when a list retires.
+pub(crate) fn disable_reuse() {
+    REUSE_DISABLED.store(true, Ordering::Release);
+}
+
+fn buffer_for(host: &crate::host::Host, total: u64) -> Option<(ID3D12Resource, Option<u64>)> {
+    if reuse() && total <= LARGEST_REUSABLE {
+        let size = total.max(64 << 10).next_power_of_two();
+        let cached = {
+            let mut free = FREE_BUFFERS.lock().unwrap_or_else(|e| e.into_inner());
+            free.iter().position(|(bytes, _)| *bytes == size).map(|i| free.swap_remove(i).1)
+        };
+        if let Some(buffer) = cached {
+            static REUSED: AtomicU64 = AtomicU64::new(0);
+            let reused = REUSED.fetch_add(1, Ordering::Relaxed) + 1;
+            if reused == 1 || reused.is_multiple_of(2048) {
+                tracing::info!(reused, "reusing texture read-back buffers (VI_TEXBACK_REUSE=1)");
+            }
+            return Some((buffer, Some(size)));
+        }
+        if let Some(buffer) = host.read_back_buffer(size) {
+            return Some((buffer, Some(size)));
+        }
+    }
+    host.read_back_buffer(total).map(|buffer| (buffer, None))
+}
+
+impl Drop for Back {
+    fn drop(&mut self) {
+        if let Some(size) = self.reusable_size.filter(|_| reuse()) {
+            // A Back is held by its list until reset or retirement, beyond
+            // every submission of that recording. Landing alone does not
+            // return it: the same recording may be submitted again.
+            let mut free = FREE_BUFFERS.lock().unwrap_or_else(|e| e.into_inner());
+            if free.len() < SPARE_BUFFERS {
+                free.push((size, self.buffer.clone()));
+            }
+        }
+    }
 }
 
 impl Back {
@@ -177,7 +243,7 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
             .checked_mul(u64::from(format.Depth))?;
         total = total.max(footprint.Offset.checked_add(pitched)?);
     }
-    let buffer = host.read_back_buffer(total)?;
+    let (buffer, reusable_size) = buffer_for(host, total)?;
     for (i, footprint) in footprints.iter().enumerate() {
         let to = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
@@ -194,15 +260,17 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
         // SAFETY: an open list; the texture is in the copy-source state.
         unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
     }
-    Some(Back { buffer, footprints, rows, mips, layout: target.layout, ticket: target.ticket })
+    Some(Back { buffer, reusable_size, footprints, rows, mips, layout: target.layout, ticket: target.ticket })
 }
 
 /// Once the list has run, tile its texels back into the same title allocation.
 pub(crate) fn land(back: &Back) {
-    static COPIED: AtomicU64 = AtomicU64::new(0);
     static STALE: AtomicU64 = AtomicU64::new(0);
+    let mut hitch = crate::host::HitchSpan::new("texture readback: title memory guard");
     let _mapping = crate::watch::title_memory_reading();
+    hitch.next("texture readback: ticket lock");
     let _ticket_guard = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
+    hitch.next("texture readback: map, tile and write");
     if !back.ticket.valid.load(Ordering::Acquire) {
         let skipped = STALE.fetch_add(1, Ordering::Relaxed) + 1;
         if skipped.is_power_of_two() {
@@ -212,9 +280,23 @@ pub(crate) fn land(back: &Back) {
     }
     let (at, end) = back.range();
     let size = end - at;
-    let mut tiled = vec![0u8; size];
+    if reuse() && size as u64 <= LARGEST_REUSABLE {
+        TILE_SCRATCH.with(|scratch| {
+            let mut scratch = scratch.borrow_mut();
+            if scratch.len() < size {
+                scratch.resize(size, 0);
+            }
+            land_into(back, at, &mut scratch[..size]);
+        });
+    } else {
+        land_into(back, at, &mut vec![0; size]);
+    }
+}
+
+fn land_into(back: &Back, at: usize, tiled: &mut [u8]) {
+    static COPIED: AtomicU64 = AtomicU64::new(0);
     // Keep title bytes the subresources do not cover.
-    if !crate::host::read_into(at as *const u8, &mut tiled) {
+    if !crate::host::read_into(at as *const u8, tiled) {
         return;
     }
     let mut data = std::ptr::null_mut();
@@ -231,7 +313,7 @@ pub(crate) fn land(back: &Back) {
         let len = pitch * rows as usize * f.Depth as usize;
         // SAFETY: the subresource's part of the mapped buffer.
         let linear = unsafe { std::slice::from_raw_parts(data.cast::<u8>().add(footprint.Offset as usize), len) };
-        if let Err(e) = back.layout.tile(&mut tiled, mip, slice, linear, pitch, pitch * rows as usize) {
+        if let Err(e) = back.layout.tile(tiled, mip, slice, linear, pitch, pitch * rows as usize) {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(?e, mip, slice, "a texture copied back could not be tiled"));
             // SAFETY: mapped above.
@@ -241,10 +323,10 @@ pub(crate) fn land(back: &Back) {
     }
     // SAFETY: mapped above.
     unsafe { back.buffer.Unmap(0, None) };
-    crate::host::copy_mapped(at as *mut u8, tiled.as_ptr(), size, true);
+    crate::host::copy_mapped(at as *mut u8, tiled.as_ptr(), tiled.len(), true);
     let copied = COPIED.fetch_add(1, Ordering::Relaxed) + 1;
     if copied == 1 || copied.is_multiple_of(128) {
-        tracing::info!(copied, bytes = size, "texture readback landed");
+        tracing::info!(copied, bytes = tiled.len(), "texture readback landed");
     }
 }
 

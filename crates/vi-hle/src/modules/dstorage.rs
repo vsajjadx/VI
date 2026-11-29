@@ -543,6 +543,9 @@ const STAGING: u64 = 32 << 20;
 
 struct Lanes {
     lanes: HashMap<u64, Lane>,
+    /// With VI_DSTORAGE_WAIT_COUNT=1, the sum of the submitted read queues.
+    /// This is only host queue metadata for the overlay and statistics.
+    waiting_reads: Option<usize>,
     next_id: u64,
     /// Submission order over all queues.
     next_seq: u64,
@@ -610,6 +613,8 @@ fn scheduler() -> Option<&'static Scheduler> {
             Some(Scheduler {
                 lanes: Mutex::new(Lanes {
                     lanes: HashMap::new(),
+                    // VI_DSTORAGE_WAIT_COUNT=1 avoids another walk over the lanes at each start.
+                    waiting_reads: std::env::var_os("VI_DSTORAGE_WAIT_COUNT").is_some_and(|v| v == "1").then_some(0),
                     next_id: 0,
                     next_seq: 0,
                     staged: 0,
@@ -925,7 +930,7 @@ impl Window {
 impl Lanes {
     /// Reads submitted and not yet started, over all queues.
     fn waiting(&self) -> usize {
-        self.lanes.values().map(|l| l.reads.len()).sum()
+        self.waiting_reads.unwrap_or_else(|| self.lanes.values().map(|l| l.reads.len()).sum())
     }
 
     /// Tells the lines under the frame rate (`vi_gpu::loading`) how
@@ -1006,6 +1011,9 @@ impl Lanes {
             return None;
         }
         lane.reads.pop_front();
+        if let Some(waiting) = &mut self.waiting_reads {
+            *waiting -= 1;
+        }
         lane.running.insert(seq);
         self.staged += staging;
         let size = u64::from(request.destination_size.max(request.source_size)).max(1);
@@ -1065,6 +1073,9 @@ impl Lanes {
                 Command::Read(mut read) => {
                     read.note.submitted(&read.request, early);
                     lane.reads.push_back((seq, read));
+                    if let Some(waiting) = &mut self.waiting_reads {
+                        *waiting += 1;
+                    }
                 }
                 Command::Status(mut status) => {
                     if stats() {
@@ -1076,6 +1087,24 @@ impl Lanes {
         }
         lane.flush();
         self.publish_waiting();
+    }
+
+    /// Drops work that has not started. Running reads still hold title
+    /// memory, so the caller waits for them before removing the lane.
+    fn clear_lane(&mut self, id: u64) -> bool {
+        let Some(lane) = self.lanes.get_mut(&id) else {
+            return false;
+        };
+        lane.closed = true;
+        lane.unsubmitted.clear();
+        let discarded = lane.reads.len();
+        lane.reads.clear();
+        if let Some(waiting) = &mut self.waiting_reads {
+            *waiting -= discarded;
+        }
+        lane.statuses.clear(); // releases their arrays
+        self.publish_waiting();
+        true
     }
 }
 
@@ -1147,14 +1176,9 @@ fn close_lane(id: u64) {
         return;
     };
     let mut lanes = scheduler.lock();
-    let Some(lane) = lanes.lanes.get_mut(&id) else {
+    if !lanes.clear_lane(id) {
         return;
-    };
-    lane.closed = true;
-    lane.unsubmitted.clear();
-    lane.reads.clear();
-    lane.statuses.clear(); // releases their arrays
-    lanes.publish_waiting();
+    }
     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
         lanes = scheduler
             .finished
@@ -2381,6 +2405,7 @@ mod tests {
     fn lanes(staging: u64) -> Lanes {
         Lanes {
             lanes: HashMap::new(),
+            waiting_reads: None,
             next_id: 0,
             next_seq: 0,
             staged: 0,
@@ -2402,6 +2427,60 @@ mod tests {
         let lane = lanes.lanes.get_mut(&id).unwrap();
         let note = Note::default();
         lane.unsubmitted.push(Command::Read(Read { request: r, note }));
+    }
+
+    #[test]
+    fn waiting_counts_only_submitted_reads_that_have_not_started() {
+        for count_waiting in [false, true] {
+            let mut l = lanes(100);
+            l.waiting_reads = count_waiting.then_some(0);
+            l.lanes.insert(0, Lane::new(0, 64));
+            l.lanes.insert(1, Lane::new(0, 64));
+            let check = |l: &Lanes, expected: usize| {
+                assert_eq!(l.waiting(), expected);
+                assert_eq!(l.waiting(), l.lanes.values().map(|lane| lane.reads.len()).sum::<usize>());
+            };
+
+            for _ in 0..3 {
+                read(&mut l, 0, ZLIB, 60);
+            }
+            for _ in 0..2 {
+                read(&mut l, 1, ZLIB, 60);
+            }
+            check(&l, 0);
+            l.submit(0, false);
+            check(&l, 3);
+            l.submit(0, false);
+            check(&l, 3);
+            l.submit(1, false);
+            check(&l, 5);
+
+            let first = l.start().unwrap();
+            assert_eq!(first.lane, 0);
+            check(&l, 4);
+            assert!(l.start().is_none()); // staging is full
+            check(&l, 4);
+
+            read(&mut l, 0, ZLIB, 60);
+            assert!(l.clear_lane(0));
+            assert!(l.lanes[&0].unsubmitted.is_empty());
+            assert!(l.lanes[&0].running.contains(&first.seq));
+            check(&l, 2);
+            assert!(l.clear_lane(0));
+            assert!(!l.clear_lane(2));
+            check(&l, 2);
+
+            l.finish(&first, Err(INVALID_DATA));
+            check(&l, 2);
+            for remaining in (0..2).rev() {
+                let job = l.start().unwrap();
+                assert_eq!(job.lane, 1);
+                check(&l, remaining);
+                l.finish(&job, Ok(()));
+                check(&l, remaining);
+            }
+            assert!(l.start().is_none());
+        }
     }
 
     /// The summary's window: nothing before 5 s, then the window's sums,
@@ -2478,6 +2557,7 @@ mod tests {
     #[test]
     fn a_status_waits_for_every_earlier_read() {
         let mut l = lanes(STAGING);
+        l.waiting_reads = Some(0);
         l.lanes.insert(0, Lane::new(0, 64));
         let array = status_array(2).cast::<Instance<StatusArray>>();
         let status = |index| {
@@ -2494,6 +2574,7 @@ mod tests {
             entry.store(E_PENDING, Ordering::Release);
         }
         l.submit(0, false);
+        assert_eq!(l.waiting(), 3);
         let jobs: Vec<Job> = (0..3).map(|_| l.start().unwrap()).collect();
         // The last read and the first finish; the second then fails.
         l.finish(&jobs[2], Ok(()));
@@ -2502,6 +2583,7 @@ mod tests {
         assert_eq!(results(), (E_PENDING, E_PENDING));
         l.finish(&jobs[1], Err(INVALID_DATA));
         assert_eq!(results(), (INVALID_DATA, S_OK));
+        assert_eq!(l.waiting(), 0);
     }
 
     #[test]

@@ -14,8 +14,10 @@
 //! A buffer taken from here is what [`crate::host::Host::shared_buffer`] or
 //! [`crate::host::Host::uav_buffer`] would have made then: new, zeroed, its memory there.
 
-use std::sync::Mutex;
+use std::collections::VecDeque;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
@@ -44,6 +46,140 @@ static CARD_WANTED: AtomicBool = AtomicBool::new(false);
 /// Taken from the store: buffers the CPU maps, buffers on the card.
 static TAKEN: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 
+// The worker prepares empty, resident backing only, with no title bytes.
+const LOAD_LIMIT: u64 = 96 << 20;
+const LOAD_RESOURCE_LIMIT: u64 = 16 << 20;
+const LOAD_BATCH_BYTES: u64 = 32 << 20;
+const LOAD_BATCH_COUNT: usize = 16;
+const LOAD_REQUESTS: usize = 128;
+const LOAD_PER_SIZE: usize = 32;
+const LOAD_HEADROOM: u64 = 6 << 30;
+
+struct LoadStock {
+    waiting: VecDeque<u64>,
+    ready: Vec<(u64, Shared)>,
+    bytes: u64,
+}
+
+static LOAD: Mutex<[LoadStock; 2]> = Mutex::new([const {
+    LoadStock { waiting: VecDeque::new(), ready: Vec::new(), bytes: 0 }
+}; 2]);
+static LOAD_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
+static LOAD_TAKEN: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+
+fn load_buffers() -> bool {
+    // VI_LOAD_BUFFER_PREP=1 prepares larger backing only on a useful hint.
+    crate::asked_for!("VI_LOAD_BUFFER_PREP")
+}
+
+fn useful(size: u64) -> bool {
+    (SIZE + 1..=LOAD_RESOURCE_LIMIT).contains(&size)
+}
+
+/// Hints at an exact width without waiting or starting a worker. The
+/// already-started worker checks whether to prepare a device-local side.
+pub(crate) fn request(size: u64) {
+    if !load_buffers() || !useful(size) {
+        return;
+    }
+    let Ok(mut stocks) = LOAD.try_lock() else { return };
+    let mut queued = false;
+    for stock in stocks.iter_mut() {
+        let already = stock.waiting.iter().filter(|&&s| s == size).count()
+            + stock.ready.iter().filter(|(s, _)| *s == size).count();
+        if stock.waiting.len() < LOAD_REQUESTS && already < LOAD_PER_SIZE {
+            stock.waiting.push_back(size);
+            queued = true;
+        }
+    }
+    drop(stocks);
+    if queued && let Some(worker) = LOAD_THREAD.get() {
+        worker.unpark();
+    }
+}
+
+fn take_load(size: u64, card: bool) -> Option<Shared> {
+    if !load_buffers() || !useful(size) {
+        return None;
+    }
+    let kind = usize::from(card);
+    let made = LOAD.try_lock().ok().and_then(|mut stocks| {
+        let stock = &mut stocks[kind];
+        if let Some(index) = stock.ready.iter().position(|(s, _)| *s == size) {
+            stock.bytes -= size.next_multiple_of(SIZE);
+            return Some(stock.ready.swap_remove(index).1);
+        }
+        // The caller will make this one itself; a queued hint for it is moot.
+        if let Some(index) = stock.waiting.iter().position(|&s| s == size) {
+            stock.waiting.remove(index);
+        }
+        None
+    });
+    LOAD_TAKEN[2 * kind + usize::from(made.is_none())].fetch_add(1, Ordering::Relaxed);
+    made
+}
+
+pub(crate) fn take_shared(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+    take_load(size, false).map(|Shared(buffer, data)| (buffer, data as *mut u8))
+}
+
+pub(crate) fn take_card(size: u64) -> Option<ID3D12Resource> {
+    take_load(size, true).map(|Shared(buffer, _)| buffer)
+}
+
+fn fill_load(host: &crate::host::Host, card: bool, mut room: u64) {
+    let kind = usize::from(card);
+    let sizes = {
+        let mut stocks = LOAD.lock().unwrap_or_else(|e| e.into_inner());
+        let stock = &mut stocks[kind];
+        if room <= SIZE {
+            stock.waiting.clear();
+            return;
+        }
+        room = room.min(LOAD_LIMIT - stock.bytes).min(LOAD_BATCH_BYTES);
+        let mut sizes = Vec::new();
+        stock.waiting.retain(|&size| {
+            if card && !crate::shadow::ahead_card_eligible(size) {
+                return false;
+            }
+            let charge = size.next_multiple_of(SIZE);
+            if sizes.len() == LOAD_BATCH_COUNT || charge > room {
+                return true;
+            }
+            sizes.push(size);
+            room -= charge;
+            false
+        });
+        sizes
+    };
+    if sizes.is_empty() {
+        return;
+    }
+    let made = host.prepare_buffer_batch(&sizes, card);
+    let mut stocks = LOAD.lock().unwrap_or_else(|e| e.into_inner());
+    let stock = &mut stocks[kind];
+    for (size, item) in sizes.into_iter().zip(made) {
+        if let Some((buffer, data)) = item {
+            stock.bytes += size.next_multiple_of(SIZE);
+            stock.ready.push((size, Shared(buffer, data as usize)));
+        }
+    }
+}
+
+fn fill_small(host: &crate::host::Host, shared: usize, card: usize) {
+    let widths = [SIZE; LOAD_BATCH_COUNT];
+    if shared != 0 {
+        let made = host.prepare_buffer_batch(&widths[..shared], false);
+        SHARED.lock().unwrap_or_else(|e| e.into_inner()).extend(
+            made.into_iter().flatten().map(|(buffer, data)| Shared(buffer, data as usize)),
+        );
+    }
+    if card != 0 {
+        let made = host.prepare_buffer_batch(&widths[..card], true);
+        CARD.lock().unwrap_or_else(|e| e.into_inner()).extend(made.into_iter().flatten().map(|(buffer, _)| Card(buffer)));
+    }
+}
+
 fn first() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
@@ -61,7 +197,7 @@ fn first() -> usize {
 /// warm` starts a process for every 40 pipelines. With 4,096 buffers made in each of them it
 /// compiled 18 pipelines a second in place of 350 (2026-11-27, 88,604 pipelines).
 pub(crate) fn start() {
-    if first() == 0 {
+    if first() == 0 && !load_buffers() {
         return;
     }
     static STARTED: std::sync::Once = std::sync::Once::new();
@@ -120,20 +256,67 @@ fn fill() {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
-    let began = std::time::Instant::now();
+    let began = Instant::now();
     let mut want = first();
     let mut said = false;
+    let load = load_buffers();
+    let mut reported = ([0; 4], began);
+    if load {
+        let _ = LOAD_THREAD.set(std::thread::current());
+    }
     loop {
         let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner()).len();
         let card = CARD.lock().unwrap_or_else(|e| e.into_inner()).len();
         let card_wanted = CARD_WANTED.load(Ordering::Relaxed);
         // On the card only while it has room to spare: a store there must not take what
         // textures need (seven tenths of the budget; the title's own copies stop at eight).
-        let card_room = card_wanted
-            && host.video_memory().is_none_or(|[budget, used, ..]| used + SIZE <= budget / 100 * 70);
+        let local = card_wanted.then(|| host.video_memory()).flatten()
+            .map(|[budget, used, ..]| (budget / 100 * 70).saturating_sub(used));
+        let card_room = card_wanted && local.is_none_or(|room| room >= SIZE);
         let (more_shared, more_card) = (shared < want, card < want && card_room);
+        if load {
+            crate::residency::refresh();
+            let room = if crate::residency::pressured() { 0 } else { crate::residency::headroom().unwrap_or(0) };
+            let exact_room = room.saturating_sub(LOAD_HEADROOM);
+            let ready = card_wanted && host.card_ready();
+            fill_load(host, false, exact_room);
+            if ready && crate::shadow::ahead_card_eligible(LOAD_RESOURCE_LIMIT) {
+                // Resolve card limits outside the stock lock. The shared
+                // batch above admitted at most LOAD_BATCH_BYTES.
+                fill_load(host, true, exact_room.saturating_sub(LOAD_BATCH_BYTES).min(local.unwrap_or(0)));
+            }
+            if reported.1.elapsed() >= Duration::from_secs(5) {
+                let counts = LOAD_TAKEN.each_ref().map(|n| n.load(Ordering::Relaxed));
+                if counts != reported.0 {
+                    let [shared_hits, shared_misses, card_hits, card_misses] = counts;
+                    let stocks = LOAD.lock().unwrap_or_else(|e| e.into_inner());
+                    let [shared_bytes, card_bytes] = stocks.each_ref().map(|stock| stock.bytes);
+                    drop(stocks);
+                    tracing::info!(shared_hits, shared_misses, card_hits, card_misses, shared_bytes, card_bytes,
+                        "prepared exact-width buffer backing (VI_LOAD_BUFFER_PREP)");
+                }
+                reported = (counts, Instant::now());
+            }
+            let small_room = (room.saturating_sub(4 << 30) / SIZE) as usize;
+            let shared_n = want.saturating_sub(shared).min(LOAD_BATCH_COUNT).min(small_room);
+            let card_n = if ready && more_card {
+                want.saturating_sub(card).min(LOAD_BATCH_COUNT)
+                    .min(local.map_or(LOAD_BATCH_COUNT, |room| (room.saturating_sub(LOAD_BATCH_BYTES) / SIZE) as usize))
+                    .min(small_room.saturating_sub(shared_n))
+            } else {
+                0
+            };
+            if shared_n != 0 || card_n != 0 {
+                fill_small(host, shared_n, card_n);
+                continue;
+            }
+            if more_shared || more_card {
+                std::thread::park_timeout(Duration::from_millis(20));
+                continue;
+            }
+        }
         if !more_shared && !more_card {
-            if !said && shared >= want && (card >= want || !card_room) && card_wanted {
+            if !said && want != 0 && shared >= want && (card >= want || !card_room) && card_wanted {
                 said = true;
                 tracing::info!(
                     "buffers of 64 KiB made ahead (VI_BUFFERS_AHEAD={}): {} the CPU maps, {} on the card, in store {:.1} s after \
@@ -148,7 +331,12 @@ fn fill() {
                 );
                 want = first().min(KEPT);
             }
-            std::thread::sleep(std::time::Duration::from_millis(if said { 20 } else { 50 }));
+            let idle = Duration::from_millis(if said { 20 } else { 50 });
+            if load {
+                std::thread::park_timeout(idle);
+            } else {
+                std::thread::sleep(idle);
+            }
             continue;
         }
         if more_shared

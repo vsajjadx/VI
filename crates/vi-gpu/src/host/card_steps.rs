@@ -507,6 +507,24 @@ fn elsewhere(does: &[Does], shadow: usize, from: usize, to: usize) -> bool {
     })
 }
 
+/// Refresh ranges are needed only if a planned GPU copy might leave another
+/// host copy of its destination stale. Read the same submission metadata as
+/// the eager planner, one list lock at a time. No title or GPU bytes move.
+fn alias_refreshes(runs: &[&HostList]) -> Vec<Does> {
+    let mut once = sets::Once::default();
+    let mut refreshes = Vec::new();
+    for list in runs {
+        for step in &list.deferred().copies {
+            refreshes.extend(sets::refreshes(step, &mut once).map(|(shadow, at, len)| Does::Refresh {
+                shadow: Arc::as_ptr(shadow) as usize,
+                from: at,
+                to: at + len,
+            }));
+        }
+    }
+    refreshes
+}
+
 /// The host copy that holds `[from, to)` on the card once what `writers`
 /// write is there: the one they all write it through, or without any the
 /// one shaders would be given.
@@ -531,8 +549,13 @@ fn holder(writers: &[Writer], from: usize, to: usize) -> Result<Arc<Shadow>, &'s
 }
 
 /// What the steps of `runs` do, and which step each is (its list by address,
-/// its place in it). `written`: what flights may write.
-pub(super) fn does_of(written: &[(usize, usize)], runs: &[&HostList]) -> (Vec<Does>, Vec<(usize, usize)>) {
+/// its place in it). `written`: what flights may write. Refreshes do not
+/// affect ordering and can be loaded separately for the alias check.
+pub(super) fn does_of(
+    written: &[(usize, usize)],
+    runs: &[&HostList],
+    include_refreshes: bool,
+) -> (Vec<Does>, Vec<(usize, usize)>) {
     let _walk = lean::walking(lean::Walk::DoesOf);
     let mut does = Vec::new();
     // a set stands in a submission many times; its refreshes are the same
@@ -544,7 +567,7 @@ pub(super) fn does_of(written: &[(usize, usize)], runs: &[&HostList]) -> (Vec<Do
     for list in runs {
         for (i, step) in list.deferred().copies.iter().enumerate() {
             if let Step::RefreshSet(set) = step {
-                if once.first(set) {
+                if include_refreshes && once.first(set) {
                     for m in set.members() {
                         does.push(Does::Refresh {
                             shadow: Arc::as_ptr(&m.shadow) as usize,
@@ -583,14 +606,14 @@ pub(super) fn does_of(written: &[(usize, usize)], runs: &[&HostList]) -> (Vec<Do
                     asked: touches(written, at, at.saturating_add(len)),
                 },
                 &Step::Host(_, (from, to)) if from < to => Does::Read { from, to, asked: false },
-                Step::Refresh(shadow, at, len) => Does::Refresh {
+                Step::Refresh(shadow, at, len) if include_refreshes => Does::Refresh {
                     shadow: Arc::as_ptr(shadow) as usize,
                     from: *at,
                     to: *at + *len,
                 },
                 Step::Run(_) => Does::Run,
                 Step::Placed(p) => Does::Placed { dst: p.dst, src: p.src, len: p.len },
-                Step::RefreshSet(_) | Step::GpuWrite(..) | Step::Host(..) => continue,
+                Step::Refresh(..) | Step::RefreshSet(_) | Step::GpuWrite(..) | Step::Host(..) => continue,
             });
             steps.push((std::ptr::from_ref::<HostList>(list) as usize, i));
         }
@@ -602,7 +625,7 @@ pub(super) fn does_of(written: &[(usize, usize)], runs: &[&HostList]) -> (Vec<Do
 /// sorted and without repeats. `sets::begin` compares this between the set
 /// form and the naive expansion in check mode.
 pub(super) fn refresh_does(runs: &[&HostList]) -> Vec<(usize, usize, usize)> {
-    refreshes_of(does_of(&[], runs).0)
+    refreshes_of(does_of(&[], runs, true).0)
 }
 
 /// The sorted, deduplicated refreshes among `does`.
@@ -634,7 +657,7 @@ pub(super) fn cut_for(runs: &[&HostList]) -> Option<usize> {
     }
     let written = line().written.clone();
     blocked_by(&written, runs, false)?;
-    let (does, steps) = does_of(&written, runs);
+    let (does, steps) = does_of(&written, runs, true);
     let mut behind = None;
     if plan(&does, stage(), true, &mut behind) != Err(BEHIND_PLACED) {
         return None;
@@ -917,7 +940,10 @@ impl Host {
 
     fn take_steps(&self, written: &[(usize, usize)], runs: &[&HostList]) -> Result<Option<Taken>, &'static str> {
         let mut spent = crate::timeline::span("steps on the card: chosen");
-        let (mut does, steps) = does_of(written, runs);
+        // VI_CARD_LAZY_REFRESH=1 defers refresh metadata until a chosen
+        // buffer copy needs the alias check. Fills never need these ranges.
+        let lazy_refresh = crate::asked_for!("VI_CARD_LAZY_REFRESH");
+        let (mut does, steps) = does_of(written, runs, !lazy_refresh);
         let by_source = placed_reads() && read_behind_placed(&mut does, written) > 0;
         if by_source && placed_read_on_cpu(&does, written) {
             return Err(PLACED_READER);
@@ -944,6 +970,7 @@ impl Host {
         // is looked for once, as long as no copy is added to the writers.
         let mut held: HashMap<(usize, usize), Arc<Shadow>> = HashMap::default();
         let mut room = HashMap::default();
+        let mut refreshes = None;
         let mut end = 0u64;
         for &(i, level) in &chosen {
             let Some(((src, _), (dst, _))) = reads_writes(&does[i]) else {
@@ -982,7 +1009,12 @@ impl Host {
             let to = match does[i] {
                 Does::Copy { .. } => {
                     let to = holder(&writers, dst, dst + len)?;
-                    if elsewhere(&does, Arc::as_ptr(&to) as usize, dst, dst + len) {
+                    let aliases: &[Does] = if lazy_refresh {
+                        refreshes.get_or_insert_with(|| alias_refreshes(runs))
+                    } else {
+                        &does
+                    };
+                    if elsewhere(aliases, Arc::as_ptr(&to) as usize, dst, dst + len) {
                         return Err("another host copy of what it writes is read");
                     }
                     if !mapped(dst, dst + len, &mut room) {
@@ -1516,6 +1548,47 @@ mod tests {
         assert!(!elsewhere(&does, 7, 100, 200));
         assert!(elsewhere(&does, 8, 199, 300));
         assert!(!elsewhere(&does, 8, 200, 300));
+    }
+
+    #[test]
+    fn lazy_refreshes_preserve_planned_steps_and_aliases() {
+        let Some(host) = host() else {
+            return;
+        };
+        let first = host.new_list().unwrap();
+        let second = host.new_list().unwrap();
+        let own = Shadow::unbacked(0x1000, std::ptr::null_mut(), 0x1000, false);
+        let other = Shadow::unbacked(0x1000, std::ptr::null_mut(), 0x1000, false);
+        let set = Arc::new(sets::CopySet::new(2, vec![sets::Member {
+            shadow: other.clone(),
+            at: 0x1880,
+            len: 0x80,
+        }]));
+        first.defer_refresh(&own, 0x1800, 0x80);
+        first.defer_copy(0x1800 as *mut u8, 0x6000 as *const u8, 0x100);
+        first.defer_refresh_set(&set);
+        second.defer_refresh_set(&set);
+        second.defer_copy(0x1a00 as *mut u8, 0x1810 as *const u8, 0x10);
+        let runs = [&first, &second];
+        let written = [(0x6000, 0x6001)];
+
+        let (eager, eager_steps) = does_of(&written, &runs, true);
+        let (compact, compact_steps) = does_of(&written, &runs, false);
+        let planned_steps = |does: &[Does], steps: &[(usize, usize)]| {
+            planned(does).into_iter().map(|(i, level)| (steps[i], level)).collect::<Vec<_>>()
+        };
+        let eager_plan = planned_steps(&eager, &eager_steps);
+        assert_eq!(eager_plan.iter().map(|&((_, step), level)| (step, level)).collect::<Vec<_>>(), [(1, 0), (1, 1)]);
+        assert_eq!(planned_steps(&compact, &compact_steps), eager_plan);
+        assert_eq!(compact.len(), 2);
+
+        let refreshes = alias_refreshes(&runs);
+        assert_eq!(refreshes.len(), 2);
+        assert!(refreshes.iter().copied().eq(eager.iter().copied().filter(|step| matches!(step, Does::Refresh { .. }))));
+        let owner = Arc::as_ptr(&own) as usize;
+        assert!(!elsewhere(&refreshes, owner, 0x1800, 0x1880));
+        assert!(elsewhere(&refreshes, owner, 0x1880, 0x1900));
+        assert!(!elsewhere(&refreshes, owner, 0x1900, 0x1a00));
     }
 
     /// A value written behind a flight, or a read-back, is in no host copy

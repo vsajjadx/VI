@@ -283,8 +283,9 @@ impl Pool {
             (0..count).for_each(f);
             return;
         }
-        let _spread = crate::timeline::span("landing: spread over threads");
+        let mut spread = crate::host::HitchSpan::new("copy worker pool: wait for batch slot");
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        spread.next("copy worker pool: run and join batch");
         // SAFETY: the lifetime is left out only until this call returns, and
         // it does not before no helper is inside `f` and none can enter.
         let work = Work(unsafe { std::mem::transmute::<*const (dyn Fn(usize) + Sync + '_), *const (dyn Fn(usize) + Sync + 'static)>(f) });

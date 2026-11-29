@@ -1228,7 +1228,19 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         let (part, parts) = ((*passes % HEAP_ROUND) as u32, HEAP_ROUND as u32);
         ranges.forget_part(part, parts);
         let mut slots = host.buffer_slots_of(part, parts);
-        slots.extend(changed);
+        if crate::asked_for!("VI_VIEW_UNIQUE_BATCH") {
+            // The periodic part is unique and sorted by slot. A slot can
+            // also occur in the changed set. Keep changed slots that are
+            // no longer buffers so this pass still clears stale ranges.
+            let periodic = slots.len();
+            for slot in changed {
+                if slot % parts != part || slots[..periodic].binary_search(&slot).is_err() {
+                    slots.push(slot);
+                }
+            }
+        } else {
+            slots.extend(changed);
+        }
         slots
     } else {
         changed

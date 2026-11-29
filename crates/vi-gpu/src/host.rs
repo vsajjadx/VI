@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -451,14 +451,20 @@ fn sweep() {
     }
     #[cfg(feature = "diagnostics")]
     crate::book::check();
+    let mut hitch = HitchSpan::new("sweep: memory pressure");
     crate::residency::refresh();
     if crate::residency::pressured() {
         trim_spare_chunks();
     }
+    hitch.next("sweep: texture pool");
     crate::pool::room(host().and_then(|h| h.video_memory()));
+    hitch.next("sweep: pipeline library");
     crate::pipeline::trim_library();
+    hitch.next("sweep: loose buffers");
     crate::shadow::let_go_idle();
+    hitch.next("sweep: staging textures");
     crate::texture::let_go_idle();
+    hitch.next("sweep: idle host textures");
     crate::resource::let_go_idle();
 }
 
@@ -602,6 +608,48 @@ pub(crate) fn now_us() -> u64 {
 pub(crate) fn thread_id() -> u32 {
     // SAFETY: a plain query.
     unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }
+}
+
+/// VI_TRACE_STALLS=1 records only stages that take at least 60 ms. This
+/// also works in a release build without the per-frame diagnostics stream.
+pub(crate) struct HitchSpan {
+    span: crate::timeline::Span,
+    name: &'static str,
+    since: Option<std::time::Instant>,
+}
+
+impl HitchSpan {
+    pub(crate) fn new(name: &'static str) -> Self {
+        let since = crate::asked_for!("VI_TRACE_STALLS").then(std::time::Instant::now);
+        Self { span: crate::timeline::span(name), name, since }
+    }
+
+    fn report_slow(&self, now: std::time::Instant) {
+        if let Some(since) = self.since {
+            let elapsed = now.duration_since(since);
+            if elapsed >= std::time::Duration::from_millis(60) {
+                tracing::warn!(stage = self.name, ms = elapsed.as_millis() as u64, frame = crate::frame::current(), tid = thread_id(), "host stall");
+            }
+        }
+    }
+
+    pub(crate) fn next(&mut self, name: &'static str) {
+        self.span.next(name);
+        if self.since.is_some() {
+            let now = std::time::Instant::now();
+            self.report_slow(now);
+            self.since = Some(now);
+        }
+        self.name = name;
+    }
+}
+
+impl Drop for HitchSpan {
+    fn drop(&mut self) {
+        if self.since.is_some() {
+            self.report_slow(std::time::Instant::now());
+        }
+    }
 }
 
 /// Notes something done to the host's objects ([`TRAIL`]); `what` is only
@@ -3739,10 +3787,17 @@ pub(crate) fn joinable<'a>(ahead: impl Iterator<Item = &'a HostList>, next: &[&H
     }
     let ahead: Vec<&HostList> = ahead.collect();
     let mut written: Vec<(usize, usize)> = declared_writes(&ahead).into_iter().flat_map(|(_, ranges)| ranges).collect();
+    // VI_TILED_READBACK_HAZARDS=1 includes the same title-memory ranges as
+    // sent flights. A later upload must wait for overlapping GPU readback
+    // to land in title memory. Only address spans are passed here.
+    let tiled_readback_hazards = crate::asked_for!("VI_TILED_READBACK_HAZARDS");
     for list in &ahead {
         let deferred = list.deferred();
         written.extend(deferred.writes.iter().map(|&(at, _, bytes)| (at, at + bytes)));
         written.extend(deferred.backs.iter().filter_map(|&(_, at, layout)| linear_read_back_range(at, layout)));
+        if tiled_readback_hazards {
+            written.extend(deferred.texture_backs.iter().map(crate::texback::Back::range));
+        }
     }
     let mut joined = Vec::new();
     join_ranges(&mut joined, written);
@@ -3892,7 +3947,9 @@ pub(crate) fn settle_now(why: usize) {
     let Some(host) = host() else {
         return;
     };
+    let mut hitch = HitchSpan::new("settle: submission lock");
     let mut submitted = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
+    hitch.next(if why == WHY_FENCE { "settle: title fence" } else { "settle: present" });
     host.settle(&mut submitted, why);
 }
 
@@ -3934,7 +3991,20 @@ pub(crate) fn wait_for_slots(heap: &crate::descriptor::host::HostHeap, count: u3
         return Some(first);
     }
     if !crate::asked_for!("VI_DYNAMIC_WAIT") {
-        settle_for_fence();
+        // VI_DYNAMIC_RECHECK=1: a previous recorder can have settled the
+        // flights and freed descriptors while we waited for submission.
+        // Check before draining unrelated flights. If there still is no
+        // contiguous range, keep the existing full wait and retry.
+        if crate::asked_for!("VI_DYNAMIC_RECHECK") && relay() && let Some(host) = host() {
+            let mut submitted = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(first) = heap.dynamic(count) {
+                return Some(first);
+            }
+            let _hitch = HitchSpan::new("descriptor slots: settle flights after recheck");
+            host.settle(&mut submitted, WHY_FENCE);
+        } else {
+            settle_for_fence();
+        }
         return heap.dynamic(count);
     }
     let mut attempt = heap.try_dynamic(count);
@@ -5718,7 +5788,7 @@ impl Host {
     /// is complete before the title is told anything.
     fn relay_land(&self, mut items: Vec<Late>, fetch: &mut Option<RelayFetch>) {
         let landing = std::time::Instant::now();
-        let mut stage = crate::timeline::span("landing: what is to be looked through");
+        let mut stage = HitchSpan::new("landing: what is to be looked through");
         let release_at_fence = crate::asked_for!("VI_DESCRIPTOR_RELEASE_ON_FENCE");
         {
             let mut flights: Vec<&mut Flight> = items
@@ -6226,11 +6296,18 @@ impl Host {
                             working(false);
                             #[cfg(feature = "diagnostics")]
                             let _card = crate::timeline::card_wait(Some(*submitted));
-                            WaitForSingleObject(self.event, INFINITE);
+                            let waited = WaitForSingleObject(self.event, INFINITE);
+                            if waited != windows::Win32::Foundation::WAIT_OBJECT_0 {
+                                crate::texback::disable_reuse();
+                                tracing::warn!(?waited, "fence wait for submissions sent ahead failed");
+                            }
                             stood(waiting);
                             working(true);
                         }
-                        Err(e) => tracing::warn!(error = %e, "submissions sent ahead not waited for"),
+                        Err(e) => {
+                            crate::texback::disable_reuse();
+                            tracing::warn!(error = %e, "submissions sent ahead not waited for");
+                        }
                     }
                 }
                 let gpu = waiting.elapsed();
@@ -6374,7 +6451,7 @@ impl Host {
         crate::copystat::submission_begins();
         // One submission at a time from preparation to copy-back: snapshots
         // and the ranges shaders write are per host copy, not per submission.
-        let mut stage = crate::timeline::span("submit: the submission lock");
+        let mut stage = HitchSpan::new("submit: the submission lock");
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
         // What the copy sets of these lists are, before the card steps' list
         // is put in front (`VI_REFRESH_SET`).
@@ -6755,11 +6832,18 @@ impl Host {
                         working(false);
                         #[cfg(feature = "diagnostics")]
                         let _card = crate::timeline::card_wait(Some(*submitted));
-                        WaitForSingleObject(self.event, INFINITE);
+                        let waited = WaitForSingleObject(self.event, INFINITE);
+                        if waited != windows::Win32::Foundation::WAIT_OBJECT_0 {
+                            crate::texback::disable_reuse();
+                            tracing::warn!(?waited, "host submission fence wait failed");
+                        }
                         stood(started);
                         working(true);
                     }
-                    Err(e) => tracing::warn!(error = %e, "host submission not waited for"),
+                    Err(e) => {
+                        crate::texback::disable_reuse();
+                        tracing::warn!(error = %e, "host submission not waited for");
+                    }
                 }
             }
             // With timing on each group is one of `runs` (and the compare
@@ -7724,7 +7808,16 @@ impl HostList {
     fn textures_back(&self) {
         const COPY_SOURCE: u32 = 0x800;
         let wanted = std::mem::take(&mut self.deferred().back_wanted);
+        // VI_SKIP_UNTILEABLE_READBACK=1 leaves unsupported textures on the
+        // card. Their GPU-to-host copy would always be discarded by land(),
+        // before writing any bytes to title memory.
+        let skip_untileable = crate::asked_for!("VI_SKIP_UNTILEABLE_READBACK");
         for target in wanted {
+            if skip_untileable && !target.can_tile() {
+                static LOGGED: std::sync::Once = std::sync::Once::new();
+                LOGGED.call_once(|| tracing::info!(target: "vi_gpu::texback", "skipping an unsupported texture readback before recording its GPU copy"));
+                continue;
+            }
             self.settle(&target.copy, COPY_SOURCE);
             if let Some(back) = crate::texback::record(&self.list, target) {
                 self.deferred().texture_backs.push(back);
@@ -10855,6 +10948,7 @@ impl Host {
         spaces: [u32; 2],
         frame: u64,
     ) -> Option<bool> {
+        let _hitch = HitchSpan::new("host present");
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
         // SAFETY: a live overlay resource.
@@ -11285,7 +11379,10 @@ impl Host {
         format: DXGI_FORMAT,
     ) -> windows::core::Result<Presenter> {
         let hwnd = match title_window() {
-            Some(hwnd) => hwnd,
+            Some(hwnd) => {
+                set_title_window_icons(hwnd);
+                hwnd
+            }
             None => window(width, height)?,
         };
         self.log_video_memory("right before the swap chain is made");
@@ -11572,6 +11669,102 @@ impl Host {
                 None
             }
         }
+    }
+
+    /// Prepares a bounded batch of empty backing on the ahead worker. No
+    /// title bytes move here. Each successful entry is ready for the normal
+    /// copy path, with no CPU mapping for card buffers.
+    pub(crate) fn prepare_buffer_batch(
+        &self,
+        sizes: &[u64],
+        card: bool,
+    ) -> Vec<Option<(ID3D12Resource, *mut u8)>> {
+        let stats = if card { 4 } else { 2 };
+        let bytes = sizes.iter().copied().fold(0, u64::saturating_add);
+        MADE[stats].fetch_add(sizes.len() as u64, Ordering::Relaxed);
+        MADE[stats + 1].fetch_add(bytes, Ordering::Relaxed);
+        let heap = if card {
+            D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() }
+        } else {
+            D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_CUSTOM,
+                CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+                MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+                ..Default::default()
+            }
+        };
+        let buffers: Vec<_> = sizes.iter().map(|&size| {
+            // The same committed buffer layout as shared_buffer_now and uav_buffer.
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: size.max(1),
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            };
+            let mut buffer: Option<ID3D12Resource> = None;
+            // SAFETY: the creation parameters and output slot live through the call.
+            let made = unsafe {
+                self.device.CreateCommittedResource(
+                    &heap, not_resident(), &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer,
+                )
+            };
+            if let Err(error) = made {
+                tracing::warn!(%error, size, card, "no buffer for the ahead batch");
+                return None;
+            }
+            buffer
+        }).collect();
+        if wait_resident() {
+            let pageable = buffers.iter().flatten()
+                .map(|buffer| buffer.cast::<ID3D12Pageable>().map(Some))
+                .collect::<windows::core::Result<Vec<_>>>();
+            let ready = pageable.and_then(|pageable| {
+                if pageable.is_empty() {
+                    return Ok(());
+                }
+                let began = std::time::Instant::now();
+                // SAFETY: all objects are live, unpublished and from this device.
+                let made = unsafe { self.device.MakeResident(&pageable) };
+                let us = began.elapsed().as_micros() as u64;
+                RESIDENT[0].fetch_add(1, Ordering::Relaxed);
+                RESIDENT[1].fetch_add(us, Ordering::Relaxed);
+                RESIDENT[2].fetch_max(us, Ordering::Relaxed);
+                // Keep the explicit GPU mapping fence before these buffers can
+                // be reached by code that has already been submitted.
+                made.and_then(|()| mapped(&self.device))
+            });
+            if let Err(error) = ready {
+                tracing::warn!(%error, card, count = sizes.len(), "ahead buffer residency batch failed");
+                // Residency is reference-counted. Drop unpublished resources
+                // together and let later demand allocate fresh ones.
+                return buffers.into_iter().map(|_| None).collect();
+            }
+        }
+        buffers.into_iter().zip(sizes.iter().copied()).map(|(buffer, size)| {
+            let buffer = buffer?;
+            let mut data = std::ptr::null_mut();
+            if !card {
+                // SAFETY: a live CPU-visible buffer, with its mapping kept by
+                // the caller's ownership of the returned resource.
+                if let Err(error) = unsafe { buffer.Map(0, None, Some(&mut data)) } {
+                    tracing::warn!(%error, size, "no CPU mapping for the ahead buffer");
+                    return None;
+                }
+                if data.is_null() {
+                    return None;
+                }
+            }
+            #[cfg(feature = "diagnostics")]
+            crate::book::made(&buffer, || {
+                String::from(if card { "an unordered access buffer" } else { "a shared buffer" })
+            });
+            Some((buffer, data.cast()))
+        }).collect()
     }
 
     /// Whether buffers can lie in the card's memory and be mapped by the CPU
@@ -11944,17 +12137,58 @@ pub fn hide_game_cursor(window: *mut std::ffi::c_void, hit: Option<u16>) -> bool
     }
 }
 
+fn runtime_icons(instance: HINSTANCE) -> (HICON, HICON) {
+    use windows_sys::Win32::UI::WindowsAndMessaging as user;
+
+    // The runtime build can link this resource from the same artwork as its launcher.
+    const ICON_RESOURCE: usize = 101;
+    let load = |width, height| {
+        // SAFETY: the ordinal names an icon in the current executable.
+        // LR_SHARED keeps its handle valid for the process.
+        HICON(unsafe {
+            user::LoadImageW(
+                instance.0,
+                std::ptr::without_provenance(ICON_RESOURCE),
+                user::IMAGE_ICON,
+                user::GetSystemMetrics(width),
+                user::GetSystemMetrics(height),
+                user::LR_SHARED,
+            )
+        })
+    };
+    (
+        load(user::SM_CXICON, user::SM_CYICON),
+        load(user::SM_CXSMICON, user::SM_CYSMICON),
+    )
+}
+
+fn set_title_window_icons(hwnd: HWND) {
+    // SAFETY: a null name selects the current executable module.
+    let Ok(instance) = (unsafe { GetModuleHandleW(None) }) else { return };
+    let (large, small) = runtime_icons(instance.into());
+    for (kind, icon) in [(ICON_BIG, large), (ICON_SMALL, small)] {
+        if !icon.0.is_null() {
+            // SAFETY: hwnd belongs to this process. lParam is a shared icon
+            // handle that stays valid for deferred delivery to the title thread.
+            let _ = unsafe { SendNotifyMessageW(hwnd, WM_SETICON, WPARAM(kind as usize), LPARAM(icon.0 as isize)) };
+        }
+    }
+}
+
 fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
     const CLASS: PCWSTR = w!("VI");
     // SAFETY: registers our class once and creates a window of it.
     unsafe {
         let instance = GetModuleHandleW(None)?;
+        let (large, small) = runtime_icons(instance.into());
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(window_proc),
             hInstance: instance.into(),
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: large,
+            hIconSm: small,
             ..Default::default()
         };
         RegisterClassExW(&class);

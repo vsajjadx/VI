@@ -973,6 +973,18 @@ extern "system" fn present(
     plane_parameters: *const Plane,
     _parameters: *const u8,
 ) -> HRESULT {
+    #[cfg(windows)]
+    let _hitch = crate::host::HitchSpan::new("the title's Present call");
+    #[cfg(windows)]
+    if crate::asked_for!("VI_TRACE_STALLS") {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let now = crate::host::now_us();
+        let last = LAST.swap(now, Ordering::Relaxed);
+        let gap = now.saturating_sub(last);
+        if last != 0 && gap >= 150_000 {
+            tracing::warn!(ms = gap / 1000, frame = FRAMES.load(Ordering::Relaxed), "gap between title presents");
+        }
+    }
     #[cfg(not(windows))]
     let _ = this;
     #[cfg(all(windows, feature = "diagnostics"))]

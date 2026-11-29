@@ -92,3 +92,21 @@ VI-Settings.exe Play select the reduced-logging readback profile with
 Series S, 1080p, DLSS Quality, FSR 2x, VSync, Reflex Boost, borderless
 fullscreen, and first-scene graphics prioritization. It uses SDR, an
 uncapped frame setting, and native ray tracing off.
+
+## House Load Preparation
+
+The same 1080p profile uses batched buffer backing during load. The worker
+prepares empty host and card buffers at the sizes the title registers. The
+first ordered refresh still copies the title's bytes. Buffer preparation
+starts fresh in each process.
+
+One 24-second PresentMon run on the same RTX 3080 system averaged 34.46
+displayed FPS with a warm shader cache and FSR 2×. The longest display
+interval in that route was 83.39 ms. The movement subset averaged 33.74
+displayed FPS. The run also had a 1.466-second pause at first scene entry,
+before the 24-second window. These observations are from the performance
+build before the launcher and icon packaging changes.
+
+Both launcher entry points select the tuned profile with the same graphics
+settings listed above. The release leaves diagnostic stall tracing off and
+uses the user's normal audio settings.

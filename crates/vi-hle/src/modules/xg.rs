@@ -11,6 +11,7 @@
 // Title code passes pointers the real library would trust.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use vi_formats::texture::{Dimension, Error, Layout, Swizzle, Texture, TextureDesc};
@@ -230,16 +231,23 @@ fn tail_swizzle(swizzle: Swizzle) -> u32 {
     }
 }
 
-fn mip_out(desc: &ResourceDesc, l: &Layout, i: usize) -> MipOut {
+fn mip_out(desc: &ResourceDesc, l: &Layout, i: usize, linear_mip_depth: bool) -> MipOut {
     let m = &l.mips[i];
     let bpe = u64::from(l.desc.element_bytes);
     let block = l.desc.block;
     let three_d = desc.dimension == TEXTURE_3D;
     let array = u32::from(desc.depth_or_array).max(1);
+    // Linear volumes store a mip chain per depth slice. The stride stays
+    // the same, but only the mip's own depth slices contain its data.
+    let padded_depth = if linear_mip_depth && three_d && l.desc.swizzle == Swizzle::LINEAR {
+        m.depth
+    } else {
+        m.depth_pitch
+    };
     let mut out = MipOut {
         pitch_texels: m.pitch * block,
         pitch_bytes: m.pitch * l.desc.element_bytes,
-        padded: [m.pitch, m.rows, if three_d { m.depth_pitch } else { array }],
+        padded: [m.pitch, m.rows, if three_d { padded_depth } else { array }],
         elements: [m.width, m.height],
         texels: [((desc.width >> i) as u32).max(1), (desc.height >> i).max(1)],
         depth_or_array: if three_d { m.depth } else { array },
@@ -248,7 +256,7 @@ fn mip_out(desc: &ResourceDesc, l: &Layout, i: usize) -> MipOut {
         ..MipOut::default()
     };
     let slice = u64::from(m.pitch) * u64::from(m.rows) * bpe;
-    let depth = u64::from(if three_d { m.depth_pitch } else { 1 });
+    let depth = u64::from(if three_d { padded_depth } else { 1 });
     match m.tail {
         None => {
             out.offset = m.offset;
@@ -309,6 +317,17 @@ extern "system" fn layout(this: This, out: *mut LayoutOut) -> HRESULT {
     // without mips.
     let depth =
         c.desc.flags & ALLOW_DEPTH_STENCIL != 0 && (c.texture.planes.len() > 1 || c.mips == 1);
+    // VI_XG_LINEAR_MIP_DEPTH=1 reports only the active slices of each
+    // linear volume mip. No GPU or guest bytes move to report the layout.
+    static LINEAR_MIP_DEPTH: OnceLock<bool> = OnceLock::new();
+    let linear_mip_depth = *LINEAR_MIP_DEPTH
+        .get_or_init(|| std::env::var_os("VI_XG_LINEAR_MIP_DEPTH").is_some_and(|v| v == "1"));
+    if linear_mip_depth && c.desc.dimension == TEXTURE_3D && c.mips > 1
+        && c.texture.planes[0].layout.desc.swizzle == Swizzle::LINEAR
+    {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| tracing::info!("reporting per-mip depth for linear volume textures"));
+    }
     for (plane, p) in out.plane.iter_mut().zip(&c.texture.planes) {
         let l = &p.layout;
         plane.usage = match (p.stencil, depth) {
@@ -324,7 +343,7 @@ extern "system" fn layout(this: This, out: *mut LayoutOut) -> HRESULT {
         plane.standard_mips = l.first_tail_mip;
         plane.tail_mips = c.mips - l.first_tail_mip;
         for (i, mip) in plane.mips.iter_mut().take(l.mips.len()).enumerate() {
-            *mip = mip_out(&c.desc, l, i);
+            *mip = mip_out(&c.desc, l, i, linear_mip_depth);
         }
     }
     S_OK
@@ -669,6 +688,25 @@ mod tests {
         d.dimension = TEXTURE_1D;
         XGSuggestSwizzleMode(&d, 0, &mut out);
         assert_eq!(out, 0x100);
+    }
+
+    #[test]
+    fn linear_volume_mip_reports_only_its_own_depth() {
+        let mut d = desc(8, 8, 3, 61, ROW_MAJOR);
+        d.dimension = TEXTURE_3D;
+        d.depth_or_array = 8;
+        let texture = texture(&d).expect("linear volume layout");
+        let layout = &texture.planes[0].layout;
+        let mip = mip_out(&d, layout, 1, true);
+        assert_eq!(mip.depth_or_array, 4);
+        assert_eq!(mip.padded[2], 4);
+        assert_eq!(mip.slice_size, 1024);
+        assert_eq!(mip.size, 4096);
+        let old = mip_out(&d, layout, 1, false);
+        assert_eq!((old.padded[2], old.size), (8, 8192));
+        assert_eq!(old.offset, mip.offset);
+        // Depth slices still start a whole mip chain apart.
+        assert_eq!(layout.offset(1, 0, 0, 1), Ok(mip.offset + layout.slice_size));
     }
 
     /// The title's calls: layout, then a copy in and out of each mip.
