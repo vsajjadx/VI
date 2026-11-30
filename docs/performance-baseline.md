@@ -246,9 +246,29 @@ measure either switch on its own.
 The native baseline uses runtime SHA-256
 `796c4b27f2d8530991b0bd70d65fc43aac2fad7c606a76c2cc451eb586a43231`.
 In the matching FSR 2× comparison the candidate measured 36.14 displayed
-FPS, below the installed profile's 36.82. The installed FSR 2× profile
-keeps the earlier runtime.
+FPS, below the earlier profile's 36.82. That profile kept the earlier
+runtime until the switch to native-only playback.
 
 The separate descriptor-prefix reuse trial was stopped during the scene
 load after frame rate fell below the reference and facial and ground
 textures showed corruption.
+
+## Installed native playback
+
+The 19.02 FPS runtime is installed with Series S, 1080p output, DLSS Quality,
+VSync, Reflex off, and frame generation off. The launcher verified the
+existing shader preload in its configured cache directory. The installed
+launcher adds a backlog limit of 64 for pending pipelines.
+
+Using `VI.exe` and a copy of the save, the first 16-second exterior capture
+averaged 16.83 native FPS with the diagnostic log filter. It recorded three
+display intervals above 100 ms, with a maximum of 966.72 ms. A separate
+instrumented run observed the long host-present stalls after the DXGI call,
+while the menu and frame statistics were handled.
+
+With the same installed binary and `VI_LOG=warn` plus info for game input and
+FidelityFX, a matching capture averaged 19.08 native FPS. The 95th percentile
+display interval was 66.74 ms, the maximum was 66.84 ms, and none exceeded
+100 ms. The sampled character and surroundings retained their textures and
+lighting. This is the selected local native profile. The two captures cover
+one exterior view with a warm cache.
