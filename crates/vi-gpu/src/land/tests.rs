@@ -43,6 +43,22 @@ impl Title {
     }
 }
 
+#[test]
+fn counted_refreshes_visit_each_item_once_and_merge_exactly() {
+    for count in [0, 1, 4, 17, 257] {
+        let seen: Vec<_> = (0..count).map(|_| AtomicUsize::new(0)).collect();
+        let patterns: [fn(usize) -> bool; 3] = [|_| false, |i| i % 3 != 1, |_| true];
+        for is_clean in patterns {
+            let clean = each_refresh_counted(count, |i| {
+                seen[i].fetch_add(1, Ordering::Relaxed);
+                is_clean(i)
+            });
+            assert_eq!(clean, (0..count).filter(|&i| is_clean(i)).count());
+            assert!(seen.iter().all(|c| c.swap(0, Ordering::Relaxed) == 1));
+        }
+    }
+}
+
 /// Every number once, whatever the count and the threads, batch after batch
 /// and from several callers.
 #[test]

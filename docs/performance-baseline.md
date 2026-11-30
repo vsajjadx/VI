@@ -212,3 +212,43 @@ Both autosaves completed during capture. The disk work took 281 and 247
 ms on its worker. The longest displayed intervals near those completions
 were about 50 and 33 ms. The comparison covers the exterior scene and
 includes the observed run-to-run variation in rendered throughput.
+
+## Native FPS baseline with Reflex off
+
+The same runtime uses Series S, 720p rendering, DLSS Quality, 1080p output,
+and VSync. With the frame-generation backend disabled at startup and a warm
+cache, the fixed exterior view was measured for 16 seconds starting 55 seconds
+after the first upscale. Disabling Reflex reduced time spent waiting at frame
+start. PresentMon counted 18.77 presents per second, up from 18.01 with Reflex
+Boost. The 95th percentile display interval was 66.74 ms and the maximum was
+83.39 ms, down from 116.86 ms. Intervals above 100 ms fell from seven to zero.
+
+The matching FSR 2× run measured 36.82 displayed FPS and 18.73 rendered FPS in
+the runtime's samples. The launcher saves Reflex off with the existing 2×
+profile. These tests cover one exterior camera angle. Input latency was not
+measured.
+
+## Host-list reset and refresh statistics
+
+On the same 16-second native test with Reflex and frame generation off,
+`VI_RESET_KEEP_PRISTINE=1` and `VI_REFRESH_MERGE_COUNTS=1` measured 19.02
+presents per second. The sampled character and surroundings retained their
+textures and lighting. The 95th percentile display interval was 66.76 ms,
+the maximum was 83.46 ms, and none exceeded 100 ms.
+
+The log showed about 230 pristine lists kept open each frame. The previous
+run closed about 229 of those lists per frame, and the new run closed one.
+About 5,107 front refresh checks per frame had their counts merged after
+workers joined. Refresh time on the submitting thread averaged 11.52 ms,
+down from 12.26 ms. This comparison covers one exterior scene and does not
+measure either switch on its own.
+
+The native baseline uses runtime SHA-256
+`796c4b27f2d8530991b0bd70d65fc43aac2fad7c606a76c2cc451eb586a43231`.
+In the matching FSR 2× comparison the candidate measured 36.14 displayed
+FPS, below the installed profile's 36.82. The installed FSR 2× profile
+keeps the earlier runtime.
+
+The separate descriptor-prefix reuse trial was stopped during the scene
+load after frame rate fell below the reference and facial and ground
+textures showed corruption.

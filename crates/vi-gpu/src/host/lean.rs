@@ -174,11 +174,24 @@ fn serial_first(n: usize, probe: Duration, mut elapsed: impl FnMut() -> Duration
     i
 }
 
+fn own_refresh_batch() -> bool {
+    crate::asked_for!("VI_REFRESH_OWN_BATCH")
+}
+
+/// VI_REFRESH_MERGE_COUNTS=1 combines counts of front polls and clean
+/// results at the join. per-poll timing uses its existing counters.
+pub(super) fn merge_refresh_counts() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VI_REFRESH_MERGE_COUNTS").is_some_and(|v| v == "1"))
+        && own_refresh_batch()
+        && !crate::shadow::refresh_split()
+}
+
 /// [`spread_with`] under [`probe`], counted. `small`: the caller's flush is one
 /// the probe is for (few spans, and no textures due, or with
 /// `VI_REFRESH_PROBE_TEXTURES=1` only light ones: [`textures_small`]).
 pub(super) fn spread(n: usize, small: bool, work: impl Fn(usize) + Send + Sync + 'static) {
-    let own_batch = crate::asked_for!("VI_REFRESH_OWN_BATCH");
+    let own_batch = own_refresh_batch();
     let Some(probe) = probe().filter(|_| small && n >= 2) else {
         // (with the split switch off no clock is read and no counter touched.)
         if !crate::shadow::refresh_split() {
@@ -437,6 +450,14 @@ const POLLS: usize = 5;
 /// `VI_REFRESH_SPLIT=1`, their nanoseconds.
 static POLLED: [[AtomicU64; 2]; POLLS] = [const { [const { AtomicU64::new(0) }; 2] }; POLLS];
 
+/// Front polls included in the merged-batch path since the last frame-rate line.
+static MERGED_FRONT_POLLS: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn front_polls(count: usize) {
+    POLLED[Poll::Front as usize][0].fetch_add(count as u64, Ordering::Relaxed);
+    MERGED_FRONT_POLLS.fetch_add(count as u64, Ordering::Relaxed);
+}
+
 /// `shadow.nothing_new(address, len)`, counted under `by`. The call is always
 /// counted (one atomic add); the nanoseconds only with the split switch on, so
 /// that without it no clock is read here.
@@ -574,6 +595,7 @@ pub(super) fn walks_line(frames: f64) {
     let frames = frames.max(1.0);
     let walked = take_pairs(&WALKED, frames);
     let polls = take_pairs(&POLLED, frames);
+    let merged_front_polls = MERGED_FRONT_POLLS.swap(0, Ordering::Relaxed) as f64 / frames;
     let flushes = take_pairs(&FLUSHED, frames);
     let card = take_pairs(&CARD, frames);
     let kinds: [f64; KINDS] = std::array::from_fn(|i| CENSUS[i].swap(0, Ordering::Relaxed) as f64 / frames);
@@ -611,6 +633,9 @@ pub(super) fn walks_line(frames: f64) {
             text.push_str(&format!("; time in them: {}", ms.join(", ")));
         } else {
             text.push_str("; the milliseconds exist only with VI_REFRESH_SPLIT=1");
+        }
+        if merged_front_polls > 0.0 {
+            text.push_str(&format!("; {merged_front_polls:.0} front calls counted at batch joins"));
         }
         tracing::info!("nothing-new polls, per frame, by caller: {text}");
     }

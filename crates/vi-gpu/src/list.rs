@@ -787,6 +787,10 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     if allocator.is_null() {
         return E_INVALIDARG;
     }
+    reset_list(this, pipeline, false)
+}
+
+fn reset_list(this: This, pipeline: This, thin_replay: bool) -> HRESULT {
     let _called = crate::timeline::span("the title's list Reset");
     // A wait recorded and never submitted goes with the recording.
     VALUE_WAITS
@@ -806,15 +810,20 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
         list.earlier.clear();
         list.gate.clear();
+        let host = host_list_held(this);
+        if let Some(host) = host
+            && !(thin_replay && host.keep_pristine_for_reset())
+        {
+            host.title_call();
+        }
+        with_state_on(host, this, |host, state| {
+            host.reset();
+            state.reset(pipeline);
+        });
     }
-    #[cfg(windows)]
-    with_state(this, |host, state| {
-        host.reset();
-        state.reset(pipeline);
-    });
     crate::pipeline::bound(pipeline);
     #[cfg(not(windows))]
-    let _ = this;
+    let _ = (this, thin_replay);
     S_OK
 }
 

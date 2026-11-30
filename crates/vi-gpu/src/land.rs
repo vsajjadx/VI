@@ -348,9 +348,16 @@ pub(crate) fn each_under(count: usize, f: &(dyn Fn(usize) + Sync)) {
 /// A refresh batch uses its own helpers and the submitting thread.
 /// VI_REFRESH_THREADS can change the total from the default four.
 pub(crate) fn each_refresh(count: usize, f: &(dyn Fn(usize) + Sync)) {
+    each_refresh_counted(count, |i| {
+        f(i);
+        false
+    });
+}
+
+/// Counts the true results after the same refresh jobs have joined.
+pub(crate) fn each_refresh_counted(count: usize, f: impl Fn(usize) -> bool + Sync) -> usize {
     if count < 2 {
-        (0..count).for_each(f);
-        return;
+        return (0..count).filter(|&i| f(i)).count();
     }
     static POOL: OnceLock<&'static Pool> = OnceLock::new();
     let pool = POOL.get_or_init(|| {
@@ -363,15 +370,21 @@ pub(crate) fn each_refresh(count: usize, f: &(dyn Fn(usize) + Sync)) {
     // The pool claims one worker loop per thread. The loops claim the actual
     // refreshes without a pool lock, including flushes with hundreds of spans.
     let next = AtomicUsize::new(0);
+    let total = AtomicUsize::new(0);
     pool.each(count.min(pool.threads), &|_| {
+        let mut passed = 0;
         loop {
             let i = next.fetch_add(1, Ordering::Relaxed);
             if i >= count {
                 break;
             }
-            f(i);
+            passed += usize::from(f(i));
+        }
+        if passed != 0 {
+            total.fetch_add(passed, Ordering::Relaxed);
         }
     });
+    total.into_inner()
 }
 
 /// Calls `f` with every number below `count`, on this thread and on threads

@@ -7484,6 +7484,22 @@ impl HostList {
         }
     }
 
+    /// VI_RESET_KEEP_PRISTINE=1 checks the empty host list before the first
+    /// reset on thin replay counts as a recording call. the reset clears
+    /// our bookkeeping either way. no title or card bytes move here.
+    pub(crate) fn keep_pristine_for_reset(&self) -> bool {
+        crate::asked_for!("VI_RESET_KEEP_PRISTINE")
+            && !self.holding.load(Ordering::Relaxed)
+            && self.pristine_marks(
+                self.left_open[0].load(Ordering::Acquire),
+                self.left_open[1].load(Ordering::Relaxed),
+            )
+    }
+
+    fn pristine_marks(&self, calls: u64, epoch: u64) -> bool {
+        calls != 0 && calls == self.title_calls() + 1 && epoch == self.epoch() + 1
+    }
+
     /// Whether the list is as [`HostList::leave_open`] left it: nothing was
     /// recorded into it since, as far as its title calls and its epoch say.
     /// It is no longer marked so; one left open that something was recorded
@@ -7494,7 +7510,7 @@ impl HostList {
         if calls == 0 {
             return false;
         }
-        if calls == self.title_calls() + 1 && epoch == self.epoch() + 1 {
+        if self.pristine_marks(calls, epoch) {
             return true;
         }
         FRESH_OPEN[2].fetch_add(1, Ordering::Relaxed);
@@ -9944,19 +9960,39 @@ impl Batch {
         // VI_REFRESH_PROBE_TEXTURES): tried here first ([`lean::spread`]).
         // taken before the closure moves `due`.
         let small = !many && (due.is_empty() || lean::textures_small(&due, spans.len()));
-        lean::spread(spans.len() + due.len(), small, move |i| {
+        let (polls, count) = (spans.len(), spans.len() + due.len());
+        let merge_counts = many && lean::merge_refresh_counts();
+        let refresh = move |i: usize| {
             // The textures first: they are the longer pieces.
             let Some(i) = i.checked_sub(due.len()) else {
                 due[i].refresh();
-                return;
+                return false;
             };
             let (shadow, from, to) = &spans[i];
-            if many && lean::polled(lean::Poll::Front, shadow, *from, *to - *from) {
-                FLUSHES[2].fetch_add(1, Ordering::Relaxed);
-                return;
+            let clean = many
+                && if merge_counts {
+                    shadow.nothing_new(*from, *to - *from)
+                } else {
+                    lean::polled(lean::Poll::Front, shadow, *from, *to - *from)
+                };
+            if !clean {
+                Self::update(shadow, *from, *to);
             }
-            Self::update(shadow, *from, *to);
-        });
+            clean
+        };
+        if merge_counts {
+            // only cpu statistics are combined. the same polls and
+            // refreshes move the same title bytes to the same copies.
+            let clean = crate::land::each_refresh_counted(count, refresh);
+            lean::front_polls(polls);
+            FLUSHES[2].fetch_add(clean as u64, Ordering::Relaxed);
+        } else {
+            lean::spread(count, small, move |i| {
+                if refresh(i) {
+                    FLUSHES[2].fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
         if ahead {
             crate::watch::ask_ahead_done();
         }

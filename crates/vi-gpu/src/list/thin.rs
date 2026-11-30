@@ -747,9 +747,8 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
         let n = w.first().map_or(0, |&n| n as usize);
         match op {
             RESET => {
-                // (Only whether there is an allocator is looked at.)
-                let allocator: This = std::ptr::NonNull::<u64>::dangling().as_ptr().cast_const().cast();
-                super::reset(list, allocator, w[0] as This);
+                // `Front::begin` puts this before any translated commands.
+                super::reset_list(list, w[0] as This, true);
             }
             CLOSE => {
                 super::close(list);
