@@ -470,6 +470,63 @@ struct Batch {
     wrote: bool,
 }
 
+/// VI_SYNTHETIC_ROOT_SRV_REUSE=1 skips repeated directory and stride root
+/// setters. their preparation still runs, and no title or card bytes move.
+fn reuse_synthetic_srvs() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VI_SYNTHETIC_ROOT_SRV_REUSE").is_some_and(|v| v == "1"))
+}
+
+static SYNTHETIC_SRVS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// VI_DEPTH_READONLY_TWIN=1 leaves the colour twin current after a draw
+/// whose depth-stencil view makes every plane read-only.
+fn depth_readonly_twin() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VI_DEPTH_READONLY_TWIN").is_some_and(|v| v == "1"))
+}
+
+static READONLY_TWINS: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct SyntheticSrvs {
+    call: u64,
+    /// graphics and compute have independent root arguments.
+    bound: [[Option<(u32, u64)>; 6]; 2],
+    sent: u64,
+    skipped: u64,
+}
+
+impl SyntheticSrvs {
+    fn begin(&mut self, call: u64) {
+        // An intervening title call may record external work. Indirect
+        // draws sharing this call count can reuse the arguments.
+        if self.call != call {
+            self.bound = [[None; 6]; 2];
+            self.call = call;
+        }
+    }
+
+    fn signature_changed(&mut self, compute: bool) {
+        self.bound[usize::from(compute)].fill(None);
+    }
+
+    fn repeated(&mut self, compute: bool, param: u32, gpu: u64) -> bool {
+        let bound = &mut self.bound[usize::from(compute)];
+        // Every new parameter uses the first free slot, so nothing matching
+        // can follow an empty entry. More arguments fall back to recording.
+        if let Some(entry) = bound.iter_mut().find(|v| v.is_none_or(|(p, _)| p == param)) {
+            if *entry == Some((param, gpu)) {
+                self.skipped += 1;
+                return true;
+            }
+            *entry = Some((param, gpu));
+        }
+        self.sent += 1;
+        false
+    }
+}
+
 /// The host copies arguments were read from last: what a batch opens with,
 /// as the executions after the first may read theirs from another one.
 static ARGUMENT_COPIES: std::sync::Mutex<Vec<std::sync::Weak<crate::shadow::Shadow>>> = std::sync::Mutex::new(Vec::new());
@@ -542,6 +599,8 @@ pub(crate) struct State {
     host_pipeline: usize,
     /// Graphics, compute.
     host_roots: [usize; 2],
+    synthetic_srvs: SyntheticSrvs,
+    readonly_twins: u64,
     host_heaps: [usize; 2],
     host_heaps_set: bool,
     /// The tail of the bound sampler heap that holds the tables of the
@@ -576,6 +635,14 @@ pub(crate) struct State {
 impl Drop for State {
     fn drop(&mut self) {
         crate::descriptor::release_dynamic_batch(&self.dynamic);
+        let srvs = &self.synthetic_srvs;
+        if srvs.sent != 0 || srvs.skipped != 0 {
+            SYNTHETIC_SRVS[0].fetch_add(srvs.sent, Ordering::Relaxed);
+            SYNTHETIC_SRVS[1].fetch_add(srvs.skipped, Ordering::Relaxed);
+        }
+        if self.readonly_twins != 0 {
+            READONLY_TWINS.fetch_add(self.readonly_twins, Ordering::Relaxed);
+        }
     }
 }
 
@@ -722,6 +789,18 @@ pub(crate) fn log_drop_causes(frames: f64) {
              {wrong_kind:.1} wrong kind; {index_buffer:.1} index buffer, {descriptor_table:.1} descriptor table, \
              {sampler_table:.1} sampler table, {title_memory:.1} title memory, {root_srv:.1} root SRV, {root_uav:.1} root UAV"
         );
+    }
+    if reuse_synthetic_srvs() {
+        let [sent, skipped] = SYNTHETIC_SRVS.each_ref().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames);
+        if sent + skipped > 0.0 {
+            tracing::info!("synthetic root SRVs per frame (VI_SYNTHETIC_ROOT_SRV_REUSE=1): {sent:.0} set, {skipped:.0} repeated setters skipped");
+        }
+    }
+    if depth_readonly_twin() {
+        let readonly = READONLY_TWINS.swap(0, Ordering::Relaxed) as f64 / frames;
+        if readonly > 0.0 {
+            tracing::info!("read-only depth twin uses per frame (VI_DEPTH_READONLY_TWIN=1): {readonly:.0} false write marks omitted");
+        }
     }
 }
 
@@ -1908,7 +1987,12 @@ impl State {
         }
         if self.depth != 0 {
             // A depth texture shaders also write: what they wrote, first.
-            list.twin_use(self.depth as This, false, true);
+            // A read-only DSV cannot dirty the twin. any earlier gpu writes
+            // can still require a copy from the twin into the depth plane.
+            let readonly = self.depth_state == DEPTH_READ && depth_readonly_twin();
+            if list.twin_use(self.depth as This, false, !readonly) && readonly {
+                self.readonly_twins += 1;
+            }
             // A view that writes neither plane keeps the texture readable:
             // the depth read state, together with the shader read states
             // if this draw's shaders read the same texture (the write state
@@ -1938,6 +2022,10 @@ impl State {
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         let l = &list.list;
+        let reuse_srvs = reuse_synthetic_srvs();
+        if reuse_srvs {
+            self.synthetic_srvs.begin(list.title_calls());
+        }
         // the pass the next views belong to, for the diagnostics that name the title's render targets (VI_RR_TARGETS)
         crate::streamline::targets::pass(list, p, compute, self.depth, &self.targets);
         // Textures picked by index, before anything asks for them.
@@ -2031,6 +2119,11 @@ impl State {
                 }
             }
             self.host_roots[usize::from(compute)] = root;
+            if reuse_srvs {
+                // Heap changes, replay and our compute passes clear
+                // host_roots and therefore all matching root arguments.
+                self.synthetic_srvs.signature_changed(compute);
+            }
         }
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
@@ -2128,15 +2221,7 @@ impl State {
                     if srv && slot == vi_shader::emit::SLOT_MEMORY {
                         // Ours: the directory of title memory by address.
                         if let Some(m) = &memory {
-                            // SAFETY: an open list; the directory lives as
-                            // long as the process and the list holds it.
-                            unsafe {
-                                if compute {
-                                    l.SetComputeRootShaderResourceView(param, m.directory);
-                                } else {
-                                    l.SetGraphicsRootShaderResourceView(param, m.directory);
-                                }
-                            }
+                            self.bind_synthetic_srv(list, compute, param, m.directory, reuse_srvs);
                         }
                         continue;
                     }
@@ -2144,15 +2229,7 @@ impl State {
                         // Ours, not the title's: the shader picks buffers
                         // from the view heap by an index it computes.
                         match self.heap_buffers(list) {
-                            // SAFETY: an open list; the table lives as long
-                            // as the heap the list holds.
-                            Some(gpu) => unsafe {
-                                if compute {
-                                    l.SetComputeRootShaderResourceView(param, gpu);
-                                } else {
-                                    l.SetGraphicsRootShaderResourceView(param, gpu);
-                                }
-                            },
+                            Some(gpu) => self.bind_synthetic_srv(list, compute, param, gpu, reuse_srvs),
                             None => once!("a shader picks buffers from a view heap that is not set"),
                         }
                         continue;
@@ -2162,15 +2239,7 @@ impl State {
                         // descriptor tables only (already mirrored by `tables`),
                         // so bind the strides buffer without sweeping the heap.
                         match self.heap_strides(list) {
-                            // SAFETY: an open list; the table lives as long
-                            // as the heap the list holds.
-                            Some(gpu) => unsafe {
-                                if compute {
-                                    l.SetComputeRootShaderResourceView(param, gpu);
-                                } else {
-                                    l.SetGraphicsRootShaderResourceView(param, gpu);
-                                }
-                            },
+                            Some(gpu) => self.bind_synthetic_srv(list, compute, param, gpu, reuse_srvs),
                             None => once!("a shader inspects table view kinds without a view heap set"),
                         }
                         continue;
@@ -2255,6 +2324,22 @@ impl State {
         // twins hold what they lack from here on.
         list.twins_written();
         true
+    }
+
+    /// these private parameters are DATA_VOLATILE and only their gpu
+    /// address is remembered. the caller still prepares and retains them.
+    fn bind_synthetic_srv(&mut self, list: &HostList, compute: bool, param: u32, gpu: u64, reuse: bool) {
+        if reuse && self.synthetic_srvs.repeated(compute, param, gpu) {
+            return;
+        }
+        // SAFETY: the caller has an open list and retains the buffer.
+        unsafe {
+            if compute {
+                list.list.SetComputeRootShaderResourceView(param, gpu);
+            } else {
+                list.list.SetGraphicsRootShaderResourceView(param, gpu);
+            }
+        }
     }
 
     /// Binds the table of a stage's immediate samplers
@@ -6680,7 +6765,25 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::staging_budget_per_frame;
+    use super::{SyntheticSrvs, staging_budget_per_frame};
+
+    #[test]
+    fn synthetic_srvs_repeat_only_with_the_same_signature_arguments_and_call() {
+        let mut roots = SyntheticSrvs::default();
+        roots.begin(4);
+        assert!(!roots.repeated(false, 5, 0x1000));
+        assert!(roots.repeated(false, 5, 0x1000));
+        assert!(!roots.repeated(true, 5, 0x1000));
+        roots.signature_changed(true);
+        assert!(roots.repeated(false, 5, 0x1000));
+        assert!(!roots.repeated(true, 5, 0x1000));
+        assert!(!roots.repeated(false, 5, 0x2000));
+        roots.begin(4);
+        assert!(roots.repeated(false, 5, 0x2000));
+        roots.begin(5);
+        assert!(!roots.repeated(false, 5, 0x2000));
+        assert!(!roots.repeated(true, 5, 0x1000));
+    }
 
     #[test]
     fn a_frames_pass_runs_share_the_texspk_cap() {

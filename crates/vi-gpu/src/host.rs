@@ -9202,6 +9202,7 @@ struct Batch {
     /// [`Batch::refresh_front`]'s walk over the steps.
     ranges: Vec<(usize, usize)>,
     touches: Vec<Touch>,
+    folded_front: FrontSpans,
     /// Positions of front texture steps from the fused scan. the submitted
     /// lists own their staging references until the refresh consumes them.
     front_textures: Vec<(usize, usize)>,
@@ -9273,45 +9274,83 @@ fn refresh_front() -> bool {
 /// stands: around what they write. What a later part refreshes is the
 /// title's bytes of before either.
 fn front_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, usize, usize)> {
-    let mut at: ByCopy<usize> = ByCopy::default();
-    // (Copy, from, to), in the order they come, and the part that gave it to
-    // shaders last.
-    let mut spans: Vec<(usize, usize, usize)> = Vec::new();
-    let mut given: Vec<u32> = Vec::new();
-    let (mut part, mut last) = (1, usize::MAX);
+    let mut front = FrontSpans::default();
     for step in steps {
+        front.push(step);
+    }
+    front.take_spans()
+}
+
+/// VI_FRONT_FOLD_ON_SCAN=1 reduces the front spans during the fused scan.
+/// only the submitting thread reads this CPU metadata. payload bytes stay
+/// in their existing title, host, upload and card copies with the same readers.
+fn fold_front_on_scan() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VI_FRONT_FOLD_ON_SCAN").is_some_and(|v| v == "1"))
+}
+
+struct FrontSpans {
+    at: ByCopy<usize>,
+    // (copy, from, to), in the order they come, and the part that gave it to
+    // shaders last. a write alone can establish the copy's place in the order.
+    spans: Vec<(usize, usize, usize)>,
+    given: Vec<u32>,
+    part: u32,
+    last: usize,
+}
+
+impl Default for FrontSpans {
+    fn default() -> Self {
+        Self { at: ByCopy::default(), spans: Vec::new(), given: Vec::new(), part: 1, last: usize::MAX }
+    }
+}
+
+impl FrontSpans {
+    fn clear(&mut self) {
+        self.at.clear();
+        self.spans.clear();
+        self.given.clear();
+        self.part = 1;
+        self.last = usize::MAX;
+    }
+
+    fn index(&mut self, copy: usize) -> usize {
+        *self.at.entry(copy).or_insert_with(|| {
+            self.spans.push((copy, usize::MAX, 0));
+            self.given.push(0);
+            self.spans.len() - 1
+        })
+    }
+
+    #[inline]
+    fn push(&mut self, step: Touch) {
         match step {
             Touch::Refresh(copy, from, to) => {
-                // (Most come several times on end.)
-                let i = if spans.get(last).is_some_and(|s| s.0 == copy) {
-                    last
+                // (most come several times on end.)
+                let i = if self.spans.get(self.last).is_some_and(|s| s.0 == copy) {
+                    self.last
                 } else {
-                    *at.entry(copy).or_insert_with(|| {
-                        spans.push((copy, usize::MAX, 0));
-                        given.push(0);
-                        spans.len() - 1
-                    })
+                    self.index(copy)
                 };
-                last = i;
-                if given[i] != part {
-                    let span = &mut spans[i];
+                self.last = i;
+                if self.given[i] != self.part {
+                    let span = &mut self.spans[i];
                     (span.1, span.2) = (span.1.min(from), span.2.max(to));
                 }
             }
             Touch::Write(copy) => {
-                let i = *at.entry(copy).or_insert_with(|| {
-                    spans.push((copy, usize::MAX, 0));
-                    given.push(0);
-                    spans.len() - 1
-                });
-                given[i] = part;
+                let i = self.index(copy);
+                self.given[i] = self.part;
             }
-            Touch::Part => part += 1,
+            Touch::Part => self.part += 1,
             Touch::Title | Touch::Nothing => {}
         }
     }
-    spans.retain(|s| s.1 < s.2);
-    spans
+
+    fn take_spans(&mut self) -> Vec<(usize, usize, usize)> {
+        self.spans.retain(|s| s.1 < s.2);
+        std::mem::take(&mut self.spans)
+    }
 }
 
 /// What a step is to the copies' refreshes, for [`written_spans`].
@@ -9427,17 +9466,26 @@ mod written_spans_tests {
         ];
         let mut batch = Batch::default();
         let mut scan = super::FrontSpanScan::default();
-        batch.fused_front_list(&first, 0, false, &mut scan);
-        batch.fused_front_list(&second, 1, true, &mut scan);
+        batch.fused_front_list::<false>(&first, 0, false, &mut scan);
+        batch.fused_front_list::<false>(&second, 1, true, &mut scan);
+
+        let mut folded = Batch::default();
+        let mut scan = super::FrontSpanScan::default();
+        folded.fused_front_list::<true>(&first, 0, false, &mut scan);
+        folded.fused_front_list::<true>(&second, 1, true, &mut scan);
+        assert!(folded.touches.is_empty());
+        assert_eq!(
+            folded.spans.iter().map(|(s, from, to)| (id(s), *from, *to)).collect::<Vec<_>>(),
+            batch.spans.iter().map(|(s, from, to)| (id(s), *from, *to)).collect::<Vec<_>>(),
+        );
 
         assert_eq!(
             batch.spans.iter().map(|(s, from, to)| (id(s), *from, *to)).collect::<Vec<_>>(),
             [(id(&a), 101, 114), (id(&b), 201, 211), (id(&c), 305, 313)],
         );
-        assert_eq!(
-            front_spans(batch.touches.drain(..)),
-            [(id(&b), 201, 211), (id(&a), 101, 105), (id(&c), 305, 313)],
-        );
+        let expected = front_spans(batch.touches.drain(..));
+        assert_eq!(expected, [(id(&b), 201, 211), (id(&a), 101, 105), (id(&c), 305, 313)]);
+        assert_eq!(folded.folded_front.take_spans(), expected);
     }
 
     #[test]
@@ -9569,6 +9617,7 @@ impl Batch {
         self.spans_at.clear();
         self.ranges.clear();
         self.touches.clear();
+        self.folded_front.clear();
         self.front_textures.clear();
         self.declared.clear();
         self.sets.clear();
@@ -9626,7 +9675,10 @@ impl Batch {
     /// two separate walks (1.00 and 1.35 ms in the 35.03 FPS CodGard run).
     fn plan_front(&mut self, runs: &[&HostList], parts: &[usize]) {
         static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| tracing::info!("VI_FRONT_FUSED_SCAN=1: compare copy spans plus front refreshes with the two separate walks"));
+        let folded = fold_front_on_scan();
+        SAID.call_once(|| {
+            tracing::info!(folded, "VI_FRONT_FUSED_SCAN=1: compare copy spans plus front refreshes with the two separate walks");
+        });
         let _walk = lean::walking(lean::Walk::CopySpans);
         self.spans.clear();
         self.spans_at.clear();
@@ -9634,13 +9686,28 @@ impl Batch {
         self.front_textures.clear();
         let mut scan = FrontSpanScan::default();
         for (n, list) in runs.iter().enumerate() {
-            self.fused_front_list(&list.deferred().copies, n, parts.contains(&n), &mut scan);
+            let deferred = list.deferred();
+            let starts_part = parts.contains(&n);
+            if folded {
+                self.fused_front_list::<true>(&deferred.copies, n, starts_part, &mut scan);
+            } else {
+                self.fused_front_list::<false>(&deferred.copies, n, starts_part, &mut scan);
+            }
         }
     }
 
-    fn fused_front_list(&mut self, steps: &[Step], list: usize, starts_part: bool, scan: &mut FrontSpanScan) {
+    #[inline]
+    fn push_front_touch<const FOLDED: bool>(&mut self, touch: Touch) {
+        if FOLDED {
+            self.folded_front.push(touch);
+        } else {
+            self.touches.push(touch);
+        }
+    }
+
+    fn fused_front_list<const FOLDED: bool>(&mut self, steps: &[Step], list: usize, starts_part: bool, scan: &mut FrontSpanScan) {
         if starts_part {
-            self.touches.push(Touch::Part);
+            self.push_front_touch::<FOLDED>(Touch::Part);
             scan.part.clear();
         }
         for (index, step) in steps.iter().enumerate() {
@@ -9658,10 +9725,10 @@ impl Batch {
                         if whole {
                             self.add_copy_span(shadow, from, to, &mut scan.last);
                         }
-                        self.touches.push(Touch::Refresh(std::sync::Arc::as_ptr(shadow) as usize, from, to));
+                        self.push_front_touch::<FOLDED>(Touch::Refresh(std::sync::Arc::as_ptr(shadow) as usize, from, to));
                     }
                 }
-                Step::GpuWrite(shadow, ..) => self.touches.push(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
+                Step::GpuWrite(shadow, ..) => self.push_front_touch::<FOLDED>(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
                 Step::Texture(_) if wide_textures() => self.front_textures.push((list, index)),
                 _ => {}
             }
@@ -9875,7 +9942,8 @@ impl Batch {
         }
         // The walk over the steps is timed ([`lean::walking`]); the guard goes
         // before the flush is counted.
-        let (due, found) = {
+        let folded = fused && fold_front_on_scan();
+        let (due, mut found) = {
             let _walk = lean::walking(lean::Walk::RefreshFront);
             let mut due = Vec::new();
             if fused {
@@ -9924,12 +9992,17 @@ impl Batch {
                     }
                 }
             }
-            (due, front_spans(self.touches.drain(..)))
+            let found = if folded { self.folded_front.take_spans() } else { front_spans(self.touches.drain(..)) };
+            (due, found)
         };
-        let spans: Vec<_> = found
-            .into_iter()
-            .filter_map(|(key, from, to)| Some((self.spans.get(*self.spans_at.get(&key)?)?.0.clone(), from, to)))
-            .collect();
+        let lookup = |(key, from, to)| Some((self.spans.get(*self.spans_at.get(&key)?)?.0.clone(), from, to));
+        let spans: Vec<_> = if folded {
+            let spans = found.drain(..).filter_map(lookup).collect();
+            self.folded_front.spans = found;
+            spans
+        } else {
+            found.into_iter().filter_map(lookup).collect()
+        };
         self.front = true;
         for (shadow, from, to) in &spans {
             self.ahead.insert(std::sync::Arc::as_ptr(shadow) as usize, (*from, *to));

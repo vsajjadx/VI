@@ -272,3 +272,22 @@ display interval was 66.74 ms, the maximum was 66.84 ms, and none exceeded
 100 ms. The sampled character and surroundings retained their textures and
 lighting. This is the selected local native profile. The two captures cover
 one exterior view with a warm cache.
+
+## Fused refresh and draw recording
+
+The next native profile enables `VI_FRONT_FOLD_ON_SCAN=1`,
+`VI_SYNTHETIC_ROOT_SRV_REUSE=1`, and `VI_DEPTH_READONLY_TWIN=1`. It folds
+refresh metadata while scanning, retains matching synthetic root bindings
+within a recording call, and avoids marking a depth view that was only
+read as written. Title data and queue ordering follow the same paths.
+
+The same direct-launch 16-second exterior capture averaged 19.40 native
+FPS, up from 19.08, with frame generation off. PresentMon measured an average
+GPU busy time of 40.33 ms, down from 42.59 ms. The 95th percentile display
+interval was 66.73 ms, the longest was 83.32 ms, and none exceeded 100 ms.
+There was a 1.88-second gap during initial loading before the capture.
+The sampled view retained the character and environment textures and
+lighting. This window measures the three switches together.
+
+The installed runtime SHA-256 is
+`9f79884583f48b02115b5f5945147e49aa02d97b7831f0a1f6ffe7108e0f082e`.
