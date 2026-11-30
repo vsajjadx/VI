@@ -1,0 +1,1050 @@
+diff --git a/apps/victory/src/play.rs b/apps/victory/src/play.rs
+--- a/apps/victory/src/play.rs
++++ b/apps/victory/src/play.rs
+@@ -30,12 +30,17 @@
+ //! settings beside the program.
+ 
+ use std::collections::BTreeMap;
++use std::ffi::OsString;
++use std::os::windows::process::CommandExt;
+ use std::io::{IsTerminal, Write};
+ use std::path::{Path, PathBuf};
+ 
+ use anyhow::{Context, Result};
+ 
+ /// The title's executable, looked for beside this program.
++// Win32 CreateProcess flag used for console-subsystem helpers.
++const CREATE_NO_WINDOW: u32 = 0x0800_0000;
++
+ const GAME: &str = "game_scarlett_master.exe";
+ 
+ /// `scripts\get-nvidia-sdks.ps1`, run by Windows PowerShell.
+@@ -237,6 +242,7 @@ pub(crate) fn preload(exe: &Path) {
+     let began = std::time::Instant::now();
+     let done = std::env::current_exe().and_then(|program| {
+         std::process::Command::new(program)
++            .creation_flags(CREATE_NO_WINDOW)
+             .arg("preload")
+             .arg(&folder)
+             // Its own lines in this window; the start's log is the title's.
+@@ -474,6 +480,7 @@ fn fetch(to: &Path) -> Result<()> {
+     let script = to.join("get-nvidia-sdks.ps1");
+     std::fs::write(&script, FETCH).with_context(|| format!("writing {}", script.display()))?;
+     let status = std::process::Command::new("powershell.exe")
++        .creation_flags(CREATE_NO_WINDOW)
+         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+         .arg(&script)
+         .arg("-To")
+@@ -537,6 +544,7 @@ fn fetch_fsr(to: &Path) -> Result<()> {
+     let script = to.join("get-amd-fsr.ps1");
+     std::fs::write(&script, FETCH_FSR).with_context(|| format!("writing {}", script.display()))?;
+     let status = std::process::Command::new("powershell.exe")
++        .creation_flags(CREATE_NO_WINDOW)
+         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+         .arg(&script)
+         .arg("-To")
+@@ -614,6 +622,7 @@ fn fetch_mfg(to: &Path) -> Result<()> {
+     let script = to.join("get-mfg-unlocker.ps1");
+     std::fs::write(&script, FETCH_MFG).with_context(|| format!("writing {}", script.display()))?;
+     let status = std::process::Command::new("powershell.exe")
++        .creation_flags(CREATE_NO_WINDOW)
+         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+         .arg(&script)
+         .arg("-To")
+@@ -714,6 +723,7 @@ fn d3d12_dir() -> Result<PathBuf> {
+ fn shader_model() -> Option<(u32, u32)> {
+     let program = std::env::current_exe().ok()?;
+     let out = std::process::Command::new(program)
++        .creation_flags(CREATE_NO_WINDOW)
+         .arg("shader-model")
+         .env_remove("VICTORY_LOG_FILE")
+         .stdin(std::process::Stdio::null())
+@@ -731,6 +741,7 @@ fn fetch_d3d12(to: &Path) -> Result<()> {
+     let script = std::env::temp_dir().join(format!("victory-get-d3d12-{}.ps1", std::process::id()));
+     std::fs::write(&script, FETCH_D3D12).with_context(|| format!("writing {}", script.display()))?;
+     let status = std::process::Command::new("powershell.exe")
++        .creation_flags(CREATE_NO_WINDOW)
+         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+         .arg(&script)
+         .arg("-To")
+@@ -863,6 +874,12 @@ pub(crate) struct Ready {
+ /// log file (`VICTORY_LOG_FILE`). Called first thing, before any thread of
+ /// ours is started and before logging is set up.
+ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
++    // keep the previous launcher's delay while the outgoing game and graphics
++    // driver release their state. only the child waits.
++    if std::env::var_os("VICTORY_MENU_RESTART_DELAY").is_some_and(|v| v == "1") {
++        std::thread::sleep(std::time::Duration::from_secs(3));
++    }
++    let working_directory = std::env::current_dir().context("this program's starting folder")?;
+     let program = std::env::current_exe().context("this program's own path")?;
+     let here = program.parent().map(Path::to_path_buf).unwrap_or_default();
+     let exe = match &o.exe {
+@@ -941,7 +958,8 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
+     // Where the menu saves, and how it starts the title again: with this start's options.
+     s.insert("VICTORY_MENU_FILE".to_owned(), menu_file.to_string_lossy().into_owned());
+     s.insert("VICTORY_MENU_PLAY".to_owned(), program.to_string_lossy().into_owned());
+-    s.insert("VICTORY_MENU_ARGS".to_owned(), restart_args(o, &exe));
++    let args = restart_args(o, &exe);
++    s.insert("VICTORY_MENU_ARGC".to_owned(), args.len().to_string());
+     let log = log_file(&home.join("logs"))?;
+     let console = if series_s { "series-s" } else { "series-x" };
+     let line: Vec<String> = s.iter().map(|(k, v)| format!("{k}={v}")).collect();
+@@ -968,40 +986,42 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
+         for (k, v) in &s {
+             std::env::set_var(k, v);
+         }
++        // preserve the native encoding and each argument boundary.
++        std::env::set_var("VICTORY_MENU_PLAY", &program);
++        std::env::set_var("VICTORY_MENU_CWD", &working_directory);
++        for (index, arg) in args.iter().enumerate() {
++            std::env::set_var(format!("VICTORY_MENU_ARG_{index}"), arg);
++        }
+     }
+     Ok(Ready { exe, series_s })
+ }
+ 
+-/// A PowerShell word holding `text` as it is.
+-fn quoted(text: &str) -> String {
+-    format!("'{}'", text.replace('\'', "''"))
+-}
+-
+-/// The arguments the warm-up and the F1 menu's restarts start the title
+-/// again with (`VICTORY_MENU_ARGS`, after `& '<victory.exe>'` in PowerShell):
+-/// this start's own options, so those given on the command line (`--series-s`,
+-/// `--dlss`, `--framegen`, `--set` ...) are kept. Values saved in the F1 menu
+-/// still win over them, as at every start. A preload is not asked again.
+-fn restart_args(o: &Play, exe: &Path) -> String {
+-    let mut args = vec!["play".to_owned(), quoted(&exe.to_string_lossy())];
++/// The native arguments for a warm-up or F1 restart. The resolved title
++/// path remains usable even if the title changed the current folder. The
++/// next start still reads the saved menu settings and does not repeat preload.
++fn restart_args(o: &Play, exe: &Path) -> Vec<OsString> {
++    let mut args = vec!["play".into(), exe.as_os_str().to_owned()];
+     if o.series_s {
+-        args.push("--series-s".to_owned());
++        args.push("--series-s".into());
+     }
+     if o.s_1440 {
+-        args.push("--s-1440".to_owned());
++        args.push("--s-1440".into());
+     }
+-    args.extend(["--res".to_owned(), quoted(&o.res), "--dlss".to_owned(), quoted(&o.dlss)]);
++    args.extend(["--res".into(), OsString::from(&o.res), "--dlss".into(), OsString::from(&o.dlss)]);
+     if let Some(x) = o.framegen {
+-        args.extend(["--framegen".to_owned(), x.to_string()]);
++        args.extend(["--framegen".into(), OsString::from(x.to_string())]);
++    }
++    if o.framegen_ready {
++        args.push("--framegen-ready".into());
+     }
+-    if o.framegen_ready && !o.no_framegen_ready {
+-        args.push("--framegen-ready".to_owned());
++    if o.no_framegen_ready {
++        args.push("--no-framegen-ready".into());
+     }
+-    args.extend(["--fg-type".to_owned(), quoted(&o.fg_type), "--fps".to_owned(), o.fps.to_string()]);
++    args.extend(["--fg-type".into(), OsString::from(&o.fg_type), "--fps".into(), OsString::from(o.fps.to_string())]);
+     for more in &o.more {
+-        args.extend(["--set".to_owned(), quoted(more)]);
++        args.extend(["--set".into(), OsString::from(more)]);
+     }
+-    args.join(" ")
++    args
+ }
+ 
+ /// After a start that went wrong in a window of its own (a double click):
+@@ -1043,41 +1063,23 @@ mod tests {
+             #[command(flatten)]
+             play: Play,
+         }
+-        let exe = Path::new(r"C:\Games\GTA VI's\game_scarlett_master.exe");
+-        let first = [
+-            "x", "--series-s", "--dlss", "performance", "--framegen", "2", "--fg-type", "dlss", "--set", "VICTORY_MFG_UNLOCKER=1", "--set",
+-            "VICTORY_X=a b", "--preload",
+-        ];
+-        let o = Line::try_parse_from(first).unwrap().play;
++        let exe = Path::new(r"C:\Games\Player's title ä\game_scarlett_master.exe");
++        let o = Line::try_parse_from([
++            "x", "--series-s", "--s-1440", "--dlss", "performance", "--framegen", "2",
++            "--fg-type", "dlss", "--no-framegen-ready", "--set", "VICTORY_MFG_UNLOCKER=1",
++            "--set", r#"VICTORY_X=space & "quotes" \dir\"#, "--preload",
++        ]).unwrap().play;
+         let args = restart_args(&o, exe);
+-        assert_eq!(
+-            args,
+-            r"play 'C:\Games\GTA VI''s\game_scarlett_master.exe' --series-s --res '1440' --dlss 'performance' --framegen 2 --fg-type 'dlss' --fps 1000 --set 'VICTORY_MFG_UNLOCKER=1' --set 'VICTORY_X=a b'"
+-        );
+-        // Read back as PowerShell reads it: the same options again, and no preload.
+-        let mut words: Vec<String> = Vec::new();
+-        let (mut word, mut open, mut chars) = (String::new(), false, args.chars().peekable());
+-        while let Some(c) = chars.next() {
+-            match c {
+-                '\'' if open && chars.peek() == Some(&'\'') => {
+-                    word.push('\'');
+-                    chars.next();
+-                }
+-                '\'' => open = !open,
+-                ' ' if !open => words.push(std::mem::take(&mut word)),
+-                _ => word.push(c),
+-            }
+-        }
+-        words.push(word);
+-        assert_eq!(words[1], exe.to_string_lossy());
+-        let again = Line::try_parse_from(std::iter::once("x".to_owned()).chain(words.into_iter().skip(2))).unwrap().play;
++        assert_eq!(args[0], "play");
++        assert_eq!(args[1], exe.as_os_str());
++        let again = Line::try_parse_from(
++            std::iter::once(OsString::from("x")).chain(args.iter().skip(1).cloned()),
++        ).unwrap().play;
++        assert_eq!(again.exe.as_deref(), Some(exe));
+         assert_eq!(restart_args(&again, exe), args);
++        assert_eq!(again.more, o.more);
++        assert!(again.s_1440 && again.no_framegen_ready);
+         assert!(o.preload && !again.preload);
+-        let plain = Line::try_parse_from(["x"]).unwrap().play;
+-        assert_eq!(
+-            restart_args(&plain, exe),
+-            r"play 'C:\Games\GTA VI''s\game_scarlett_master.exe' --res '1440' --dlss 'quality' --fg-type 'auto' --fps 1000"
+-        );
+     }
+ 
+     #[test]
+diff --git a/apps/victory/src/warm.rs b/apps/victory/src/warm.rs
+--- a/apps/victory/src/warm.rs
++++ b/apps/victory/src/warm.rs
+@@ -214,12 +214,13 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
+     let spawned = std::env::current_exe().and_then(|exe| {
+         use std::os::windows::process::CommandExt;
+         const IDLE_PRIORITY_CLASS: u32 = 0x40;
++        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+         Command::new(exe)
+             .args(["warm", "--these", &list.join(",")])
+             .stdin(Stdio::null())
+             .stdout(Stdio::piped())
+             .stderr(Stdio::null())
+-            .creation_flags(IDLE_PRIORITY_CLASS)
++            .creation_flags(IDLE_PRIORITY_CLASS | CREATE_NO_WINDOW)
+             .spawn()
+     });
+     let Ok(mut process) = spawned else { return (these.len(), None) };
+diff --git a/crates/victory-gpu/src/ambient.rs b/crates/victory-gpu/src/ambient.rs
+--- a/crates/victory-gpu/src/ambient.rs
++++ b/crates/victory-gpu/src/ambient.rs
+@@ -83,6 +83,13 @@ pub(crate) enum Role {
+     Reflect,
+ }
+ 
++impl Role {
++    /// Only these passes dispatch shader entry points that read the depth SRV.
++    pub(crate) fn needs_depth(self) -> bool {
++        matches!(self, Self::Resolve | Self::Miss)
++    }
++}
++
+ /// The program's part in this, by its name in the container.
+ pub(crate) fn role(container: &[u8]) -> Option<Role> {
+     role_in(container, reflect_in())
+@@ -319,6 +326,19 @@ fn shade() -> [f32; 2] {
+     })
+ }
+ 
++/// Optional low-light fill for the diffuse resolve. Default off. It only
++/// helps when both native and estimated light are almost absent.
++fn night_fill() -> f32 {
++    static LEVEL: OnceLock<f32> = OnceLock::new();
++    *LEVEL.get_or_init(|| {
++        std::env::var("VI_AMBIENT_NIGHT_FILL")
++            .ok()
++            .and_then(|value| value.trim().parse::<f32>().ok())
++            .filter(|value| value.is_finite())
++            .map_or(0.0, |value| value.clamp(0.0, 0.1))
++    })
++}
++
+ const SOURCE: &str = r#"
+ #define RS "RootConstants(num32BitConstants=12, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
+ #define CX 64
+@@ -329,7 +349,7 @@ const SOURCE: &str = r#"
+ cbuffer Set : register(b0) {
+     float level; float constant; float strength; float radius;
+     float near; float tan_y; uint width; uint height;
+-    float follow; float most; float air; float once;
++    float history_or_fill; float most; float air; float once;
+ };
+ Texture2D<float> depth : register(t0);
+ // Cells: the light they send out (then, at CELLS, the slow mean), from
+@@ -376,7 +396,7 @@ void mean() {
+     for (uint i = 0; i < CELLS; i++) sum += cells[i].rgb;
+     float4 was = cells[CELLS];
+     float3 now = sum / CELLS;
+-    cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, follow) : now, 1.0);
++    cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, history_or_fill) : now, 1.0);
+ }
+ #endif
+ 
+@@ -617,10 +637,18 @@ void raise(uint3 at : SV_DispatchThreadID) {
+     // a faint violet by the line above. The sky's light keeps green above
+     // 0.4x blue, sunsets keep blue low, so neither is touched.
+     if (was.b > 2.5 * was.g && was.b > was.r && was.b > 0.02) was = 0.0;
++    float has = dot(was, LUMA);
++    // Keep dark surfaces legible only when the entire view lacks diffuse
++    // energy. This runs on the existing light texture before tone mapping,
++    // preserving direct lights, material color, occlusion and sky.
++    if (history_or_fill > 0.0 && c.z < 400.0) {
++        float scene = dot(max(cells[CELLS].rgb, 0.0), LUMA);
++        float fill = history_or_fill * (1.0 - smoothstep(history_or_fill, 4.0 * history_or_fill, scene)) * open;
++        if (has < fill && dot(found, LUMA) < fill) found = max(found, fill);
++    }
+     // What the program left counts as far as it can be true: the sky's light
+     // outdoors, not the blocks of other memory.
+     float top = max(dot(found, LUMA) * most, 1e-6);
+-    float has = dot(was, LUMA);
+     was *= min(1.0, top / max(has, 1e-6));
+     float3 now = max(was, found);
+     light[p] = pack(now);
+@@ -755,13 +783,11 @@ static KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
+ pub(crate) struct Views {
+     /// The image the title's program just wrote.
+     pub(crate) image: D3D12_GPU_DESCRIPTOR_HANDLE,
+-    /// The scene's depth, for [`Role::Resolve`].
+-    pub(crate) depth: D3D12_GPU_DESCRIPTOR_HANDLE,
++    /// the scene's depth srv and its dimensions for resolve and miss.
++    pub(crate) depth: Option<(D3D12_GPU_DESCRIPTOR_HANDLE, [u32; 2])>,
+     /// The size of the image, and how many slices it has.
+     pub(crate) size: [u32; 2],
+     pub(crate) slices: u32,
+-    /// The size of the depth (the image's but for [`Role::Miss`]).
+-    pub(crate) depth_size: [u32; 2],
+ }
+ 
+ /// For the line every ten seconds: what the stand-in for reflections did.
+@@ -856,6 +882,9 @@ pub(crate) fn note_miss(note: MissNote) {
+ /// if it recorded nothing.
+ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
+     use std::sync::atomic::Ordering;
++    if role.needs_depth() && views.depth.is_none() {
++        return false;
++    }
+     let Some(pass) = pass() else {
+         return false;
+     };
+@@ -902,21 +931,28 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
+     for (to, v) in words.iter_mut().zip(floats) {
+         *to = v.to_bits();
+     }
+-    words[6] = views.depth_size[0];
+-    words[7] = views.depth_size[1];
+-    words[8] = 0.04f32.to_bits();
++    if let Some((_, size)) = views.depth {
++        words[6..8].copy_from_slice(&size);
++    }
++    // radiance and resolve use different kernels. reuse their shared constant
++    // slot; both inputs and the affected light texture stay on the card.
++    words[8] = (if role == Role::Resolve { night_fill() } else { 0.04 }).to_bits();
+     words[9] = if role == Role::Reflect { reflect() } else { 4.0f32 }.to_bits();
+     words[10] = if role == Role::Alpha { alpha() } else { air() }.to_bits();
+     words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
+     let l = &list.list;
+-    // SAFETY: an open list with the heap of the views set; the title's
+-    // program has just used both views, so their textures are in the states
+-    // these views need; buffers the list keeps.
++    // SAFETY: an open list with the heap of the views set; the image and
++    // optional depth are in the states these views need. the list keeps
++    // the buffers.
+     unsafe {
+         uav_barrier(l);
+         l.SetComputeRootSignature(&pass.root);
+         l.SetComputeRoot32BitConstants(0, 12, words.as_ptr().cast(), 0);
+-        l.SetComputeRootDescriptorTable(1, views.depth);
++        // the other shader entry points do not read t0. binding their image
++        // uav to this srv table made gpu validation reject the dispatch.
++        if let Some((depth, _)) = views.depth {
++            l.SetComputeRootDescriptorTable(1, depth);
++        }
+         l.SetComputeRootDescriptorTable(2, views.image);
+         l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
+         l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
+diff --git a/crates/victory-gpu/src/draw.rs b/crates/victory-gpu/src/draw.rs
+--- a/crates/victory-gpu/src/draw.rs
++++ b/crates/victory-gpu/src/draw.rs
+@@ -3922,8 +3922,9 @@ impl State {
+             // final-3: the miss program's depth and most of its textures).
+             let view = crate::descriptor::view(table + u64::from(offset) * 4)?;
+             let view = crate::descriptor::host::placed_texture(&view).unwrap_or(view);
+-            let resource = match view {
+-                View::Shader(r, _) | View::Unordered(r, ..) => r,
++            let resource = match (kind, view) {
++                (ResourceType::Srv, View::Shader(r, _))
++                | (ResourceType::Uav, View::Unordered(r, ..)) => r,
+                 _ => return None,
+             };
+             let start = match self.ambient_tables.iter().find(|m| m.0 == slot) {
+@@ -4025,10 +4026,21 @@ impl State {
+             }
+         };
+         let depth = match role {
+-            Role::Resolve => usual_depth(DEPTH).or_else(|| {
++            Role::Resolve => {
+                 let size = image.as_ref().map(|(d, _)| (d.Width, d.Height));
+-                scan(ResourceType::Srv, &|d| depth_like(d) && size == Some((d.Width, d.Height)))
+-            }),
++                let same_size = |d: &D3D12_RESOURCE_DESC| size == Some((d.Width, d.Height));
++                // the known slot can also hold the single-channel copy of
++                // depth. do not select arbitrary r32_float inputs on a scan.
++                usual_depth(DEPTH)
++                    .filter(|(d, _)| {
++                        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_FLOAT;
++                        same_size(d)
++                            && (depth_like(d)
++                                || (d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
++                                    && d.Format == DXGI_FORMAT_R32_FLOAT))
++                    })
++                    .or_else(|| scan(ResourceType::Srv, &|d| depth_like(d) && same_size(d)))
++            }
+             Role::Miss => usual_depth(MISS_DEPTH)
+                 .filter(|(d, _)| {
+                     image.as_ref().is_some_and(|(i, _)| {
+@@ -4108,9 +4120,9 @@ impl State {
+                 }
+                 plain
+             }),
+-            Role::Radiance | Role::Air | Role::Alpha | Role::Reflect => image,
++            Role::Radiance | Role::Air | Role::Alpha | Role::Reflect => None,
+         };
+-        let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
++        let Some((of, image)) = image.filter(|_| !role.needs_depth() || depth.is_some()) else {
+             once!(?role, "no stand-in for the indirect light: other tables");
+             if role == Role::Miss {
+                 crate::ambient::note_miss(MissNote::NotReady);
+@@ -4153,7 +4165,7 @@ impl State {
+         let volume = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+         // The miss program's image is of half the picture's size, its depth
+         // (32-bit) of the whole.
+-        let sizes = match role {
++        let sizes = depth.is_none_or(|(seen, _)| match role {
+             Role::Miss => {
+                 use windows::Win32::Graphics::Dxgi::Common::{
+                     DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, DXGI_FORMAT_R32_FLOAT,
+@@ -4171,7 +4183,7 @@ impl State {
+                     && seen.Width <= of.Width * 4
+             }
+             _ => (seen.Width, seen.Height) == (of.Width, of.Height),
+-        };
++        });
+         if of.Format.0 != format || !sizes || volume != matches!(role, Role::Air | Role::Alpha) {
+             once!(?role, format = of.Format.0, width = of.Width, height = of.Height, slices = of.DepthOrArraySize, "no stand-in for the indirect light: another image");
+             if role == Role::Miss {
+@@ -4181,10 +4193,9 @@ impl State {
+         }
+         let ran = crate::ambient::after(list, role, &Views {
+             image,
+-            depth,
++            depth: depth.map(|(desc, handle)| (handle, [desc.Width as u32, desc.Height])),
+             size: [of.Width as u32, of.Height],
+             slices: u32::from(of.DepthOrArraySize),
+-            depth_size: [seen.Width as u32, seen.Height],
+         });
+         if ran && role == Role::Miss {
+             crate::ambient::note_miss(MissNote::Ran(layer));
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -5,11 +5,11 @@
+ //! (unless `VICTORY_LATE_WAIT=1`, see [`late`]);
+ //! overlap them with per-submission fences once more than clears run.
+ 
+-use std::sync::atomic::{AtomicU32, Ordering};
++use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+ use std::sync::{Mutex, OnceLock};
+ 
+ use anyhow::Context;
+-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
++use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
+ use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+ use windows::Win32::Graphics::Direct3D12::*;
+ use windows::Win32::Graphics::Dxgi::Common::*;
+@@ -9989,6 +9989,10 @@ fn chain_flags(tearing: bool) -> DXGI_SWAP_CHAIN_FLAG {
+ /// line at the top of the picture (`menu.rs`).
+ pub(crate) static METER_FPS_TENTHS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+ 
++/// Frames presented per second, including interpolation, in tenths (0: no
++/// extra presents counted in the meter's latest window).
++pub(crate) static METER_DISPLAYED_FPS_TENTHS: AtomicU32 = AtomicU32::new(0);
++
+ /// Logs how even the frames since the last line were: the median, the 95th
+ /// and 99th percentile and the longest interval between presents, and how
+ /// many took over 50 and over 100 ms (a frame rate of 30 with every frame
+@@ -10017,6 +10021,8 @@ fn frame_times_line(intervals: &mut Vec<f32>) {
+ struct Meter {
+     since: std::time::Instant,
+     frames: u32,
++    fsr_presents: Option<u32>,
++    dlss_presents: Option<(u64, u64)>,
+     #[cfg(feature = "diagnostics")]
+     copy_stats_frames: u64,
+     drawn: u64,
+@@ -10028,11 +10034,13 @@ struct Meter {
+ }
+ 
+ impl Meter {
+-    fn new() -> Self {
++    fn new(swap_chain: &IDXGISwapChain3) -> Self {
+         let now = std::time::Instant::now();
+         Meter {
+             since: now,
+             frames: 0,
++            fsr_presents: Self::fsr_present_count(swap_chain),
++            dlss_presents: crate::streamline::dlss_present_counts(),
+             #[cfg(feature = "diagnostics")]
+             copy_stats_frames: 0,
+             drawn: crate::draw::drawn(),
+@@ -10042,8 +10050,37 @@ impl Meter {
+         }
+     }
+ 
++    fn fsr_present_count(swap_chain: &IDXGISwapChain3) -> Option<u32> {
++        if !crate::streamline::fsr::live_swap_chain() {
++            return None;
++        }
++        // SAFETY: this is the live swap chain. fidelityfx's counter includes
++        // its interpolation presents and can be read without waiting on the card.
++        unsafe { swap_chain.GetLastPresentCount().ok() }
++    }
++
++    fn interpolated_presents(&mut self, swap_chain: &IDXGISwapChain3) -> Option<u64> {
++        if crate::streamline::fsr::live_swap_chain() {
++            let current = Self::fsr_present_count(swap_chain);
++            let previous = std::mem::replace(&mut self.fsr_presents, current);
++            let (before, now) = previous.zip(current)?;
++            let shown = now.checked_sub(before)?;
++            return (shown > self.frames && crate::streamline::shown_per_frame() > 1)
++                .then_some(u64::from(shown));
++        }
++        let current = crate::streamline::dlss_present_counts();
++        let previous = std::mem::replace(&mut self.dlss_presents, current);
++        let ((before_on, before_shown), (now_on, now_shown)) = previous.zip(current)?;
++        let on = now_on.checked_sub(before_on)?;
++        let shown = now_shown.checked_sub(before_shown)?;
++        let off = u64::from(self.frames).checked_sub(on)?;
++        // streamline's total covers its own presents; add unaltered frames
++        // from the same window and show the result only when it added frames.
++        (shown > on).then_some(off + shown)
++    }
++
+     /// Counts a presented frame.
+-    fn frame(&mut self) {
++    fn frame(&mut self, swap_chain: &IDXGISwapChain3) {
+         #[cfg(feature = "diagnostics")]
+         tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), "present");
+         #[cfg(feature = "diagnostics")]
+@@ -10066,6 +10103,9 @@ impl Meter {
+         let fps = frames / elapsed.as_secs_f64();
+         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
+         METER_FPS_TENTHS.store((fps * 10.0).round() as u32, Ordering::Relaxed);
++        let displayed = self.interpolated_presents(swap_chain)
++            .map_or(0, |shown| (shown as f64 * 10.0 / elapsed.as_secs_f64()).round() as u32);
++        METER_DISPLAYED_FPS_TENTHS.store(displayed, Ordering::Relaxed);
+         let draws = (drawn - self.drawn) as f64 / frames;
+         (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
+         // Of a frame, ms preparing submissions and ms waiting for the GPU.
+@@ -10805,7 +10845,7 @@ impl Host {
+             crate::streamline::present_ends(presenting);
+             showing.next("the frame meter");
+             p.menu.frame();
+-            p.meter.frame();
++            p.meter.frame(&p.swap_chain);
+             showing.end();
+             #[cfg(feature = "diagnostics")]
+             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
+@@ -10832,6 +10872,8 @@ impl Host {
+             Some(hwnd) => hwnd,
+             None => window(width, height)?,
+         };
++        PRESENTED_WINDOW.store(hwnd.0 as usize, Ordering::Release);
++        set_window_icons(hwnd);
+         self.log_video_memory("right before the swap chain is made");
+         // SAFETY: plain object creation for our window.
+         unsafe {
+@@ -10887,6 +10929,7 @@ impl Host {
+             copy.close();
+             tracing::info!(width, height, format = format.0, "presenting to a window");
+             self.log_video_memory("right after the swap chain is made");
++            let meter = Meter::new(&swap_chain);
+             Ok(Presenter {
+                 swap_chain,
+                 width,
+@@ -10894,7 +10937,7 @@ impl Host {
+                 format,
+                 copy,
+                 ahead: Vec::new(),
+-                meter: Meter::new(),
++                meter,
+                 composer: None,
+                 menu: menu::Menu::new(),
+                 tearing,
+@@ -11505,27 +11548,100 @@ fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
+     Ok(HWND(hwnd as *mut _))
+ }
+ 
++static PRESENTED_WINDOW: AtomicUsize = AtomicUsize::new(0);
++static GAME_WINDOW_CLOSE: OnceLock<fn()> = OnceLock::new();
++
++/// Registers the title's suspend-and-exit path for the host-owned window too.
++pub fn install_game_window_close(close: fn()) {
++    let _ = GAME_WINDOW_CLOSE.set(close);
++}
++
++/// Handles close of the presentation window on whichever thread owns it.
++pub fn request_game_window_close(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize) -> bool {
++    let closing = message == WM_CLOSE || (message == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_CLOSE as usize);
++    if !closing || hwnd.is_null() || PRESENTED_WINDOW.load(Ordering::Acquire) != hwnd as usize {
++        return false;
++    }
++    let Some(close) = GAME_WINDOW_CLOSE.get() else {
++        return false;
++    };
++    close();
++    true
++}
++
++/// Clears a destroyed handle without clearing a newer presentation window.
++pub fn forget_game_window(hwnd: *mut std::ffi::c_void) {
++    let _ = PRESENTED_WINDOW.compare_exchange(hwnd as usize, 0, Ordering::AcqRel, Ordering::Acquire);
++}
++
+ extern "system" fn window_proc(
+     hwnd: HWND,
+     message: u32,
+     wparam: WPARAM,
+     lparam: LPARAM,
+ ) -> LRESULT {
++    if request_game_window_close(hwnd.0, message, wparam.0) {
++        return LRESULT(0);
++    }
++    if message == WM_NCDESTROY {
++        forget_game_window(hwnd.0);
++    }
+     // SAFETY: the default handling for our window.
+     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+ }
+ 
++fn runtime_icons(instance: HINSTANCE) -> (HICON, HICON) {
++    use windows_sys::Win32::UI::WindowsAndMessaging as user;
++
++    // the package embeds the launcher's artwork as icon group 101.
++    const ICON_RESOURCE: usize = 101;
++    let load = |width, height| {
++        // SAFETY: the ordinal selects a resource in the engine executable.
++        // LR_SHARED keeps the handle valid for the window's lifetime.
++        HICON(unsafe {
++            user::LoadImageW(
++                instance.0,
++                std::ptr::without_provenance(ICON_RESOURCE),
++                user::IMAGE_ICON,
++                user::GetSystemMetrics(width),
++                user::GetSystemMetrics(height),
++                user::LR_SHARED,
++            )
++        })
++    };
++    (
++        load(user::SM_CXICON, user::SM_CYICON),
++        load(user::SM_CXSMICON, user::SM_CYSMICON),
++    )
++}
++
++fn set_window_icons(hwnd: HWND) {
++    // SAFETY: a null name selects the process's executable module.
++    let Ok(instance) = (unsafe { GetModuleHandleW(None) }) else { return };
++    let (large, small) = runtime_icons(instance.into());
++    for (kind, icon) in [(ICON_BIG, large), (ICON_SMALL, small)] {
++        if !icon.0.is_null() {
++            // SAFETY: the window belongs to this process and the shared icon
++            // handle remains valid if the message reaches its thread later.
++            let _ = unsafe { SendNotifyMessageW(hwnd, WM_SETICON, WPARAM(kind as usize), LPARAM(icon.0 as isize)) };
++        }
++    }
++}
++
+ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
+     const CLASS: PCWSTR = w!("VIctory");
+     // SAFETY: registers our class once and creates a window of it.
+     unsafe {
+         let instance = GetModuleHandleW(None)?;
++        let (large, small) = runtime_icons(instance.into());
+         let class = WNDCLASSEXW {
+             cbSize: size_of::<WNDCLASSEXW>() as u32,
+             lpfnWndProc: Some(window_proc),
+             hInstance: instance.into(),
+             lpszClassName: CLASS,
+             hCursor: LoadCursorW(None, IDC_ARROW)?,
++            hIcon: large,
++            hIconSm: small,
+             ..Default::default()
+         };
+         RegisterClassExW(&class);
+diff --git a/crates/victory-gpu/src/host/menu.rs b/crates/victory-gpu/src/host/menu.rs
+--- a/crates/victory-gpu/src/host/menu.rs
++++ b/crates/victory-gpu/src/host/menu.rs
+@@ -12,8 +12,8 @@
+ //! `VICTORY_MENU_FILE` names (`scripts\play-foxhound.ps1` sets it to
+ //! `victory-settings.txt` in the repository's folder and applies it at every
+ //! start) and takes effect at the next start; "SAVE AND RESTART" starts the
+-//! launcher again (`VICTORY_MENU_PLAY`, with `VICTORY_MENU_ARGS`) and ends
+-//! this run. The `VICTORY_MENU_...` settings are the launcher's own choices
++//! launcher again without a console and ends this run. Native starts retain
++//! each argument separately, older scripts keep their PowerShell arguments. The `VICTORY_MENU_...` settings are the launcher's own choices
+ //! (DLSS mode, frame generation, frame rate, console, picture size), which it
+ //! turns into the layer's switches; the others are the switches themselves.
+ //!
+@@ -253,42 +253,46 @@ fn mark_written(mark: &std::path::Path) -> bool {
+     std::fs::write(mark, "this victory.exe was warmed up (its first start, then a restart)\r\n").is_ok()
+ }
+ 
+-/// Starts `command_line` in a console window of its own, with that console's input and output.
+-/// (`std::process::Command` always hands its child this process's standard handles: the restarted
+-/// launcher then wrote into the old launcher's pipe and log, not its own window, and kept the old
+-/// launcher waiting on that pipe.)
+-fn new_console(command_line: &str) -> std::io::Result<()> {
+-    use windows_sys::Win32::Foundation::CloseHandle;
+-    use windows_sys::Win32::System::Threading::{CREATE_NEW_CONSOLE, CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW};
+-    let mut line: Vec<u16> = command_line.encode_utf16().chain(Some(0)).collect();
+-    // SAFETY: plain structs, zero is their empty value.
+-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+-    let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+-    // SAFETY: `line` is a writable, terminated UTF-16 string; no handles inherited; this
+-    // process's environment and folder.
+-    let made = unsafe {
+-        CreateProcessW(
+-            std::ptr::null(),
+-            line.as_mut_ptr(),
+-            std::ptr::null(),
+-            std::ptr::null(),
+-            0,
+-            CREATE_NEW_CONSOLE,
+-            std::ptr::null(),
+-            std::ptr::null(),
+-            &startup,
+-            &mut process,
+-        )
++/// Starts the launcher without inheriting the current launcher's pipes.
++/// Otherwise the restarted process keeps the old launcher waiting on them.
++fn restart_launcher(play: &std::ffi::OsStr, preload: bool) -> std::io::Result<()> {
++    use std::io::{Error, ErrorKind};
++    use std::os::windows::process::CommandExt;
++    use std::process::{Command, Stdio};
++    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
++
++    let mut command = if let Some(count) = std::env::var_os("VICTORY_MENU_ARGC") {
++        let invalid = || Error::new(ErrorKind::InvalidData, "invalid saved restart arguments");
++        let count = count.to_str().and_then(|n| n.parse::<usize>().ok())
++            .filter(|&n| (2..=32_767).contains(&n)).ok_or_else(invalid)?;
++        let mut command = Command::new(play);
++        for index in 0..count {
++            let arg = std::env::var_os(format!("VICTORY_MENU_ARG_{index}")).ok_or_else(invalid)?;
++            command.arg(arg);
++        }
++        if let Some(directory) = std::env::var_os("VICTORY_MENU_CWD") {
++            command.current_dir(directory);
++        }
++        command.env("VICTORY_MENU_RESTART_DELAY", "1");
++        command
++    } else {
++        // the older script launcher publishes PowerShell words, not native
++        // arguments. keep that contract in a hidden, non-interactive shell.
++        let play = play.to_string_lossy().replace('\'', "''");
++        let args = get("VICTORY_MENU_ARGS");
++        let script = format!("Start-Sleep -Seconds 3; & '{play}' {args}");
++        let mut command = Command::new("powershell.exe");
++        command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]).arg(script);
++        command
+     };
+-    if made == 0 {
+-        return Err(std::io::Error::last_os_error());
+-    }
+-    // SAFETY: the two handles CreateProcessW gave, closed once.
+-    unsafe {
+-        CloseHandle(process.hThread);
+-        CloseHandle(process.hProcess);
++    if preload {
++        command.env("VICTORY_PRELOAD", "1");
++    } else {
++        command.env_remove("VICTORY_PRELOAD");
+     }
++    command.creation_flags(CREATE_NO_WINDOW)
++        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
++        .spawn()?;
+     Ok(())
+ }
+ 
+@@ -310,7 +314,12 @@ fn fps_line() -> Option<String> {
+     if fps <= 0.0 {
+         return None;
+     }
+-    Some(format!("FPS: {fps:.1}"))
++    let displayed = f64::from(super::METER_DISPLAYED_FPS_TENTHS.load(Ordering::Relaxed)) / 10.0;
++    if displayed > 0.0 {
++        Some(format!("FPS: {fps:.1}  FG: {displayed:.1}"))
++    } else {
++        Some(format!("FPS: {fps:.1}"))
++    }
+ }
+ 
+ /// The index of `value` among the item's values (an unknown value: shown as
+@@ -709,26 +718,15 @@ impl Menu {
+         }
+     }
+ 
+-    /// Starts the launcher again in a new console, a few seconds on, and ends this run.
+-    /// `preload`: the launcher makes every shader first (`VICTORY_PRELOAD=1`, for that start alone).
++    /// Starts the launcher without a console, then ends this run.
+     fn restart(&mut self, preload: bool) {
+         let Some(play) = std::env::var_os("VICTORY_MENU_PLAY") else {
+             self.note = "SAVED. START THE LAUNCHER AGAIN YOURSELF".to_owned();
+             return;
+         };
+-        let play = play.to_string_lossy().replace('\'', "''");
+-        let args = get("VICTORY_MENU_ARGS");
+-        // The preload is asked by VICTORY_PRELOAD=1, which both launchers read (victory.exe's is
+-        // `--preload`, the script's `-Preload`: the script's flag given to victory.exe was refused,
+-        // and the window closed before it could be read, 2026-11-27). A launcher that fails keeps
+-        // its window until Enter.
+-        let command = format!(
+-            "Start-Sleep 3; {}& '{play}' {args}; if ($LASTEXITCODE) {{ Read-Host 'The start failed (see above). Press Enter to close this window' }}",
+-            if preload { "$env:VICTORY_PRELOAD='1'; " } else { "" }
+-        );
+-        match new_console(&format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"{}\"", command.replace('"', "\\\""))) {
++        match restart_launcher(&play, preload) {
+             Ok(()) => {
+-                tracing::info!(command, preload, "settings menu: restarting");
++                tracing::info!(preload, "settings menu: restarting");
+                 // Ended at once: std::process::exit runs the DLLs' unloading, which with
+                 // Streamline loaded did not come back (a windowless leftover process).
+                 // SAFETY: this process, with nothing of its own left to save.
+diff --git a/crates/victory-gpu/src/lib.rs b/crates/victory-gpu/src/lib.rs
+--- a/crates/victory-gpu/src/lib.rs
++++ b/crates/victory-gpu/src/lib.rs
+@@ -110,7 +110,7 @@ mod watch;
+ mod texback;
+ 
+ #[cfg(windows)]
+-pub use host::on_failure;
++pub use host::{forget_game_window, install_game_window_close, on_failure, request_game_window_close};
+ /// Reserves the address space for memory shaders read by address; call it
+ /// first thing, before the process's other allocations can fill [4 GiB, 2^37).
+ #[cfg(windows)]
+diff --git a/crates/victory-gpu/src/resource.rs b/crates/victory-gpu/src/resource.rs
+--- a/crates/victory-gpu/src/resource.rs
++++ b/crates/victory-gpu/src/resource.rs
+@@ -1859,6 +1859,25 @@ fn texture_floor_bytes(vram_budget: Option<u64>) -> u64 {
+     }
+ }
+ 
++/// Fragmented texture blocks can only provide this much admission credit.
++#[cfg(windows)]
++fn texture_pool_credit(free: u64) -> u64 {
++    free.min(256 << 20)
++}
++
++/// The idle sweep and admission compare the same budget when opted in.
++/// Otherwise a fragmented pool can keep old textures for ten minutes while
++/// the admission path has already stopped new ones.
++#[cfg(windows)]
++fn sweep_pool_credit(free: u64) -> u64 {
++    static RECOVER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    if *RECOVER.get_or_init(|| std::env::var_os("VI_TEXTURE_ROOM_RECOVERY").is_some_and(|v| v == "1")) {
++        texture_pool_credit(free)
++    } else {
++        free
++    }
++}
++
+ /// Whether more host copies of textures the title fills may be made for
+ /// shaders that pick textures by index (`draw.rs` `heap_textures`): always
+ /// up to [`texture_floor_bytes`] bytes of them, beyond that while the card's
+@@ -1897,7 +1916,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
+             // still saying "room" because it took that free part off what it weighed, and the
+             // next host list failed with E_OUTOFMEMORY (2026-11-29, runs 13:09 and 13:30). Past
+             // the budget the system moves the card's memory into the PC's; this keeps it under.
+-            let free = crate::pool::texture_room().min(256 << 20);
++            let free = texture_pool_credit(crate::pool::texture_room());
+             used.saturating_sub(free) + crate::shadow::card_room_kept() + targets_room_kept()
+                 < room_line(budget)
+         }
+@@ -2005,7 +2024,7 @@ pub(crate) fn room_terms(memory: Option<[u64; 4]>) -> Option<[u64; 6]> {
+         [
+             budget,
+             used,
+-            crate::pool::texture_room(),
++            texture_pool_credit(crate::pool::texture_room()),
+             crate::shadow::card_room_kept(),
+             targets_room_kept(),
+             room_line(budget),
+@@ -2357,7 +2376,7 @@ pub(crate) fn let_go_idle() {
+     // room, and lets the longest idle go as the card nears its line.
+     let card = match memory {
+         Some([budget, used, ..]) if keep => {
+-            let used = used.saturating_sub(crate::pool::texture_room())
++            let used = used.saturating_sub(sweep_pool_credit(crate::pool::texture_room()))
+                 + crate::shadow::card_room_kept()
+                 + targets_room_kept();
+             crate::host::vram_keep_below(budget, used, room_line(budget))
+diff --git a/crates/victory-gpu/src/streamline.rs b/crates/victory-gpu/src/streamline.rs
+--- a/crates/victory-gpu/src/streamline.rs
++++ b/crates/victory-gpu/src/streamline.rs
+@@ -1983,6 +1983,12 @@ pub(crate) fn shown_per_frame() -> u32 {
+     fsr::shown_per_frame().unwrap_or_else(|| FG_PER.load(Relaxed).max(1))
+ }
+ 
++/// Cumulative presents passed to DLSS-G and frames it reported presenting.
++pub(crate) fn dlss_present_counts() -> Option<(u64, u64)> {
++    (FG_READY.load(Acquire) && SWAP_CHAIN_PROXIED.load(Acquire))
++        .then(|| (FG_ON_ALL.load(Relaxed), FG_SHOWN_ALL.load(Relaxed)))
++}
++
+ /// After our swap chain's Present: the frame's last marker, the next
+ /// frame's first, and what frame generation reports.
+ pub(crate) fn present_ends(presenting: Option<Presenting>) {
+diff --git a/crates/victory-hle/src/modules/lifecycle.rs b/crates/victory-hle/src/modules/lifecycle.rs
+--- a/crates/victory-hle/src/modules/lifecycle.rs
++++ b/crates/victory-hle/src/modules/lifecycle.rs
+@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard};
+ use std::time::Duration;
+ 
+ use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+-use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
++use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+ use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+ use windows_sys::Win32::UI::WindowsAndMessaging::{self as wm, HMENU};
+ use windows_sys::core::{PCSTR, PCWSTR, w};
+@@ -123,6 +123,60 @@ fn fullscreen(hwnd: HWND) {
+     }
+ }
+ 
++thread_local! {
++    // cursor ownership follows the title's window thread.
++    static HIDDEN_CURSOR: std::cell::Cell<HWND> = const { std::cell::Cell::new(std::ptr::null_mut()) };
++}
++
++fn restore_fullscreen_cursor(hwnd: HWND) {
++    HIDDEN_CURSOR.with(|hidden| {
++        if hidden.get() != hwnd {
++            return;
++        }
++        hidden.set(std::ptr::null_mut());
++        // SAFETY: this is the window thread that hid its cursor. if another
++        // window already selected a shape, leave it in place.
++        unsafe {
++            if wm::GetCursor().is_null() {
++                let arrow = wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW);
++                if !arrow.is_null() {
++                    wm::SetCursor(arrow);
++                }
++            }
++        }
++    });
++}
++
++fn fullscreen_cursor(hwnd: HWND, hit: Option<u16>) -> bool {
++    let hide = enabled("VICTORY_FULLSCREEN") && hit.is_none_or(|value| value == wm::HTCLIENT as u16)
++        // SAFETY: queries on this window thread and valid local geometry.
++        && unsafe {
++            wm::GetForegroundWindow() == hwnd
++                && wm::GetParent(hwnd).is_null()
++                && wm::IsIconic(hwnd) == 0
++                && wm::GetWindowLongW(hwnd, wm::GWL_STYLE) as u32 & wm::WS_POPUP != 0
++                && (hit.is_some() || {
++                    let mut point = POINT::default();
++                    let mut client = RECT::default();
++                    wm::GetCursorPos(&mut point) != 0
++                        && wm::WindowFromPoint(point) == hwnd
++                        && ScreenToClient(hwnd, &mut point) != 0
++                        && wm::GetClientRect(hwnd, &mut client) != 0
++                        && point.x >= client.left && point.x < client.right
++                        && point.y >= client.top && point.y < client.bottom
++                })
++        };
++    if hide {
++        // SAFETY: a null shape hides the window cursor without changing the
++        // ShowCursor count, the capture rectangle, or the input stream.
++        unsafe { wm::SetCursor(std::ptr::null_mut()) };
++        HIDDEN_CURSOR.with(|hidden| hidden.set(hwnd));
++    } else {
++        restore_fullscreen_cursor(hwnd);
++    }
++    hide
++}
++
+ fn english_input() {
+     use windows_sys::Win32::UI::Input::KeyboardAndMouse as kb;
+     if !enabled("VICTORY_IME_ENGLISH") {
+@@ -357,6 +411,7 @@ fn hook(hwnd: HWND) {
+             fullscreen(hwnd);
+             english_input();
+             capture_mouse(hwnd, true);
++            fullscreen_cursor(hwnd, None);
+         }
+     }
+ }
+@@ -367,6 +422,17 @@ extern "system" fn window_proc(
+     wparam: WPARAM,
+     lparam: LPARAM,
+ ) -> LRESULT {
++    if message == wm::WM_SETCURSOR {
++        // a child can forward its own cursor message to this parent.
++        if wparam as HWND == hwnd && fullscreen_cursor(hwnd, Some(lparam as u16)) {
++            return 1;
++        }
++        restore_fullscreen_cursor(hwnd);
++    }
++    let deactivating = message == wm::WM_ACTIVATE && wparam & 0xffff == wm::WA_INACTIVE as usize;
++    if deactivating || matches!(message, wm::WM_KILLFOCUS | wm::WM_NCDESTROY) {
++        restore_fullscreen_cursor(hwnd);
++    }
+     if message == wm::WM_SETFOCUS {
+         english_input();
+     }
+@@ -376,10 +442,8 @@ extern "system" fn window_proc(
+         wm::WM_SETFOCUS | wm::WM_MOVE | wm::WM_SIZE => capture_mouse(hwnd, true),
+         _ => {}
+     }
+-    // A user close (close button, Alt+F4, window or taskbar menu); a
+-    // console title never sees one, nor a WM_CLOSE from it.
+-    if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize {
+-        end_title("window closed", Box::new(|| {}));
++    // let the presentation window stay alive while the title suspends.
++    if victory_gpu::request_game_window_close(hwnd, message, wparam) {
+         return 0;
+     }
+     // Alt or F10 puts a window into menu mode: the system runs a modal menu
+@@ -392,14 +456,19 @@ extern "system" fn window_proc(
+         return 0;
+     }
+     // SAFETY: the procedure `hook` stored, called the way the system would.
+-    unsafe {
++    let result = unsafe {
+         let title = wm::GetPropW(hwnd, TITLE_PROC);
+         if message == wm::WM_NCDESTROY {
++            victory_gpu::forget_game_window(hwnd);
+             wm::RemovePropW(hwnd, TITLE_PROC);
+         }
+         let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
+         wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
++    };
++    if !deactivating && matches!(message, wm::WM_ACTIVATE | wm::WM_SETFOCUS | wm::WM_MOVE | wm::WM_SIZE) {
++        fullscreen_cursor(hwnd, None);
+     }
++    result
+ }
+ 
+ /// Suspends the title as the console does when it ends it, runs `then`
+@@ -517,6 +586,7 @@ fn end() {
+ }
+ 
+ pub(crate) fn module() -> HleModule {
++    victory_gpu::install_game_window_close(|| end_title("window closed", Box::new(|| {})));
+     HleModule {
+         name: "lifecycle",
+         dlls: &[

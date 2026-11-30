@@ -23,7 +23,6 @@ internal sealed class ViSettings
     public int Fps { get; set; }
     public bool WarmBeforePlay { get; set; }
     public bool CloseOnLaunch { get; set; }
-    public string WindowMode { get; set; }
     public bool FocusPlayOnStart { get; set; }
     public bool RevalidateGameDirectory { get; set; }
 
@@ -37,7 +36,6 @@ internal sealed class ViSettings
         Fps = 1000;
         WarmBeforePlay = true;
         CloseOnLaunch = true;
-        WindowMode = "windowed";
         FocusPlayOnStart = true;
         RevalidateGameDirectory = true;
     }
@@ -102,7 +100,6 @@ internal static class ViRuntime
             settings.Fps = Value(engine, "fps", settings.Fps);
             settings.WarmBeforePlay = Value(engine, "warm_before_play", settings.WarmBeforePlay);
             settings.CloseOnLaunch = Value(startup, "close_on_launch", settings.CloseOnLaunch);
-            settings.WindowMode = Value(startup, "window_mode", settings.WindowMode);
             settings.FocusPlayOnStart = Value(startup, "focus_play_on_start", settings.FocusPlayOnStart);
             settings.RevalidateGameDirectory = Value(startup, "revalidate_game_dir", settings.RevalidateGameDirectory);
             settings.Resolution = settings.Profile == "series-x" ? "1440" : "1080";
@@ -341,7 +338,7 @@ internal static class ViRuntime
     {
         string env = String.Join(";", Environment.GetEnvironmentVariables().Keys.Cast<string>()
             .Where(k => k.StartsWith("VICTORY_", StringComparison.OrdinalIgnoreCase) &&
-                        k != "VICTORY_PRELOAD" && k != "VICTORY_LOG_FILE")
+                        k != "VICTORY_PRELOAD" && k != "VICTORY_LOG_FILE" && k != "VICTORY_DATA_DIR")
             .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
             .Select(k => k + "=" + Environment.GetEnvironmentVariable(k)));
         string manifest = String.Join("\n", new[] {

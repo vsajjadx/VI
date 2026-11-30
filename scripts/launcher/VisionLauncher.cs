@@ -37,12 +37,10 @@ internal sealed class VisionLauncher : Form
     private readonly ComboBox fps = Choice(
         new Option("Uncapped", "1000"), new Option("30 FPS", "30"), new Option("60 FPS", "60"),
         new Option("120 FPS", "120"), new Option("144 FPS", "144"));
-    private readonly CheckBox warm = Toggle("Warm up shaders before Play");
+    private readonly CheckBox warm = Toggle("Deep warm-up before playing");
     private readonly CheckBox closeOnLaunch = Toggle("Close launcher when the game starts");
     private readonly CheckBox focusPlay = Toggle("Select Play on startup");
     private readonly CheckBox revalidateGame = Toggle("Check game path on startup");
-    private readonly ComboBox windowMode = Choice(
-        new Option("Windowed", "windowed"), new Option("Maximized", "maximized"), new Option("Fullscreen", "fullscreen"));
     private readonly Label cacheLocation = new Label { ForeColor = Muted, Dock = DockStyle.Fill, AutoEllipsis = true, Height = 22 };
     private readonly Button play = ActionButton("Play", true);
     private readonly Label status = new Label { ForeColor = Muted, Dock = DockStyle.Top, AutoEllipsis = true, Height = 32 };
@@ -57,7 +55,6 @@ internal sealed class VisionLauncher : Form
     private string progressNotice;
     private bool busy;
     private bool closeWhenFinished;
-    private bool fullscreenWindow;
 
     [STAThread]
     private static void Main()
@@ -120,8 +117,6 @@ internal sealed class VisionLauncher : Form
         closeOnLaunch.Checked = settings.CloseOnLaunch;
         focusPlay.Checked = settings.FocusPlayOnStart;
         revalidateGame.Checked = settings.RevalidateGameDirectory;
-        SelectValue(windowMode, settings.WindowMode);
-        ApplyStartupWindowMode(Value(windowMode));
         profile.SelectedIndexChanged += (sender, args) => SetResolutions(Value(resolution));
         framegenType.SelectedIndexChanged += (sender, args) => KeepFsrAtTwoFrames();
         framegen.SelectedIndexChanged += (sender, args) => KeepFsrAtTwoFrames();
@@ -211,12 +206,6 @@ internal sealed class VisionLauncher : Form
     private void BuildStartup(TableLayoutPanel outer)
     {
         startup = Section("Startup");
-        var mode = Grid(2);
-        mode.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
-        mode.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 182));
-        AddChoice(mode, 0, 0, "Launcher window", windowMode);
-        help.SetToolTip(windowMode, "Applies next time you open VI Settings. In fullscreen, Esc restores the window.");
-        startup.Controls.Add(mode);
         var toggles = ButtonRow();
         toggles.Controls.Add(warm);
         toggles.Controls.Add(closeOnLaunch);
@@ -235,7 +224,7 @@ internal sealed class VisionLauncher : Form
         AddAction(actions, "Save settings", SaveSettings);
         AddAction(actions, "Compile shaders", async () => await Run(
             "Compiling shaders…", "Shader compilation finished.", ViRuntime.CompileShaders));
-        AddAction(actions, "Warm up shaders", async () => await Run(
+        AddAction(actions, "Deep warm-up", async () => await Run(
             "Preparing shaders…", "Shader preparation finished.",
             (settings, report) => ViRuntime.Prepare(settings, report, false)));
         var refresh = AddAction(actions, "Refresh preparation", async () => await Run(
@@ -326,7 +315,6 @@ internal sealed class VisionLauncher : Form
             CacheDirectory = cache.Text.Trim(),
             WarmBeforePlay = warm.Checked,
             CloseOnLaunch = closeOnLaunch.Checked,
-            WindowMode = Value(windowMode),
             FocusPlayOnStart = focusPlay.Checked,
             RevalidateGameDirectory = revalidateGame.Checked
         };
@@ -407,30 +395,6 @@ internal sealed class VisionLauncher : Form
     {
         status.Text = error.Message;
         MessageBox.Show(this, error.Message, "VI", MessageBoxButtons.OK, MessageBoxIcon.Error);
-    }
-
-    private void ApplyStartupWindowMode(string mode)
-    {
-        if (mode == "fullscreen") {
-            fullscreenWindow = true;
-            StartPosition = FormStartPosition.Manual;
-            FormBorderStyle = FormBorderStyle.None;
-            Bounds = Screen.FromPoint(Cursor.Position).Bounds;
-        } else if (mode == "maximized") {
-            WindowState = FormWindowState.Maximized;
-        }
-    }
-
-    protected override bool ProcessCmdKey(ref Message message, Keys keyData)
-    {
-        if (fullscreenWindow && keyData == Keys.Escape) {
-            fullscreenWindow = false;
-            FormBorderStyle = FormBorderStyle.Sizable;
-            ClientSize = new Size(850, 560);
-            CenterToScreen();
-            return true;
-        }
-        return base.ProcessCmdKey(ref message, keyData);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

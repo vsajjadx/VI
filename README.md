@@ -6,7 +6,7 @@ VI is an experimental Windows x64 compatibility layer for Xbox Series titles. It
 
 Download the [latest Windows release](https://github.com/vsajjadx/VI/releases/latest) and extract it next to your own `game_scarlett_master.exe`. Start with **GTA-VI.exe** to play directly, or open **VI-Settings.exe** to change the profile and prepare shaders. Keep the `VI-Runtime` folder beside both files.
 
-The Windows package uses the VIctory-Neo-based engine. See the [package guide](docs/vi-windows.md) for runtime options, persistent shader preparation and corresponding engine source. Press **F1** for game settings and **F10** for the optional FPS display.
+The Windows package uses the VIctory-Neo-based engine. See the [package guide](docs/vi-windows.md) for runtime options, persistent shader preparation and corresponding engine source. Press **F1** for game settings and **F10** for rendered FPS and the measured frame-generation output when active.
 
 ## Building the original VI runtime
 
