@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$Engine,
     [Parameter(Mandatory)][string]$EngineSource,
-    [Parameter(Mandatory)][string]$Output
+    [Parameter(Mandatory)][string]$Output,
+    [string]$IconFile
 )
 $ErrorActionPreference = 'Stop'
 $Engine = (Resolve-Path -LiteralPath $Engine).Path
@@ -22,7 +23,12 @@ $runtime = Join-Path $package 'VI-Runtime'
 $brandedEngine = Join-Path $runtime 'VI-Engine.exe'
 $icon = Join-Path $Output 'VI.ico'
 New-Item -ItemType Directory -Force -Path $runtime | Out-Null
-& (Join-Path $PSScriptRoot 'New-ViIcon.ps1') -Output $icon
+if ($IconFile) {
+    Copy-Item -LiteralPath (Resolve-Path -LiteralPath $IconFile).Path -Destination $icon
+} else {
+    & (Join-Path $PSScriptRoot 'New-ViIcon.ps1') -Output $icon
+}
+Copy-Item -LiteralPath $icon -Destination (Join-Path $runtime 'VI.ico')
 & (Join-Path $PSScriptRoot 'Set-ViEngineIcon.ps1') -Original $Engine -Icon $icon -Output $brandedEngine
 
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

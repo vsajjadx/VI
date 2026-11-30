@@ -24,4 +24,4 @@ Pass the resulting executable and corresponding source to the VI packaging scrip
 
     .\scripts\launcher\Build-ViPackage.ps1 -Engine <victory.exe> -EngineSource <engine-source-directory> -Output <new-directory>
 
-The two launch entries are compiled from the same C# launcher and runtime sources with the Windows .NET Framework compiler. The icon generator and resource writer are in the same scripts directory.
+The two launch entries are compiled from the same C# launcher and runtime sources with the Windows .NET Framework compiler. The release uses the original Settings icon for both launch entries and the running game. Pass the release's `VI-Runtime\VI.ico` to `-IconFile` when repackaging the same artwork.
