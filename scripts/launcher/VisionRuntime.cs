@@ -1,0 +1,503 @@
+using Microsoft.Win32;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+internal sealed class ViSettings
+{
+    public string GamePath { get; set; }
+    public string Profile { get; set; }
+    public string Resolution { get; set; }
+    public string Dlss { get; set; }
+    public string FramegenType { get; set; }
+    public string CacheDirectory { get; set; }
+    public int Framegen { get; set; }
+    public int Fps { get; set; }
+    public bool WarmBeforePlay { get; set; }
+    public bool CloseOnLaunch { get; set; }
+    public string WindowMode { get; set; }
+    public bool FocusPlayOnStart { get; set; }
+    public bool RevalidateGameDirectory { get; set; }
+
+    public ViSettings()
+    {
+        Profile = "series-s";
+        Resolution = "1080";
+        Dlss = "performance";
+        FramegenType = "auto";
+        Framegen = 2;
+        Fps = 1000;
+        WarmBeforePlay = true;
+        CloseOnLaunch = true;
+        WindowMode = "windowed";
+        FocusPlayOnStart = true;
+        RevalidateGameDirectory = true;
+    }
+}
+
+internal static class ViRuntime
+{
+    private const string TitleExe = "game_scarlett_master.exe";
+    private static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
+    private static readonly string Roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+    private static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    private static readonly string ConfigPath = Path.Combine(Roaming, "VI", "runtime-launcher.json");
+    private static readonly string LegacyConfig = Path.Combine(Roaming, "VIsion", "settings.json");
+    private static readonly string LegacyHome = Path.Combine(Local, "victory");
+    private static readonly string LocalHome = Path.Combine(Local, "VI", "runtime");
+    private static readonly Regex ShaderSummary = new Regex(@"^(\d+) shaders in the cache, (\d+) do not translate,");
+    private static readonly Regex PipelineSummary = new Regex(@"^\d+ made in .* \((\d+) have no host pipeline, (\d+) ended their process\);");
+    private static readonly Regex LibrarySummary = new Regex(@"^(\d+) of (\d+) in the pipeline library in ");
+    private static readonly char[] InvalidConsoleArg = { '\r', '\n', '\0' };
+
+    public static string LogsDirectory { get { return Path.Combine(RuntimeHome, "logs"); } }
+
+    public static string EnginePath { get { return Path.Combine(Root, "VI-Runtime", "VI-Engine.exe"); } }
+
+    private static string RuntimeHome
+    {
+        get
+        {
+            string configured = Environment.GetEnvironmentVariable("VICTORY_HOME");
+            if (!String.IsNullOrWhiteSpace(configured)) return Path.GetFullPath(configured);
+            // existing installs keep the live engine's F1 settings, saves, SDKs and shader cache.
+            return File.Exists(LegacyConfig) && Directory.Exists(LegacyHome) ? LegacyHome : LocalHome;
+        }
+    }
+
+    private static Dictionary<string, object> ReadObject(string path)
+    {
+        return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+    }
+
+    private static T Value<T>(Dictionary<string, object> obj, string key, T fallback)
+    {
+        object value;
+        return obj != null && obj.TryGetValue(key, out value) && value is T ? (T)value : fallback;
+    }
+
+    public static ViSettings Load()
+    {
+        ViSettings settings = new ViSettings();
+        if (File.Exists(ConfigPath))
+            settings = new JavaScriptSerializer().Deserialize<ViSettings>(File.ReadAllText(ConfigPath)) ?? settings;
+        else if (File.Exists(LegacyConfig))
+        {
+            var legacy = ReadObject(LegacyConfig);
+            var engine = Value<Dictionary<string, object>>(legacy, "engine", null);
+            var startup = Value<Dictionary<string, object>>(legacy, "startup", null);
+            var folder = Value<string>(legacy, "game_dir", null);
+            if (!String.IsNullOrWhiteSpace(folder)) settings.GamePath = Path.Combine(folder, TitleExe);
+            settings.Profile = Value(engine, "profile", settings.Profile);
+            settings.Dlss = Value(engine, "dlss", settings.Dlss);
+            settings.Framegen = Value(engine, "framegen", settings.Framegen);
+            settings.Fps = Value(engine, "fps", settings.Fps);
+            settings.WarmBeforePlay = Value(engine, "warm_before_play", settings.WarmBeforePlay);
+            settings.CloseOnLaunch = Value(startup, "close_on_launch", settings.CloseOnLaunch);
+            settings.WindowMode = Value(startup, "window_mode", settings.WindowMode);
+            settings.FocusPlayOnStart = Value(startup, "focus_play_on_start", settings.FocusPlayOnStart);
+            settings.RevalidateGameDirectory = Value(startup, "revalidate_game_dir", settings.RevalidateGameDirectory);
+            settings.Resolution = settings.Profile == "series-x" ? "1440" : "1080";
+        }
+        string nearby = Path.Combine(Root, TitleExe);
+        if (!File.Exists(ConfigPath) && File.Exists(nearby)) settings.GamePath = nearby;
+        if (String.IsNullOrEmpty(settings.GamePath))
+        {
+            string pathFile = Path.Combine(Root, "game-path.txt");
+            if (File.Exists(pathFile)) settings.GamePath = File.ReadAllText(pathFile).Trim();
+        }
+        return settings;
+    }
+
+    public static void Save(ViSettings settings)
+    {
+        WriteAtomic(ConfigPath, new JavaScriptSerializer().Serialize(settings));
+    }
+
+    private static void WriteAtomic(string path, string value)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string pending = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(pending, value, new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(pending, path, null);
+            else File.Move(pending, path);
+        }
+        finally
+        {
+            if (File.Exists(pending)) File.Delete(pending);
+        }
+    }
+
+    private static string Game(ViSettings settings)
+    {
+        string path = settings.GamePath;
+        if (!String.IsNullOrEmpty(path) && Directory.Exists(path)) path = Path.Combine(path, TitleExe);
+        if (String.IsNullOrWhiteSpace(path) || !File.Exists(path) ||
+            !String.Equals(Path.GetFileName(path), TitleExe, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Select the folder containing " + TitleExe + " in VI-Settings.exe.");
+        return Path.GetFullPath(path);
+    }
+
+    public static string EffectiveCache(ViSettings settings)
+    {
+        string folder = settings.CacheDirectory;
+        if (String.IsNullOrWhiteSpace(folder)) folder = Environment.GetEnvironmentVariable("VICTORY_CACHE_DIR");
+        if (String.IsNullOrWhiteSpace(folder))
+        {
+            string home = RuntimeHome;
+            folder = String.Equals(home, LocalHome, StringComparison.OrdinalIgnoreCase)
+                ? Path.Combine(Path.GetDirectoryName(Game(settings)), "VI-Cache")
+                : Path.Combine(home, "cache");
+        }
+        return Path.GetFullPath(folder);
+    }
+
+    private static string Quote(string arg)
+    {
+        if (arg.IndexOfAny(InvalidConsoleArg) >= 0) throw new ArgumentException("Invalid path or argument.");
+        return "\"" + Regex.Replace(arg, "(\\\\*)(\"|$)", match =>
+            match.Groups[1].Value + match.Groups[1].Value +
+            (match.Groups[2].Length == 0 ? "" : "\\\"")) + "\"";
+    }
+
+    private static IEnumerable<string> PlayArgs(ViSettings settings)
+    {
+        yield return "play";
+        yield return Game(settings);
+        if (settings.Profile == "series-s" && settings.Resolution == "s-1440")
+            yield return "--s-1440";
+        else if (settings.Profile == "series-s") yield return "--series-s";
+        yield return "--res";
+        yield return settings.Resolution == "4k" || settings.Resolution == "1080to1440"
+            ? settings.Resolution : "1440";
+        yield return "--dlss";
+        yield return settings.Dlss;
+        if (settings.Framegen >= 2 && settings.Framegen <= 6)
+        {
+            yield return "--framegen";
+            yield return settings.Framegen.ToString(CultureInfo.InvariantCulture);
+        }
+        yield return "--fg-type";
+        yield return settings.FramegenType;
+        yield return "--fps";
+        yield return Math.Max(1, Math.Min(settings.Fps, 1000)).ToString(CultureInfo.InvariantCulture);
+        // Keep the installed build's in-game warm-up. It marks this engine hash after the
+        // first completed warm run, then restarts itself with these exact game options.
+    }
+
+    private static ProcessStartInfo StartInfo(ViSettings settings, IEnumerable<string> args, bool capture)
+    {
+        if (!File.Exists(EnginePath)) throw new FileNotFoundException("Missing VI runtime. Extract the complete VI release.", EnginePath);
+        var info = new ProcessStartInfo(EnginePath)
+        {
+            Arguments = String.Join(" ", args.Select(Quote)),
+            WorkingDirectory = Path.GetDirectoryName(EnginePath),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = capture,
+            RedirectStandardError = capture,
+        };
+        info.EnvironmentVariables["VICTORY_HOME"] = RuntimeHome;
+        info.EnvironmentVariables["VICTORY_CACHE_DIR"] = EffectiveCache(settings);
+        info.EnvironmentVariables.Remove("VICTORY_PRELOAD");
+        info.EnvironmentVariables.Remove("VICTORY_LOG_FILE");
+        return info;
+    }
+
+    private static void WithEngine(Action operation)
+    {
+        using (var mutex = new Mutex(false, @"Local\VI.Runtime.Launch"))
+        {
+            bool taken;
+            try { taken = mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { taken = true; }
+            if (!taken) throw new InvalidOperationException("VI is already launching or preparing the cache.");
+            try
+            {
+                foreach (string name in new[] { "VI-Engine", "VIsionEngine", "vi-runtime" })
+                {
+                    var processes = Process.GetProcessesByName(name);
+                    foreach (var process in processes) process.Dispose();
+                    if (processes.Length != 0)
+                        throw new InvalidOperationException("Close the current game or shader preparation first.");
+                }
+                operation();
+            }
+            finally { mutex.ReleaseMutex(); }
+        }
+    }
+
+    public static void Play(ViSettings settings, Action<string> progress)
+    {
+        WithEngine(() =>
+        {
+            EnsureSdk(settings, progress);
+            if (settings.WarmBeforePlay) RunPreparation(settings, "preload", false, progress);
+            if (progress != null) progress("Starting the game…");
+            using (Process process = Process.Start(StartInfo(settings, PlayArgs(settings), false))) { }
+        });
+    }
+
+    public static void Prepare(ViSettings settings, Action<string> progress, bool refresh)
+    {
+        WithEngine(() => RunPreparation(settings, "preload", refresh, progress));
+    }
+
+    public static void CompileShaders(ViSettings settings, Action<string> progress)
+    {
+        WithEngine(() => RunPreparation(settings, "shaders", false, progress));
+    }
+
+    private static void EnsureSdk(ViSettings settings, Action<string> progress)
+    {
+        string path = RuntimeHome;
+        var engineDir = Path.GetDirectoryName(EnginePath);
+        var streamline = Path.Combine("nvidia-sdk", "Streamline", "bin", "x64", "sl.interposer.dll");
+        if (settings.Dlss != "off" &&
+            !File.Exists(Path.Combine(path, streamline)) &&
+            !File.Exists(Path.Combine(engineDir, streamline)) &&
+            !File.Exists(Path.Combine(engineDir, "sl.interposer.dll")))
+            RunCommand(settings, new[] { "get-dlss" }, progress, null);
+        const string fsr = "amd_fidelityfx_framegeneration_dx12.dll";
+        if (settings.Framegen >= 2 && settings.FramegenType != "dlss" &&
+            !File.Exists(Path.Combine(path, "amd-fidelityfx", fsr)) &&
+            !File.Exists(Path.Combine(engineDir, "fidelityfx", fsr)) &&
+            !File.Exists(Path.Combine(engineDir, fsr)))
+            RunCommand(settings, new[] { "get-fsr" }, progress, null);
+    }
+
+    private sealed class PrepReceipt
+    {
+        public string Key { get; set; }
+        public string SampleShader { get; set; }
+        public int ShaderCount { get; set; }
+        public int UnsupportedShaders { get; set; }
+        public int LibraryCount { get; set; }
+        public int LibraryCandidates { get; set; }
+        public int NoHostPipelines { get; set; }
+        public bool HadPipelineBook { get; set; }
+    }
+
+    private static string Stamp(string path)
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists) return "";
+        return file.FullName.ToUpperInvariant() + "|" + file.Length + "|" + file.LastWriteTimeUtc.Ticks;
+    }
+
+    private static string DriverStamp()
+    {
+        var versions = new List<string>();
+        try
+        {
+            using (var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"))
+            {
+                if (key != null)
+                {
+                    foreach (string sub in key.GetSubKeyNames().OrderBy(x => x, StringComparer.Ordinal))
+                    {
+                        if (sub.Length != 4 || !sub.All(Char.IsDigit)) continue;
+                        try
+                        {
+                            using (var adapter = key.OpenSubKey(sub))
+                            {
+                                if (adapter == null) continue;
+                                string version = adapter.GetValue("DriverVersion") as string;
+                                if (!String.IsNullOrEmpty(version))
+                                    versions.Add(adapter.GetValue("MatchingDeviceId") + ":" + version);
+                            }
+                        }
+                        catch (System.Security.SecurityException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                }
+            }
+        }
+        catch (System.Security.SecurityException) { }
+        catch (UnauthorizedAccessException) { }
+        if (versions.Count == 0)
+        {
+            // The core runtime changes with driver/OS updates even under an account that
+            // cannot enumerate GPU registry keys. Do not query or run the game for this.
+            versions.Add(Stamp(Path.Combine(Environment.SystemDirectory, "D3D12Core.dll")));
+            var driverStore = Path.Combine(Environment.SystemDirectory, "DriverStore", "FileRepository");
+            if (Directory.Exists(driverStore))
+                versions.Add(Directory.GetLastWriteTimeUtc(driverStore).Ticks.ToString(CultureInfo.InvariantCulture));
+        }
+        return Environment.OSVersion.VersionString + "|" + String.Join(";", versions);
+    }
+
+    private static string Key(ViSettings settings, string mode)
+    {
+        string env = String.Join(";", Environment.GetEnvironmentVariables().Keys.Cast<string>()
+            .Where(k => k.StartsWith("VICTORY_", StringComparison.OrdinalIgnoreCase) &&
+                        k != "VICTORY_PRELOAD" && k != "VICTORY_LOG_FILE")
+            .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+            .Select(k => k + "=" + Environment.GetEnvironmentVariable(k)));
+        string manifest = String.Join("\n", new[] {
+            "vi-prep-1", mode, Stamp(Game(settings)), Stamp(EnginePath), EffectiveCache(settings),
+            DriverStamp(), settings.Profile, settings.Resolution, settings.Dlss, settings.FramegenType,
+            settings.Framegen.ToString(CultureInfo.InvariantCulture),
+            Stamp(Path.Combine(RuntimeHome, "victory-settings.txt")), env,
+        });
+        using (var sha = SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(manifest))).Replace("-", "");
+    }
+
+    private static string ReceiptPath(string cache, string mode, string key)
+    {
+        return Path.Combine(cache, ".vi-prepared", mode + "-" + key + ".json");
+    }
+
+    private static string Pipelines(string cache, string file)
+    {
+        return Path.Combine(cache, "pipelines", file);
+    }
+
+    private static bool HasData(string path)
+    {
+        var file = new FileInfo(path);
+        return file.Exists && file.Length > 0;
+    }
+
+    private static PrepReceipt ValidReceipt(string cache, string mode, string key)
+    {
+        try
+        {
+            string path = ReceiptPath(cache, mode, key);
+            if (!File.Exists(path)) return null;
+            var receipt = new JavaScriptSerializer().Deserialize<PrepReceipt>(File.ReadAllText(path));
+            if (receipt == null || receipt.Key != key || receipt.ShaderCount <= 0 ||
+                String.IsNullOrEmpty(receipt.SampleShader) || !HasData(receipt.SampleShader))
+                return null;
+            if (mode == "preload")
+            {
+                if (receipt.LibraryCount > 0 && !HasData(Pipelines(cache, "host-pipelines.bin"))) return null;
+                if (HasData(Pipelines(cache, "known-pipelines.bin")) != receipt.HadPipelineBook) return null;
+                if (receipt.LibraryCandidates > 0 && receipt.LibraryCount == 0) return null;
+            }
+            return receipt;
+        }
+        catch (IOException) { return null; }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    public static bool IsPrepared(ViSettings settings)
+    {
+        try { return ValidReceipt(EffectiveCache(settings), "preload", Key(settings, "preload")) != null; }
+        catch (InvalidOperationException) { return false; }
+        catch (IOException) { return false; }
+        catch (ArgumentException) { return false; }
+    }
+
+    private static int Count(Match match, int group)
+    {
+        return Int32.Parse(match.Groups[group].Value, CultureInfo.InvariantCulture);
+    }
+
+    private static void RunPreparation(ViSettings settings, string mode, bool refresh, Action<string> progress)
+    {
+        string cache = EffectiveCache(settings);
+        string key = Key(settings, mode);
+        if (!refresh && ValidReceipt(cache, mode, key) != null)
+        {
+            if (progress != null) progress("Using saved preparation.");
+            return;
+        }
+        var result = new PrepReceipt { Key = key, LibraryCandidates = -1 };
+        int crashed = 0;
+        bool driverStage = false;
+        result.HadPipelineBook = HasData(Pipelines(cache, "known-pipelines.bin"));
+        RunCommand(settings, new[] { mode, Path.GetDirectoryName(Game(settings)) }, progress, line =>
+        {
+            Match summary = ShaderSummary.Match(line);
+            if (summary.Success)
+            {
+                result.ShaderCount = Count(summary, 1);
+                result.UnsupportedShaders = Count(summary, 2);
+            }
+            summary = PipelineSummary.Match(line);
+            if (summary.Success)
+            {
+                result.NoHostPipelines = Count(summary, 1);
+                crashed = Count(summary, 2);
+                driverStage = true;
+            }
+            summary = LibrarySummary.Match(line);
+            if (summary.Success)
+            {
+                result.LibraryCount = Count(summary, 1);
+                result.LibraryCandidates = Count(summary, 2);
+            }
+        });
+        string shaders = Path.Combine(cache, "shaders");
+        if (Directory.Exists(shaders))
+            result.SampleShader = Directory.EnumerateFiles(shaders, "*", SearchOption.AllDirectories)
+                .FirstOrDefault(HasData);
+        if (result.ShaderCount <= 0 || result.SampleShader == null)
+            throw new InvalidOperationException("The shader scan did not save its cache. See the latest VI preparation log.");
+        if (mode == "preload" && (!driverStage || crashed > 0 || result.LibraryCandidates < 0 ||
+            (result.LibraryCandidates > 0 && (result.LibraryCount <= 0 || !HasData(Pipelines(cache, "host-pipelines.bin"))))))
+            throw new InvalidOperationException("The pipeline preparation did not finish. Its completed work is kept. See the latest VI preparation log.");
+        // Zero previously seen PSOs is valid. Once gameplay creates the first book, warm it once.
+        // Unsupported outcomes are recorded as counts and are never reported as built.
+        WriteAtomic(ReceiptPath(cache, mode, key), new JavaScriptSerializer().Serialize(result));
+        if (mode == "preload")
+        {
+            result.Key = Key(settings, "shaders");
+            WriteAtomic(ReceiptPath(cache, "shaders", result.Key), new JavaScriptSerializer().Serialize(result));
+        }
+        if (progress != null)
+            progress(result.UnsupportedShaders == 0 && result.NoHostPipelines == 0
+                ? "Preparation saved." : "Preparation saved. Unsupported shaders and pipelines are listed in the log.");
+    }
+
+    private static void RunCommand(ViSettings settings, string[] args, Action<string> progress, Action<string> record)
+    {
+        string logDir = LogsDirectory;
+        Directory.CreateDirectory(logDir);
+        string logPath = Path.Combine(logDir, args[0] + "-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff") + ".log");
+        using (var writer = new StreamWriter(logPath, false, new UTF8Encoding(false)))
+        using (var process = new Process { StartInfo = StartInfo(settings, args, true) })
+        {
+            writer.WriteLine(process.StartInfo.Arguments);
+            var progressClock = Stopwatch.StartNew();
+            DataReceivedEventHandler line = (sender, e) =>
+            {
+                if (e.Data == null) return;
+                lock (writer)
+                {
+                    writer.WriteLine(e.Data);
+                    if (record != null) record(e.Data);
+                    if (progress != null && e.Data.Length <= 160 &&
+                        (e.Data.Contains("shaders in the cache") || e.Data.Contains("pipelines known") ||
+                         e.Data.Contains("in the library") || e.Data.StartsWith("Downloading ", StringComparison.Ordinal)) &&
+                        progressClock.ElapsedMilliseconds >= 350)
+                    {
+                        progress(e.Data);
+                        progressClock.Restart();
+                    }
+                }
+            };
+            process.OutputDataReceived += line;
+            process.ErrorDataReceived += line;
+            process.Start();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            process.WaitForExit();
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException("VI " + args[0] + " exited with code " + process.ExitCode + ".\n\n" + logPath);
+        }
+    }
+}

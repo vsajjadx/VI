@@ -4,28 +4,13 @@ VI is an experimental Windows x64 compatibility layer for Xbox Series titles. It
 
 ## Windows download
 
-Download the [latest release](https://github.com/vsajjadx/VI/releases/latest) and extract it next to the original `game_scarlett_master.exe`. Keep the `VI-Runtime` folder with both launchers. Open **VI.exe** to play directly. On a fresh setup it finds the title beside it and selects Series S with 1080p output and VSync.
+Download the [latest Windows release](https://github.com/vsajjadx/VI/releases/latest) and extract it next to your own `game_scarlett_master.exe`. Start with **GTA-VI.exe** to play directly, or open **VI-Settings.exe** to change the profile and prepare shaders. Keep the `VI-Runtime` folder beside both files.
 
-Open **VI-Settings.exe** to change those settings. **Save settings** and **Play** save the same profile used by direct play. A fresh profile uses DLSS Quality and FSR 2× when both are available. With the SDK unavailable, it starts with the title's upscaler. The ZIP includes the signed AMD FidelityFX Frame Generation runtime. **Install DLSS files** in VI Settings fetches NVIDIA Streamline from NVIDIA.
+The Windows package uses the VIctory-Neo-based engine. See the [package guide](docs/vi-windows.md) for runtime options, persistent shader preparation and corresponding engine source. Press **F1** for game settings and **F10** for the optional FPS display.
 
-VI accepts a compatible title dump supplied by the user. Windows 10 or 11 x64, an AVX2 CPU and a recent Direct3D 12 driver are required. Available frame generation modes depend on the graphics card and installed runtime files.
+## Building the original VI runtime
 
-## Features
-
-- Native 1920 × 1080 output, higher resolutions, ultrawide and Series X or Series S profiles.
-- AMD FSR 2×, D3D12 Multi FG up to 6×, and NVIDIA DLSS Frame Generation on supported cards.
-- Direct play and settings use the same saved profile.
-- Optional shader preload with progress for each stage. A successful preload is reused on subsequent launches when the title, runtime and graphics driver remain compatible.
-- The first-scene graphics option prioritizes visible textures and pipelines while the title starts.
-- A dark in-game settings panel opens in the upper-left corner with **F1**. Press **F10** to toggle the FPS display.
-- DualSense and DualSense Edge gameplay controls and vibration over USB and Bluetooth.
-
-By default VI keeps its cache in `VI-Cache` beside the selected title executable. Use **Cache folder** in VI Settings to choose a different location and see the available space. Allow about 10 GiB for the cache. Save the settings to use the same location from **VI.exe**. CLI users can set `VI_CACHE_DIR` or `[paths].cache_dir` in `vi.toml`.
-
-Runtime data and logs live under `%LOCALAPPDATA%\VI`. Launcher settings live under `%LOCALAPPDATA%\VI-Settings`.
-
-## Build from source
-
+The commands below are for the existing VI runtime and its launcher. The Windows package has its own build instructions in the [package guide](docs/vi-windows.md).
 Install the pinned Rust toolchain and the Visual Studio C++ Build Tools. Use a Visual Studio developer shell.
 
 ```powershell
