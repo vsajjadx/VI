@@ -291,3 +291,19 @@ lighting. This window measures the three switches together.
 
 The installed runtime SHA-256 is
 `9f79884583f48b02115b5f5945147e49aa02d97b7831f0a1f6ffe7108e0f082e`.
+
+## Retained startup upload buffers
+
+The local native profile now selects `VI_SEND_KEEP_STARTUP=1` on the same
+runtime. This retains already committed startup upload buffers through the
+soft memory-pressure check, so the first scene can reuse them. Buffer
+contents, copies and fence ordering are unchanged. The allocation still
+obeys the startup admission checks.
+
+With the same save, warm cache and frame generation off, the first scene
+gap fell from 1,880 to 1,572 ms. The longer background worker batch near
+entry fell from 861 to 677 ms. The 16-second exterior sample averaged
+19.55 native FPS, compared with 19.40. The display p95 was 66.73 ms, the
+maximum was 83.38 ms and no interval exceeded 100 ms. The exterior check
+showed the character, buildings and vegetation with their textures and
+lighting. These measurements cover the sampled scene on the same system.
