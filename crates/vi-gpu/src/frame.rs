@@ -186,6 +186,8 @@ pub(crate) extern "system" fn wait(
     flags: u32,
     token: *mut u64,
 ) -> HRESULT {
+    #[cfg(windows)]
+    let mut called = crate::host::HitchSpan::new("the title's frame tick calculation");
     let origin = kind == ORIGIN;
     let (mut tick, mut wait) = next_tick(kind);
     let limit = Duration::from_millis(u64::from(timeout_ms));
@@ -203,6 +205,9 @@ pub(crate) extern "system" fn wait(
         tick -= 1;
         wait = Duration::ZERO;
     }
+    #[cfg(windows)]
+    called.next("the title's frame wait");
+    #[cfg(not(windows))]
     let _called = crate::timeline::span("the title's frame wait");
     let hr = if wait > limit {
         std::thread::sleep(limit);
@@ -246,7 +251,10 @@ pub(crate) extern "system" fn wait(
         // made here, after our own clock's wait (above), on the title's
         // thread with no lock of ours held.
         #[cfg(windows)]
-        crate::streamline::frame_begins(frame);
+        {
+            called.next("reflex at the title's frame token");
+            crate::streamline::frame_begins(frame);
+        }
         pace::begun();
         if !token.is_null() {
             // SAFETY: checked non-null; the title passes its token.

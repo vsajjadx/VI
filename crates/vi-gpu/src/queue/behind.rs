@@ -872,7 +872,7 @@ pub(super) fn submit(this: This, lists: &[This]) {
 fn room(queued: u64) {
     if queued > runs_most() as u64 {
         let began = Instant::now();
-        let _waiting = crate::timeline::span("a submission waits for room in the line");
+        let _waiting = crate::host::HitchSpan::new("a submission waits for room in the line");
         LANE.wait_runs(runs_most());
         STATS[ROOM].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     }
@@ -942,7 +942,7 @@ pub(super) fn present(
     STATS[PRESENTS].fetch_add(1, Relaxed);
     LANE.push(this as usize, [Job::Present(texture, overlay, shown)]);
     let began = Instant::now();
-    let _waiting = crate::timeline::span("a present waits for the one before it to be sent");
+    let _waiting = crate::host::HitchSpan::new("a present waits for the one before it to be sent");
     LANE.wait_presents(frames_most());
     STATS[AT_PRESENT].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
 }

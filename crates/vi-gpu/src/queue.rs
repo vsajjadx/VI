@@ -625,6 +625,9 @@ fn execute_tagged(this: This, count: u32, lists: *const This, token: u64) {
     }
     #[cfg(not(windows))]
     let _ = token;
+    #[cfg(windows)]
+    let _called = crate::host::HitchSpan::new("the title's ExecuteCommandLists");
+    #[cfg(not(windows))]
     let _called = crate::timeline::span("the title's ExecuteCommandLists");
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::timeline::title_thread();

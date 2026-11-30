@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -28,6 +28,7 @@ pub const PROVIDER: Guid = Guid {
 
 pub const E_PENDING: HRESULT = 0x8000_000A_u32 as i32;
 pub const E_ABORT: HRESULT = 0x8000_4004_u32 as i32;
+pub(crate) const E_OUTOFMEMORY: HRESULT = 0x8007_000E_u32 as i32;
 pub const E_NOTIMPL: HRESULT = 0x8000_4001_u32 as i32;
 pub const E_INVALIDARG: HRESULT = 0x8007_0057_u32 as i32;
 pub const E_NOT_SUFFICIENT_BUFFER: HRESULT = 0x8007_007A_u32 as i32;
@@ -490,11 +491,18 @@ const OP_GET_RESULT: u32 = 2;
 const OP_CANCEL: u32 = 3;
 const OP_CLEANUP: u32 = 4;
 
+const STATUS_QUEUED: u8 = 1;
+const STATUS_STARTED: u8 = 2;
+const STATUS_CANCELED: u8 = 3;
+
 /// One call in flight, until its result is taken or it fails.
 struct Call {
     provider: Provider,
     context: usize,
     identity: usize,
+    // zero for normal providers; a status worker arbitrates entry to a
+    // durable operation against cancellation with this one state.
+    status_work: AtomicU8,
     done: Mutex<bool>,
     finished: Condvar,
 }
@@ -566,6 +574,16 @@ pub fn XAsyncBegin(
     _identity_name: *const u8,
     provider: Option<Provider>,
 ) -> HRESULT {
+    begin(block, context, identity, provider, 0)
+}
+
+fn begin(
+    block: *mut AsyncBlock,
+    context: *mut c_void,
+    identity: *const c_void,
+    provider: Option<Provider>,
+    status_work: u8,
+) -> HRESULT {
     let Some(provider) = provider else {
         return E_INVALIDARG;
     };
@@ -593,6 +611,7 @@ pub fn XAsyncBegin(
         provider,
         context: context as usize,
         identity: identity as usize,
+        status_work: AtomicU8::new(status_work),
         done: Mutex::new(false),
         finished: Condvar::new(),
     });
@@ -660,6 +679,16 @@ pub fn XAsyncComplete(block: *mut AsyncBlock, result: HRESULT, required_size: us
 /// provider already completed it, the title may have begun another call on
 /// the block, which a second complete by block would end.
 fn complete_call(call: &Call, block: *mut AsyncBlock, result: HRESULT, required_size: usize) {
+    complete_call_on(call, block, result, required_size, None);
+}
+
+fn complete_call_on(
+    call: &Call,
+    block: *mut AsyncBlock,
+    result: HRESULT,
+    required_size: usize,
+    selected: Option<Arc<Queue>>,
+) {
     extern "system" fn complete(block: *mut c_void, _canceled: bool) {
         let block = block.cast::<AsyncBlock>();
         // SAFETY: read before the status was published; see below.
@@ -689,7 +718,7 @@ fn complete_call(call: &Call, block: *mut AsyncBlock, result: HRESULT, required_
     drop(done);
     if routine.is_some() {
         let task = Task::new(block.cast(), complete);
-        match queue(handle) {
+        match selected.or_else(|| queue(handle)) {
             Some(queue) if queue.submit(COMPLETION, 0, task) == S_OK => {}
             _ => task.run(true),
         }
@@ -726,6 +755,12 @@ pub fn XAsyncGetResultSize(block: *mut AsyncBlock, out: *mut usize) -> HRESULT {
 pub fn XAsyncCancel(block: *mut AsyncBlock) {
     if let Some(call) = call(block) {
         if *lock(&call.done) {
+            return;
+        }
+        if matches!(
+            call.status_work.compare_exchange(STATUS_QUEUED, STATUS_CANCELED, Ordering::AcqRel, Ordering::Acquire),
+            Err(STATUS_STARTED | STATUS_CANCELED)
+        ) {
             return;
         }
         call.provider(OP_CANCEL, block, 0, std::ptr::null_mut());
@@ -884,6 +919,120 @@ pub fn pending_with(
     if hr < 0 {
         // SAFETY: refused before the call existed; still ours.
         drop(unsafe { Box::from_raw(context) });
+    }
+    hr
+}
+
+pub(crate) type PendingTask = Box<dyn FnOnce() + Send>;
+
+/// Submit a status-only operation, preserving the block's work and completion
+/// ports. The work-port callback hands the owned task to the supplied worker
+/// so a manual or immediate dispatch never performs blocking I/O itself.
+pub(crate) fn pending_status(
+    block: *mut AsyncBlock,
+    identity: *const c_void,
+    work: impl FnOnce() -> HRESULT + Send + 'static,
+    dispatch: fn(PendingTask) -> HRESULT,
+) -> HRESULT {
+    type Work = Box<dyn FnOnce() -> HRESULT + Send>;
+    type State = Mutex<Option<(Work, fn(PendingTask) -> HRESULT)>>;
+
+    struct Queued {
+        call: Arc<Call>,
+        queue: Arc<Queue>,
+        block: usize,
+        work: Work,
+        dispatch: fn(PendingTask) -> HRESULT,
+    }
+
+    struct Finished {
+        call: Arc<Call>,
+        queue: Arc<Queue>,
+        block: usize,
+        hr: HRESULT,
+    }
+
+    extern "system" fn finish(context: *mut c_void, _: bool) {
+        // SAFETY: the pool owns this box and invokes it once.
+        let Finished { call, queue, block, hr } = *unsafe { Box::from_raw(context.cast::<Finished>()) };
+        complete_call_on(&call, block as *mut AsyncBlock, hr, 0, Some(queue));
+    }
+
+    extern "system" fn hand_off(context: *mut c_void, canceled: bool) {
+        // SAFETY: the work port owns this box and invokes it once.
+        let Queued { call, queue, block, work, dispatch } = *unsafe { Box::from_raw(context.cast::<Queued>()) };
+        if canceled {
+            complete_call_on(&call, block as *mut AsyncBlock, E_ABORT, 0, Some(queue));
+            return;
+        }
+        let pending = call.clone();
+        let selected = queue.clone();
+        let hr = dispatch(Box::new(move || {
+            if pending
+                .status_work
+                .compare_exchange(STATUS_QUEUED, STATUS_STARTED, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+                || *lock(&pending.done)
+            {
+                return;
+            }
+            let hr = work();
+            // A completion callback can wait for another save. Dispatch
+            // it off the serial save worker, even for an immediate port.
+            let finished = Box::into_raw(Box::new(Finished { call: pending, queue: selected, block, hr }));
+            POOL.submit(Task::new(finished.cast(), finish));
+        }));
+        if hr < 0 {
+            complete_call_on(&call, block as *mut AsyncBlock, hr, 0, Some(queue));
+        }
+    }
+
+    extern "system" fn provider(op: u32, data: *const ProviderData) -> HRESULT {
+        // SAFETY: the runtime passes valid provider data.
+        let data = unsafe { &*data };
+        let state = data.context.cast::<State>();
+        match op {
+            // SAFETY: consumes the provider's reference once.
+            OP_CLEANUP => drop(unsafe { Arc::from_raw(state) }),
+            OP_BEGIN => {
+                let Some(call) = call(data.block) else {
+                    return E_ABORT;
+                };
+                // SAFETY: begin holds a reference to the state, and the
+                // async block is valid until this dispatch returns.
+                let work = lock(unsafe { &*state }).take();
+                let handle = unsafe { (*data.block).queue };
+                let Some((work, dispatch)) = work else {
+                    return E_ABORT;
+                };
+                let Some(queue) = queue(handle) else {
+                    return E_INVALIDARG;
+                };
+                let queued = Box::into_raw(Box::new(Queued {
+                    call,
+                    queue: queue.clone(),
+                    block: data.block as usize,
+                    work,
+                    dispatch,
+                }));
+                let hr = queue.submit(WORK, 0, Task::new(queued.cast(), hand_off));
+                if hr < 0 {
+                    // SAFETY: the port refused the task and cannot run it.
+                    drop(unsafe { Box::from_raw(queued) });
+                }
+                return hr;
+            }
+            _ => {}
+        }
+        S_OK
+    }
+
+    let state: Arc<State> = Arc::new(Mutex::new(Some((Box::new(work), dispatch))));
+    let context = Arc::into_raw(state.clone());
+    let hr = begin(block, context.cast_mut().cast(), identity, Some(provider), STATUS_QUEUED);
+    if hr < 0 {
+        // SAFETY: begin refused the call and did not take its reference.
+        drop(unsafe { Arc::from_raw(context) });
     }
     hr
 }

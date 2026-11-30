@@ -6659,8 +6659,15 @@ impl Host {
         let mut settled = std::time::Duration::ZERO;
         // One write-watch asking for everything the submission refreshes
         // (`VI_ASK_ONCE`): per copy, the span of its refreshed ranges.
-        if crate::watch::once() {
-            batch.copy_spans(runs);
+        let ask_once = crate::watch::once();
+        let front = refresh_front();
+        let fused = ask_once && front && crate::asked_for!("VI_FRONT_FUSED_SCAN");
+        if ask_once {
+            if fused {
+                batch.plan_front(runs, &parts);
+            } else {
+                batch.copy_spans(runs);
+            }
             let Batch { spans, ranges, .. } = &mut batch;
             ranges.clear();
             ranges.extend(spans.iter().filter(|s| s.0.asked_ahead()).map(|s| (s.1, s.2)));
@@ -6694,8 +6701,8 @@ impl Host {
         // What flights in the air may write.
         let air = line().written.clone();
         stage.next("submit: refreshes ahead of writes");
-        if refresh_front() {
-            batch.refresh_front(runs, &parts);
+        if front {
+            batch.refresh_front(runs, &parts, fused);
         } else if ahead_of_writes() {
             batch.refresh_ahead(runs, |list, i| own.as_ref().is_some_and(|own| own.takes(list, i)));
         }
@@ -6721,7 +6728,7 @@ impl Host {
         // added, the next submission's refresh of these pages moves here.
         // Without refreshes in front the flush above did it already.
         let landed = crate::memory::landed();
-        if refresh_front() {
+        if front {
             for (shadow, from, to) in landed {
                 if crate::watch::light() && lean::polled(lean::Poll::Landed, &shadow, from, to - from) {
                     continue;
@@ -9179,6 +9186,9 @@ struct Batch {
     /// [`Batch::refresh_front`]'s walk over the steps.
     ranges: Vec<(usize, usize)>,
     touches: Vec<Touch>,
+    /// Positions of front texture steps from the fused scan. the submitted
+    /// lists own their staging references until the refresh consumes them.
+    front_textures: Vec<(usize, usize)>,
     /// Ranges shaders write, declared to their copies since the submission
     /// last wrote title memory ([`lean::declare_across`]).
     declared: lean::Declared,
@@ -9193,6 +9203,13 @@ struct Batch {
     /// dropped: for the rest of the submission every title write clears
     /// everything, as before.
     range_off: bool,
+}
+
+#[derive(Default)]
+struct FrontSpanScan {
+    whole: sets::Once,
+    part: sets::Once,
+    last: (usize, usize),
 }
 
 thread_local! {
@@ -9363,7 +9380,49 @@ mod keep_tests {
 
 #[cfg(test)]
 mod written_spans_tests {
-    use super::{Touch, front_spans, split, written_spans};
+    use std::sync::Arc;
+
+    use super::{Batch, Step, Touch, front_spans, sets, split, written_spans};
+
+    #[test]
+    fn fused_scan_preserves_whole_and_front_span_order() {
+        let shadow = |at| crate::shadow::Shadow::unbacked(at, std::ptr::null_mut(), 64, false);
+        let (a, b, c) = (shadow(100), shadow(200), shadow(300));
+        let id = |shadow: &Arc<_>| Arc::as_ptr(shadow) as usize;
+        let set = Arc::new(sets::CopySet::new(
+            2,
+            vec![
+                sets::Member { shadow: a.clone(), at: 101, len: 2 },
+                sets::Member { shadow: b.clone(), at: 201, len: 3 },
+            ],
+        ));
+        let first = [
+            Step::GpuWrite(b.clone(), 200, 64),
+            Step::RefreshSet(set.clone()),
+            Step::Refresh(a.clone(), 103, 2),
+            Step::RefreshSet(set.clone()),
+            Step::Refresh(c.clone(), 305, 8),
+        ];
+        let second = [
+            Step::RefreshSet(set),
+            Step::GpuWrite(a.clone(), 100, 64),
+            Step::Refresh(a.clone(), 110, 4),
+            Step::Refresh(b.clone(), 207, 4),
+        ];
+        let mut batch = Batch::default();
+        let mut scan = super::FrontSpanScan::default();
+        batch.fused_front_list(&first, 0, false, &mut scan);
+        batch.fused_front_list(&second, 1, true, &mut scan);
+
+        assert_eq!(
+            batch.spans.iter().map(|(s, from, to)| (id(s), *from, *to)).collect::<Vec<_>>(),
+            [(id(&a), 101, 114), (id(&b), 201, 211), (id(&c), 305, 313)],
+        );
+        assert_eq!(
+            front_spans(batch.touches.drain(..)),
+            [(id(&b), 201, 211), (id(&a), 101, 105), (id(&c), 305, 313)],
+        );
+    }
 
     #[test]
     fn everything_is_refreshed_in_front_but_what_a_part_gave_its_shaders() {
@@ -9494,6 +9553,7 @@ impl Batch {
         self.spans_at.clear();
         self.ranges.clear();
         self.touches.clear();
+        self.front_textures.clear();
         self.declared.clear();
         self.sets.clear();
         self.kept.clear();
@@ -9518,24 +9578,76 @@ impl Batch {
         for list in runs {
             for step in &list.deferred().copies {
                 for (shadow, address, len) in sets::refreshes(step, &mut once) {
-                    let (from, to) = (address, address + len);
-                    let key = std::sync::Arc::as_ptr(shadow) as usize;
-                    let at = if last.0 == key && key != 0 {
-                        last.1
-                    } else {
-                        match self.spans_at.entry(key) {
-                            std::collections::hash_map::Entry::Occupied(at) => *at.get(),
-                            std::collections::hash_map::Entry::Vacant(place) => {
-                                place.insert(self.spans.len());
-                                self.spans.push((shadow.clone(), from, to));
-                                self.spans.len() - 1
-                            }
-                        }
-                    };
-                    last = (key, at);
-                    let span = &mut self.spans[at];
-                    (span.1, span.2) = (span.1.min(from), span.2.max(to));
+                    self.add_copy_span(shadow, address, address + len, &mut last);
                 }
+            }
+        }
+    }
+
+    fn add_copy_span(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>, from: usize, to: usize, last: &mut (usize, usize)) {
+        let key = std::sync::Arc::as_ptr(shadow) as usize;
+        let at = if last.0 == key && key != 0 {
+            last.1
+        } else {
+            match self.spans_at.entry(key) {
+                std::collections::hash_map::Entry::Occupied(at) => *at.get(),
+                std::collections::hash_map::Entry::Vacant(place) => {
+                    place.insert(self.spans.len());
+                    self.spans.push((shadow.clone(), from, to));
+                    self.spans.len() - 1
+                }
+            }
+        };
+        *last = (key, at);
+        let span = &mut self.spans[at];
+        (span.1, span.2) = (span.1.min(from), span.2.max(to));
+    }
+
+    /// VI_FRONT_FUSED_SCAN=1 scans the recorded CPU steps once when both
+    /// ask-once and front refresh are active. only the submitting thread
+    /// reads this plan. title, staging and card bytes take the same paths.
+    /// add the copy-spans and front-refresh walk times to compare with the
+    /// two separate walks (1.00 and 1.35 ms in the 35.03 FPS CodGard run).
+    fn plan_front(&mut self, runs: &[&HostList], parts: &[usize]) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::info!("VI_FRONT_FUSED_SCAN=1: compare copy spans plus front refreshes with the two separate walks"));
+        let _walk = lean::walking(lean::Walk::CopySpans);
+        self.spans.clear();
+        self.spans_at.clear();
+        self.touches.clear();
+        self.front_textures.clear();
+        let mut scan = FrontSpanScan::default();
+        for (n, list) in runs.iter().enumerate() {
+            self.fused_front_list(&list.deferred().copies, n, parts.contains(&n), &mut scan);
+        }
+    }
+
+    fn fused_front_list(&mut self, steps: &[Step], list: usize, starts_part: bool, scan: &mut FrontSpanScan) {
+        if starts_part {
+            self.touches.push(Touch::Part);
+            scan.part.clear();
+        }
+        for (index, step) in steps.iter().enumerate() {
+            match step {
+                Step::Refresh(..) | Step::RefreshSet(_) => {
+                    // the first occurrence over the whole submission is
+                    // also the first in its part. later parts only add front
+                    // touches for the same immutable members.
+                    let whole = match step {
+                        Step::RefreshSet(set) => scan.whole.first(set),
+                        _ => true,
+                    };
+                    for (shadow, from, len) in sets::refreshes(step, &mut scan.part) {
+                        let to = from + len;
+                        if whole {
+                            self.add_copy_span(shadow, from, to, &mut scan.last);
+                        }
+                        self.touches.push(Touch::Refresh(std::sync::Arc::as_ptr(shadow) as usize, from, to));
+                    }
+                }
+                Step::GpuWrite(shadow, ..) => self.touches.push(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
+                Step::Texture(_) if wide_textures() => self.front_textures.push((list, index)),
+                _ => {}
             }
         }
     }
@@ -9739,10 +9851,10 @@ impl Batch {
 
     /// Before the steps of `runs` ([`refresh_front`]), a new part of the
     /// submission beginning at each of `parts`.
-    fn refresh_front(&mut self, runs: &[&HostList], parts: &[usize]) {
+    fn refresh_front(&mut self, runs: &[&HostList], parts: &[usize], fused: bool) {
         // The copies refreshed, by address: as the submission's one asking
         // found them, or found here.
-        if self.spans.is_empty() {
+        if !fused && self.spans.is_empty() {
             self.copy_spans(runs);
         }
         // The walk over the steps is timed ([`lean::walking`]); the guard goes
@@ -9750,35 +9862,53 @@ impl Batch {
         let (due, found) = {
             let _walk = lean::walking(lean::Walk::RefreshFront);
             let mut due = Vec::new();
-            self.touches.clear();
-            // A set already taken in the same part adds nothing new to the
-            // spans; a new part takes it again, because what a part refreshes
-            // of a copy given to shaders in an earlier part widens its span.
-            let mut once = sets::Once::default();
-            for (n, list) in runs.iter().enumerate() {
-                if parts.contains(&n) {
-                    self.touches.push(Touch::Part);
-                    once.clear();
+            if fused {
+                // choose the textures at the usual point, after a possible
+                // settle. each list is locked only once for its recorded
+                // texture positions. the list owns all the references.
+                let mut textures = std::mem::take(&mut self.front_textures);
+                for group in textures.chunk_by(|a, b| a.0 == b.0) {
+                    let deferred = runs[group[0].0].deferred();
+                    for &(_, index) in group {
+                        if let Step::Texture(staging) = &deferred.copies[index]
+                            && self.texture_due(staging)
+                        {
+                            due.push(staging.clone());
+                        }
+                    }
                 }
-                for step in &list.deferred().copies {
-                    match step {
-                        Step::Refresh(..) | Step::RefreshSet(_) => {
-                            for (shadow, at, len) in sets::refreshes(step, &mut once) {
-                                self.touches.push(Touch::Refresh(std::sync::Arc::as_ptr(shadow) as usize, at, at + len));
+                textures.clear();
+                self.front_textures = textures;
+            } else {
+                self.touches.clear();
+                // A set already taken in the same part adds nothing new to the
+                // spans; a new part takes it again, because what a part refreshes
+                // of a copy given to shaders in an earlier part widens its span.
+                let mut once = sets::Once::default();
+                for (n, list) in runs.iter().enumerate() {
+                    if parts.contains(&n) {
+                        self.touches.push(Touch::Part);
+                        once.clear();
+                    }
+                    for step in &list.deferred().copies {
+                        match step {
+                            Step::Refresh(..) | Step::RefreshSet(_) => {
+                                for (shadow, at, len) in sets::refreshes(step, &mut once) {
+                                    self.touches.push(Touch::Refresh(std::sync::Arc::as_ptr(shadow) as usize, at, at + len));
+                                }
                             }
-                        }
-                        Step::GpuWrite(shadow, ..) => self.touches.push(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
-                        Step::Texture(staging) if wide_textures() => {
-                            if self.texture_due(staging) {
-                                due.push(staging.clone());
+                            Step::GpuWrite(shadow, ..) => self.touches.push(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
+                            Step::Texture(staging) if wide_textures() => {
+                                if self.texture_due(staging) {
+                                    due.push(staging.clone());
+                                }
                             }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
             }
-            let found = front_spans(self.touches.drain(..));
-            (due, found)
+            (due, front_spans(self.touches.drain(..)))
         };
         let spans: Vec<_> = found
             .into_iter()

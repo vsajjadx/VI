@@ -123,7 +123,17 @@ static SPARE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
 /// submissions must not take it before the first large scene upload.
 static STARTUP_SPARE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
 static STARTUP_UNTIL: AtomicU64 = AtomicU64::new(0);
+// read and set with STARTUP_SPARE held, so the last consumer cannot close
+// the window while the worker may still add a buffer.
+static STARTUP_STOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const STARTUP_SMALL: u64 = 512 << 20;
+
+/// VI_SEND_KEEP_STARTUP=1 keeps the already committed intro buffers
+/// through soft memory pressure until the first matching scene sends.
+fn keep_startup() -> bool {
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    *KEEP.get_or_init(|| std::env::var_os("VI_SEND_KEEP_STARTUP").is_some_and(|v| v == "1"))
+}
 
 /// VI_SEND_WARM_STARTUP=1 makes the two large upload classes in the
 /// background while the title displays its intro. The 1080p run with
@@ -151,7 +161,19 @@ pub(super) fn warm_startup(host: &'static Host) {
                     break;
                 }
                 let Some(memory) = allocate(host, size) else { break };
-                STARTUP_SPARE.lock().unwrap_or_else(|e| e.into_inner()).push(memory);
+                let mut spare = STARTUP_SPARE.lock().unwrap_or_else(|e| e.into_inner());
+                if keep_startup() && coarse_ms() >= STARTUP_UNTIL.load(Ordering::Acquire) {
+                    drop(spare);
+                    break;
+                }
+                spare.push(memory);
+            }
+            if keep_startup() {
+                let spare = STARTUP_SPARE.lock().unwrap_or_else(|e| e.into_inner());
+                STARTUP_STOCKED.store(true, Ordering::Relaxed);
+                if spare.is_empty() {
+                    STARTUP_UNTIL.store(0, Ordering::Release);
+                }
             }
         }) {
             tracing::warn!(%error, "initial upload buffers will be made on demand");
@@ -192,9 +214,13 @@ fn allocation_size(bytes: u64, limit: u64, fit_large: bool) -> u64 {
 
 fn memory(host: &Host, size: u64) -> Option<Memory> {
     let until = STARTUP_UNTIL.load(Ordering::Acquire);
-    if until > 0 && (coarse_ms() >= until || crate::residency::pressured()) {
-        let discarded = std::mem::take(&mut *STARTUP_SPARE.lock().unwrap_or_else(|e| e.into_inner()));
-        drop(discarded);
+    let keep = until > 0 && keep_startup();
+    let pressured = until > 0 && crate::residency::pressured();
+    if until > 0 && (coarse_ms() >= until
+        || keep && crate::residency::upload_refused()
+        || pressured && (!keep || crate::residency::headroom().is_none_or(|left| left < 2 << 30)
+            || crate::residency::critical_commit())) {
+        discard_startup(keep);
     }
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
@@ -202,7 +228,26 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
             return Some(m);
         }
     }
-    if until > 0 && size > STARTUP_SMALL / 2 {
+    if keep && size > STARTUP_SMALL / 4 && STARTUP_UNTIL.load(Ordering::Acquire) > 0 {
+        let reused = {
+            let mut spare = STARTUP_SPARE.lock().unwrap_or_else(|e| e.into_inner());
+            let buffer = startup_slot(spare.iter().map(|m| m.size), size).map(|slot| spare.swap_remove(slot));
+            if spare.is_empty() && STARTUP_STOCKED.load(Ordering::Relaxed) {
+                STARTUP_UNTIL.store(0, Ordering::Release);
+            }
+            buffer
+        };
+        if let Some(m) = reused {
+            tracing::info!(needed_mib = size >> 20, reserved_mib = m.size >> 20, pressured,
+                "reused an upload buffer prepared during startup");
+            return Some(m);
+        }
+        if pressured && size > STARTUP_SMALL {
+            // a new large commitment must not compete with idle reservations
+            // that could not serve it. driver releases run outside the lock.
+            discard_startup(true);
+        }
+    } else if !keep && until > 0 && size > STARTUP_SMALL / 2 {
         let mut spare = STARTUP_SPARE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(m) = take_fitting(&mut spare, size) {
             tracing::info!(needed_mib = size >> 20, reserved_mib = m.size >> 20, "reused an upload buffer prepared during startup");
@@ -212,6 +257,31 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
     static FIT_LARGE: OnceLock<bool> = OnceLock::new();
     let fit_large = *FIT_LARGE.get_or_init(|| std::env::var_os("VI_SEND_FIT_LARGE").is_some_and(|v| v == "1"));
     allocate(host, allocation_size(size, kept(), fit_large))
+}
+
+fn discard_startup(close: bool) {
+    let mut spare = STARTUP_SPARE.lock().unwrap_or_else(|e| e.into_inner());
+    if close {
+        STARTUP_UNTIL.store(0, Ordering::Release);
+    }
+    let discarded = std::mem::take(&mut *spare);
+    drop(spare);
+    drop(discarded);
+}
+
+/// only cpu upload storage is selected here, on the submit thread. the
+/// dirty ranges still go once from the cpu mirror into this mapping, then
+/// to the same card buffers for the shaders. the byte count is unchanged.
+/// the 36.53 fps run made 256 and 885 mib sends for 176 and 270 ms at
+/// scene entry, even though intro work had made 512 and 960 mib buffers.
+fn startup_slot(sizes: impl Iterator<Item = u64>, size: u64) -> Option<usize> {
+    if size <= STARTUP_SMALL / 4 {
+        return None;
+    }
+    sizes.enumerate()
+        .filter(|&(_, capacity)| capacity >= size && (size > STARTUP_SMALL || capacity <= STARTUP_SMALL))
+        .min_by_key(|&(_, capacity)| capacity)
+        .map(|(slot, _)| slot)
 }
 
 fn take_fitting(spare: &mut Vec<Memory>, size: u64) -> Option<Memory> {
@@ -248,7 +318,17 @@ fn allocate(host: &Host, size: u64) -> Option<Memory> {
 
 #[cfg(test)]
 mod tests {
-    use super::allocation_size;
+    use super::{allocation_size, startup_slot};
+
+    #[test]
+    fn startup_uploads_keep_the_large_buffer_for_the_scene() {
+        let mib = 1 << 20;
+        assert_eq!(startup_slot([960 * mib, 512 * mib].into_iter(), 255 * mib), Some(1));
+        assert_eq!(startup_slot([960 * mib].into_iter(), 255 * mib), None);
+        assert_eq!(startup_slot([960 * mib, 512 * mib].into_iter(), 885 * mib), Some(0));
+        assert_eq!(startup_slot([512 * mib, 960 * mib].into_iter(), 1040 * mib), None);
+        assert_eq!(startup_slot([512 * mib, 960 * mib].into_iter(), 128 * mib), None);
+    }
 
     #[test]
     fn large_sends_fit_the_pool_or_use_the_requested_aligned_size() {

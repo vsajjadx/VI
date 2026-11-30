@@ -15,6 +15,7 @@
 //! it needs the line of submissions (`VI_THIN=1` or
 //! `VI_ASYNC_SUBMIT=1`) and DLSS upscaling.
 
+use std::cell::UnsafeCell;
 use std::ffi::{CStr, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
@@ -37,6 +38,7 @@ const FRAMEGEN: &str = "amd_fidelityfx_framegeneration_dx12.dll";
 const CREATE_BACKEND_DX12: u64 = 0x0000_0002;
 const CREATE_FRAMEGENERATION: u64 = 0x0002_0001;
 const CONFIGURE_FRAMEGENERATION: u64 = 0x0002_0002;
+const DISPATCH_FRAMEGENERATION: u64 = 0x0002_0003;
 const DISPATCH_PREPARE_V2: u64 = 0x0002_000c;
 const CREATE_FRAMEGENERATION_VERSION: u64 = 0x0002_000e;
 /// `ffxCreateContextDescFrameGenerationHudless` (a header and one format, laid
@@ -211,6 +213,32 @@ struct CreateBackend {
     device: *mut c_void,
 }
 
+/// the stable callback descriptor in AMD's SDK 2.4.0 ffx_framegeneration.h.
+#[repr(C)]
+struct DispatchFrameGeneration {
+    header: Header,
+    command_list: *mut c_void,
+    present_color: Resource,
+    outputs: [Resource; 4],
+    num_generated_frames: u32,
+    reset: bool,
+    backbuffer_transfer: u32,
+    luminance: [f32; 2],
+    generation_rect: Rect,
+    frame_id: u64,
+}
+const _: () = assert!(size_of::<DispatchFrameGeneration>() == 312);
+
+impl DispatchFrameGeneration {
+    fn suppress(&mut self, frame_id: u64) -> bool {
+        if frame_id == 0 || self.frame_id != frame_id {
+            return false;
+        }
+        self.num_generated_frames = 0;
+        true
+    }
+}
+
 type FrameGenerationCallback = unsafe extern "C" fn(params: *mut Header, user: *mut c_void) -> u32;
 
 #[repr(C)]
@@ -254,6 +282,13 @@ struct PrepareV2 {
 }
 
 type Context = *mut c_void;
+
+/// stable until the provider's presents are drained. the sdk calls generation
+/// from the same presenting thread that uses this context to prepare a frame.
+struct FrameGenerationContext {
+    raw: UnsafeCell<Context>,
+    skip_frame: AtomicU64,
+}
 type Create = unsafe extern "C" fn(context: *mut Context, desc: *mut Header, memory: *const c_void) -> u32;
 type Destroy = unsafe extern "C" fn(context: *mut Context, memory: *const c_void) -> u32;
 type Configure = unsafe extern "C" fn(context: *mut Context, desc: *const Header) -> u32;
@@ -281,6 +316,20 @@ static PRESENTS_OFF: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 /// Presents with frame generation on given the colour without the interface.
 static HUDLESS_GIVEN: AtomicU64 = AtomicU64::new(0);
+static PACING_CALLBACK_SKIPS: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct PacingStats {
+    prepares: u64,
+    configures: u64,
+    stale: u64,
+    real_only: u64,
+    resets: u64,
+    enable_changes: u64,
+    marked: u64,
+    max_prepare: Duration,
+    max_configure: Duration,
+}
 
 /// A gap between valid FSR prepares long enough to discard interpolation history.
 fn hitch_gap(previous: Option<Duration>, interval: Option<Duration>) -> Option<Duration> {
@@ -408,7 +457,9 @@ struct Live {
     /// The context and what it was made for: display and largest render size,
     /// back buffer format, flags, and the format of the colour without the
     /// interface (unknown: none was known).
-    framegen: Option<(Box<Context>, [u32; 2], [u32; 2], DXGI_FORMAT, u32, DXGI_FORMAT)>,
+    framegen: Option<(Box<FrameGenerationContext>, [u32; 2], [u32; 2], DXGI_FORMAT, u32, DXGI_FORMAT)>,
+    generation_enabled: bool,
+    pacing: PacingStats,
     frame_id: u64,
     last_prepared_at: Option<Instant>,
     last_prepare_interval: Option<Duration>,
@@ -417,7 +468,9 @@ struct Live {
     refused: Option<([u32; 2], [u32; 2])>,
 }
 
-// SAFETY: FidelityFX contexts, used under the lock by one thread at a time.
+// SAFETY: the lock serializes context ownership. The stable SDK 2.4.0
+// generation callback runs inside the presenting thread's swap-chain call,
+// and retire drains completed presents before freeing the callback context.
 unsafe impl Send for Live {}
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -571,6 +624,8 @@ pub(crate) fn swap_chain(
         swap_chain_context: context,
         swap_chain: swap_chain.as_raw(),
         framegen: None,
+        generation_enabled: false,
+        pacing: PacingStats::default(),
         frame_id: 0,
         last_prepared_at: None,
         last_prepare_interval: None,
@@ -607,7 +662,7 @@ pub(crate) fn resizing() {
 /// The frame generation context goes: the swap chain is told to stop calling
 /// it and its presents in flight are waited for first. Whether there was one.
 fn retire(ffx: &Ffx, live: &mut Live) -> bool {
-    let Some((mut context, ..)) = live.framegen.take() else { return false };
+    let Some((context, ..)) = live.framegen.take() else { return false };
     live.frame_id += 1;
     let mut off = ConfigureFrameGeneration {
         header: Header::new(CONFIGURE_FRAMEGENERATION),
@@ -628,14 +683,15 @@ fn retire(ffx: &Ffx, live: &mut Live) -> bool {
     // SAFETY: our contexts and filled descriptions; nothing of ours uses the
     // frame generation context after this.
     unsafe {
-        (ffx.configure)(&mut *context, (&raw mut off).cast());
+        (ffx.configure)(context.raw.get(), (&raw mut off).cast());
         (ffx.dispatch)(&mut *live.swap_chain_context, &raw mut wait);
-        (ffx.destroy)(&mut *context, std::ptr::null());
+        (ffx.destroy)(context.raw.get(), std::ptr::null());
     }
     live.refused = None;
     live.last_prepared_at = None;
     live.last_prepare_interval = None;
     live.history_reset = HistoryReset::default();
+    live.generation_enabled = false;
     ON.store(false, Relaxed);
     true
 }
@@ -645,6 +701,28 @@ unsafe extern "C" fn generate(params: *mut Header, user: *mut c_void) -> u32 {
     // SAFETY: `user` is the boxed frame generation context the configuration
     // named; `params` the swap chain's dispatch description.
     unsafe { (ffx.dispatch)(user.cast(), params) }
+}
+
+/// called by the stable SDK 2.4.0 DX12 swap chain inside Present. a zero
+/// count leaves the generated slot empty and the real frame still scheduled.
+unsafe extern "C" fn generate_or_skip(params: *mut Header, user: *mut c_void) -> u32 {
+    // SAFETY: Configure supplies this boxed context until retire drains.
+    let state = unsafe { &*user.cast::<FrameGenerationContext>() };
+    let skip_frame = state.skip_frame.load(Acquire);
+    // SAFETY: the SDK passes a writable dispatch header; its kind identifies
+    // the full structure defined by the pinned stable API.
+    if skip_frame != 0 && unsafe { params.as_ref() }.is_some_and(|header| header.kind == DISPATCH_FRAMEGENERATION) {
+        // SAFETY: the matching descriptor belongs to this callback alone.
+        let dispatch = unsafe { &mut *params.cast::<DispatchFrameGeneration>() };
+        if dispatch.suppress(skip_frame) {
+            if crate::asked_for!("VI_FSR_PACING_STATS") {
+                PACING_CALLBACK_SKIPS.fetch_add(1, Relaxed);
+            }
+            return OK;
+        }
+    }
+    // SAFETY: identical provider dispatch with the stable raw context.
+    unsafe { generate(params, state.raw.get().cast()) }
 }
 
 /// Into `list` (the last list before our Present, on the same queue): with a
@@ -748,6 +826,9 @@ pub(crate) fn before_present(
     let mut prepared = false;
     let mut skip_generated = false;
     let mut real_only = false;
+    let mut history_reset = false;
+    // VI_FSR_PACING_STATS=1 times CPU calls and counts the policy decisions.
+    let pacing_stats = crate::asked_for!("VI_FSR_PACING_STATS");
     if let Some(inputs) = &fresh {
         let camera = inputs.camera;
         // the guest's frame delta can miss a host-side stall. on recovery,
@@ -765,7 +846,7 @@ pub(crate) fn before_present(
         real_only = live.history_reset.real_only(crate::asked_for!("VI_FSR_REAL_ON_RESET"), camera.reset);
         // The generation callback reads the reset for its own frame ID.
         // Keep a skipped frame's reset for the next enabled frame as well.
-        let reset = live.history_reset.prepare(camera.reset || gap.is_some() || skip_generated || real_only);
+        history_reset = live.history_reset.prepare(camera.reset || gap.is_some() || skip_generated || real_only);
         let depth = Resource::texture(&inputs.depth.0, inputs.depth.1);
         let motion = Resource::texture(&inputs.motion.0, inputs.motion.1);
         let mut prepare = PrepareV2 {
@@ -777,7 +858,7 @@ pub(crate) fn before_present(
             jitter_offset: Floats { x: camera.jitter[0], y: camera.jitter[1] },
             motion_vector_scale: Floats { x: camera.motion_scale[0], y: camera.motion_scale[1] },
             frame_time_delta: inputs.frame_ms,
-            reset,
+            reset: history_reset,
             // As the title gives them to its upscaler (FidelityFX's terms).
             camera_near: camera.near,
             camera_far: camera.far,
@@ -790,9 +871,18 @@ pub(crate) fn before_present(
             camera_right: [1.0, 0.0, 0.0],
             camera_forward: [0.0, 0.0, 1.0],
         };
+        let started = pacing_stats.then(Instant::now);
         // SAFETY: our context and a filled description of live textures in
         // the states they are in when `list` runs.
-        let code = unsafe { (ffx.dispatch)(&mut **context, (&raw mut prepare).cast()) };
+        let code = unsafe { (ffx.dispatch)(context.raw.get(), (&raw mut prepare).cast()) };
+        if let Some(started) = started {
+            let elapsed = started.elapsed();
+            live.pacing.prepares += 1;
+            live.pacing.max_prepare = live.pacing.max_prepare.max(elapsed);
+            if elapsed >= Duration::from_millis(50) {
+                tracing::info!(frame_id, ms = elapsed.as_secs_f64() * 1000.0, code, stale = skip_generated, real_only, history_reset, "FSR slow prepare");
+            }
+        }
         if code == OK {
             prepared = true;
             live.history_reset.prepared = true;
@@ -828,14 +918,28 @@ pub(crate) fn before_present(
         }
     }
     let on = prepared && wanted && !skip_generated && !real_only;
+    // VI_FSR_KEEP_PRESENTER=1 leaves the worker up on a prepared timing or
+    // reset skip. the pinned sdk drains and joins the worker on disable.
+    // keep its callback and queue stable and request zero generated frames
+    // for just this id. only cpu metadata changes; textures stay on the card.
+    let keep_presenter = crate::asked_for!("VI_FSR_KEEP_PRESENTER");
+    let suppress = keep_presenter && live.generation_enabled && prepared && wanted && (skip_generated || real_only);
+    if keep_presenter {
+        context.skip_frame.store(if suppress { frame_id } else { 0 }, Release);
+    }
+    let enabled = on || suppress;
     let mut configure = ConfigureFrameGeneration {
         header: Header::new(CONFIGURE_FRAMEGENERATION),
         swap_chain: swap_chain.as_raw(),
         present_callback: std::ptr::null(),
         present_callback_user: std::ptr::null_mut(),
-        frame_generation_callback: Some(generate),
-        frame_generation_callback_user: (&raw mut **context).cast(),
-        frame_generation_enabled: on,
+        frame_generation_callback: Some(if keep_presenter { generate_or_skip } else { generate }),
+        frame_generation_callback_user: if keep_presenter {
+            std::ptr::from_ref(context.as_ref()).cast_mut().cast()
+        } else {
+            context.raw.get().cast()
+        },
+        frame_generation_enabled: enabled,
         allow_async_workloads: false,
         hudless_color: match (&hudless, on) {
             (Some((texture, state)), true) => Resource::texture(texture, *state),
@@ -846,8 +950,34 @@ pub(crate) fn before_present(
         generation_rect: Rect { left: 0, top: 0, width: size[0] as i32, height: size[1] as i32 },
         frame_id,
     };
+    let started = pacing_stats.then(Instant::now);
     // SAFETY: our context and a filled description.
-    let code = unsafe { (ffx.configure)(&mut **context, (&raw mut configure).cast()) };
+    let code = unsafe { (ffx.configure)(context.raw.get(), (&raw mut configure).cast()) };
+    if let Some(started) = started {
+        let elapsed = started.elapsed();
+        let pacing = &mut live.pacing;
+        pacing.configures += 1;
+        pacing.stale += u64::from(skip_generated);
+        pacing.real_only += u64::from(real_only);
+        pacing.resets += u64::from(history_reset);
+        pacing.enable_changes += u64::from(code == OK && enabled != live.generation_enabled);
+        pacing.marked += u64::from(code == OK && suppress);
+        pacing.max_configure = pacing.max_configure.max(elapsed);
+        if elapsed >= Duration::from_millis(50) {
+            tracing::info!(frame_id, ms = elapsed.as_secs_f64() * 1000.0, code, wanted, prepared, enabled, previously_enabled = live.generation_enabled, stale = skip_generated, real_only, history_reset, "FSR slow configure");
+        }
+        if frame_id % 60 == 0 {
+            tracing::info!(frame_id, prepares = pacing.prepares, configures = pacing.configures,
+                max_prepare_ms = pacing.max_prepare.as_secs_f64() * 1000.0,
+                max_configure_ms = pacing.max_configure.as_secs_f64() * 1000.0,
+                stale = pacing.stale, real_only = pacing.real_only, resets = pacing.resets,
+                enable_changes = pacing.enable_changes, marked = pacing.marked,
+                callback_skips = PACING_CALLBACK_SKIPS.load(Relaxed), "FSR pacing totals");
+        }
+    }
+    if code == OK {
+        live.generation_enabled = enabled;
+    }
     if code != OK {
         once!(warn, code, "FSR 3 frame generation: the configuration failed");
     }
@@ -875,7 +1005,7 @@ fn create_context(
     format: DXGI_FORMAT,
     flags: u32,
     hudless_format: DXGI_FORMAT,
-) -> Option<Box<Context>> {
+) -> Option<Box<FrameGenerationContext>> {
     let mut backend = CreateBackend { header: Header::new(CREATE_BACKEND_DX12), device: device.as_raw() };
     // The colour without the interface in a format of its own (else the back buffer's is assumed).
     let mut hudless = Version { header: Header::new(CREATE_FRAMEGENERATION_HUDLESS), version: surface_format(hudless_format) };
@@ -894,10 +1024,13 @@ fn create_context(
     };
     version.header.next = first_after_version;
     create.header.next = (&raw mut version).cast();
-    let mut context: Box<Context> = Box::new(std::ptr::null_mut());
+    let mut context = Box::new(FrameGenerationContext {
+        raw: UnsafeCell::new(std::ptr::null_mut()),
+        skip_frame: AtomicU64::new(0),
+    });
     // SAFETY: filled descriptions that live through the call.
-    let code = unsafe { (ffx.create)(&mut *context, (&raw mut create).cast(), std::ptr::null()) };
-    if code != OK || context.is_null() {
+    let code = unsafe { (ffx.create)(context.raw.get(), (&raw mut create).cast(), std::ptr::null()) };
+    if code != OK || context.raw.get_mut().is_null() {
         tracing::warn!(code, display = ?size, max_render = ?render, format = format.0, "FSR 3 frame generation: its context was not made; presents stay plain");
         return None;
     }
@@ -1042,12 +1175,46 @@ mod tests {
         assert_eq!(std::mem::offset_of!(ConfigureFrameGeneration, generation_rect), 120);
         assert_eq!(std::mem::offset_of!(ConfigureFrameGeneration, frame_id), 136);
         assert_eq!(size_of::<ConfigureFrameGeneration>(), 144);
+        assert_eq!(std::mem::offset_of!(DispatchFrameGeneration, num_generated_frames), 264);
+        assert_eq!(std::mem::offset_of!(DispatchFrameGeneration, frame_id), 304);
         assert_eq!(std::mem::offset_of!(PrepareV2, command_list), 32);
         assert_eq!(std::mem::offset_of!(PrepareV2, frame_time_delta), 64);
         assert_eq!(std::mem::offset_of!(PrepareV2, camera_near), 72);
         assert_eq!(std::mem::offset_of!(PrepareV2, depth), 88);
         assert_eq!(std::mem::offset_of!(PrepareV2, camera_position), 184);
         assert_eq!(size_of::<PrepareV2>(), 232);
+    }
+
+    #[test]
+    fn suppresses_only_the_marked_dispatch() {
+        let mut dispatch = DispatchFrameGeneration {
+            header: Header::new(DISPATCH_FRAMEGENERATION),
+            command_list: std::ptr::null_mut(),
+            present_color: Resource::NONE,
+            outputs: [Resource::NONE; 4],
+            num_generated_frames: 1,
+            reset: true,
+            backbuffer_transfer: 0,
+            luminance: [0.0; 2],
+            generation_rect: Rect::default(),
+            frame_id: 81,
+        };
+        assert!(!dispatch.suppress(0));
+        assert!(!dispatch.suppress(80));
+        assert!(!dispatch.suppress(82));
+        assert_eq!(dispatch.num_generated_frames, 1);
+        let state = FrameGenerationContext {
+            raw: UnsafeCell::new(std::ptr::null_mut()),
+            skip_frame: AtomicU64::new(81),
+        };
+        // SAFETY: the callback gets the test's stable ABI descriptor and state.
+        let code = unsafe {
+            generate_or_skip(&raw mut dispatch.header, std::ptr::from_ref(&state).cast_mut().cast())
+        };
+        assert_eq!(code, OK);
+        assert_eq!(dispatch.num_generated_frames, 0);
+        assert_eq!(dispatch.frame_id, 81);
+        assert!(dispatch.reset);
     }
 
     fn facts(dlss: bool, dlss_fg_supported: bool, fsr_loaded: bool, _series_s: bool) -> super::super::Facts {

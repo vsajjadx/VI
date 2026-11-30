@@ -22,7 +22,7 @@
 use std::ffi::{CString, c_char, c_void};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use super::xasync::{self, AsyncBlock, E_INVALIDARG};
 use super::xgameruntime::{
@@ -375,12 +375,13 @@ struct Container {
     name: String,
     dir: PathBuf,
 }
+#[derive(Clone)]
 struct Update {
     name: String,
     dir: PathBuf,
     display: Option<String>,
     /// Blob writes (`Some`) and deletions (`None`), in order.
-    changes: Vec<(String, Option<Vec<u8>>)>,
+    changes: Vec<(String, Option<Arc<[u8]>>)>,
 }
 
 /// A handle we gave out.
@@ -910,11 +911,13 @@ extern "system" fn write_blob(
     if size > MAX_UPDATE {
         return UPDATE_TOO_BIG;
     }
+    // Save blobs move once from title memory into our immutable host
+    // allocation. The submit snapshot shares it with the disk worker.
     let data = if size == 0 {
-        Vec::new()
+        Arc::from(&[][..])
     } else {
         // SAFETY: the title passes `size` bytes.
-        unsafe { std::slice::from_raw_parts(data, size) }.to_vec()
+        Arc::from(unsafe { std::slice::from_raw_parts(data, size) })
     };
     update.changes.push((name, Some(data)));
     S_OK
@@ -931,7 +934,55 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
     }
 }
 
+/// One worker serializes the admitted commits in work-port dispatch order.
+fn queue_save(task: xasync::PendingTask) -> HRESULT {
+    static WORKER: OnceLock<Option<mpsc::SyncSender<xasync::PendingTask>>> = OnceLock::new();
+    let sender = WORKER.get_or_init(|| {
+        let (send, receive) = mpsc::sync_channel::<xasync::PendingTask>(8);
+        std::thread::Builder::new()
+            .name("vi-save".into())
+            .spawn(move || {
+                for task in receive {
+                    task();
+                }
+            })
+            .ok()?;
+        Some(send)
+    });
+    match sender.as_ref().map(|sender| sender.try_send(task)) {
+        Some(Ok(())) => S_OK,
+        Some(Err(mpsc::TrySendError::Disconnected(_))) => xasync::E_ABORT,
+        Some(Err(mpsc::TrySendError::Full(_))) | None => xasync::E_OUTOFMEMORY,
+    }
+}
+
+fn submit_in_background(update: *const Update, block: *mut AsyncBlock) -> HRESULT {
+    let update = get(update).cloned();
+    xasync::pending_status(
+        block,
+        (&raw const SUBMIT).cast(),
+        move || {
+            // The title can close its update after enqueue. The worker
+            // owns the snapshot through the disk commit and reports its result.
+            let started = std::time::Instant::now();
+            let hr = update.as_ref().map_or(E_INVALIDARG, Update::submit);
+            tracing::info!(
+                ms = started.elapsed().as_secs_f64() * 1000.0,
+                hr = format_args!("{:#010x}", hr as u32),
+                "game save: background submit completed"
+            );
+            hr
+        },
+        queue_save,
+    )
+}
+
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
+    // VI_XGAMESAVE_ASYNC_SUBMIT=1 moves the durable commit off the caller.
+    static BACKGROUND: OnceLock<bool> = OnceLock::new();
+    if *BACKGROUND.get_or_init(|| std::env::var_os("VI_XGAMESAVE_ASYNC_SUBMIT").is_some_and(|v| v == "1")) {
+        return submit_in_background(update, block);
+    }
     let hr = get(update).map_or(E_INVALIDARG, Update::submit);
     xasync::finished(block, (&raw const SUBMIT).cast(), hr)
 }
@@ -1025,10 +1076,41 @@ mod tests {
             display: Some(display.into()),
             changes: changes
                 .iter()
-                .map(|(n, d)| (n.to_string(), d.map(|d| d.as_bytes().to_vec())))
+                .map(|(n, d)| (n.to_string(), d.map(|d| Arc::from(d.as_bytes()))))
                 .collect(),
         }
         .submit()
+    }
+
+    #[test]
+    fn async_submit_commits_after_the_call_returns_and_the_update_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let (sent, submitted) = std::sync::mpsc::channel();
+        let held = saves_lock();
+        let writer = std::thread::spawn(move || {
+            let mut block = block();
+            let update = give(Update {
+                name: "Slot".into(),
+                dir: container_dir(&root, "Slot"),
+                display: Some("new version".into()),
+                changes: vec![("a".into(), Some(Arc::from(&b"new blob"[..])))],
+            });
+            let hr = submit_in_background(update, &mut block);
+            close_update(std::ptr::null_mut(), update);
+            let pending = xasync::XAsyncGetStatus(&mut block, false);
+            sent.send((hr, pending)).unwrap();
+            if hr < 0 {
+                return hr;
+            }
+            xasync::XAsyncGetStatus(&mut block, true);
+            submit_result(std::ptr::null_mut(), &mut block)
+        });
+        let pending = submitted.recv_timeout(std::time::Duration::from_secs(5));
+        drop(held);
+        assert_eq!(writer.join().unwrap(), S_OK);
+        assert_eq!(pending.unwrap(), (S_OK, xasync::E_PENDING));
+        assert_eq!(state(dir.path()), Some(("new version".into(), vec![("a".into(), "new blob".into())])));
     }
 
     /// The container `Slot`: display name and blobs.
@@ -1167,7 +1249,7 @@ mod tests {
                 display: None,
                 changes: blobs
                     .iter()
-                    .map(|b| (b.to_string(), Some(format!("{container}:{b}").into_bytes())))
+                    .map(|b| (b.to_string(), Some(Arc::from(format!("{container}:{b}").into_bytes()))))
                     .collect(),
             };
             assert_eq!(u.submit(), S_OK, "{container}");

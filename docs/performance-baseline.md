@@ -162,7 +162,7 @@ Increasing the refresh worker count from four to six in the same trial
 measured 35.84 displayed FPS with tracing, down from 36.17 with four.
 The installed profile stayed at 36.40 displayed FPS after these trials.
 
-## Current CodGard baseline
+## Earlier CodGard baseline
 
 The installed runtime on November 30 uses the Series S profile at 720p
 rendering and 1080p output with DLSS Quality and FSR 2×. The local
@@ -188,3 +188,27 @@ mean was 34.28 displayed FPS and the longest interval was 233.28 ms.
 The local profile prioritizes the highest measured mean FPS. Pipeline
 construction differed between runs. The older 24-second movement route
 measures a different workload.
+
+## Current 1080p autosave baseline
+
+Selected on November 30, 2026. Series S renders at 1280 × 720 with DLSS
+Quality and outputs at 1920 × 1080 with FSR frame generation at 2×.
+The local CodGard profile also enables `VI_FRONT_FUSED_SCAN=1`,
+`VI_FSR_KEEP_PRESENTER=1`, and `VI_XGAMESAVE_ASYNC_SUBMIT=1`. It uses the
+default startup upload reservation behavior.
+
+The installed runtime SHA-256 is
+`a9a6201bc08681743cf84c1cd85b389cadb1b07bc43fd1b5d53ec380da1d6fea`.
+
+With a copy of the warm cache and save, one exterior house session was
+captured in two 16-second windows starting 55 and 116 seconds after the
+first upscale. The windows measured 35.16 and 36.58 displayed FPS, 17.57
+and 17.85 rendered FPS, and 33.45 and 33.41 ms at the 95th percentile.
+The longest intervals were 66.75 and 66.79 ms, and both windows had zero
+intervals above 100 ms. The previous 36.53 displayed FPS reference had a
+250.14 ms maximum and averaged 18.70 rendered FPS.
+
+Both autosaves completed during capture. The disk work took 281 and 247
+ms on its worker. The longest displayed intervals near those completions
+were about 50 and 33 ms. The comparison covers the exterior scene and
+includes the observed run-to-run variation in rendered throughput.
