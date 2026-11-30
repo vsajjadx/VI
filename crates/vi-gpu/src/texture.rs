@@ -564,6 +564,20 @@ fn waited<T>(slot: usize, f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// Called by the texture refresh thread. VI_TEXTURE_WRITE_SUMMARY=1
+/// checks the cpu journal in place instead of collecting a list of its
+/// page records. only the refresh decision reads the result. title,
+/// staging and gpu bytes take the same paths. slot 1 still times the
+/// observation, 2.2 ms a frame across threads in the 2026-11-30 14:21 run.
+fn texture_writes_unchanged(start: usize, end: usize, guarded: bool, since: Option<u64>) -> Option<(u64, bool)> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("VI_TEXTURE_WRITE_SUMMARY").is_some_and(|v| v == "1")) {
+        return waited(1, || crate::watch::writes_unchanged_since(start, end, guarded, since));
+    }
+    let (now, written) = waited(1, || crate::watch::writes(start, end, guarded))?;
+    Some((now, since.is_some_and(|since| written.iter().all(|&(_, asked)| asked <= since))))
+}
+
 thread_local! {
     /// Room to read a texture's memory into: one buffer per submitting
     /// thread. Each texture kept its own, a second copy in memory of every
@@ -1676,8 +1690,9 @@ impl Staging {
         if alone && !exact && last.hash.is_some() {
             return 0;
         }
-        if !alone && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, false)) {
-            if !exact && last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked) {
+        let since = (!exact && last.asked != 0).then_some(last.asked);
+        if !alone && let Some((now, unwritten)) = texture_writes_unchanged(start, start + size, false, since) {
+            if unwritten {
                 return 0;
             }
             last.asked = now;
@@ -1711,12 +1726,12 @@ impl Staging {
         // counted on [`LOOK_ONCE`] only where the texture is then read whole
         // ([`note_looked`]).
         let mut blind_look = None;
+        let since = (last.asked != 0).then_some(last.asked);
         if !alone
             && *GUARD.get_or_init(|| std::env::var_os("VI_TEXTURE_GUARD").is_none_or(|v| v != "0"))
-            && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, true))
+            && let Some((now, unwritten)) = texture_writes_unchanged(start, start + size, true, since)
         {
             const HASH_EVERY: u64 = 8;
-            let unwritten = last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked);
             last.asked = now;
             let frame = crate::frame::current();
             let turn = frame

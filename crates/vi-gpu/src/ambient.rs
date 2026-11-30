@@ -476,7 +476,8 @@ void raise(uint3 at : SV_DispatchThreadID) {
     float has = dot(was, LUMA);
     was *= min(1.0, top / max(has, 1e-6));
     float3 now = max(was, found);
-    light[p] = pack(now);
+    uint packed = pack(now);
+    light[p] = packed;
     if (once > 0.0) {
         // At the places the next keep reads, the share of the light that is
         // the title's own.
@@ -486,7 +487,14 @@ void raise(uint3 at : SV_DispatchThreadID) {
         uint2 q = uint2((float2(cell) + (float2(k) + 0.5) / 5.0) * size / float2(CX, CY));
         if (q.x == uint(p.x) && q.y == uint(p.y)) {
             float share = dot(was, LUMA) / max(dot(now, LUMA), 1e-6);
-            cells[SHARES + (cell.y * CX + cell.x) * 25 + k.y * 5 + k.x] = float4(share, 1.0, 0.0, 0.0);
+            // if resolve added no representable light, there is nothing of
+            // ours to remove from the next frame's radiance. a valid zero
+            // here would discard fresh sunlight even after a black frame.
+            float valid = 1.0;
+            [branch] if (once > 1.0) {
+                valid = packed == pack(was) ? 0.0 : 1.0;
+            }
+            cells[SHARES + (cell.y * CX + cell.x) * 25 + k.y * 5 + k.x] = float4(share, valid, 0.0, 0.0);
         }
     }
 }
@@ -724,7 +732,15 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[8] = 0.04f32.to_bits();
     words[9] = 4.0f32.to_bits();
     words[10] = air().to_bits();
-    words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
+    // VI_AMBIENT_RECOVER=1 leaves history unset where the shader added no
+    // light. resolve and keep still share the same gpu buffer; no bytes move
+    // between the title, the cpu, and the card.
+    let once_mode = match (once(), crate::asked_for!("VI_AMBIENT_RECOVER")) {
+        (true, true) => 2.0f32,
+        (true, false) => 1.0,
+        (false, _) => 0.0,
+    };
+    words[11] = once_mode.to_bits();
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
@@ -857,5 +873,189 @@ mod tests {
             return;
         };
         make(&host.device, |bytes| host.uav_buffer(bytes)).expect("the passes");
+    }
+
+    /// A black resolve without added light must leave the next frame's
+    /// radiance intact. A black resolve where we added light must still
+    /// reject the resulting reflection.
+    #[test]
+    fn once_keeps_new_light_after_black_resolve() {
+        use crate::host::transition;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+
+        let Some(host) = host() else {
+            eprintln!("skipping ambient readback: no d3d12 device");
+            return;
+        };
+        let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+            Format: DXGI_FORMAT_R11G11B10_FLOAT,
+            ..Default::default()
+        };
+        // SAFETY: a capability query into a structure of our own.
+        let queried = unsafe {
+            host.device.CheckFeatureSupport(
+                D3D12_FEATURE_FORMAT_SUPPORT,
+                (&raw mut support).cast(),
+                std::mem::size_of_val(&support) as u32,
+            )
+        };
+        queried.unwrap();
+        if !support.Support2.contains(D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) {
+            eprintln!("skipping ambient readback: r11g11b10_float uav loads unavailable");
+            return;
+        }
+        let pass = make(&host.device, |bytes| host.uav_buffer(bytes)).expect("the passes");
+        // Five pixels per cell match the exact positions keep samples.
+        const W: u32 = 64 * 5;
+        const H: u32 = 36 * 5;
+        const ROW_BYTES: u32 = W * 4;
+        const IMAGE_BYTES: u64 = (ROW_BYTES * H) as u64;
+        const RADIANCE: u64 = (CELL_BYTES + POINT_BYTES).next_multiple_of(512);
+        let (upload, data) = host.upload_buffer(RADIANCE + IMAGE_BYTES).unwrap();
+        // SAFETY: the mapping covers the aligned cell, point and image ranges.
+        unsafe {
+            data.write_bytes(0, RADIANCE as usize);
+            data.cast::<[f32; 4]>().add(CELLS as usize).write([0.0, 0.0, 0.0, 1.0]);
+            let points = std::slice::from_raw_parts_mut(
+                data.add(CELL_BYTES as usize).cast::<[f32; 4]>(),
+                (POINT_BYTES / 16) as usize,
+            );
+            // Interpolation reads black points near the first cell and lit
+            // points near the fourth. Both start with black native light.
+            for row in points.chunks_exact_mut(160 * 3) {
+                row[6 * 3..].fill([0.0, 0.0, 0.0, 1.0]);
+            }
+            let image = std::slice::from_raw_parts_mut(
+                data.add(RADIANCE as usize).cast::<u32>(),
+                (W * H) as usize,
+            );
+            image.fill(0x701c0380); // r11g11b10_float (0.5, 0.5, 0.5)
+            for row in image.chunks_exact_mut(W as usize).take(5) {
+                row[..5].fill(0x781e03c0); // r11g11b10_float (1, 1, 1)
+            }
+            upload.Unmap(0, None);
+        }
+
+        let list = host.new_list().unwrap();
+        let cmds = &list.list;
+        let make_texture = |format, flags, offset| -> ID3D12Resource {
+            let mut texture = None;
+            // SAFETY: plain texture creation; the copy locations borrow live resources.
+            unsafe {
+                host.device.CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &D3D12_RESOURCE_DESC {
+                        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                        Width: W.into(),
+                        Height: H,
+                        DepthOrArraySize: 1,
+                        MipLevels: 1,
+                        Format: format,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Flags: flags,
+                        ..Default::default()
+                    },
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    None,
+                    &mut texture,
+                ).unwrap();
+                let texture = texture.unwrap();
+                let to = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(&texture),
+                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                };
+                let from = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(&upload),
+                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                            Offset: offset,
+                            Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                                Format: format, Width: W, Height: H, Depth: 1, RowPitch: ROW_BYTES,
+                            },
+                        },
+                    },
+                };
+                cmds.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                texture
+            }
+        };
+        let uav_texture = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        // Reuse a 512-byte-aligned zero range after the cells' mean.
+        let black = 160 * 512;
+        let depth = make_texture(DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, black);
+        let light = make_texture(DXGI_FORMAT_R32_UINT, uav_texture, black);
+        let radiance = make_texture(DXGI_FORMAT_R11G11B10_FLOAT, uav_texture, RADIANCE);
+        let readback = host.read_back_buffer(4 * 16).unwrap();
+
+        // SAFETY: all referenced resources outlive the synchronous execution.
+        let heap: ID3D12DescriptorHeap = unsafe {
+            let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+            let heap: ID3D12DescriptorHeap = host.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: kind,
+                NumDescriptors: 3,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            }).unwrap();
+            let step = host.device.GetDescriptorHandleIncrementSize(kind);
+            let cpu = heap.GetCPUDescriptorHandleForHeapStart().ptr;
+            let gpu = heap.GetGPUDescriptorHandleForHeapStart().ptr;
+            let cpu_slot = |i: usize| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu + (step as usize) * i };
+            let gpu_slot = |i: u64| D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu + u64::from(step) * i };
+            host.device.CreateShaderResourceView(&depth, None, cpu_slot(0));
+            host.device.CreateUnorderedAccessView(&light, None::<&ID3D12Resource>, None, cpu_slot(1));
+            host.device.CreateUnorderedAccessView(&radiance, None::<&ID3D12Resource>, None, cpu_slot(2));
+
+            let copy = D3D12_RESOURCE_STATE_COPY_DEST;
+            let common = D3D12_RESOURCE_STATE_COMMON;
+            let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            cmds.ResourceBarrier(&[transition(&pass.cells, common, copy), transition(&pass.points, common, copy)]);
+            cmds.CopyBufferRegion(&pass.cells, 0, &upload, 0, CELL_BYTES);
+            cmds.CopyBufferRegion(&pass.points, 0, &upload, CELL_BYTES, POINT_BYTES);
+            cmds.ResourceBarrier(&[
+                transition(&pass.cells, copy, uav),
+                transition(&pass.points, copy, uav),
+                transition(&depth, copy, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                transition(&light, copy, uav),
+                transition(&radiance, copy, uav),
+            ]);
+
+            let words = [
+                1.0f32.to_bits(), 0, 0, 0, 0.1f32.to_bits(), 0.45f32.to_bits(),
+                W, H, 0.04f32.to_bits(), 4.0f32.to_bits(), 0, 2.0f32.to_bits(),
+            ];
+            cmds.SetDescriptorHeaps(&[Some(heap.clone())]);
+            cmds.SetComputeRootSignature(&pass.root);
+            cmds.SetComputeRoot32BitConstants(0, 12, words.as_ptr().cast(), 0);
+            cmds.SetComputeRootDescriptorTable(1, gpu_slot(0));
+            cmds.SetComputeRootDescriptorTable(2, gpu_slot(1));
+            cmds.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
+            cmds.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
+            cmds.SetPipelineState(&pass.raise);
+            cmds.Dispatch(3, 1, 1);
+            uav_barrier(cmds);
+            cmds.SetComputeRootDescriptorTable(2, gpu_slot(2));
+            cmds.SetPipelineState(&pass.keep);
+            cmds.Dispatch(1, 1, 1);
+            cmds.ResourceBarrier(&[transition(&pass.cells, uav, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            cmds.CopyBufferRegion(&readback, 0, &pass.cells, 0, 4 * 16);
+            heap
+        };
+        list.close();
+        host.execute(&[&list]);
+        drop(heap);
+        // SAFETY: the list is finished and the readback holds four float4 cells.
+        let kept = unsafe {
+            host.device.GetDeviceRemovedReason().unwrap();
+            let mut mapped = std::ptr::null_mut();
+            readback.Map(0, None, Some(&mut mapped)).unwrap();
+            let kept = mapped.cast::<[[f32; 4]; 4]>().read();
+            readback.Unmap(0, None);
+            kept
+        };
+        assert_eq!(kept[0], [1.0, 1.0, 1.0, 1.0], "new native light was lost");
+        assert_eq!(kept[3], [0.0, 0.0, 0.0, 1.0], "added light was counted again");
     }
 }

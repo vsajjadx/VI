@@ -5,7 +5,8 @@
 //! (unless `VI_LATE_WAIT=1`, see [`late`]);
 //! overlap them with per-submission fences once more than clears run.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -69,13 +70,66 @@ unsafe impl Send for Host {}
 // SAFETY: as above.
 unsafe impl Sync for Host {}
 
+const RETIRE_SHARDS: usize = 32;
+type RetireQueue<T> = Mutex<VecDeque<(u64, T)>>;
+
 /// Host objects the title let go of while a submission may still use them
 /// (a texture its descriptors name, a descriptor slot's old resource), by
 /// the submission count they wait for. The title's descriptor writes and
 /// releases reach the host at once, from its own threads, while the host
 /// runs a submission: freeing there is a GPU page fault on the freed
 /// texture (a device hang).
-static RETIRED: Mutex<std::collections::VecDeque<(u64, Retired)>> = Mutex::new(std::collections::VecDeque::new());
+static RETIRED: [RetireQueue<Retired>; RETIRE_SHARDS] = [const { Mutex::new(VecDeque::new()) }; RETIRE_SHARDS];
+
+/// `VI_RETIRE_SHARDS=1` assigns each recording thread a fixed queue.
+/// the completion thread consumes these cpu ownership records. resource
+/// bytes stay where they are, with zero extra bytes moved each frame.
+/// on 2026-11-30 at the house, mean queue acquisition fell from 0.353 to
+/// 0.161 microseconds with sharding. rendered fps was 15.60 and 15.70.
+fn retirement_shards() -> bool {
+    crate::asked_for!("VI_RETIRE_SHARDS")
+}
+
+fn retirement_shard(sharded: bool) -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static SHARD: usize = NEXT.fetch_add(1, Ordering::Relaxed) % RETIRE_SHARDS;
+    }
+    if sharded { SHARD.with(|slot| *slot) } else { 0 }
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::{drain_ready, retirement_shard};
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    #[test]
+    fn retirement_keeps_each_producer_on_one_shard() {
+        let producer = || {
+            let first = retirement_shard(true);
+            assert_eq!(retirement_shard(true), first);
+            assert_eq!(retirement_shard(false), 0);
+            first
+        };
+        let first = std::thread::spawn(producer);
+        let second = std::thread::spawn(producer);
+        assert_ne!(first.join().unwrap(), second.join().unwrap());
+    }
+
+    #[test]
+    fn retirement_drains_only_the_ready_prefix_of_each_shard() {
+        let queues = [
+            Mutex::new(VecDeque::from([(2, 'a'), (7, 'b'), (4, 'c')])),
+            Mutex::new(VecDeque::from([(3, 'd'), (6, 'e')])),
+        ];
+        assert_eq!(drain_ready(&queues, 4), [(2, 'a'), (3, 'd')]);
+        assert_eq!(drain_ready(&queues, 6), [(6, 'e')]);
+        assert_eq!(drain_ready(&queues, 7), [(7, 'b'), (4, 'c')]);
+        assert!(drain_ready(&queues, 8).is_empty());
+    }
+}
+
 /// Submissions started and finished (waited for).
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -485,11 +539,7 @@ pub(crate) fn retire<T: 'static>(object: T) {
         drop(object);
         return;
     }
-    RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
-    RETIRED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push_back((started, Retired::Any(Box::new(object))));
+    enqueue_retired(started, || Retired::Any(Box::new(object)));
 }
 
 /// [`retire`] for a resource.
@@ -501,8 +551,22 @@ pub(crate) fn retire_resource(object: ID3D12Resource) {
         drop(object);
         return;
     }
-    RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push_back((started, Retired::Resource(object)));
+    enqueue_retired(started, || Retired::Resource(object));
+}
+
+fn enqueue_retired(started: u64, object: impl FnOnce() -> Retired) {
+    let count = RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
+    let queue = &RETIRED[retirement_shard(retirement_shards())];
+    // `VI_RETIRE_TIMING=1` samples one acquisition in 128 to track contention.
+    let start = (count % 128 == 0 && crate::asked_for!("VI_RETIRE_TIMING")).then(std::time::Instant::now);
+    let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+    let wait = start.map(|start| start.elapsed());
+    queue.push_back((started, object()));
+    drop(queue);
+    if let Some(wait) = wait {
+        RETIRE_LOCK_NS.fetch_add(wait.as_nanos() as u64, Ordering::Relaxed);
+        RETIRE_LOCK_SAMPLES.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// How many submissions later than it could (the last one that may use it
@@ -520,25 +584,29 @@ fn bury_lag() -> u64 {
 }
 
 /// Drops what waited for submissions up to `finished` ([`bury_lag`]). The
-/// numbers come in order, but for threads that overtake each other: one of
-/// those is dropped a little later than it could be.
+/// numbers come in order, but for threads that share a shard and overtake
+/// each other: one of those is dropped a little later than it could be.
 fn bury(finished: u64) {
     let finished = finished.saturating_sub(bury_lag());
-    let done: Vec<(u64, Retired)> = {
-        let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
+    let queues = if retirement_shards() { &RETIRED[..] } else { &RETIRED[..1] };
+    // destructors can do driver work. run them outside all producer locks.
+    drop(drain_ready(queues, finished));
+}
+
+fn drain_ready<T>(queues: &[RetireQueue<T>], finished: u64) -> Vec<(u64, T)> {
+    let mut done = Vec::new();
+    for queue in queues {
+        let mut retired = queue.lock().unwrap_or_else(|e| e.into_inner());
         let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
-        if n == 0 {
-            return;
-        }
-        retired.drain(..n).collect()
-    };
-    drop(done);
+        done.extend(retired.drain(..n));
+    }
+    done
 }
 
 /// With `VI_RELAY_DEFER_BURY=1`, keep retired object destructors off the
 /// relay and off the helper that returns submitted lists to their pool.
 /// The single queued wake coalesces completions. The retiring thread still
-/// applies the same fence-derived cutoff and drains the same FIFO.
+/// applies the same fence-derived cutoff to every active queue.
 fn retire_finished(finished: u64) {
     if !crate::asked_for!("VI_RELAY_DEFER_BURY") || !relay() {
         bury(finished);
@@ -579,6 +647,8 @@ fn retire_finished(finished: u64) {
 /// Objects [`retire`] dropped at once (no submission was running) and
 /// kept until a running submission finished, since the start.
 static RETIREMENTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+static RETIRE_LOCK_NS: AtomicU64 = AtomicU64::new(0);
+static RETIRE_LOCK_SAMPLES: AtomicU64 = AtomicU64::new(0);
 
 /// What the layer did to the host's objects lately, newest last (sweeps
 /// that let host copies go, pipeline library calls, saves and trims): said
@@ -10857,6 +10927,11 @@ impl Meter {
                 );
             }
             let [raw_srv, raw_uav] = crate::descriptor::host::raw_view_counts();
+            let retire_samples = RETIRE_LOCK_SAMPLES.swap(0, Ordering::Relaxed);
+            if retire_samples != 0 {
+                let wait_us = RETIRE_LOCK_NS.swap(0, Ordering::Relaxed) as f64 / retire_samples as f64 / 1e3;
+                tracing::info!(retire_samples, wait_us, sharded = retirement_shards(), "retirement queue lock");
+            }
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} preparing: copies {copy_ms:.1} ms \
                  {copy_mb:.1} MB, textures {texture_ms:.1} ms {texture_mb:.1} MB; {gpu:.1} on the \

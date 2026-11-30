@@ -31,7 +31,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
 use vi_formats::bcpack::{self, Tables};
 
-use super::xasync::{E_INVALIDARG, E_NOTIMPL, E_PENDING};
+use super::xasync::{E_ABORT, E_INVALIDARG, E_NOTIMPL, E_PENDING};
 use super::xgameruntime::{Guid, HRESULT, Methods, Object, S_OK, add_ref, missing, put};
 use crate::{HleModule, hle_export};
 
@@ -1089,20 +1089,40 @@ impl Lanes {
         self.publish_waiting();
     }
 
-    /// Drops work that has not started. Running reads still hold title
+    /// Cancels reads that have not started. Running reads still hold title
     /// memory, so the caller waits for them before removing the lane.
-    fn clear_lane(&mut self, id: u64) -> bool {
+    fn clear_lane(&mut self, id: u64, settle_statuses: bool) -> bool {
         let Some(lane) = self.lanes.get_mut(&id) else {
             return false;
         };
         lane.closed = true;
-        lane.unsubmitted.clear();
         let discarded = lane.reads.len();
-        lane.reads.clear();
+        if settle_statuses {
+            // unsubmitted requests can point to guest page lists the title
+            // has yet to publish. keep their order for status results only.
+            // no destination bytes move. running reads settle on the workers.
+            for (seq, _) in lane.reads.drain(..) {
+                lane.failures.insert(seq, E_ABORT);
+            }
+            for command in lane.unsubmitted.drain(..) {
+                let seq = self.next_seq;
+                self.next_seq += 1;
+                match command {
+                    Command::Read(_) => {
+                        lane.failures.insert(seq, E_ABORT);
+                    }
+                    Command::Status(status) => lane.statuses.push_back((seq, status)),
+                }
+            }
+            lane.flush();
+        } else {
+            lane.unsubmitted.clear();
+            lane.reads.clear();
+            lane.statuses.clear();
+        }
         if let Some(waiting) = &mut self.waiting_reads {
             *waiting -= discarded;
         }
-        lane.statuses.clear(); // releases their arrays
         self.publish_waiting();
         true
     }
@@ -1169,14 +1189,21 @@ fn staging_bytes(request: &Request) -> u64 {
     }
 }
 
-/// Ends a queue: what was not started is dropped, and this waits for the
-/// reads already running (they write title memory).
+/// `VI_DSTORAGE_CLOSE_RESULTS=1` lets status markers report the outcome of
+/// earlier reads when the queue closes. the marker holds its status array
+/// until the earlier running writes have finished.
+fn close_results() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VI_DSTORAGE_CLOSE_RESULTS").is_some_and(|v| v == "1"))
+}
+
+/// Ends a queue and waits for running reads that still write title memory.
 fn close_lane(id: u64) {
     let Some(scheduler) = scheduler() else {
         return;
     };
     let mut lanes = scheduler.lock();
-    if !lanes.clear_lane(id) {
+    if !lanes.clear_lane(id, close_results()) {
         return;
     }
     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
@@ -1508,7 +1535,12 @@ fn queue(this: QueueRef, command: Command) {
     let mut lanes = scheduler.lock();
     loop {
         let Some(lane) = lanes.lanes.get(&id).filter(|l| !l.closed) else {
-            return; // closed: dropped (a status releases its array)
+            // an enqueue can wait for room while another thread closes
+            // the queue. a rejected marker still holds the array reference.
+            if close_results() && let Command::Status(status) = &command {
+                status.entry().store(E_ABORT, Ordering::Release);
+            }
+            return;
         };
         // One slot stays free, as the console's count of empty slots says.
         if lane.entries() + 1 < lane.capacity.max(2) {
@@ -1556,9 +1588,8 @@ extern "system" fn submit(this: QueueRef) {
     scheduler.work.notify_all();
 }
 
-/// Ends the queue whatever its reference count: what was not started never
-/// completes, and this returns once the reads already running have
-/// finished. The title calls this, not `Release`.
+/// Ends the queue whatever its reference count. This returns once the
+/// reads already running have finished. The title calls this directly.
 extern "system" fn close(this: QueueRef) {
     // SAFETY: as above.
     close_lane(unsafe { &*this }.state.id);
@@ -2462,12 +2493,12 @@ mod tests {
             check(&l, 4);
 
             read(&mut l, 0, ZLIB, 60);
-            assert!(l.clear_lane(0));
+            assert!(l.clear_lane(0, false));
             assert!(l.lanes[&0].unsubmitted.is_empty());
             assert!(l.lanes[&0].running.contains(&first.seq));
             check(&l, 2);
-            assert!(l.clear_lane(0));
-            assert!(!l.clear_lane(2));
+            assert!(l.clear_lane(0, false));
+            assert!(!l.clear_lane(2, false));
             check(&l, 2);
 
             l.finish(&first, Err(INVALID_DATA));
@@ -2584,6 +2615,50 @@ mod tests {
         l.finish(&jobs[1], Err(INVALID_DATA));
         assert_eq!(results(), (INVALID_DATA, S_OK));
         assert_eq!(l.waiting(), 0);
+    }
+
+    #[test]
+    fn closing_settles_queued_statuses_in_request_order() {
+        let mut l = lanes(STAGING);
+        l.waiting_reads = Some(0);
+        l.lanes.insert(0, Lane::new(0, 64));
+        let array = status_array(6).cast::<Instance<StatusArray>>();
+        let marker = |l: &mut Lanes, index| {
+            add_ref_instance(array);
+            let status = Status { array, index, enqueued: 0, submitted: None };
+            status.entry().store(E_PENDING, Ordering::Release);
+            l.lanes.get_mut(&0).unwrap().unsubmitted.push(Command::Status(status));
+        };
+        let results = || std::array::from_fn::<_, 6, _>(|i| result(array.cast(), i as u32));
+
+        read(&mut l, 0, 0, 16);
+        marker(&mut l, 0);
+        read(&mut l, 0, 0, 16);
+        marker(&mut l, 1);
+        read(&mut l, 0, 0, 16);
+        read(&mut l, 0, 0, 16);
+        marker(&mut l, 2);
+        read(&mut l, 0, 0, 16);
+        marker(&mut l, 3);
+        l.submit(0, false);
+        let completed = l.start().unwrap();
+        l.finish(&completed, Ok(()));
+        let running_ok = l.start().unwrap();
+        let running_error = l.start().unwrap();
+
+        read(&mut l, 0, 0, 16);
+        marker(&mut l, 4);
+        marker(&mut l, 5);
+        assert!(l.clear_lane(0, true));
+        assert_eq!(l.waiting(), 0);
+        assert!(l.start().is_none());
+        assert_eq!(results(), [S_OK, E_PENDING, E_PENDING, E_PENDING, E_PENDING, E_PENDING]);
+
+        l.finish(&running_error, Err(INVALID_DATA));
+        assert_eq!(results(), [S_OK, E_PENDING, E_PENDING, E_PENDING, E_PENDING, E_PENDING]);
+        l.finish(&running_ok, Ok(()));
+        assert_eq!(results(), [S_OK, S_OK, INVALID_DATA, E_ABORT, E_ABORT, S_OK]);
+        assert_eq!(release(array), 0);
     }
 
     #[test]

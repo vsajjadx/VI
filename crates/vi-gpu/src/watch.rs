@@ -785,6 +785,28 @@ pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)
 /// kernel just reported. `None` if the memory is not write-watched (nor,
 /// with `guarded`, view memory, which is then guarded).
 pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Vec<(usize, u64)>)> {
+    writes_with(start, end, guarded, |pages| pages.map(|(&page, &asked)| (page, asked)).collect())
+}
+
+/// The same observation as [`writes`], with whether it found no page newer
+/// than `since`. Without a previous observation, the caller must refresh.
+pub(crate) fn writes_unchanged_since(
+    start: usize,
+    end: usize,
+    guarded: bool,
+    since: Option<u64>,
+) -> Option<(u64, bool)> {
+    writes_with(start, end, guarded, |mut pages| {
+        since.is_some_and(|since| !pages.any(|(_, &asked)| asked > since))
+    })
+}
+
+fn writes_with<T>(
+    start: usize,
+    end: usize,
+    guarded: bool,
+    project: impl Fn(std::collections::btree_map::Range<'_, usize, u64>) -> T,
+) -> Option<(u64, T)> {
     // Guarding asks Windows about the pages and protects them: a lazy view
     // is none to it yet. (Not so a view in the books alone, which is
     // guarded there: [`use_soft_views`].)
@@ -792,7 +814,7 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
         materialize(start, end.saturating_sub(start));
     }
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-    let of = |j: &Journal| -> Vec<(usize, u64)> { j.written.range(first..last).map(|(&p, &w)| (p, w)).collect() };
+    let of = |j: &Journal| project(j.written.range(first..last));
     // Asked ahead with the submission's other ranges: the journal has it.
     let ahead = |j: &Journal| j.ahead_covers(first, last).then(|| (j.ahead_asked, of(j)));
     if let Some(known) = ahead(&journal()) {
@@ -3507,6 +3529,15 @@ mod tests {
         let (later, again) = writes(p + PAGE, p + 2 * PAGE, false).expect("watched");
         assert!(later > now);
         assert_eq!(new(again), [(p / PAGE + 1, now)]);
+        assert_eq!(writes_unchanged_since(start, end, false, Some(later)).map(|(_, same)| same), Some(true));
+        // SAFETY: another committed page of ours.
+        unsafe { ((p + 2 * PAGE + 8) as *mut u8).write(2) };
+        let (observed, same) = writes_unchanged_since(start, end, false, Some(later)).expect("watched");
+        assert!(!same);
+        let (_, detailed) = writes(start, end, false).expect("watched");
+        let fresh: Vec<_> = detailed.into_iter().filter(|&(_, w)| w > later).collect();
+        assert_eq!(fresh, [(p / PAGE + 2, observed)]);
+        assert_eq!(writes_unchanged_since(start, end, false, None).map(|(_, same)| same), Some(false));
         let mut plain = vec![0u8; PAGE];
         assert!(
             writes(

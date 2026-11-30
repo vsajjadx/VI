@@ -12,7 +12,9 @@
 //! the BC7 control codes and the dictionaries are constants of the format,
 //! kept in `bcpack-tables.bin` beside this file ([`Tables::builtin`]).
 
+use std::cell::RefCell;
 use std::fmt;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Error(pub &'static str);
@@ -33,6 +35,11 @@ const DICTIONARY: usize = 255;
 const LOW: u32 = 1 << 24;
 /// Input bytes per schedule round.
 const ROUND_BYTES: usize = 8;
+const MAX_REUSED_RECORD_BYTES: usize = 1 << 20;
+
+thread_local! {
+    static SYMBOL_RECORDS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
 /// Bytes of the table file (see [`Tables::parse`]).
 pub const TABLES_SIZE: usize = MODELS * BUCKETS * 2
@@ -256,6 +263,13 @@ impl Tables {
 /// the block count. The stream carries no size: bytes after the last one the
 /// lanes need are ignored, a stream that runs out is an error.
 pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
+    // VI_BCPACK_REUSE_RECORDS=1 keeps each decoder thread's symbol storage.
+    static REUSE_RECORDS: OnceLock<bool> = OnceLock::new();
+    let reuse = *REUSE_RECORDS.get_or_init(|| std::env::var_os("VI_BCPACK_REUSE_RECORDS").is_some_and(|v| v == "1"));
+    decode_with_records(bc, src, dst, tables, reuse)
+}
+
+fn decode_with_records(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables, reuse: bool) -> Result<(), Error> {
     let block = match bc {
         1 | 4 => 8,
         3 | 5 | 6 | 7 => 16,
@@ -274,20 +288,42 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
         _ => (&[3, 3, 7, 7, 7, 7, 7, 6, 6, 4, 5, 7, 7, 7, 7, 4], 2),
     };
     let stride = widths.len() * per;
-    let mut records = vec![0u8; blocks * stride];
-    let mut next = src.iter().copied();
-    lanes(tables, widths, per, blocks, |_| next.next(), &mut records)?;
-    let records = records.chunks_exact(stride);
-    let out = dst.chunks_exact_mut(block);
-    let t = tables;
-    match bc {
-        1 => plain(records, out, &t.bc1, &BC1, |s| bc1_residual(t, s), bc1_pack),
-        3 => plain(records, out, &t.bc3, &BC3, |s| bc3_residual(t, s), bc3_pack),
-        4 => plain(records, out, &t.bc4, &BC4, |s| bc4_residual(t, s), bc4_pack),
-        5 => plain(records, out, &t.bc5, &BC5, |s| bc5_residual(t, s), bc5_pack),
-        6 => bc6(records, out, &t.bc6),
-        _ => bc7(records, out, t),
+    let record_bytes = blocks * stride;
+    let mut unpack = |records: &mut [u8]| {
+        let mut next = src.iter().copied();
+        lanes(tables, widths, per, blocks, |_| next.next(), records)?;
+        let records = records.chunks_exact(stride);
+        let out = dst.chunks_exact_mut(block);
+        let t = tables;
+        match bc {
+            1 => plain(records, out, &t.bc1, &BC1, |s| bc1_residual(t, s), bc1_pack),
+            3 => plain(records, out, &t.bc3, &BC3, |s| bc3_residual(t, s), bc3_pack),
+            4 => plain(records, out, &t.bc4, &BC4, |s| bc4_residual(t, s), bc4_pack),
+            5 => plain(records, out, &t.bc5, &BC5, |s| bc5_residual(t, s), bc5_pack),
+            6 => bc6(records, out, &t.bc6),
+            _ => bc7(records, out, t),
+        }
+    };
+    if !reuse || record_bytes > MAX_REUSED_RECORD_BYTES {
+        return unpack(&mut vec![0; record_bytes]);
     }
+    // The records stay in host RAM, private to this decoder thread. Every
+    // successful lane parse overwrites the whole active prefix before the CPU
+    // packs it into dst. An entropy error never reaches the packers. Reuse
+    // avoids zeroing that prefix for each job without adding a copy or upload.
+    SYMBOL_RECORDS.with(|records| {
+        let mut records = records.borrow_mut();
+        if records.len() < record_bytes {
+            let needed = record_bytes - records.len();
+            records.reserve_exact(needed);
+            records.resize(record_bytes, 0);
+        }
+        if records.capacity() > MAX_REUSED_RECORD_BYTES {
+            let mut oversized = std::mem::take(&mut *records);
+            return unpack(&mut oversized[..record_bytes]);
+        }
+        unpack(&mut records[..record_bytes])
+    })
 }
 
 // Lanes.
@@ -1472,6 +1508,35 @@ mod tests {
         let mut no_tiling = tables();
         no_tiling[0] = 1;
         assert!(Tables::parse(&no_tiling).is_err());
+    }
+
+    #[test]
+    fn reused_symbol_records_preserve_output_and_entropy_errors() {
+        let t = Tables::parse(&tables()).unwrap();
+        let bc7_widths = [3, 3, 7, 7, 7, 7, 7, 6, 6, 4, 5, 7, 7, 7, 7, 4];
+        let cases: [(u8, &[u8], usize, usize, usize); 3] = [
+            (4, &BC4_LANES, 1, 8, 64),
+            (7, &bc7_widths, 2, 16, 13),
+            (4, &BC4_LANES, 1, 8, 96),
+        ];
+        for (bc, widths, per, block, blocks) in cases {
+            let symbols = random_records(widths, per, blocks, bc == 7);
+            let src = stream(&t, widths, per, &symbols);
+            let sentinel = vec![0xa5; blocks * block];
+            let mut expected = sentinel.clone();
+            let mut actual = sentinel.clone();
+            decode_with_records(bc, &src, &mut expected, &t, false).unwrap();
+            decode_with_records(bc, &src, &mut actual, &t, true).unwrap();
+            assert_eq!(actual, expected);
+
+            let truncated = &src[..src.len() / 2];
+            expected.fill(0xa5);
+            actual.fill(0xa5);
+            let error = decode_with_records(bc, truncated, &mut expected, &t, false).unwrap_err();
+            assert_eq!(decode_with_records(bc, truncated, &mut actual, &t, true), Err(error));
+            assert_eq!(expected, sentinel);
+            assert_eq!(actual, sentinel);
+        }
     }
 
     #[test]

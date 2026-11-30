@@ -111,7 +111,7 @@ Both launcher entry points select the tuned profile with the same graphics
 settings listed above. The release leaves diagnostic stall tracing off and
 uses the user's normal audio settings.
 
-## Current house baseline
+## House clock-keeping comparison
 
 The corrected Multi FG runtime was tested in the FSR 2× mode on the same
 RTX 3080. The two 24-second PresentMon runs used the same save, scripted
@@ -160,4 +160,30 @@ textures and scored 30.36.
 
 Increasing the refresh worker count from four to six in the same trial
 measured 35.84 displayed FPS with tracing, down from 36.17 with four.
-The 36.40 installed profile remains the baseline.
+The installed profile stayed at 36.40 displayed FPS after these trials.
+
+## Current CodGard baseline
+
+The installed runtime on November 30 uses the Series S profile at 720p
+rendering and 1080p output with DLSS Quality and FSR 2×. The local
+settings enable `VI_AMBIENT_RECOVER=1`, `VI_RETIRE_SHARDS=1`, and
+`VI_DSTORAGE_CLOSE_RESULTS=1`. The texture journal summary and BCPack
+record reuse are available as opt-in experiments.
+
+The installed runtime SHA-256 is
+`f939a3e51552f8ea58a0209de940ac5fe7e9e6e2f42626b803255455d96a58f0`.
+
+The selected configuration rendered the character and environment in a
+stationary exterior view at the house. In a 16-second PresentMon
+capture starting 55 seconds after the first upscale, the same runtime
+averaged 16.20 rendered FPS and 31.54 displayed FPS. The 95th
+percentile display interval was 33.62 ms and the longest was 116.76 ms.
+This window used a copy of the installed warm cache, with diagnostic
+storage statistics and retirement lock timing enabled.
+
+With both experiments enabled, the same scene averaged 35.03 displayed
+FPS, with a 49.96 ms 95th percentile and a 233.36 ms longest interval.
+With the texture summary alone, the mean was 34.28 displayed FPS and
+the longest interval was 233.28 ms. Pipeline construction differed
+between runs. Both experiments are off in the selected profile. The
+older 24-second movement route measures a different workload.
