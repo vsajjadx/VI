@@ -225,7 +225,7 @@ internal static class ViRuntime
         try
         {
             string path = Path.Combine(RuntimeHome, "victory-settings.txt");
-            string text = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(path));
+            string text = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(path)).TrimStart('\ufeff');
             foreach (string line in text.Split('\n'))
             {
                 int equals = line.IndexOf('=');
@@ -332,6 +332,8 @@ internal static class ViRuntime
             RedirectStandardOutput = capture,
             RedirectStandardError = capture,
         };
+        // the launcher hides the engine console. prompts there cannot be answered.
+        info.EnvironmentVariables["VI_LAUNCHER_NONINTERACTIVE"] = "1";
         info.EnvironmentVariables["VICTORY_HOME"] = RuntimeHome;
         info.EnvironmentVariables["VICTORY_CACHE_DIR"] = EffectiveCache(settings);
         info.EnvironmentVariables.Remove("VICTORY_PRELOAD");

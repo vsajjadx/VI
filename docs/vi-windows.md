@@ -15,6 +15,7 @@ The compatibility engine comes from VIctory-Neo by KyleS98 and contributors, rev
 The complete corresponding engine source is the **VI-Engine-Source.zip** asset beside the Windows download. It includes the source used for the shipped engine, Cargo lockfile and build scripts. The [v0.2.1 engine patch](vi-engine-v0.2.1.patch.txt) records the changes from the v0.2.0 corresponding source. The [capture and F1 patch](https://github.com/vsajjadx/VI/blob/v0.2.6/docs/vi-engine-capture-f1.patch.txt) records the v0.2.6 changes. The [720p and input patch](https://github.com/vsajjadx/VI/blob/v0.2.7/docs/vi-engine-720p-input.patch.txt) records the changes in v0.2.7. The [v0.2.8 input patch](vi-engine-v0.2.8-keyboard.patch.txt) applies to the v0.2.7 engine source.
 
 The [v0.2.9 controller binding and 720p frame-generation patch](vi-engine-v0.2.9-input-fg.patch.txt) applies to the v0.2.8 engine source.
+The [v0.2.10 launch fix](vi-engine-v0.2.10-startup.patch.txt) applies to the v0.2.9 engine source. Both Windows launch entries prevent optional console prompts from holding the game at startup. Existing engine settings saved as UTF-8 with a leading BOM are read in full.
 
 ## Input and display
 

@@ -1,0 +1,101 @@
+diff --git a/apps/victory/src/play.rs b/apps/victory/src/play.rs
+--- a/apps/victory/src/play.rs
++++ b/apps/victory/src/play.rs
+@@ -34,6 +34,7 @@
+ use std::os::windows::process::CommandExt;
+ use std::io::{IsTerminal, Write};
+ use std::path::{Path, PathBuf};
++use std::sync::OnceLock;
+
+ use anyhow::{Context, Result};
+
+@@ -310,7 +311,7 @@
+
+ /// The lines `NAME=value` of the menu's file.
+ fn parse_menu(text: &str) -> Vec<(String, String)> {
+-    text.lines()
++    text.strip_prefix('\u{feff}').unwrap_or(text).lines()
+         .filter_map(|l| l.split_once('='))
+         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+         .filter(|(k, _)| {
+@@ -556,6 +557,16 @@
+     fetch(&to)
+ }
+
++/// the launcher sets VI_LAUNCHER_NONINTERACTIVE=1 so a prompt cannot wait
++/// for input in its hidden console.
++fn can_prompt() -> bool {
++    static NONINTERACTIVE: OnceLock<bool> = OnceLock::new();
++    let noninteractive = NONINTERACTIVE.get_or_init(|| {
++        std::env::var_os("VI_LAUNCHER_NONINTERACTIVE").is_some_and(|value| value == "1")
++    });
++    !*noninteractive && std::io::stdin().is_terminal()
++}
++
+ /// Asks once, at a start without NVIDIA's files, whether to fetch them.
+ /// `picked`: DLSS was turned on in the F1 menu, which says they are fetched at
+ /// the next start: they are, without asking, also after an earlier "no"
+@@ -573,7 +584,7 @@
+         return;
+     }
+     let declined = to.join("declined");
+-    if declined.exists() || !std::io::stdin().is_terminal() {
++    if declined.exists() || !can_prompt() {
+         println!("No NVIDIA files: running without DLSS and frame generation (`victory get-dlss` fetches them).");
+         return;
+     }
+@@ -624,7 +635,7 @@
+ fn offer_fsr(card: &str) {
+     let Ok(to) = amd_home() else { return };
+     let declined = to.join("declined");
+-    if declined.exists() || !std::io::stdin().is_terminal() {
++    if declined.exists() || !can_prompt() {
+         println!("No AMD FSR 3 files: frame generation stays off on this card (`victory get-fsr` fetches them).");
+         return;
+     }
+@@ -706,7 +717,7 @@
+ fn offer_mfg(card: &str, menu_file: &Path) -> bool {
+     let Ok(to) = mfg_home() else { return false };
+     let declined = to.join("declined");
+-    if declined.exists() || !std::io::stdin().is_terminal() {
++    if declined.exists() || !can_prompt() {
+         return false;
+     }
+     println!("This card ({card}) runs DLSS, but NVIDIA's DLSS frame generation only on RTX 40 and later.");
+@@ -848,7 +859,7 @@
+         }
+         println!("It is Microsoft's own, under Microsoft's licence, from nuget.org (about 22 MB, once),");
+         println!("and goes into {}.", to.display());
+-        let yes = if std::io::stdin().is_terminal() {
++        let yes = if can_prompt() {
+             print!("Download it now? [Y/n] ");
+             let _ = std::io::stdout().flush();
+             let mut answer = String::new();
+@@ -1087,7 +1098,7 @@
+ /// After a start that went wrong in a window of its own (a double click):
+ /// the text stays until a key is pressed.
+ pub(crate) fn hold_window() {
+-    if std::io::stdin().is_terminal() {
++    if can_prompt() {
+         print!("Press Enter to close this window.");
+         let _ = std::io::stdout().flush();
+         let _ = std::io::stdin().read_line(&mut String::new());
+@@ -1097,6 +1108,18 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn menu_reads_first_setting_after_utf8_bom() {
++        let menu = parse_menu("\u{feff}VICTORY_MFG_UNLOCKER=1\r\nVICTORY_MOUSE_LOOK_SPEED=650\r\n");
++        assert_eq!(
++            menu,
++            vec![
++                ("VICTORY_MFG_UNLOCKER".to_owned(), "1".to_owned()),
++                ("VICTORY_MOUSE_LOOK_SPEED".to_owned(), "650".to_owned()),
++            ],
++        );
++    }
+
+     #[test]
+     fn series_s_720p_keeps_builtin_frame_generation_and_blocks_the_external_mod() {
