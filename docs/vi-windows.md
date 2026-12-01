@@ -12,7 +12,24 @@ The Windows package includes the compatibility engine and the two VI launch entr
 
 The compatibility engine comes from VIctory-Neo by KyleS98 and contributors, revision d0cc1c46af043d8731346be1ceccadd5ad75da8c, via Project VIsion 0.1.1 and its engine changes. The engine is under GPL-3.0-or-later. The game uses the same VI icon as the launcher and hides the pointer over the active fullscreen client. Closing the game window runs the title shutdown routine and ends the process. F10 toggles the rendered FPS counter and also shows the measured output rate when frame generation is presenting extra frames.
 
-The complete corresponding engine source is the **VI-Engine-Source.zip** asset beside the Windows download. It includes the source used for the shipped engine, Cargo lockfile and build scripts. The [v0.2.1 engine patch](vi-engine-v0.2.1.patch.txt) records the changes from the v0.2.0 corresponding source.
+The complete corresponding engine source is the **VI-Engine-Source.zip** asset beside the Windows download. It includes the source used for the shipped engine, Cargo lockfile and build scripts. The [v0.2.1 engine patch](vi-engine-v0.2.1.patch.txt) records the changes from the v0.2.0 corresponding source. The [capture and F1 patch](https://github.com/vsajjadx/VI/blob/v0.2.6/docs/vi-engine-capture-f1.patch.txt) records the engine changes in this release.
+
+## Low-light interiors
+
+Both launch entries enable the tuned indirect-light fill. It makes the furnishings and surfaces easier to see in the tested house with the bedroom light off. To opt out, close VI Settings and set `NightFill` to `false` in `%APPDATA%\VI\runtime-launcher.json` after saving the initial settings.
+
+## In-game keys and render capture
+
+**F1** toggles the frame-generation backend that was prepared for this run.
+**F2** opens the in-game settings. If Frame Generation starts off, enable
+**Prepare frame generation for F1** before starting the game to use the hotkey.
+Preparing a backend reserves video memory even while frame generation is off.
+
+Choose **Render diagnostics** in VI Settings and press **F12** in each scene.
+VI saves the image and any available render-operation notes in **Documents > VI Captures**.
+For a full replayable `.rdc`, use **RenderDoc capture** with 64-bit RenderDoc
+installed. Full capture needs several gigabytes of additional available memory.
+Keep capture files outside the source repository.
 
 ## راهنمای اجرا
 
@@ -22,9 +39,13 @@ The complete corresponding engine source is the **VI-Engine-Source.zip** asset b
 
 ۳. در اولین اجرا VI به‌صورت خودکار کش شیدرها و **Deep warm-up** پایپ‌لاین‌ها را آماده می‌کند. این مرحله ممکن است طول بکشد. کش و نتیجهٔ تکمیل‌شده ذخیره می‌شوند و تا وقتی سازگار باشند در اجراهای بعدی به‌کار می‌روند. دکمهٔ **Deep warm-up** در تنظیمات همان آماده‌سازی را بدون باز کردن بازی اجرا می‌کند.
 
-۴. برای دیدن FPS خام، **Frame generation** را روی **Off** بگذارید. در بازی **F10** شمارنده را روشن و خاموش می‌کند. وقتی فریم‌جنریشن فریم اضافه ارائه کند، نرخ خروجی هم نمایش داده می‌شود. **F1** منوی تنظیمات داخل بازی را باز می‌کند.
+۴. برای دیدن FPS خام، **Frame generation** را روی **Off** بگذارید. در بازی **F10** شمارنده را روشن و خاموش می‌کند. وقتی فریم‌جنریشن فریم اضافه ارائه کند، نرخ خروجی هم نمایش داده می‌شود. **F2** منوی تنظیمات را باز می‌کند. **F1** فریم‌جنریشن آماده را قطع و وصل می‌کند. اگر بازی را با فریم‌جنریشن خاموش شروع می‌کنید، پیش از اجرا **Prepare frame generation for F1** را فعال کنید. این گزینه برای آماده نگه داشتن تولید فریم از حافظهٔ کارت استفاده می‌کند.
 
 اگر موتور به آماده‌سازی یک‌بارهٔ داخل صحنهٔ سه‌بعدی نیاز داشته باشد، خودش اجرای دوم را بدون پنجرهٔ فرمان آغاز می‌کند.
+
+جبران نور غیرمستقیم در هر دو فایل اجرا فعال است. این تنظیم باعث می‌شود با چراغ اتاق خاموش، بافت‌ها در خانهٔ آزمایش‌شده واضح‌تر باشند. برای غیرفعال کردن، یک بار تنظیمات را ذخیره کنید، لانچر را ببندید و مقدار `NightFill` را در فایل `%APPDATA%\VI\runtime-launcher.json` روی `false` بگذارید.
+
+برای ثبت سبک، **Render diagnostics** را بزنید و در هر صحنه **F12** را فشار دهید. تصویر و یادداشت‌های موجود از عملیات رندر در **Documents > VI Captures** ذخیره می‌شوند. حالت **RenderDoc capture** با RenderDoc نسخهٔ ۶۴ بیتی فایل کامل `.rdc` می‌سازد و به چند گیگابایت حافظهٔ آزاد اضافی نیاز دارد.
 
 ## Building the package
 

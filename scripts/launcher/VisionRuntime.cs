@@ -20,6 +20,8 @@ internal sealed class ViSettings
     public string FramegenType { get; set; }
     public string CacheDirectory { get; set; }
     public int Framegen { get; set; }
+    public bool FramegenReady { get; set; }
+    public bool NightFill { get; set; }
     public int Fps { get; set; }
     public bool CloseOnLaunch { get; set; }
     public bool FocusPlayOnStart { get; set; }
@@ -32,6 +34,7 @@ internal sealed class ViSettings
         Dlss = "quality";
         FramegenType = "auto";
         Framegen = 0;
+        NightFill = true;
         Fps = 1000;
         CloseOnLaunch = true;
         FocusPlayOnStart = true;
@@ -181,6 +184,8 @@ internal static class ViRuntime
             yield return "--framegen";
             yield return settings.Framegen.ToString(CultureInfo.InvariantCulture);
         }
+        if (settings.FramegenReady && settings.Dlss != "off")
+            yield return "--framegen-ready";
         yield return "--fg-type";
         yield return settings.FramegenType;
         yield return "--fps";
@@ -196,6 +201,13 @@ internal static class ViRuntime
         // the engine checks the selected adapter and graphics settings on each start.
         yield return "--set";
         yield return "VI_TEXTURE_TARGET_RESERVE=1";
+        yield return "--set";
+        yield return "VI_QUICK_FRAMEGEN=1";
+        if (settings.NightFill)
+        {
+            yield return "--set";
+            yield return "VI_AMBIENT_NIGHT_FILL=0.075";
+        }
         // Keep the installed build's in-game warm-up. It marks this engine hash after the
         // first completed warm run, then restarts itself with these exact game options.
     }
@@ -253,6 +265,67 @@ internal static class ViRuntime
         });
     }
 
+    private static string NewCaptureFolder()
+    {
+        string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        string folder = Path.Combine(String.IsNullOrEmpty(documents) ? Local : documents,
+            "VI Captures", DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture));
+        Directory.CreateDirectory(folder);
+        return folder;
+    }
+
+    public static void PlayDiagnostics(ViSettings settings, Action<string> progress)
+    {
+        WithEngine(() =>
+        {
+            EnsureSdk(settings, progress);
+            RunPreparation(settings, "preload", false, progress);
+            string folder = NewCaptureFolder();
+            var capture = new[] { "--set", "VI_CAPTURE_HOTKEY=1", "--set", "VICTORY_CAPTURE=" + folder };
+            var start = StartInfo(settings, PlayArgs(settings).Concat(capture), false);
+            if (String.IsNullOrWhiteSpace(start.EnvironmentVariables["VICTORY_LOG"]))
+                start.EnvironmentVariables["VICTORY_LOG"] = "info";
+            using (Process process = Process.Start(start)) { }
+            if (progress != null) progress("Press F12 to save render diagnostics to " + folder);
+        });
+    }
+
+    public static void PlayCapture(ViSettings settings, Action<string> progress)
+    {
+        WithEngine(() =>
+        {
+            string renderDoc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "RenderDoc", "renderdoccmd.exe");
+            if (!File.Exists(renderDoc))
+                throw new InvalidOperationException("Install 64-bit RenderDoc in Program Files to capture frames.");
+            EnsureSdk(settings, progress);
+            RunPreparation(settings, "preload", false, progress);
+
+            string folder = NewCaptureFolder();
+            // launch the engine itself so renderdoc is loaded before its first d3d12 device.
+            var args = new[] { "capture", "--working-dir", Path.GetDirectoryName(EnginePath),
+                "--capture-file", Path.Combine(folder, "VI"), "--opt-hook-children", EnginePath };
+            var start = StartInfo(settings, args.Concat(PlayArgs(settings)), true);
+            start.FileName = renderDoc;
+            if (progress != null) progress("Starting with RenderDoc…");
+            using (Process process = Process.Start(start))
+            {
+                // drain both streams while renderdoc waits for the target to be ready.
+                var output = process.StandardOutput.ReadToEndAsync();
+                var errors = process.StandardError.ReadToEndAsync();
+                process.WaitForExit();
+                string stdout = output.GetAwaiter().GetResult().Trim();
+                string stderr = errors.GetAwaiter().GetResult().Trim();
+                // renderdoccmd returns the target control id on a successful asynchronous launch.
+                string ready = "Launched as ID " + process.ExitCode.ToString(CultureInfo.InvariantCulture);
+                if (process.ExitCode <= 0 || !stderr.Split('\n').Any(line => line.Trim() == ready))
+                    throw new InvalidOperationException("RenderDoc could not start VI (code " + process.ExitCode + ").\n\n" +
+                        (stderr.Length > 0 ? stderr : stdout));
+            }
+            if (progress != null) progress("Press F12 to capture a frame. Files go to " + folder);
+        });
+    }
+
     public static void Prepare(ViSettings settings, Action<string> progress, bool refresh)
     {
         WithEngine(() => RunPreparation(settings, "preload", refresh, progress));
@@ -274,7 +347,7 @@ internal static class ViRuntime
             !File.Exists(Path.Combine(engineDir, "sl.interposer.dll")))
             RunCommand(settings, new[] { "get-dlss" }, progress, null);
         const string fsr = "amd_fidelityfx_framegeneration_dx12.dll";
-        if (settings.Framegen >= 2 && settings.FramegenType != "dlss" &&
+        if ((settings.Framegen >= 2 || settings.FramegenReady && settings.Dlss != "off") && settings.FramegenType != "dlss" &&
             !File.Exists(Path.Combine(path, "amd-fidelityfx", fsr)) &&
             !File.Exists(Path.Combine(engineDir, "fidelityfx", fsr)) &&
             !File.Exists(Path.Combine(engineDir, fsr)))

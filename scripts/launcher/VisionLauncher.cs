@@ -11,14 +11,16 @@ using System.Windows.Forms;
 
 internal sealed class VisionLauncher : Form
 {
-    private static readonly Color Background = Color.FromArgb(16, 19, 25);
-    private static readonly Color Surface = Color.FromArgb(25, 30, 39);
-    private static readonly Color Field = Color.FromArgb(34, 41, 53);
-    private static readonly Color Border = Color.FromArgb(68, 81, 101);
-    private static readonly Color Foreground = Color.FromArgb(235, 241, 250);
-    private static readonly Color Muted = Color.FromArgb(167, 182, 203);
-    private static readonly Color Accent = Color.FromArgb(109, 224, 197);
-    private static readonly Color AccentInk = Color.FromArgb(11, 39, 35);
+    private static readonly Color Background = Color.FromArgb(15, 19, 26);
+    private static readonly Color Surface = Color.FromArgb(25, 32, 43);
+    private static readonly Color Field = Color.FromArgb(36, 47, 61);
+    private static readonly Color Hover = Color.FromArgb(48, 65, 81);
+    private static readonly Color Border = Color.FromArgb(110, 132, 154);
+    private static readonly Color Foreground = Color.FromArgb(247, 250, 253);
+    private static readonly Color Muted = Color.FromArgb(200, 213, 227);
+    private static readonly Color Accent = Color.FromArgb(139, 232, 198);
+    private static readonly Color AccentInk = Color.FromArgb(13, 41, 34);
+    private static readonly Color Selection = Color.FromArgb(35, 92, 83);
 
     private static readonly Regex ProgressCount = new Regex(
         @"^\s*(\d+)\s+of\s+(\d+)(?:\s+in the (?:pipeline )?library)?(?:\s*[, ]|$)",
@@ -26,6 +28,7 @@ internal sealed class VisionLauncher : Form
 
     private readonly TextBox game = new TextBox();
     private readonly string cacheDirectory;
+    private readonly bool nightFill;
     private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X", "series-x"));
     private readonly ComboBox resolution = Choice();
     private readonly ComboBox dlss = Choice(
@@ -40,15 +43,22 @@ internal sealed class VisionLauncher : Form
     private readonly CheckBox closeOnLaunch = Toggle("Close launcher when the game starts");
     private readonly CheckBox focusPlay = Toggle("Select Play on startup");
     private readonly CheckBox revalidateGame = Toggle("Check game path on startup");
+    private readonly CheckBox framegenReady = Toggle("Prepare frame generation for F1");
     private readonly Button play = ActionButton("Play", true);
-    private readonly Label status = new Label { ForeColor = Muted, Dock = DockStyle.Top, AutoEllipsis = true, Height = 32 };
-    private readonly ProgressBar progress = new ProgressBar { Dock = DockStyle.Top, Height = 8, Visible = false };
+    private readonly Label status = new Label {
+        ForeColor = Foreground, Dock = DockStyle.Top, AutoEllipsis = true,
+        TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false, Margin = Padding.Empty
+    };
+    private readonly ProgressBar progress = new ProgressBar {
+        Dock = DockStyle.Top, Height = 10, Visible = false, Margin = new Padding(0, 4, 0, 0)
+    };
     private readonly ToolTip help = new ToolTip();
     private readonly System.Windows.Forms.Timer progressTimer = new System.Windows.Forms.Timer { Interval = 130 };
 
     private TableLayoutPanel paths;
     private TableLayoutPanel graphics;
     private TableLayoutPanel startup;
+    private TableLayoutPanel maintenance;
     private FlowLayoutPanel actions;
     private string progressNotice;
     private bool busy;
@@ -74,37 +84,44 @@ internal sealed class VisionLauncher : Form
     {
         Text = "VI Settings";
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        Font = new Font("Segoe UI", 10);
+        Font = new Font("Segoe UI", 12);
         BackColor = Background;
         ForeColor = Foreground;
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Font;
-        MinimumSize = new Size(740, 475);
-        ClientSize = new Size(850, 560);
+        ClientSize = new Size(940, 610);
+        MinimumSize = SizeFromClientSize(new Size(900, 610));
 
+        var content = new Panel { Dock = DockStyle.Fill, TabIndex = 0 };
         var outer = Grid(1);
-        outer.Padding = new Padding(24, 14, 24, 14);
-        outer.Dock = DockStyle.Fill;
-        outer.AutoScroll = true;
-        outer.AutoSize = false;
+        outer.Padding = new Padding(22, 18, 22, 6);
         outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        Controls.Add(outer);
-        BuildPaths(outer);
-        BuildGraphics(outer);
-        BuildStartup(outer);
-        BuildActions(outer);
+        content.Controls.Add(outer);
+        Controls.Add(content);
 
-        status.AccessibleName = "Status";
-        status.Margin = new Padding(0, 0, 0, 3);
-        outer.Controls.Add(status, 0, 4);
-        progress.AccessibleName = "Shader preparation progress";
-        progress.Margin = new Padding(0, 2, 0, 4);
-        outer.Controls.Add(progress, 0, 5);
+        SuspendLayout();
+        BuildPaths(outer);
+        var settingsGrid = Grid(2);
+        settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 53));
+        settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 47));
+        BuildGraphics(settingsGrid);
+
+        var sidebar = Grid(1);
+        sidebar.Margin = new Padding(12, 0, 0, 0);
+        sidebar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        BuildStartup(sidebar);
+        BuildMaintenance(sidebar);
+        settingsGrid.Controls.Add(sidebar, 1, 0);
+        outer.Controls.Add(settingsGrid, 0, 1);
+        BuildFooter();
+        ResumeLayout(true);
+
         progressTimer.Tick += (sender, args) => ShowProgress();
 
         var settings = ViRuntime.Load();
         game.Text = settings.GamePath ?? "";
         cacheDirectory = settings.CacheDirectory;
+        nightFill = settings.NightFill;
         SelectValue(profile, settings.Profile);
         SetResolutions(settings.Resolution);
         SelectValue(dlss, settings.Dlss);
@@ -114,6 +131,7 @@ internal sealed class VisionLauncher : Form
         closeOnLaunch.Checked = settings.CloseOnLaunch;
         focusPlay.Checked = settings.FocusPlayOnStart;
         revalidateGame.Checked = settings.RevalidateGameDirectory;
+        framegenReady.Checked = settings.FramegenReady;
         profile.SelectedIndexChanged += (sender, args) => SetResolutions(Value(resolution));
         framegenType.SelectedIndexChanged += (sender, args) => KeepFsrAtTwoFrames();
         framegen.SelectedIndexChanged += (sender, args) => KeepFsrAtTwoFrames();
@@ -140,82 +158,119 @@ internal sealed class VisionLauncher : Form
 
     private void BuildPaths(TableLayoutPanel outer)
     {
-        paths = Section("Paths");
+        paths = Section("Installation");
         var rows = Grid(3);
-        rows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
+        rows.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         rows.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        var engine = new TextBox { Text = ViRuntime.EnginePath, ReadOnly = true };
-        StylePath(engine, "Runtime");
-        rows.Controls.Add(Caption("Runtime"), 0, 0);
-        rows.Controls.Add(engine, 1, 0);
-        rows.SetColumnSpan(engine, 2);
-        help.SetToolTip(engine, "The VI runtime used by both launchers.");
-
         StylePath(game, "Game executable");
-        rows.Controls.Add(Caption("Game executable"), 0, 1);
-        rows.Controls.Add(game, 1, 1);
+        rows.Controls.Add(Caption("Game executable"), 0, 0);
+        rows.Controls.Add(game, 1, 0);
         var browseGame = ActionButton("Browse…");
         browseGame.Click += (sender, args) => BrowseGame();
-        rows.Controls.Add(browseGame, 2, 1);
+        rows.Controls.Add(browseGame, 2, 0);
 
-
-        paths.Controls.Add(rows);
+        paths.Controls.Add(rows, 0, 1);
         outer.Controls.Add(paths, 0, 0);
     }
 
     private void BuildGraphics(TableLayoutPanel outer)
     {
         graphics = Section("Graphics");
-        var options = Grid(4);
-        for (int i = 0; i < 2; i++) {
-            options.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
-            options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        }
+        var options = Grid(2);
+        options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        // the owner-drawn combo height includes its item, border, and row spacing.
+        float choiceRowHeight = Font.Height + 30;
+        options.RowCount = 6;
+        for (int row = 0; row < options.RowCount; row++)
+            options.RowStyles.Add(row % 2 == 0 ? new RowStyle(SizeType.AutoSize) : new RowStyle(SizeType.Absolute, choiceRowHeight));
+
         AddChoice(options, 0, 0, "Console profile", profile);
-        AddChoice(options, 2, 0, "Resolution", resolution);
-        AddChoice(options, 0, 1, "Upscaling", dlss);
-        AddChoice(options, 2, 1, "Frame generation", framegen);
-        AddChoice(options, 0, 2, "Frame rate cap", fps);
-        AddChoice(options, 2, 2, "FG backend", framegenType);
-        graphics.Controls.Add(options);
+        AddChoice(options, 1, 0, "Resolution", resolution);
+        AddChoice(options, 0, 2, "Upscaling", dlss);
+        AddChoice(options, 1, 2, "Frame generation", framegen);
+        AddChoice(options, 0, 4, "FG backend", framegenType);
+        AddChoice(options, 1, 4, "Frame rate cap", fps);
+
+        graphics.Controls.Add(options, 0, 1);
         help.SetToolTip(profile, "Series S uses a smaller internal render resolution.");
         help.SetToolTip(framegenType, "Auto selects DLSS or FSR on the current GPU. FSR supports up to 2×.");
         help.SetToolTip(framegen, "Frame generation adds display frames. The game's render rate is measured separately.");
 
-        outer.Controls.Add(graphics, 0, 1);
+        outer.Controls.Add(graphics, 0, 0);
     }
 
     private void BuildStartup(TableLayoutPanel outer)
     {
         startup = Section("Startup");
-        var toggles = ButtonRow();
-        toggles.Controls.Add(closeOnLaunch);
-        toggles.Controls.Add(focusPlay);
-        toggles.Controls.Add(revalidateGame);
-        startup.Controls.Add(toggles);
-        outer.Controls.Add(startup, 0, 2);
+        var toggles = Grid(1);
+        toggles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        toggles.Controls.Add(closeOnLaunch, 0, 0);
+        toggles.Controls.Add(focusPlay, 0, 1);
+        toggles.Controls.Add(revalidateGame, 0, 2);
+        toggles.Controls.Add(framegenReady, 0, 3);
+        help.SetToolTip(framegenReady, "With DLSS upscaling, keeps the selected backend ready so F1 can turn it on during play.");
+        startup.Controls.Add(toggles, 0, 1);
+        outer.Controls.Add(startup, 0, 0);
     }
 
-    private void BuildActions(TableLayoutPanel outer)
+    private void BuildMaintenance(TableLayoutPanel outer)
     {
+        maintenance = Section("Shader cache");
+        maintenance.Margin = Padding.Empty;
+        var tools = Grid(2);
+        tools.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        AddAction(tools, "Compile shaders", async () => await Run(
+            "Compiling shaders…", "Shader compilation finished.", ViRuntime.CompileShaders));
+        AddAction(tools, "Deep warm-up", async () => await Run(
+            "Preparing shaders…", "Shader preparation finished.", (settings, report) => ViRuntime.Prepare(settings, report, false)));
+        var refresh = AddAction(tools, "Refresh preparation", async () => await Run(
+            "Refreshing shader preparation…", "Shader preparation refreshed.", (settings, report) => ViRuntime.Prepare(settings, report, true)));
+        help.SetToolTip(refresh, "Run preparation again using the existing shader cache.");
+        AddAction(tools, "Open logs", OpenLogs);
+        foreach (Button button in tools.Controls) button.Dock = DockStyle.Fill;
+        maintenance.Controls.Add(tools, 0, 1);
+        outer.Controls.Add(maintenance, 0, 1);
+    }
+
+    private void BuildFooter()
+    {
+        var footer = Grid(1);
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footer.RowCount = 3;
+        footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        // keep space for the progress bar so preparation does not move the settings.
+        footer.RowStyles.Add(new RowStyle(SizeType.Absolute, progress.Height + progress.Margin.Vertical));
+        footer.Dock = DockStyle.Bottom;
+        footer.BackColor = Surface;
+        footer.Padding = new Padding(22, 13, 22, 13);
+        footer.TabIndex = 1;
+
         actions = ButtonRow();
         play.Click += async (sender, args) => await Run(
             "Starting the game…", "Game started.", ViRuntime.Play, true);
         actions.Controls.Add(play);
+        var diagnostics = AddAction(actions, "Render diagnostics", async () => await Run(
+            "Starting render diagnostics…", "Press F12 to save render diagnostics in Documents > VI Captures.",
+            ViRuntime.PlayDiagnostics, true));
+        diagnostics.ForeColor = Accent;
+        help.SetToolTip(diagnostics, "Use F12 to save a single image and render notes while playing.");
+        var capture = AddAction(actions, "RenderDoc capture", async () => await Run(
+            "Starting with RenderDoc…", "Game started. Press F12 to capture a frame.", ViRuntime.PlayCapture, true));
+        help.SetToolTip(capture, "Use F12 to save a full RenderDoc capture. This can require several gigabytes of free memory.");
         AddAction(actions, "Save settings", SaveSettings);
-        AddAction(actions, "Compile shaders", async () => await Run(
-            "Compiling shaders…", "Shader compilation finished.", ViRuntime.CompileShaders));
-        AddAction(actions, "Deep warm-up", async () => await Run(
-            "Preparing shaders…", "Shader preparation finished.",
-            (settings, report) => ViRuntime.Prepare(settings, report, false)));
-        var refresh = AddAction(actions, "Refresh preparation", async () => await Run(
-            "Refreshing shader preparation…", "Shader preparation refreshed.",
-            (settings, report) => ViRuntime.Prepare(settings, report, true)));
-        help.SetToolTip(refresh, "Run preparation again using the existing shader cache.");
-        AddAction(actions, "Open logs", OpenLogs);
-        outer.Controls.Add(actions, 0, 3);
+        footer.Controls.Add(actions, 0, 0);
+
+        status.AccessibleName = "Status";
+        status.Height = Font.Height * 2 + 4;
+        footer.Controls.Add(status, 0, 1);
+        progress.AccessibleName = "Shader preparation progress";
+        footer.Controls.Add(progress, 0, 2);
+        Controls.Add(footer);
     }
 
     private void BrowseGame()
@@ -273,8 +328,10 @@ internal sealed class VisionLauncher : Form
             Framegen = Number(framegen),
             Fps = Number(fps),
             CacheDirectory = cacheDirectory,
+            NightFill = nightFill,
             CloseOnLaunch = closeOnLaunch.Checked,
             FocusPlayOnStart = focusPlay.Checked,
+            FramegenReady = framegenReady.Checked,
             RevalidateGameDirectory = revalidateGame.Checked
         };
     }
@@ -324,7 +381,7 @@ internal sealed class VisionLauncher : Form
     private void SetBusy(bool active)
     {
         busy = active;
-        paths.Enabled = graphics.Enabled = startup.Enabled = actions.Enabled = !active;
+        paths.Enabled = graphics.Enabled = startup.Enabled = maintenance.Enabled = actions.Enabled = !active;
         Interlocked.Exchange(ref progressNotice, null);
         progress.Visible = active;
         progress.Style = ProgressBarStyle.Marquee;
@@ -396,12 +453,12 @@ internal sealed class VisionLauncher : Form
         var section = Grid(1);
         section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         section.BackColor = Surface;
-        section.Padding = new Padding(14, 11, 14, 12);
+        section.Padding = new Padding(16, 11, 16, 12);
         section.Margin = new Padding(0, 0, 0, 12);
         section.Controls.Add(new Label {
-            Text = heading, AutoSize = true, Font = new Font("Segoe UI Semibold", 11),
+            Text = heading, AutoSize = true, Font = new Font("Segoe UI Semibold", 14),
             ForeColor = Foreground, Margin = new Padding(0, 0, 0, 8)
-        });
+        }, 0, 0);
         return section;
     }
 
@@ -417,23 +474,26 @@ internal sealed class VisionLauncher : Form
     {
         return new FlowLayoutPanel {
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
-            Margin = Padding.Empty, WrapContents = true
+            Margin = Padding.Empty, WrapContents = false
         };
     }
 
     private static Label Caption(string title)
     {
-        return new Label { Text = title, AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = Muted, Margin = Padding.Empty };
+        return new Label {
+            Text = title, AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = Muted,
+            Margin = new Padding(0, 0, 14, 3)
+        };
     }
 
     private static CheckBox Toggle(string title)
     {
         var result = new CheckBox {
             Text = title, AutoSize = true, FlatStyle = FlatStyle.Flat,
-            ForeColor = Foreground, Margin = new Padding(0, 7, 16, 2)
+            ForeColor = Foreground, Margin = new Padding(0, 1, 10, 3)
         };
         result.FlatAppearance.BorderColor = Border;
-        result.FlatAppearance.CheckedBackColor = Color.FromArgb(39, 88, 81);
+        result.FlatAppearance.CheckedBackColor = Selection;
         return result;
     }
 
@@ -442,14 +502,14 @@ internal sealed class VisionLauncher : Form
         var result = new Button {
             Text = title, AutoSize = true, FlatStyle = FlatStyle.Flat,
             BackColor = primary ? Accent : Field, ForeColor = primary ? AccentInk : Foreground,
-            Font = new Font("Segoe UI Semibold", 10), MinimumSize = new Size(primary ? 100 : 0, 31),
-            Padding = new Padding(primary ? 18 : 7, 0, primary ? 18 : 7, 0),
-            Margin = new Padding(0, 0, 7, 4)
+            Font = new Font("Segoe UI Semibold", 12), MinimumSize = new Size(primary ? 115 : 0, 39),
+            Padding = new Padding(primary ? 18 : 10, 0, primary ? 18 : 10, 0),
+            Margin = new Padding(0, 0, 9, 4)
         };
         result.FlatAppearance.BorderSize = primary ? 0 : 1;
         result.FlatAppearance.BorderColor = Border;
-        result.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(144, 234, 214) : Border;
-        result.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(82, 194, 169) : Border;
+        result.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(169, 242, 217) : Hover;
+        result.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(106, 205, 170) : Selection;
         return result;
     }
 
@@ -464,29 +524,30 @@ internal sealed class VisionLauncher : Form
     private static void StylePath(TextBox box, string label)
     {
         box.AccessibleName = label;
-        box.Dock = DockStyle.Fill;
+        box.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         box.BackColor = Field;
         box.ForeColor = Foreground;
         box.BorderStyle = BorderStyle.FixedSingle;
-        box.Margin = new Padding(0, 3, 8, 3);
+        box.Margin = new Padding(0, 3, 9, 5);
     }
 
     private static ComboBox Choice(params Option[] items)
     {
         var result = new DarkChoice {
             DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat,
-            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 21, BackColor = Field, ForeColor = Foreground,
-            Margin = new Padding(0, 3, 12, 3)
+            DrawMode = DrawMode.OwnerDrawFixed, BackColor = Field, ForeColor = Foreground,
+            Margin = new Padding(0, 0, 12, 10)
         };
         result.DrawItem += (sender, args) => {
-            bool selected = (args.State & DrawItemState.Selected) != 0;
-            using (var fill = new SolidBrush(selected ? Border : Field))
+            bool edit = (args.State & DrawItemState.ComboBoxEdit) != 0;
+            bool selected = !edit && (args.State & DrawItemState.Selected) != 0;
+            using (var fill = new SolidBrush(selected ? Selection : Field))
                 args.Graphics.FillRectangle(fill, args.Bounds);
             if (args.Index < 0) return;
             TextRenderer.DrawText(args.Graphics, result.GetItemText(result.Items[args.Index]), args.Font,
-                Rectangle.Inflate(args.Bounds, -5, 0), Foreground,
+                Rectangle.Inflate(args.Bounds, -8, 0), result.Enabled ? Foreground : Muted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-            args.DrawFocusRectangle();
+            if (!edit) args.DrawFocusRectangle();
         };
         result.Items.AddRange(items);
         if (items.Length != 0) result.SelectedIndex = 0;
@@ -497,7 +558,8 @@ internal sealed class VisionLauncher : Form
     {
         box.AccessibleName = label;
         grid.Controls.Add(Caption(label), column, row);
-        grid.Controls.Add(box, column + 1, row);
+        grid.Controls.Add(box, column, row + 1);
+        if (column == grid.ColumnCount - 1) box.Margin = new Padding(0, 0, 0, 10);
     }
 
     private static string Value(ComboBox box)
@@ -546,6 +608,12 @@ internal sealed class VisionLauncher : Form
 
     private sealed class DarkChoice : ComboBox
     {
+        protected override void OnFontChanged(EventArgs e)
+        {
+            base.OnFontChanged(e);
+            ItemHeight = Font.Height + 12;
+        }
+
         protected override void WndProc(ref Message message)
         {
             base.WndProc(ref message);
@@ -554,16 +622,21 @@ internal sealed class VisionLauncher : Form
 
             using (var graphics = print && message.WParam != IntPtr.Zero
                 ? Graphics.FromHdc(message.WParam) : Graphics.FromHwnd(Handle)) {
-                int width = SystemInformation.VerticalScrollBarWidth;
+                int width = SystemInformation.VerticalScrollBarWidth + 4;
                 int x = Width - width / 2 - 1;
                 int y = Height / 2;
+                var ink = Enabled ? Foreground : Muted;
                 using (var fill = new SolidBrush(Field))
-                    graphics.FillRectangle(fill, Width - width - 2, 1, width + 1, Height - 2);
+                    graphics.FillRectangle(fill, ClientRectangle);
+                if (SelectedIndex >= 0)
+                    TextRenderer.DrawText(graphics, GetItemText(SelectedItem), Font,
+                        new Rectangle(8, 0, Math.Max(0, Width - width - 12), Height), ink,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 using (var border = new Pen(Focused ? Accent : Border)) {
                     graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
                     graphics.DrawRectangle(border, 1, 1, Width - 3, Height - 3);
                 }
-                using (var arrow = new Pen(Foreground))
+                using (var arrow = new Pen(ink, 1.5f))
                     graphics.DrawLines(arrow, new[] {
                         new Point(x - 4, y - 2), new Point(x, y + 2), new Point(x + 4, y - 2)
                     });
