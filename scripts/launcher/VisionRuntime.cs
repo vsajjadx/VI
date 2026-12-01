@@ -177,6 +177,25 @@ internal static class ViRuntime
         return settings.Profile == "series-s" && settings.Resolution == "s-720";
     }
 
+    private static HashSet<string> EngineMenuKeys()
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            string path = Path.Combine(RuntimeHome, "victory-settings.txt");
+            string text = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(path));
+            foreach (string line in text.Split('\n'))
+            {
+                int equals = line.IndexOf('=');
+                if (equals > 0) keys.Add(line.Substring(0, equals).Trim());
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (DecoderFallbackException) { }
+        return keys;
+    }
+
     private static IEnumerable<string> PlayArgs(ViSettings settings)
     {
         yield return "play";
@@ -223,6 +242,18 @@ internal static class ViRuntime
         {
             yield return "--set";
             yield return "VI_MOUSE_KEYBOARD=1";
+            // --set would override the in-game settings file, so supply missing defaults only.
+            var menuKeys = EngineMenuKeys();
+            if (!menuKeys.Contains("VICTORY_MOUSE_LOOK_SPEED"))
+            {
+                yield return "--set";
+                yield return "VICTORY_MOUSE_LOOK_SPEED=650";
+            }
+            if (!menuKeys.Contains("VICTORY_MOUSE_LOOK_BANK"))
+            {
+                yield return "--set";
+                yield return "VICTORY_MOUSE_LOOK_BANK=110";
+            }
         }
         if (settings.NightFill)
         {

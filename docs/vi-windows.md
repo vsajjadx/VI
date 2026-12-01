@@ -18,7 +18,7 @@ The complete corresponding engine source is the **VI-Engine-Source.zip** asset b
 
 In Series S, select **720p** for a 1280×720 output. VI scales the composed frame on the GPU and keeps the original game UI layout. Frame generation is unavailable in this mode. The settings of other resolutions are retained when you switch back.
 
-**Mouse and keyboard** is on by default for a fresh installation. If your saved settings have it off, turn it on in **VI Settings**. Use **WASD** to move, either **Shift** key to sprint (L3), and **Space** to jump. Scroll to open the weapon wheel and scroll again to move between slots. With the wheel open, right click cycles weapons within the current slot (D-pad Right), middle click presses RB, and left click confirms. With the wheel closed, right click aims (L2) and left click fires (R2). While driving, hold Left Alt to make left click send R1 and disable both mouse triggers. Tune mouse speed and aim sensitivity with `VICTORY_MOUSE_LOOK_SPEED` and `VI_MOUSE_AIM_SENSITIVITY`.
+**Mouse and keyboard** is on by default for a fresh installation. If your saved settings have it off, turn it on in **VI Settings**. Use **WASD** to move, either **Shift** key to sprint (L3), and **Space** to jump. Scroll to open the weapon wheel and scroll again to move between slots. With the wheel open, right click cycles weapons within the current slot (D-pad Right), middle click presses RB, and left click confirms. With the wheel closed, right click aims (L2) and left click fires (R2). While driving, hold Left Alt to make left click send R1 and disable both mouse triggers. VI defaults to higher mouse sensitivity and retains more of a quick swipe between frames. Tune mouse speed and aim sensitivity with `VICTORY_MOUSE_LOOK_SPEED` and `VI_MOUSE_AIM_SENSITIVITY`.
 
 ## Low-light interiors
 
@@ -54,6 +54,8 @@ Keep capture files outside the source repository.
 اگر موتور به آماده‌سازی یک‌بارهٔ داخل صحنهٔ سه‌بعدی نیاز داشته باشد، خودش اجرای دوم را بدون پنجرهٔ فرمان آغاز می‌کند.
 
 جبران نور غیرمستقیم در هر دو فایل اجرا فعال است. این تنظیم باعث می‌شود با چراغ اتاق خاموش، بافت‌ها در خانهٔ آزمایش‌شده واضح‌تر باشند. برای غیرفعال کردن، یک بار تنظیمات را ذخیره کنید، لانچر را ببندید و مقدار `NightFill` را در فایل `%APPDATA%\VI\runtime-launcher.json` روی `false` بگذارید.
+
+حساسیت پیش‌فرض ماوس بالاتر است و حرکت‌های سریع تا فریم بعد بیشتر حفظ می‌شوند.
 
 برای ثبت سبک، **Render diagnostics** را بزنید و در هر صحنه **F12** را فشار دهید. تصویر و یادداشت‌های موجود از عملیات رندر در **Documents > VI Captures** ذخیره می‌شوند. حالت **RenderDoc capture** با RenderDoc نسخهٔ ۶۴ بیتی فایل کامل `.rdc` می‌سازد و به چند گیگابایت حافظهٔ آزاد اضافی نیاز دارد.
 
