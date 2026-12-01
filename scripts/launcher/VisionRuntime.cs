@@ -22,6 +22,9 @@ internal sealed class ViSettings
     public int Framegen { get; set; }
     public bool FramegenReady { get; set; }
     public bool MouseKeyboard { get; set; }
+    public Dictionary<string, int[]> MouseBindings { get; set; }
+    public int? MouseSensitivity { get; set; }
+    public int? MouseAimSensitivity { get; set; }
     public bool NightFill { get; set; }
     public int Fps { get; set; }
     public bool CloseOnLaunch { get; set; }
@@ -177,6 +180,45 @@ internal static class ViRuntime
         return settings.Profile == "series-s" && settings.Resolution == "s-720";
     }
 
+    internal static bool SupportsFramegen(string resolution, string upscaler)
+    {
+        return resolution != "s-720" || upscaler == "quality" ||
+            upscaler == "balanced" || upscaler == "performance";
+    }
+
+    public static Dictionary<string, int[]> DefaultMouseBindings()
+    {
+        return new Dictionary<string, int[]> {
+            { "A", new[] { 32, 13 } }, { "B", new[] { 82, 8 } },
+            { "X", new[] { 88 } }, { "Y", new[] { 70, 89 } },
+            { "LB", new[] { 9 } }, { "RB", new[] { 81, 69 } },
+            { "LT", new[] { 2, 90 } }, { "RT", new[] { 1 } },
+            { "L3", new[] { 160, 161, 162 } }, { "R3", new[] { 4, 67, 72 } },
+            { "Menu", new[] { 27 } }, { "View", new[] { 86 } },
+            { "Up", new[] { 38 } }, { "Down", new[] { 40 } },
+            { "Left", new[] { 37 } }, { "Right", new[] { 39 } },
+            { "LeftUp", new[] { 87 } }, { "LeftDown", new[] { 83 } },
+            { "LeftLeft", new[] { 65 } }, { "LeftRight", new[] { 68 } },
+            { "RightUp", new[] { 73 } }, { "RightDown", new[] { 75 } },
+            { "RightLeft", new[] { 74 } }, { "RightRight", new[] { 76 } },
+        };
+    }
+
+    private static string EncodeMouseBindings(Dictionary<string, int[]> bindings)
+    {
+        var used = new HashSet<int>();
+        var pairs = new List<string>();
+        foreach (var action in DefaultMouseBindings().Keys)
+        {
+            int[] codes;
+            if (!bindings.TryGetValue(action, out codes) || codes == null) continue;
+            foreach (int code in codes)
+                if (code > 0 && code <= 255 && used.Add(code))
+                    pairs.Add(code.ToString(CultureInfo.InvariantCulture) + ":" + action);
+        }
+        return pairs.Count == 0 ? "none" : String.Join(",", pairs);
+    }
+
     private static HashSet<string> EngineMenuKeys()
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
@@ -209,12 +251,13 @@ internal static class ViRuntime
             ? settings.Resolution : "1440";
         yield return "--dlss";
         yield return settings.Dlss;
-        if (!output720 && settings.Framegen >= 2 && settings.Framegen <= 6)
+        bool supportsFramegen = SupportsFramegen(settings.Resolution, settings.Dlss);
+        if (supportsFramegen && settings.Framegen >= 2 && settings.Framegen <= 6)
         {
             yield return "--framegen";
             yield return settings.Framegen.ToString(CultureInfo.InvariantCulture);
         }
-        if (!output720 && settings.FramegenReady && settings.Dlss != "off")
+        if (supportsFramegen && settings.FramegenReady && settings.Dlss != "off")
             yield return "--framegen-ready";
         yield return "--fg-type";
         yield return settings.FramegenType;
@@ -222,7 +265,7 @@ internal static class ViRuntime
         yield return Math.Max(1, Math.Min(settings.Fps, 1000)).ToString(CultureInfo.InvariantCulture);
         // Four helpers reduced the native-frame tail on the measured 20-thread Alder Lake configuration.
         string processor = Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER") ?? "";
-        if ((settings.Framegen == 0 || output720) && Environment.ProcessorCount == 20 &&
+        if (settings.Framegen == 0 && Environment.ProcessorCount == 20 &&
             processor.IndexOf("Family 6 Model 151", StringComparison.OrdinalIgnoreCase) >= 0)
         {
             yield return "--set";
@@ -242,17 +285,30 @@ internal static class ViRuntime
         {
             yield return "--set";
             yield return "VI_MOUSE_KEYBOARD=1";
-            // --set would override the in-game settings file, so supply missing defaults only.
-            var menuKeys = EngineMenuKeys();
-            if (!menuKeys.Contains("VICTORY_MOUSE_LOOK_SPEED"))
+            if (settings.MouseBindings != null)
             {
                 yield return "--set";
-                yield return "VICTORY_MOUSE_LOOK_SPEED=650";
+                yield return "VI_MOUSE_KEYBOARD_BINDINGS=" + EncodeMouseBindings(settings.MouseBindings);
+            }
+            // an explicit launcher choice takes precedence over the engine settings file.
+            var menuKeys = EngineMenuKeys();
+            if (settings.MouseSensitivity.HasValue || !menuKeys.Contains("VICTORY_MOUSE_LOOK_SPEED"))
+            {
+                int percent = Math.Max(25, Math.Min(settings.MouseSensitivity ?? 100, 650));
+                int speed = (int)Math.Round(65000.0 / percent);
+                yield return "--set";
+                yield return "VICTORY_MOUSE_LOOK_SPEED=" + speed.ToString(CultureInfo.InvariantCulture);
             }
             if (!menuKeys.Contains("VICTORY_MOUSE_LOOK_BANK"))
             {
                 yield return "--set";
                 yield return "VICTORY_MOUSE_LOOK_BANK=110";
+            }
+            if (settings.MouseAimSensitivity.HasValue)
+            {
+                int percent = Math.Max(10, Math.Min(settings.MouseAimSensitivity.Value, 200));
+                yield return "--set";
+                yield return "VI_MOUSE_AIM_SENSITIVITY=" + percent.ToString(CultureInfo.InvariantCulture);
             }
         }
         if (settings.NightFill)
@@ -399,7 +455,8 @@ internal static class ViRuntime
             !File.Exists(Path.Combine(engineDir, "sl.interposer.dll")))
             RunCommand(settings, new[] { "get-dlss" }, progress, null);
         const string fsr = "amd_fidelityfx_framegeneration_dx12.dll";
-        if (!Uses720Output(settings) && (settings.Framegen >= 2 || settings.FramegenReady && settings.Dlss != "off") && settings.FramegenType != "dlss" &&
+        if (SupportsFramegen(settings.Resolution, settings.Dlss) &&
+            (settings.Framegen >= 2 || settings.FramegenReady && settings.Dlss != "off") && settings.FramegenType != "dlss" &&
             !File.Exists(Path.Combine(path, "amd-fidelityfx", fsr)) &&
             !File.Exists(Path.Combine(engineDir, "fidelityfx", fsr)) &&
             !File.Exists(Path.Combine(engineDir, fsr)))

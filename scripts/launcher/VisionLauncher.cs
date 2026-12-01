@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -21,6 +23,23 @@ internal sealed class VisionLauncher : Form
     private static readonly Color Accent = Color.FromArgb(139, 232, 198);
     private static readonly Color AccentInk = Color.FromArgb(13, 41, 34);
     private static readonly Color Selection = Color.FromArgb(35, 92, 83);
+    private static readonly Color ControllerHeld = Color.FromArgb(128, 187, 252);
+
+    private static readonly Option[] BindingActions = {
+        new Option("A", "A"), new Option("B", "B"), new Option("X", "X"), new Option("Y", "Y"),
+        new Option("Left bumper", "LB"), new Option("Right bumper", "RB"),
+        new Option("Left trigger", "LT"), new Option("Right trigger", "RT"),
+        new Option("Left stick click", "L3"), new Option("Right stick click", "R3"),
+        new Option("Menu", "Menu"), new Option("View", "View"),
+        new Option("D-pad up", "Up"), new Option("D-pad down", "Down"),
+        new Option("D-pad left", "Left"), new Option("D-pad right", "Right"),
+        new Option("Left stick up", "LeftUp"), new Option("Left stick down", "LeftDown"),
+        new Option("Left stick left", "LeftLeft"), new Option("Left stick right", "LeftRight"),
+        new Option("Right stick up", "RightUp"), new Option("Right stick down", "RightDown"),
+        new Option("Right stick left", "RightLeft"), new Option("Right stick right", "RightRight")
+    };
+    private const int BindingSlots = 3;
+    private static readonly int[] NoBindings = new int[0];
 
     private readonly TextBox game = new TextBox();
     private readonly string cacheDirectory;
@@ -40,7 +59,26 @@ internal sealed class VisionLauncher : Form
     private readonly CheckBox focusPlay = Toggle("Select Play on startup");
     private readonly CheckBox revalidateGame = Toggle("Check game path on startup");
     private readonly CheckBox framegenReady = Toggle("Prepare frame generation for F1");
-    private readonly CheckBox mouseKeyboard = Toggle("Mouse and keyboard");
+    private readonly CheckBox mouseKeyboard = Toggle("Enable mouse and keyboard");
+    private readonly Button graphicsTab = ActionButton("Graphics");
+    private readonly Button mouseTab = ActionButton("Mouse and keyboard");
+    private readonly Button debugTab = ActionButton("DEBUG");
+    private readonly Panel graphicsPage = new Panel { Dock = DockStyle.Fill, BackColor = Background };
+    private readonly Panel mousePage = new Panel { Dock = DockStyle.Fill, BackColor = Background, Visible = false };
+    private readonly Panel debugPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, Visible = false };
+    private readonly TrackBar lookSlider = SensitivitySlider(25, 650, 100);
+    private readonly TrackBar aimSlider = SensitivitySlider(10, 200, 70);
+    private readonly ControllerDiagram controller = new ControllerDiagram();
+    private readonly List<ControllerBindingSlot> mappingButtons = new List<ControllerBindingSlot>();
+    private readonly Font mappingFont = new Font("Segoe UI", 10);
+    private Option selectedBinding = BindingActions[0];
+    private int selectedSlot;
+    private readonly Button clearSlot = ActionButton("Clear slot");
+    private readonly Button clearAction = ActionButton("Clear action");
+    private readonly Dictionary<string, int[]> defaultMouseBindings;
+    private Dictionary<string, int[]> mouseBindings;
+    private int? mouseSensitivity;
+    private int? mouseAimSensitivity;
     private readonly Button play = ActionButton("Play", true);
     private readonly Label status = new Label {
         ForeColor = Foreground, Dock = DockStyle.Top, AutoEllipsis = true,
@@ -51,6 +89,9 @@ internal sealed class VisionLauncher : Form
     };
     private readonly ToolTip help = new ToolTip();
     private readonly System.Windows.Forms.Timer progressTimer = new System.Windows.Forms.Timer { Interval = 130 };
+    private readonly System.Windows.Forms.Timer controllerTimer = new System.Windows.Forms.Timer { Interval = 33 };
+    private readonly VisionControllerInput controllerInput = new VisionControllerInput();
+    private uint controllerState;
 
     private TableLayoutPanel paths;
     private TableLayoutPanel graphics;
@@ -89,33 +130,53 @@ internal sealed class VisionLauncher : Form
         ClientSize = new Size(940, 610);
         MinimumSize = SizeFromClientSize(new Size(900, 610));
 
+        var settings = ViRuntime.Load();
+        defaultMouseBindings = ViRuntime.DefaultMouseBindings();
+        mouseBindings = LimitBindingSlots(settings.MouseBindings);
+        mouseSensitivity = settings.MouseSensitivity;
+        mouseAimSensitivity = settings.MouseAimSensitivity;
         var content = new Panel { Dock = DockStyle.Fill, TabIndex = 0 };
-        var outer = Grid(1);
-        outer.Padding = new Padding(22, 18, 22, 6);
-        outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        content.Controls.Add(outer);
+        var pages = new Panel { Dock = DockStyle.Fill, TabIndex = 1 };
+        var tabs = ButtonRow();
+        tabs.Padding = new Padding(22, 12, 22, 0);
+        tabs.TabIndex = 0;
+        graphicsTab.AccessibleRole = mouseTab.AccessibleRole = debugTab.AccessibleRole = AccessibleRole.PageTab;
+        graphicsTab.Click += (sender, args) => SelectPage(LauncherPage.Graphics);
+        mouseTab.Click += (sender, args) => SelectPage(LauncherPage.Mouse);
+        debugTab.Click += (sender, args) => SelectPage(LauncherPage.Debug);
+        tabs.Controls.Add(graphicsTab);
+        tabs.Controls.Add(mouseTab);
+        tabs.Controls.Add(debugTab);
+        pages.Controls.Add(graphicsPage);
+        pages.Controls.Add(mousePage);
+        pages.Controls.Add(debugPage);
+        content.Controls.Add(pages);
+        content.Controls.Add(tabs);
         Controls.Add(content);
+
+        var outer = Grid(1);
+        outer.Padding = new Padding(22, 10, 22, 6);
+        outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        graphicsPage.Controls.Add(outer);
 
         SuspendLayout();
         BuildPaths(outer);
-        var settingsGrid = Grid(2);
-        settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 53));
-        settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 47));
-        BuildGraphics(settingsGrid);
-
-        var sidebar = Grid(1);
-        sidebar.Margin = new Padding(12, 0, 0, 0);
-        sidebar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        BuildStartup(sidebar);
-        BuildMaintenance(sidebar);
-        settingsGrid.Controls.Add(sidebar, 1, 0);
-        outer.Controls.Add(settingsGrid, 0, 1);
+        BuildGraphics(outer);
+        var lowerCards = Grid(2);
+        lowerCards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        lowerCards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        BuildStartup(lowerCards);
+        BuildMaintenance(lowerCards);
+        outer.Controls.Add(lowerCards, 0, 2);
+        BuildMousePage();
+        BuildDebugPage();
+        SelectPage(LauncherPage.Graphics);
         BuildFooter();
         ResumeLayout(true);
 
         progressTimer.Tick += (sender, args) => ShowProgress();
+        controllerTimer.Tick += (sender, args) => ReadControllerFeedback();
 
-        var settings = ViRuntime.Load();
         game.Text = settings.GamePath ?? "";
         cacheDirectory = settings.CacheDirectory;
         nightFill = settings.NightFill;
@@ -131,11 +192,11 @@ internal sealed class VisionLauncher : Form
         framegenReady.Checked = settings.FramegenReady;
         mouseKeyboard.Checked = settings.MouseKeyboard;
         profile.SelectedIndexChanged += (sender, args) => SetResolutions(Value(resolution));
-        framegenType.SelectedIndexChanged += (sender, args) => KeepFsrAtTwoFrames();
-        framegen.SelectedIndexChanged += (sender, args) => KeepFsrAtTwoFrames();
-        resolution.SelectedIndexChanged += (sender, args) => SetFramegenAvailability();
-        SetFramegenAvailability();
-        KeepFsrAtTwoFrames();
+        framegenType.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
+        framegen.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
+        resolution.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
+        dlss.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
+        UpdateFramegenChoices();
         if (settings.RevalidateGameDirectory) CheckStartupStatus(settings);
         ActiveControl = settings.FocusPlayOnStart ? (Control)play : game;
     }
@@ -158,54 +219,749 @@ internal sealed class VisionLauncher : Form
 
     private void BuildPaths(TableLayoutPanel outer)
     {
-        paths = Section("Installation");
-        var rows = Grid(3);
-        rows.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        rows.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        paths = Card(3);
+        paths.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        paths.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        paths.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
         StylePath(game, "Game executable");
-        rows.Controls.Add(Caption("Game executable"), 0, 0);
-        rows.Controls.Add(game, 1, 0);
+        paths.Controls.Add(Caption("Game executable"), 0, 0);
+        paths.Controls.Add(game, 1, 0);
         var browseGame = ActionButton("Browse…");
+        browseGame.Margin = Padding.Empty;
         browseGame.Click += (sender, args) => BrowseGame();
-        rows.Controls.Add(browseGame, 2, 0);
-
-        paths.Controls.Add(rows, 0, 1);
+        paths.Controls.Add(browseGame, 2, 0);
         outer.Controls.Add(paths, 0, 0);
     }
 
     private void BuildGraphics(TableLayoutPanel outer)
     {
-        graphics = Section("Graphics");
-        var options = Grid(2);
-        options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        graphics = Section("Rendering");
+        var options = Grid(3);
+        for (int column = 0; column < options.ColumnCount; column++)
+            options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / options.ColumnCount));
+
         // the owner-drawn combo height includes its item, border, and row spacing.
-        float choiceRowHeight = Font.Height + 30;
-        options.RowCount = 6;
+        float choiceRowHeight = Font.Height + 26;
+        options.RowCount = 4;
         for (int row = 0; row < options.RowCount; row++)
             options.RowStyles.Add(row % 2 == 0 ? new RowStyle(SizeType.AutoSize) : new RowStyle(SizeType.Absolute, choiceRowHeight));
 
         AddChoice(options, 0, 0, "Console profile", profile);
         AddChoice(options, 1, 0, "Resolution", resolution);
-        AddChoice(options, 0, 2, "Upscaling", dlss);
+        AddChoice(options, 2, 0, "Upscaling", dlss);
+        AddChoice(options, 0, 2, "FG backend", framegenType);
         AddChoice(options, 1, 2, "Frame generation", framegen);
-        AddChoice(options, 0, 4, "FG backend", framegenType);
-        AddChoice(options, 1, 4, "Frame rate cap", fps);
+        AddChoice(options, 2, 2, "Frame rate cap", fps);
 
         graphics.Controls.Add(options, 0, 1);
-        graphics.Controls.Add(mouseKeyboard, 0, 2);
         help.SetToolTip(profile, "Series S uses a smaller internal render resolution.");
         help.SetToolTip(framegenType, "Auto selects DLSS or FSR on the current GPU. FSR supports up to 2×.");
         help.SetToolTip(framegen, "Frame generation adds display frames. The game's render rate is measured separately.");
 
-        outer.Controls.Add(graphics, 0, 0);
+        outer.Controls.Add(graphics, 0, 1);
+    }
+
+    private enum LauncherPage { Graphics, Mouse, Debug }
+
+    private void SelectPage(LauncherPage page)
+    {
+        graphicsPage.Visible = page == LauncherPage.Graphics;
+        mousePage.Visible = page == LauncherPage.Mouse;
+        debugPage.Visible = page == LauncherPage.Debug;
+        SelectTab(graphicsTab, page == LauncherPage.Graphics);
+        SelectTab(mouseTab, page == LauncherPage.Mouse);
+        SelectTab(debugTab, page == LauncherPage.Debug);
+        UpdateControllerPolling(ActiveForm == this);
+    }
+
+    private static void SelectTab(Button tab, bool active)
+    {
+        tab.BackColor = active ? Selection : Field;
+        tab.FlatAppearance.BorderColor = active ? Accent : Border;
+    }
+
+    protected override void OnActivated(EventArgs args)
+    {
+        base.OnActivated(args);
+        UpdateControllerPolling(true);
+    }
+
+    protected override void OnDeactivate(EventArgs args)
+    {
+        UpdateControllerPolling(false);
+        base.OnDeactivate(args);
+    }
+
+    protected override void OnVisibleChanged(EventArgs args)
+    {
+        base.OnVisibleChanged(args);
+        UpdateControllerPolling(ActiveForm == this);
+    }
+
+    private void UpdateControllerPolling(bool active)
+    {
+        if (controllerTimer == null || Disposing || IsDisposed) return;
+        bool enable = active && !busy && mousePage.Visible;
+        if (controllerTimer.Enabled == enable) return;
+        controllerTimer.Enabled = enable;
+        if (enable) ReadControllerFeedback();
+        else ShowControllerFeedback(0);
+    }
+
+    private void ReadControllerFeedback()
+    {
+        uint pressed;
+        int interval = controllerInput.TryRead(out pressed) ? 33 : 500;
+        if (controllerTimer.Interval != interval) controllerTimer.Interval = interval;
+        ShowControllerFeedback(pressed);
+    }
+
+    private void ShowControllerFeedback(uint pressed)
+    {
+        if (controllerState == pressed) return;
+        controllerState = pressed;
+        foreach (var target in controller.Targets)
+            target.SetPhysicalPress(VisionControllerInput.IsPressed(pressed, target.Action.Value));
+        foreach (var row in mappingButtons)
+            row.SetPhysicalPress(VisionControllerInput.IsPressed(pressed, row.Action.Value));
+    }
+
+    private void BuildMousePage()
+    {
+        var layout = new TableLayoutPanel {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
+            Padding = new Padding(22, 10, 22, 8)
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var input = Grid(2);
+        input.BackColor = Surface;
+        input.Padding = new Padding(14, 9, 14, 6);
+        input.Margin = new Padding(0, 0, 0, 8);
+        input.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        input.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        input.Controls.Add(mouseKeyboard, 0, 0);
+        input.SetColumnSpan(mouseKeyboard, 2);
+        lookSlider.Value = Math.Max(lookSlider.Minimum, Math.Min(lookSlider.Maximum, mouseSensitivity ?? 100));
+        aimSlider.Value = Math.Max(aimSlider.Minimum, Math.Min(aimSlider.Maximum, mouseAimSensitivity ?? 70));
+        input.Controls.Add(SensitivityControl("Look sensitivity", lookSlider), 0, 1);
+        input.Controls.Add(SensitivityControl("Aim sensitivity", aimSlider), 1, 1);
+        lookSlider.ValueChanged += (sender, args) => mouseSensitivity = lookSlider.Value;
+        aimSlider.ValueChanged += (sender, args) => mouseAimSensitivity = aimSlider.Value;
+        layout.Controls.Add(input, 0, 0);
+
+        var editor = new TableLayoutPanel {
+            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Surface,
+            Margin = new Padding(0, 0, 0, 8), Padding = new Padding(6)
+        };
+        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 202));
+        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 202));
+        editor.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        controller.Dock = DockStyle.Fill;
+        controller.Margin = Padding.Empty;
+        BuildControllerHotspots();
+        editor.Controls.Add(BuildControllerMap(
+            "LT", "LB", "Up", "Left", "Down", "Right",
+            "LeftUp", "LeftLeft", "LeftDown", "LeftRight", "L3", "View"), 0, 0);
+        editor.Controls.Add(controller, 1, 0);
+        editor.Controls.Add(BuildControllerMap(
+            "RT", "RB", "Y", "X", "A", "B",
+            "RightUp", "RightLeft", "RightDown", "RightRight", "R3", "Menu"), 2, 0);
+        layout.Controls.Add(editor, 0, 1);
+
+        var buttons = ButtonRow();
+        buttons.Controls.Add(clearSlot);
+        buttons.Controls.Add(clearAction);
+        clearSlot.Click += (sender, args) => SetBinding(selectedBinding, selectedSlot, 0);
+        clearAction.Click += (sender, args) => SetBindings(selectedBinding, NoBindings);
+        AddAction(buttons, "Clear all", () => {
+            mouseBindings = new Dictionary<string, int[]>(StringComparer.OrdinalIgnoreCase);
+            foreach (var action in BindingActions) mouseBindings[action.Value] = NoBindings;
+            RefreshMouseBindings();
+        });
+        AddAction(buttons, "Restore defaults", () => {
+            mouseBindings = ViRuntime.DefaultMouseBindings();
+            lookSlider.Value = 100;
+            aimSlider.Value = 70;
+            mouseSensitivity = 100;
+            mouseAimSensitivity = 70;
+            RefreshMouseBindings();
+        });
+        layout.Controls.Add(buttons, 0, 2);
+        mousePage.Controls.Add(layout);
+        RefreshMouseBindings();
+    }
+
+    private Control BuildControllerMap(params string[] ids)
+    {
+        var list = new TableLayoutPanel {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = ids.Length, Margin = Padding.Empty
+        };
+        list.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (int i = 0; i < ids.Length; i++) {
+            var action = Array.Find(BindingActions, entry => entry.Value == ids[i]);
+            var row = new TableLayoutPanel {
+                Dock = DockStyle.Fill, ColumnCount = BindingSlots + 1, RowCount = 1,
+                Margin = new Padding(0, 0, 0, 2), TabIndex = i, BackColor = Field
+            };
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 80));
+            row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            string label = ControllerLabel(action);
+            row.Controls.Add(new Label {
+                Text = label, AutoEllipsis = true, Dock = DockStyle.Fill, Font = mappingFont,
+                Padding = new Padding(5, 0, 0, 0), Margin = Padding.Empty, ForeColor = Muted,
+                TextAlign = ContentAlignment.MiddleLeft
+            }, 0, 0);
+            for (int slot = 0; slot < BindingSlots; slot++) {
+                row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / BindingSlots));
+                var button = new ControllerBindingSlot(action, slot) {
+                    Dock = DockStyle.Fill, Margin = new Padding(2, 0, 0, 0), Font = mappingFont,
+                    TabIndex = slot
+                };
+                button.Click += (sender, args) => EditControllerBinding(button.Action, button.Slot);
+                mappingButtons.Add(button);
+                row.Controls.Add(button, slot + 1, 0);
+            }
+            list.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / ids.Length));
+            list.Controls.Add(row, 0, i);
+        }
+        return list;
+    }
+
+    private static string ControllerLabel(Option action)
+    {
+        switch (action.Value) {
+            case "LT": case "RT": case "LB": case "RB": return action.Value;
+            case "Up": return "D-pad ↑";
+            case "Down": return "D-pad ↓";
+            case "Left": return "D-pad ←";
+            case "Right": return "D-pad →";
+        }
+        string name = action.ToString();
+        if (name.StartsWith("Left stick ", StringComparison.Ordinal)) return "LS " + name.Substring(11);
+        if (name.StartsWith("Right stick ", StringComparison.Ordinal)) return "RS " + name.Substring(12);
+        return name;
+    }
+
+    private void EditControllerBinding(Option action, int slot)
+    {
+        selectedBinding = action;
+        selectedSlot = slot;
+        RefreshBindingActions();
+        CaptureBinding();
+    }
+
+    private void AddControllerHotspot(string id, int x, int y, int width, int height,
+        string marker = "", bool rectangular = false)
+    {
+        var action = Array.Find(BindingActions, entry => entry.Value == id);
+        var target = new ControllerHotspot(action, new PointF(x, y), new SizeF(width, height), marker, rectangular);
+        target.Click += (sender, args) => {
+            int empty = Array.IndexOf(ReadBindingSlots(action), 0);
+            EditControllerBinding(action, Math.Max(0, empty));
+        };
+        controller.AddTarget(target);
+    }
+
+    private void BuildControllerHotspots()
+    {
+        // the coordinates are pixels in the original 1536 by 1024 controller art.
+        AddControllerHotspot("A", 1141, 455, 108, 108);
+        AddControllerHotspot("B", 1236, 356, 108, 108);
+        AddControllerHotspot("X", 1047, 356, 108, 108);
+        AddControllerHotspot("Y", 1141, 259, 108, 108);
+        AddControllerHotspot("LT", 377, 51, 185, 68, rectangular: true);
+        AddControllerHotspot("LB", 377, 123, 212, 69, rectangular: true);
+        AddControllerHotspot("RT", 1159, 51, 185, 68, rectangular: true);
+        AddControllerHotspot("RB", 1159, 123, 212, 69, rectangular: true);
+        AddControllerHotspot("L3", 376, 341, 132, 132);
+        AddControllerHotspot("R3", 945, 595, 132, 132);
+        AddControllerHotspot("Menu", 895, 356, 90, 62);
+        AddControllerHotspot("View", 641, 356, 90, 62);
+        AddControllerHotspot("Up", 562, 512, 76, 82);
+        AddControllerHotspot("Down", 562, 665, 76, 82);
+        AddControllerHotspot("Left", 487, 590, 86, 74);
+        AddControllerHotspot("Right", 638, 590, 86, 74);
+        AddControllerHotspot("LeftUp", 376, 239, 68, 68, "↑");
+        AddControllerHotspot("LeftDown", 376, 443, 68, 68, "↓");
+        AddControllerHotspot("LeftLeft", 274, 341, 68, 68, "←");
+        AddControllerHotspot("LeftRight", 478, 341, 68, 68, "→");
+        AddControllerHotspot("RightUp", 945, 493, 68, 68, "↑");
+        AddControllerHotspot("RightDown", 945, 697, 68, 68, "↓");
+        AddControllerHotspot("RightLeft", 843, 595, 68, 68, "←");
+        AddControllerHotspot("RightRight", 1047, 595, 68, 68, "→");
+    }
+
+    private static TrackBar SensitivitySlider(int minimum, int maximum, int value)
+    {
+        return new TrackBar {
+            Minimum = minimum, Maximum = maximum, Value = value, TickStyle = TickStyle.None,
+            SmallChange = 1, LargeChange = 10, BackColor = Surface, Dock = DockStyle.Fill,
+            AutoSize = false, Height = 30, Margin = new Padding(0, 0, 3, 0)
+        };
+    }
+
+    private static Control SensitivityControl(string title, TrackBar slider)
+    {
+        var row = Grid(3);
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 72));
+        var value = new Label {
+            Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight,
+            ForeColor = Foreground, Margin = new Padding(0, 0, 10, 0)
+        };
+        slider.AccessibleName = title;
+        Action update = () => value.Text = slider.Value.ToString(CultureInfo.InvariantCulture) + "%";
+        slider.ValueChanged += (sender, args) => update();
+        update();
+        row.Controls.Add(Caption(title), 0, 0);
+        row.Controls.Add(slider, 1, 0);
+        row.Controls.Add(value, 2, 0);
+        return row;
+    }
+
+    private int[] GetBindings(Option action)
+    {
+        int[] values;
+        return action != null && (mouseBindings ?? defaultMouseBindings).TryGetValue(action.Value, out values)
+            ? values ?? NoBindings : NoBindings;
+    }
+
+    private static Dictionary<string, int[]> LimitBindingSlots(Dictionary<string, int[]> bindings)
+    {
+        if (bindings == null) return null;
+        Dictionary<string, int[]> limited = null;
+        foreach (var binding in bindings) {
+            if (binding.Value == null || binding.Value.Length <= BindingSlots) continue;
+            if (limited == null) limited = new Dictionary<string, int[]>(bindings, bindings.Comparer);
+            var slots = new int[BindingSlots];
+            Array.Copy(binding.Value, slots, slots.Length);
+            limited[binding.Key] = slots;
+        }
+        return limited ?? bindings;
+    }
+
+    private int BindingAt(Option action, int slot)
+    {
+        var keys = GetBindings(action);
+        return slot < keys.Length ? keys[slot] : 0;
+    }
+
+    private int[] ReadBindingSlots(Option action)
+    {
+        var keys = GetBindings(action);
+        var slots = new int[BindingSlots];
+        Array.Copy(keys, slots, Math.Min(keys.Length, slots.Length));
+        return slots;
+    }
+
+    private void RefreshMouseBindings()
+    {
+        foreach (var target in controller.Targets) {
+            var keys = Array.FindAll(GetBindings(target.Action), key => key != 0);
+            string summary = keys.Length == 0 ? "Unbound" : string.Join(", ", Array.ConvertAll(keys, BindingName));
+            help.SetToolTip(target, target.Action + " — " + summary);
+            target.AccessibleDescription = summary;
+        }
+        foreach (var button in mappingButtons) {
+            int key = BindingAt(button.Action, button.Slot);
+            button.Text = key == 0 ? "+" : MapBindingName(key);
+            string full = key == 0 ? "Unbound" : BindingName(key);
+            help.SetToolTip(button, button.AccessibleName + " — " + full);
+            button.AccessibleDescription = full;
+            button.Invalidate();
+        }
+        RefreshBindingActions();
+    }
+
+    private void RefreshBindingActions()
+    {
+        foreach (var target in controller.Targets)
+            target.SetSelected(target.Action == selectedBinding);
+        foreach (var button in mappingButtons)
+            button.SetSelected(button.Action == selectedBinding && button.Slot == selectedSlot);
+        clearSlot.Enabled = BindingAt(selectedBinding, selectedSlot) != 0;
+        clearAction.Enabled = Array.Exists(GetBindings(selectedBinding), key => key != 0);
+    }
+
+    private void SetBindings(Option action, int[] keys)
+    {
+        if (mouseBindings == null) mouseBindings = ViRuntime.DefaultMouseBindings();
+        mouseBindings[action.Value] = keys;
+        RefreshMouseBindings();
+    }
+
+    private void SetBinding(Option action, int slot, int key)
+    {
+        var slots = ReadBindingSlots(action);
+        slots[slot] = key;
+        SetBindings(action, slots);
+    }
+
+    private static string BindingSlotName(Option action, int slot)
+    {
+        return action + " binding " + (slot + 1).ToString(CultureInfo.InvariantCulture);
+    }
+
+    private void CaptureBinding()
+    {
+        var action = selectedBinding;
+        int slot = selectedSlot;
+        int key = ReadBinding(this, BindingSlotName(action, slot));
+        if (key == 0 || BindingAt(action, slot) == key) return;
+        if (key == (int)Keys.LMenu) {
+            status.Text = "Left Alt is reserved for driving controls.";
+            return;
+        }
+        if (key == (int)Keys.F1 || key == (int)Keys.F2 || key == (int)Keys.F10 || key == (int)Keys.F12) {
+            status.Text = BindingName(key) + " is reserved by VI.";
+            return;
+        }
+        var existing = Array.Find(BindingActions, entry => Array.IndexOf(GetBindings(entry), key) >= 0);
+        if (existing != null) {
+            int source = Array.IndexOf(GetBindings(existing), key);
+            string question = "Move " + BindingName(key) + " from " + BindingSlotName(existing, source)
+                + " to " + BindingSlotName(action, slot) + "?";
+            if (MessageBox.Show(this, question, "Move binding", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (mouseBindings == null) mouseBindings = ViRuntime.DefaultMouseBindings();
+            var sourceSlots = ReadBindingSlots(existing);
+            sourceSlots[source] = 0;
+            mouseBindings[existing.Value] = sourceSlots;
+        }
+        SetBinding(action, slot, key);
+        status.Text = "";
+    }
+
+    private static string BindingName(int value)
+    {
+        switch ((Keys)value) {
+            case Keys.LButton: return "Left mouse";
+            case Keys.RButton: return "Right mouse";
+            case Keys.MButton: return "Middle mouse";
+            case Keys.XButton1: return "Mouse 4";
+            case Keys.XButton2: return "Mouse 5";
+            case Keys.LShiftKey: return "Left Shift";
+            case Keys.RShiftKey: return "Right Shift";
+            case Keys.LControlKey: return "Left Ctrl";
+            case Keys.RControlKey: return "Right Ctrl";
+            case Keys.LMenu: return "Left Alt";
+            case Keys.RMenu: return "Right Alt";
+            case Keys.Back: return "Backspace";
+            case Keys.Enter: return "Enter";
+            case Keys.Capital: return "Caps Lock";
+            case Keys.Oemcomma: return ",";
+            case Keys.OemPeriod: return ".";
+            case Keys.OemMinus: return "-";
+            case Keys.Oemplus: return "=";
+        }
+        if (value >= (int)Keys.D0 && value <= (int)Keys.D9)
+            return (value - (int)Keys.D0).ToString(CultureInfo.InvariantCulture);
+        return ((Keys)value).ToString();
+    }
+
+    private static string MapBindingName(int value)
+    {
+        switch ((Keys)value) {
+            case Keys.LButton: return "M1";
+            case Keys.RButton: return "M2";
+            case Keys.MButton: return "M3";
+            case Keys.XButton1: return "M4";
+            case Keys.XButton2: return "M5";
+            case Keys.LShiftKey: return "L⇧";
+            case Keys.RShiftKey: return "R⇧";
+            case Keys.LControlKey: return "LCtrl";
+            case Keys.RControlKey: return "RCtrl";
+            case Keys.RMenu: return "RAlt";
+            case Keys.Back: return "Bksp";
+            case Keys.Capital: return "Caps";
+            case Keys.Escape: return "Esc";
+        }
+        return BindingName(value);
+    }
+
+    private static int ReadBinding(Form owner, string action)
+    {
+        using (var dialog = new Form {
+            Text = action, Font = owner.Font, BackColor = Background, ForeColor = Foreground,
+            ClientSize = new Size(420, 132), AutoScaleMode = AutoScaleMode.Font, ShowInTaskbar = false,
+            FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+            MinimizeBox = false, MaximizeBox = false, Padding = new Padding(14)
+        }) {
+            var input = new BindingCapture {
+                Dock = DockStyle.Fill, BackColor = Field, ForeColor = Foreground,
+                AccessibleName = "Press a key or click here to bind a mouse button"
+            };
+            var footer = ButtonRow();
+            footer.Dock = DockStyle.Bottom;
+            footer.Padding = new Padding(0, 7, 0, 0);
+            var cancel = ActionButton("Cancel");
+            cancel.DialogResult = DialogResult.Cancel;
+            footer.Controls.Add(cancel);
+            dialog.Controls.Add(input);
+            dialog.Controls.Add(footer);
+            dialog.CancelButton = cancel;
+            dialog.ActiveControl = input;
+            input.Captured += () => dialog.DialogResult = DialogResult.OK;
+            return dialog.ShowDialog(owner) == DialogResult.OK ? input.Key : 0;
+        }
+    }
+
+    private sealed class ControllerDiagram : Panel
+    {
+        private const int ArtWidth = 1536;
+        private const int ArtHeight = 1024;
+        private readonly Image artwork;
+        private RectangleF artBounds;
+        public readonly List<ControllerHotspot> Targets = new List<ControllerHotspot>();
+
+        public ControllerDiagram()
+        {
+            AccessibleName = "Xbox controller";
+            DoubleBuffered = true;
+            ResizeRedraw = true;
+            BackColor = Surface;
+            using (var stream = typeof(VisionLauncher).Assembly.GetManifestResourceStream("VI.Controller.png")) {
+                if (stream == null) throw new InvalidOperationException("The controller artwork is missing from this launcher.");
+                using (var image = Image.FromStream(stream))
+                    artwork = new Bitmap(image);
+            }
+        }
+
+        public void AddTarget(ControllerHotspot target)
+        {
+            Targets.Add(target);
+            Controls.Add(target);
+        }
+
+        protected override void OnLayout(LayoutEventArgs args)
+        {
+            base.OnLayout(args);
+            if (Targets == null) return;
+            var view = new RectangleF(4, 4, Math.Max(1, Width - 8), Math.Max(1, Height - 8));
+            float scale = Math.Min(view.Width / ArtWidth, view.Height / ArtHeight);
+            float width = ArtWidth * scale, height = ArtHeight * scale;
+            artBounds = new RectangleF(view.X + (view.Width - width) / 2,
+                view.Y + (view.Height - height) / 2, width, height);
+            foreach (var target in Targets) {
+                var size = target.DiagramSize;
+                var center = target.DiagramCenter;
+                int x = (int)Math.Round(artBounds.X + scale * (center.X - size.Width / 2));
+                int y = (int)Math.Round(artBounds.Y + scale * (center.Y - size.Height / 2));
+                target.SetBounds(x, y, Math.Max(1, (int)Math.Round(size.Width * scale)),
+                    Math.Max(1, (int)Math.Round(size.Height * scale)));
+            }
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs args)
+        {
+            base.OnPaintBackground(args);
+            if (artwork == null || artBounds.Width < 1 || artBounds.Height < 1) return;
+            var interpolation = args.Graphics.InterpolationMode;
+            args.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            args.Graphics.DrawImage(artwork, artBounds);
+            args.Graphics.InterpolationMode = interpolation;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && artwork != null) artwork.Dispose();
+            base.Dispose(disposing);
+        }
+
+    }
+
+    private abstract class ControllerButton : Button
+    {
+        public readonly Option Action;
+        protected bool Selected { get; private set; }
+        protected bool Hovered { get; private set; }
+        protected bool Pressed { get; private set; }
+        protected bool PhysicalPress { get; private set; }
+
+        protected ControllerButton(Option action)
+        {
+            Action = action;
+            AccessibleName = action.ToString();
+            AccessibleRole = AccessibleRole.PushButton;
+            SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.UserPaint, true);
+            SetStyle(ControlStyles.Opaque, false);
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            Cursor = Cursors.Hand;
+            MouseEnter += (sender, args) => { Hovered = true; Invalidate(); };
+            MouseLeave += (sender, args) => { Hovered = false; Invalidate(); };
+            MouseDown += (sender, args) => { if (args.Button == MouseButtons.Left) { Pressed = true; Invalidate(); } };
+            MouseCaptureChanged += (sender, args) => { Pressed = false; Invalidate(); };
+            MouseUp += (sender, args) => { Pressed = false; Invalidate(); };
+            GotFocus += (sender, args) => Invalidate();
+            LostFocus += (sender, args) => Invalidate();
+        }
+
+        public void SetSelected(bool value)
+        {
+            if (Selected == value) return;
+            Selected = value;
+            Invalidate();
+        }
+
+        public void SetPhysicalPress(bool value)
+        {
+            if (PhysicalPress == value) return;
+            PhysicalPress = value;
+            Invalidate();
+        }
+    }
+
+    private sealed class ControllerHotspot : ControllerButton
+    {
+        private readonly string marker;
+        private readonly bool rectangular;
+        public readonly PointF DiagramCenter;
+        public readonly SizeF DiagramSize;
+
+        public ControllerHotspot(Option action, PointF center, SizeF size, string glyph, bool rectangular) : base(action)
+        {
+            DiagramCenter = center;
+            DiagramSize = size;
+            marker = glyph;
+            this.rectangular = rectangular;
+            BackColor = Color.Transparent;
+            TabStop = false;
+        }
+
+        protected override void OnPaint(PaintEventArgs args)
+        {
+            if (Width < 6 || Height < 6) return;
+            var rect = new Rectangle(2, 2, Width - 5, Height - 5);
+            bool emphasized = Enabled && (Selected || Focused || Hovered || Pressed || PhysicalPress);
+            if (marker.Length == 0 && !emphasized) return;
+            args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Color fillColor = Color.FromArgb(85, Accent);
+            if (Pressed) fillColor = marker.Length == 0 ? Color.FromArgb(125, Accent) : Accent;
+            else if (PhysicalPress) fillColor = marker.Length == 0 ? Color.FromArgb(125, ControllerHeld) : ControllerHeld;
+            else if (marker.Length > 0) fillColor = Selected ? Selection : Hovered ? Hover : Field;
+            var outline = PhysicalPress ? ControllerHeld : emphasized ? Accent : Border;
+            using (var fill = new SolidBrush(fillColor))
+            using (var shadow = new Pen(Background, 4))
+            using (var pen = new Pen(outline, emphasized ? 1.6f : 1)) {
+                if (rectangular) {
+                    args.Graphics.FillRectangle(fill, rect);
+                    args.Graphics.DrawRectangle(shadow, rect);
+                    args.Graphics.DrawRectangle(pen, rect);
+                } else {
+                    args.Graphics.FillEllipse(fill, rect);
+                    args.Graphics.DrawEllipse(shadow, rect);
+                    args.Graphics.DrawEllipse(pen, rect);
+                }
+            }
+            if (marker.Length != 0)
+                TextRenderer.DrawText(args.Graphics, marker, Font, ClientRectangle,
+                    Pressed || PhysicalPress ? AccentInk : Enabled ? Foreground : Muted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    private sealed class ControllerBindingSlot : ControllerButton
+    {
+        public readonly int Slot;
+
+        public ControllerBindingSlot(Option action, int slot) : base(action)
+        {
+            Slot = slot;
+            AccessibleName = BindingSlotName(action, slot);
+            BackColor = Surface;
+        }
+
+        protected override void OnPaint(PaintEventArgs args)
+        {
+            if (Width < 4 || Height < 4) return;
+            Color background = Surface;
+            if (Enabled && Pressed) background = Accent;
+            else if (Enabled && PhysicalPress) background = ControllerHeld;
+            else if (Enabled && Selected) background = Selection;
+            else if (Enabled && Hovered) background = Hover;
+            bool light = Enabled && (Pressed || PhysicalPress);
+            Color ink = light ? AccentInk : Enabled && Text != "+" ? Foreground : Muted;
+            using (var fill = new SolidBrush(background))
+                args.Graphics.FillRectangle(fill, ClientRectangle);
+            Color outline = Enabled && (Selected || Focused) ? Accent : Hovered ? Border : Hover;
+            using (var border = new Pen(outline))
+                args.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+            TextRenderer.DrawText(args.Graphics, Text, Font, ClientRectangle, ink,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine
+                | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        }
+    }
+
+    private sealed class BindingCapture : Control
+    {
+        public event Action Captured;
+        public int Key { get; private set; }
+
+        public BindingCapture()
+        {
+            SetStyle(ControlStyles.Selectable | ControlStyles.UserPaint, true);
+            TabStop = true;
+        }
+
+        [DllImport("user32.dll", EntryPoint = "MapVirtualKeyW")]
+        private static extern uint MapVirtualKey(uint key, uint mapType);
+
+        public override bool PreProcessMessage(ref Message message)
+        {
+            if (message.Msg != 0x0100 && message.Msg != 0x0104) // WM_KEYDOWN and WM_SYSKEYDOWN
+                return base.PreProcessMessage(ref message);
+
+            int key = message.WParam.ToInt32();
+            uint scan = (uint)((message.LParam.ToInt64() >> 16) & 0x1ff);
+            if (key == (int)Keys.ShiftKey || key == (int)Keys.ControlKey || key == (int)Keys.Menu) {
+                // In the message, bit 8 marks an E0-prefixed right-side modifier.
+                uint code = (scan & 0xffu) | ((scan & 0x100u) == 0 ? 0u : 0xe000u);
+                int mapped = (int)MapVirtualKey(code, 3); // MAPVK_VSC_TO_VK_EX
+                if (mapped != 0) key = mapped;
+            }
+            if (key > 0 && key < 255) Complete(key);
+            return true;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            TextRenderer.DrawText(e.Graphics, "Press a key or click here", Font, ClientRectangle,
+                ForeColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            switch (e.Button) {
+                case MouseButtons.Left: Complete((int)Keys.LButton); break;
+                case MouseButtons.Right: Complete((int)Keys.RButton); break;
+                case MouseButtons.Middle: Complete((int)Keys.MButton); break;
+                case MouseButtons.XButton1: Complete((int)Keys.XButton1); break;
+                case MouseButtons.XButton2: Complete((int)Keys.XButton2); break;
+            }
+        }
+
+        private void Complete(int key)
+        {
+            Key = key;
+            if (Captured != null) Captured();
+        }
     }
 
     private void BuildStartup(TableLayoutPanel outer)
     {
         startup = Section("Startup");
+        startup.Dock = DockStyle.Fill;
+        startup.Margin = new Padding(0, 0, 6, 0);
         var toggles = Grid(1);
         toggles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         toggles.Controls.Add(closeOnLaunch, 0, 0);
@@ -220,29 +976,71 @@ internal sealed class VisionLauncher : Form
     private void BuildMaintenance(TableLayoutPanel outer)
     {
         maintenance = Section("Shader cache");
-        maintenance.Margin = Padding.Empty;
+        maintenance.Dock = DockStyle.Fill;
+        maintenance.Margin = new Padding(6, 0, 0, 0);
         var tools = Grid(2);
-        tools.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        AddAction(tools, "Compile shaders", async () => await Run(
+        tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        var compile = AddAction(tools, "Compile shaders", async () => await Run(
             "Compiling shaders…", "Shader compilation finished.", ViRuntime.CompileShaders));
-        AddAction(tools, "Deep warm-up", async () => await Run(
+        var warm = AddAction(tools, "Deep warm-up", async () => await Run(
             "Preparing shaders…", "Shader preparation finished.", (settings, report) => ViRuntime.Prepare(settings, report, false)));
         var refresh = AddAction(tools, "Refresh preparation", async () => await Run(
             "Refreshing shader preparation…", "Shader preparation refreshed.", (settings, report) => ViRuntime.Prepare(settings, report, true)));
         help.SetToolTip(refresh, "Run preparation again using the existing shader cache.");
-        AddAction(tools, "Open logs", OpenLogs);
-        foreach (Button button in tools.Controls) button.Dock = DockStyle.Fill;
+        tools.SetCellPosition(compile, new TableLayoutPanelCellPosition(0, 0));
+        tools.SetCellPosition(warm, new TableLayoutPanelCellPosition(1, 0));
+        tools.SetCellPosition(refresh, new TableLayoutPanelCellPosition(0, 1));
+        tools.SetColumnSpan(refresh, 2);
+        compile.Dock = warm.Dock = refresh.Dock = DockStyle.Fill;
+        compile.Margin = new Padding(0, 0, 8, 6);
+        warm.Margin = new Padding(0, 0, 0, 6);
+        refresh.Margin = Padding.Empty;
         maintenance.Controls.Add(tools, 0, 1);
-        outer.Controls.Add(maintenance, 0, 1);
+        outer.Controls.Add(maintenance, 1, 0);
+    }
+
+    private void BuildDebugPage()
+    {
+        var tools = Grid(3);
+        tools.Padding = new Padding(22, 10, 22, 6);
+        for (int column = 0; column < tools.ColumnCount; column++)
+            tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / tools.ColumnCount));
+
+        tools.Controls.Add(DebugCard("Render diagnostics", "F12 saves an image and render notes.", async () => await Run(
+            "Starting render diagnostics…", "Press F12 to save render diagnostics in Documents > VI Captures.",
+            ViRuntime.PlayDiagnostics, true)), 0, 0);
+        tools.Controls.Add(DebugCard("RenderDoc capture", "F12 captures a full frame. This may need several GB of free memory.",
+            async () => await Run("Starting with RenderDoc…", "Game started. Press F12 to capture a frame.",
+                ViRuntime.PlayCapture, true)), 1, 0);
+        var logs = DebugCard("Open logs", "View launch and shader preparation logs.", OpenLogs);
+        logs.Margin = Padding.Empty;
+        tools.Controls.Add(logs, 2, 0);
+        debugPage.Controls.Add(tools);
+    }
+
+    private static TableLayoutPanel DebugCard(string title, string description, Action click)
+    {
+        var card = Card(1);
+        card.Dock = DockStyle.Fill;
+        card.Margin = new Padding(0, 0, 10, 0);
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        var button = AddAction(card, title, click);
+        button.Dock = DockStyle.Fill;
+        button.Margin = new Padding(0, 0, 0, 8);
+        var note = Caption(description);
+        note.Dock = DockStyle.Fill;
+        note.Margin = Padding.Empty;
+        card.Controls.Add(note, 0, 1);
+        return card;
     }
 
     private void BuildFooter()
     {
-        var footer = Grid(1);
+        var footer = Grid(2);
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        footer.RowCount = 3;
-        footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        footer.RowCount = 2;
         footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         // keep space for the progress bar so preparation does not move the settings.
         footer.RowStyles.Add(new RowStyle(SizeType.Absolute, progress.Height + progress.Margin.Vertical));
@@ -255,22 +1053,17 @@ internal sealed class VisionLauncher : Form
         play.Click += async (sender, args) => await Run(
             "Starting the game…", "Game started.", ViRuntime.Play, true);
         actions.Controls.Add(play);
-        var diagnostics = AddAction(actions, "Render diagnostics", async () => await Run(
-            "Starting render diagnostics…", "Press F12 to save render diagnostics in Documents > VI Captures.",
-            ViRuntime.PlayDiagnostics, true));
-        diagnostics.ForeColor = Accent;
-        help.SetToolTip(diagnostics, "Use F12 to save a single image and render notes while playing.");
-        var capture = AddAction(actions, "RenderDoc capture", async () => await Run(
-            "Starting with RenderDoc…", "Game started. Press F12 to capture a frame.", ViRuntime.PlayCapture, true));
-        help.SetToolTip(capture, "Use F12 to save a full RenderDoc capture. This can require several gigabytes of free memory.");
         AddAction(actions, "Save settings", SaveSettings);
         footer.Controls.Add(actions, 0, 0);
 
         status.AccessibleName = "Status";
         status.Height = Font.Height * 2 + 4;
-        footer.Controls.Add(status, 0, 1);
+        status.Dock = DockStyle.Fill;
+        status.Margin = new Padding(12, 0, 0, 0);
+        footer.Controls.Add(status, 1, 0);
         progress.AccessibleName = "Shader preparation progress";
-        footer.Controls.Add(progress, 0, 2);
+        footer.Controls.Add(progress, 0, 1);
+        footer.SetColumnSpan(progress, 2);
         Controls.Add(footer);
     }
 
@@ -314,15 +1107,11 @@ internal sealed class VisionLauncher : Form
         SelectValue(resolution, selected);
     }
 
-    private void SetFramegenAvailability()
+    private void UpdateFramegenChoices()
     {
-        bool available = Value(resolution) != "s-720";
-        framegen.Enabled = framegenType.Enabled = framegenReady.Enabled = available;
-        help.SetToolTip(resolution, available ? null : "720p uses the Series S picture and output scaling. Frame generation is unavailable in this mode.");
-    }
-
-    private void KeepFsrAtTwoFrames()
-    {
+        bool supported = ViRuntime.SupportsFramegen(Value(resolution), Value(dlss));
+        framegen.Enabled = framegenType.Enabled = framegenReady.Enabled = supported;
+        help.SetToolTip(dlss, supported ? null : "720p frame generation requires DLSS Quality, Balanced, or Performance.");
         if (Value(framegenType) == "fsr" && Number(framegen) > 2) SelectValue(framegen, "2");
     }
 
@@ -342,6 +1131,9 @@ internal sealed class VisionLauncher : Form
             FocusPlayOnStart = focusPlay.Checked,
             FramegenReady = framegenReady.Checked,
             MouseKeyboard = mouseKeyboard.Checked,
+            MouseBindings = mouseBindings,
+            MouseSensitivity = mouseSensitivity,
+            MouseAimSensitivity = mouseAimSensitivity,
             RevalidateGameDirectory = revalidateGame.Checked
         };
     }
@@ -391,7 +1183,8 @@ internal sealed class VisionLauncher : Form
     private void SetBusy(bool active)
     {
         busy = active;
-        paths.Enabled = graphics.Enabled = startup.Enabled = maintenance.Enabled = actions.Enabled = !active;
+        graphicsPage.Enabled = mousePage.Enabled = debugPage.Enabled = actions.Enabled = !active;
+        UpdateControllerPolling(ActiveForm == this);
         Interlocked.Exchange(ref progressNotice, null);
         progress.Visible = active;
         progress.Style = ProgressBarStyle.Marquee;
@@ -439,9 +1232,11 @@ internal sealed class VisionLauncher : Form
     {
         if (disposing) {
             progressTimer.Dispose();
+            controllerTimer.Dispose();
             help.Dispose();
         }
         base.Dispose(disposing);
+        if (disposing) mappingFont.Dispose();
     }
 
     [DllImport("dwmapi.dll")]
@@ -459,16 +1254,22 @@ internal sealed class VisionLauncher : Form
         }
     }
 
+    private static TableLayoutPanel Card(int columns)
+    {
+        var card = Grid(columns);
+        card.BackColor = Surface;
+        card.Padding = new Padding(16, 9, 16, 9);
+        card.Margin = new Padding(0, 0, 0, 10);
+        return card;
+    }
+
     private static TableLayoutPanel Section(string heading)
     {
-        var section = Grid(1);
+        var section = Card(1);
         section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        section.BackColor = Surface;
-        section.Padding = new Padding(16, 11, 16, 12);
-        section.Margin = new Padding(0, 0, 0, 12);
         section.Controls.Add(new Label {
             Text = heading, AutoSize = true, Font = new Font("Segoe UI Semibold", 14),
-            ForeColor = Foreground, Margin = new Padding(0, 0, 0, 8)
+            ForeColor = Foreground, Margin = new Padding(0, 0, 0, 6)
         }, 0, 0);
         return section;
     }
@@ -510,7 +1311,7 @@ internal sealed class VisionLauncher : Form
 
     private static Button ActionButton(string title, bool primary = false)
     {
-        var result = new Button {
+        var result = new DarkActionButton {
             Text = title, AutoSize = true, FlatStyle = FlatStyle.Flat,
             BackColor = primary ? Accent : Field, ForeColor = primary ? AccentInk : Foreground,
             Font = new Font("Segoe UI Semibold", 12), MinimumSize = new Size(primary ? 115 : 0, 39),
@@ -570,7 +1371,7 @@ internal sealed class VisionLauncher : Form
         box.AccessibleName = label;
         grid.Controls.Add(Caption(label), column, row);
         grid.Controls.Add(box, column, row + 1);
-        if (column == grid.ColumnCount - 1) box.Margin = new Padding(0, 0, 0, 10);
+        box.Margin = new Padding(0, 0, column == grid.ColumnCount - 1 ? 0 : 14, row == 0 ? 6 : 0);
     }
 
     private static string Value(ComboBox box)
@@ -615,6 +1416,25 @@ internal sealed class VisionLauncher : Form
         }
 
         public override string ToString() { return label; }
+    }
+
+    private sealed class DarkActionButton : Button
+    {
+        protected override void OnPaint(PaintEventArgs args)
+        {
+            if (Enabled) {
+                base.OnPaint(args);
+                return;
+            }
+
+            if (Width < 2 || Height < 2) return;
+            using (var fill = new SolidBrush(Surface))
+                args.Graphics.FillRectangle(fill, ClientRectangle);
+            using (var border = new Pen(Hover))
+                args.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+            TextRenderer.DrawText(args.Graphics, Text, Font, ClientRectangle, Muted,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
     }
 
     private sealed class DarkChoice : ComboBox

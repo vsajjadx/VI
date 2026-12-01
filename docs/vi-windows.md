@@ -14,11 +14,15 @@ The compatibility engine comes from VIctory-Neo by KyleS98 and contributors, rev
 
 The complete corresponding engine source is the **VI-Engine-Source.zip** asset beside the Windows download. It includes the source used for the shipped engine, Cargo lockfile and build scripts. The [v0.2.1 engine patch](vi-engine-v0.2.1.patch.txt) records the changes from the v0.2.0 corresponding source. The [capture and F1 patch](https://github.com/vsajjadx/VI/blob/v0.2.6/docs/vi-engine-capture-f1.patch.txt) records the v0.2.6 changes. The [720p and input patch](https://github.com/vsajjadx/VI/blob/v0.2.7/docs/vi-engine-720p-input.patch.txt) records the changes in v0.2.7. The [v0.2.8 input patch](vi-engine-v0.2.8-keyboard.patch.txt) applies to the v0.2.7 engine source.
 
+The [v0.2.9 controller binding and 720p frame-generation patch](vi-engine-v0.2.9-input-fg.patch.txt) applies to the v0.2.8 engine source.
+
 ## Input and display
 
-In Series S, select **720p** for a 1280×720 output. VI scales the composed frame on the GPU and keeps the original game UI layout. Frame generation is unavailable in this mode. The settings of other resolutions are retained when you switch back.
+In Series S, select **720p** for a 1280×720 output. VI scales the scene and interface on the GPU and keeps the original game UI layout. With **DLSS Quality**, **Balanced** or **Performance**, use **Frame generation** and **Prepare frame generation for F1** on supported hardware.
 
-**Mouse and keyboard** is on by default for a fresh installation. If your saved settings have it off, turn it on in **VI Settings**. Use **WASD** to move, either **Shift** key to sprint (L3), and **Space** to jump. Scroll to open the weapon wheel and scroll again to move between slots. With the wheel open, right click cycles weapons within the current slot (D-pad Right), middle click presses RB, and left click confirms. With the wheel closed, right click aims (L2) and left click fires (R2). While driving, hold Left Alt to make left click send R1 and disable both mouse triggers. VI defaults to higher mouse sensitivity and retains more of a quick swipe between frames. Tune mouse speed and aim sensitivity with `VICTORY_MOUSE_LOOK_SPEED` and `VI_MOUSE_AIM_SENSITIVITY`.
+**Mouse and Keyboard** is on by default for a fresh installation. Each control in its VI Settings tab has three binding slots. Click a slot to assign or replace a keyboard key or mouse button. Click a control on the diagram to open its first empty slot, or its first binding when all three slots are filled. A connected XInput controller highlights active controls on the diagram. Set **Look sensitivity** and **Aim sensitivity** independently. Choose **Save settings** or **Play** to apply the changes to both launch entries. **Restore defaults** resets the bindings and sensitivities.
+
+The default bindings are **WASD** to move, either **Shift** key to sprint (L3), and **Space** to jump. Scroll to open the weapon wheel and scroll again to move between slots. With the wheel open, right click cycles weapons within the current slot (D-pad Right), middle click presses RB, and left click confirms. With the wheel closed, right click aims (L2) and left click fires (R2). While driving, hold Left Alt to make left click send R1 and disable both mouse triggers.
 
 ## Low-light interiors
 
@@ -31,10 +35,11 @@ Both launch entries enable the tuned indirect-light fill. It makes the furnishin
 **Prepare frame generation for F1** before starting the game to use the hotkey.
 Preparing a backend reserves video memory even while frame generation is off.
 
-Choose **Render diagnostics** in VI Settings and press **F12** in each scene.
+Open the **DEBUG** tab in VI Settings, choose **Render diagnostics** and press **F12** in each scene.
 VI saves the image and any available render-operation notes in **Documents > VI Captures**.
 For a full replayable `.rdc`, use **RenderDoc capture** with 64-bit RenderDoc
 installed. Full capture needs several gigabytes of additional available memory.
+Use **Open logs** in the same tab to view the runtime logs.
 Keep capture files outside the source repository.
 
 ## راهنمای اجرا
@@ -47,9 +52,11 @@ Keep capture files outside the source repository.
 
 ۴. برای دیدن FPS خام، **Frame generation** را روی **Off** بگذارید. در بازی **F10** شمارنده را روشن و خاموش می‌کند. وقتی فریم‌جنریشن فریم اضافه ارائه کند، نرخ خروجی هم نمایش داده می‌شود. **F2** منوی تنظیمات را باز می‌کند. **F1** فریم‌جنریشن آماده را قطع و وصل می‌کند. اگر بازی را با فریم‌جنریشن خاموش شروع می‌کنید، پیش از اجرا **Prepare frame generation for F1** را فعال کنید. این گزینه برای آماده نگه داشتن تولید فریم از حافظهٔ کارت استفاده می‌کند.
 
-برای خروجی ۱۲۸۰×۷۲۰، پروفایل **Series S** و گزینهٔ **720p** را انتخاب کنید. چیدمان رابط داخلی بازی حفظ می‌شود. در این حالت فریم‌جنریشن غیرفعال است و تنظیم قبلی با برگشت به رزولوشن‌های دیگر دوباره در دسترس است.
+برای خروجی ۱۲۸۰×۷۲۰، پروفایل **Series S** و گزینهٔ **720p** را انتخاب کنید. چیدمان رابط داخلی بازی حفظ می‌شود. روی سخت‌افزار سازگار و با **DLSS Quality**، **Balanced** یا **Performance**، گزینه‌های **Frame generation** و **Prepare frame generation for F1** در دسترس‌اند.
 
-در نصب تازه، گزینهٔ **Mouse and keyboard** به‌صورت پیش‌فرض روشن است. اگر در تنظیمات ذخیره‌شده خاموش است، آن را در **VI Settings** روشن کنید. با **WASD** حرکت کنید، با **Shift چپ یا راست** بدوید (L3) و با **Space** بپرید. با چرخ ماوس منوی سلاح را باز کنید و دوباره بچرخانید تا بین خانه‌های منو جابه‌جا شوید. در منوی باز، کلیک راست (D-pad Right) بین سلاح‌های همان خانه جابه‌جا می‌شود، فشار دکمهٔ وسط ماوس RB را می‌زند و کلیک چپ انتخاب را تأیید می‌کند. وقتی منو بسته است، کلیک راست برای نشانه‌گیری (L2) و کلیک چپ برای شلیک (R2) است. موقع رانندگی Alt چپ را نگه دارید تا کلیک چپ R1 را بزند و هیچ‌یک از دو دکمهٔ ماوس L2 یا R2 را فعال نکند.
+در نصب تازه، **Mouse and Keyboard** به‌صورت پیش‌فرض روشن است. هر کنترل در این تب سه جای نگاشت دارد. روی هر جای خالی یا پُر کلیک کنید تا کلید کیبورد یا دکمهٔ ماوس آن را تعیین کنید. با کلیک روی خود تصویر، اولین جای خالی باز می‌شود. اگر هر سه پُر باشند، جای اول باز می‌شود. هنگام استفاده از دستهٔ سازگار با XInput، کنترل‌های فعال روی تصویر روشن می‌شوند. حساسیت حرکت و نشانه‌گیری جداگانه تنظیم می‌شود. برای اعمال در هر دو فایل اجرا، **Save settings** یا **Play** را بزنید. **Restore defaults** نگاشت‌ها و حساسیت را به پیش‌فرض برمی‌گرداند.
+
+با تنظیم پیش‌فرض، با **WASD** حرکت کنید، با **Shift چپ یا راست** بدوید (L3) و با **Space** بپرید. با چرخ ماوس منوی سلاح را باز کنید و دوباره بچرخانید تا بین خانه‌های منو جابه‌جا شوید. در منوی باز، کلیک راست (D-pad Right) بین سلاح‌های همان خانه جابه‌جا می‌شود، فشار دکمهٔ وسط ماوس RB را می‌زند و کلیک چپ انتخاب را تأیید می‌کند. وقتی منو بسته است، کلیک راست برای نشانه‌گیری (L2) و کلیک چپ برای شلیک (R2) است. موقع رانندگی Alt چپ را نگه دارید تا کلیک چپ R1 را بزند و هیچ‌یک از دو دکمهٔ ماوس L2 یا R2 را فعال نکند.
 
 اگر موتور به آماده‌سازی یک‌بارهٔ داخل صحنهٔ سه‌بعدی نیاز داشته باشد، خودش اجرای دوم را بدون پنجرهٔ فرمان آغاز می‌کند.
 
@@ -57,7 +64,7 @@ Keep capture files outside the source repository.
 
 حساسیت پیش‌فرض ماوس بالاتر است و حرکت‌های سریع تا فریم بعد بیشتر حفظ می‌شوند.
 
-برای ثبت سبک، **Render diagnostics** را بزنید و در هر صحنه **F12** را فشار دهید. تصویر و یادداشت‌های موجود از عملیات رندر در **Documents > VI Captures** ذخیره می‌شوند. حالت **RenderDoc capture** با RenderDoc نسخهٔ ۶۴ بیتی فایل کامل `.rdc` می‌سازد و به چند گیگابایت حافظهٔ آزاد اضافی نیاز دارد.
+برای ثبت سبک، در تب **DEBUG** گزینهٔ **Render diagnostics** را بزنید و در هر صحنه **F12** را فشار دهید. تصویر و یادداشت‌های موجود از عملیات رندر در **Documents > VI Captures** ذخیره می‌شوند. گزینهٔ **RenderDoc capture** در همان تب با RenderDoc نسخهٔ ۶۴ بیتی فایل کامل `.rdc` می‌سازد و به چند گیگابایت حافظهٔ آزاد اضافی نیاز دارد. **Open logs** هم پوشهٔ لاگ‌های موتور را باز می‌کند.
 
 ## Building the package
 

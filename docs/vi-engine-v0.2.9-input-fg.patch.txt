@@ -1,0 +1,1189 @@
+diff --git a/apps/victory/src/play.rs b/apps/victory/src/play.rs
+--- a/apps/victory/src/play.rs
++++ b/apps/victory/src/play.rs
+@@ -319,11 +319,29 @@
+         .collect()
+ }
+
++/// The launcher supplies both Series S and VI_OUTPUT_720P=1 for its 720p
++/// preset. Those explicit graphics choices take precedence over F2 settings
++/// saved for a different preset. Read the last override, as with other switches.
++fn explicit_720p(o: &Play) -> bool {
++    o.series_s && !o.s_1440
++        && o.more.iter().rev().filter_map(|entry| entry.split_once('='))
++            .find(|(key, _)| key.trim().eq_ignore_ascii_case(OUTPUT_720P))
++            .is_some_and(|(_, value)| value.trim() == "1")
++}
++
+ /// The settings of a start and whether it is the Series S profile: the
+ /// options, what the menu saved over them (`menu`), `--set` over both.
+ /// `streamline`: the folder with NVIDIA's files, if there is one.
+ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (BTreeMap<String, String>, bool) {
+-    let saved = |k: &str| menu.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
++    let launcher_720p = explicit_720p(o);
++    let saved = |k: &str| {
++        if launcher_720p && matches!(k, "VICTORY_MENU_CONSOLE" | "VICTORY_MENU_RES"
++            | "VICTORY_MENU_DLSS" | "VICTORY_MENU_S_RES" | "VICTORY_MENU_FRAMEGEN" | "VICTORY_MENU_FG_TYPE")
++        {
++            return None;
++        }
++        menu.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
++    };
+     let series_s = saved("VICTORY_MENU_CONSOLE").map_or(o.series_s, |c| c == "series-s");
+     let res = saved("VICTORY_MENU_RES").filter(|r| RESOLUTIONS.contains(r)).unwrap_or(&o.res);
+     let mut dlss = saved("VICTORY_MENU_DLSS").filter(|d| DLSS_MODES.contains(d)).unwrap_or(&o.dlss);
+@@ -427,21 +445,11 @@
+         && !s.get("VICTORY_NATIVE_1440P").is_some_and(|v| v == "1")
+         && s.iter().any(|(k, v)| k.eq_ignore_ascii_case(OUTPUT_720P) && v == "1");
+     if output_720p {
+-        // the upscaler still sees the title's native output. frame
+-        // generation expects those dimensions to match the swap chain.
+-        s.retain(|k, _| ![
+-            "VICTORY_FRAMEGEN", "VICTORY_FRAMEGEN_X", "VICTORY_FSR_FRAMEGEN",
+-            "VICTORY_MFG_UNLOCKER", "VICTORY_MFG_UNLOCKER_DLL",
+-        ].iter().any(|key| k.eq_ignore_ascii_case(key)));
+-        // prevent the automatic MFG offer as well as loading the mod.
++        // the built-in SDK paths get display-sized color planes from the presenter.
++        // the external mod cannot receive those planes; do not offer or load it.
++        s.retain(|k, _| !k.eq_ignore_ascii_case("VICTORY_MFG_UNLOCKER_DLL")
++            && !k.eq_ignore_ascii_case("VICTORY_MFG_UNLOCKER"));
+         s.insert("VICTORY_MFG_UNLOCKER".to_owned(), "0".to_owned());
+-        if framegen_x.is_some()
+-            && !menu.iter().any(|(k, _)| k.eq_ignore_ascii_case("VICTORY_TEXTURE_ROOM_PERCENT"))
+-            && !o.more.iter().filter_map(|v| v.split_once('='))
+-                .any(|(k, _)| k.trim().eq_ignore_ascii_case("VICTORY_TEXTURE_ROOM_PERCENT"))
+-        {
+-            s.remove("VICTORY_TEXTURE_ROOM_PERCENT");
+-        }
+     }
+     // VI_TEXTURE_TARGET_RESERVE=1 opts the launcher into a profile checked at each start.
+     // the profile marker is internal, and run checks DLSS and the adapter before applying it.
+@@ -949,7 +957,11 @@
+     std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
+     let menu_file = home.join("victory-settings.txt");
+     let menu = parse_menu(&std::fs::read_to_string(&menu_file).unwrap_or_default());
+-    let picked = menu.iter().rev().find(|(k, _)| k == "VICTORY_MENU_DLSS").map(|(_, v)| v.as_str());
++    let picked = if explicit_720p(o) {
++        None
++    } else {
++        menu.iter().rev().find(|(k, _)| k == "VICTORY_MENU_DLSS").map(|(_, v)| v.as_str())
++    };
+     if picked.unwrap_or(o.dlss.as_str()) != "off" && streamline_dir(&here).is_none() {
+         offer_dlss(picked.is_some_and(|d| DLSS_MODES.contains(&d)));
+     }
+@@ -1087,7 +1099,7 @@
+     use super::*;
+
+     #[test]
+-    fn series_s_720p_keeps_upscaling_and_blocks_frame_generation() {
++    fn series_s_720p_keeps_builtin_frame_generation_and_blocks_the_external_mod() {
+         let mut o = options();
+         o.series_s = true;
+         o.framegen = Some(2);
+@@ -1104,14 +1116,48 @@
+         assert_eq!(get("VICTORY_DLSS"), Some("1"));
+         assert_eq!(get("VICTORY_MENU_FRAMEGEN"), Some("2"));
+         assert_eq!(get("VICTORY_MFG_UNLOCKER"), Some("0"));
+-        for key in ["VICTORY_FRAMEGEN", "VICTORY_FSR_FRAMEGEN", "VICTORY_FRAMEGEN_X",
+-            "VICTORY_MFG_UNLOCKER_DLL", "VICTORY_TEXTURE_ROOM_PERCENT"] {
+-            assert!(!s.contains_key(key), "{key}");
+-        }
++        assert_eq!(get("VICTORY_FRAMEGEN"), Some("1"));
++        assert_eq!(get("VICTORY_FSR_FRAMEGEN"), Some("1"));
++        assert_eq!(get("VICTORY_FRAMEGEN_X"), Some("2"));
++        assert_eq!(get("VICTORY_TEXTURE_ROOM_PERCENT"), Some("80"));
++        assert!(!s.contains_key("VICTORY_MFG_UNLOCKER_DLL"));
++        o.framegen = None;
++        let (ready, _) = settings(&o, &[], Some(dir));
++        assert_eq!(ready.get("VICTORY_FRAMEGEN_X").map(String::as_str), Some("0"));
++        assert_eq!(ready.get("VICTORY_FSR_FRAMEGEN").map(String::as_str), Some("1"));
++        assert_eq!(ready.get("VICTORY_TEXTURE_ROOM_PERCENT").map(String::as_str), Some("86"));
+         o.s_1440 = true;
+         let (s, _) = settings(&o, &[], Some(dir));
+         assert!(s.contains_key("VICTORY_FRAMEGEN") && s.contains_key("VICTORY_FSR_FRAMEGEN"));
+         assert_eq!(s.get("VICTORY_MFG_UNLOCKER").map(String::as_str), Some("1"));
++    }
++
++    #[test]
++    fn series_s_720p_uses_explicit_launcher_graphics_over_saved_menu_values() {
++        let mut o = options();
++        o.series_s = true;
++        o.framegen = Some(2);
++        o.fg_type = "fsr".to_owned();
++        o.more.push("VI_OUTPUT_720P=1".to_owned());
++        let dir = Path::new("streamline");
++        let menu = parse_menu("VICTORY_MENU_CONSOLE=series-x\nVICTORY_MENU_DLSS=off\n\
++            VICTORY_MENU_FRAMEGEN=0\nVICTORY_MENU_FG_TYPE=dlss\nVICTORY_MENU_FPS=60\n");
++        let (s, series_s) = settings(&o, &menu, Some(dir));
++        assert!(series_s);
++        assert_eq!(s["VICTORY_DLSS_MODE"], "quality");
++        assert_eq!(s["VICTORY_FSR_FRAMEGEN"], "1");
++        assert_eq!(s["VICTORY_FRAMEGEN_X"], "2");
++        assert_eq!(s["VICTORY_MENU_FPS"], "60");
++
++        o.framegen = None;
++        o.framegen_ready = true;
++        let menu = parse_menu("VICTORY_MENU_FRAMEGEN=2\n");
++        let (s, _) = settings(&o, &menu, Some(dir));
++        assert_eq!(s["VICTORY_FRAMEGEN_X"], "0");
++
++        o.more.push("VI_OUTPUT_720P=0".to_owned());
++        let (s, _) = settings(&o, &menu, Some(dir));
++        assert_eq!(s["VICTORY_FRAMEGEN_X"], "2");
+     }
+
+     fn options() -> Play {
+diff --git a/apps/victory/src/run.rs b/apps/victory/src/run.rs
+--- a/apps/victory/src/run.rs
++++ b/apps/victory/src/run.rs
+@@ -138,11 +138,7 @@
+     asked.series_s = matches!(console, Console::SeriesS);
+     if std::env::var_os(crate::play::OUTPUT_720P).is_some_and(|v| v == "1") {
+         if asked.series_s && !std::env::var_os("VICTORY_NATIVE_1440P").is_some_and(|v| v == "1") {
+-            // also cover direct `run --execute` launches which did not
+-            // pass through the play profile.
+-            asked.framegen = false;
+-            asked.fsr_framegen = false;
+-            println!("720p display output requested: frame generation disabled, title upscaling unchanged");
++            println!("720p display output requested: title upscaling unchanged");
+         } else {
+             eprintln!("720p display output is available only in the standard Series S profile");
+         }
+diff --git a/crates/victory-gpu/src/compose.rs b/crates/victory-gpu/src/compose.rs
+--- a/crates/victory-gpu/src/compose.rs
++++ b/crates/victory-gpu/src/compose.rs
+@@ -28,6 +28,10 @@
+     float4 s = scene.SampleLevel(smooth_, v.uv, 0);
+     float4 o = over.SampleLevel(smooth_, v.uv, 0);
+     return float4(saturate(o.rgb + s.rgb * (1 - saturate(o.a))), 1);
++}
++[RootSignature(RS)]
++float4 scale_plane(V v) : SV_Target {
++    return scene.SampleLevel(smooth_, v.uv, 0);
+ }
+ "#;
+
+@@ -66,16 +70,19 @@
+
+ impl Composer {
+     pub(crate) fn new(host: &Host, format: DXGI_FORMAT) -> windows::core::Result<Self> {
++        Self::with_pixel_shader(&host.device, format, s!("ps"))
++    }
++
++    fn with_pixel_shader(device: &ID3D12Device, format: DXGI_FORMAT, entry: PCSTR) -> windows::core::Result<Self> {
+         let (vs, ps) = (
+             compile(s!("vs"), s!("vs_5_1"))?,
+-            compile(s!("ps"), s!("ps_5_1"))?,
++            compile(entry, s!("ps_5_1"))?,
+         );
+         // SAFETY: the blobs' own bytes, alive through the calls.
+         unsafe {
+             let bytes = |b: &ID3DBlob| {
+                 std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize())
+             };
+-            let device = &host.device;
+             let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes(&vs))?;
+             let code = |b: &ID3DBlob| D3D12_SHADER_BYTECODE {
+                 pShaderBytecode: b.GetBufferPointer(),
+@@ -193,6 +200,162 @@
+     }
+ }
+
++/// the frame generation SDKs read these color planes as shader inputs.
++pub(crate) const FRAMEGEN_COLOR_STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
++    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0 | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0,
++);
++
++#[derive(Clone)]
++pub(crate) struct FrameGenColors {
++    pub(crate) base: ID3D12Resource,
++    pub(crate) overlay: Option<ID3D12Resource>,
++}
++
++/// the presenter owns one pair of scratch textures per command list in flight.
++pub(crate) struct FrameGenScaler {
++    format: DXGI_FORMAT,
++    composer: Composer,
++    slots: Vec<Option<FrameGenColors>>,
++    failed: bool,
++}
++
++pub(crate) enum FrameGenScale {
++    Preparing(std::sync::mpsc::Receiver<windows::core::Result<FrameGenScaler>>),
++    Ready(FrameGenScaler),
++    Unavailable,
++}
++
++impl FrameGenScale {
++    pub(crate) fn prepare(device: &ID3D12Device, format: DXGI_FORMAT) -> Self {
++        let device = device.clone();
++        let (send, receive) = std::sync::mpsc::channel();
++        // compile the scaler and create its pipeline on a worker; the presenter
++        // polls for it and keeps showing the usual image while it is made.
++        let worker = std::thread::Builder::new().name("720p FG color".into()).spawn(move || {
++            let _ = send.send(FrameGenScaler::new(&device, format));
++        });
++        if let Err(error) = worker {
++            tracing::warn!(%error, "720p frame generation: could not start color scaling worker");
++            Self::Unavailable
++        } else {
++            Self::Preparing(receive)
++        }
++    }
++
++    pub(crate) fn ready(&mut self) -> Option<&mut FrameGenScaler> {
++        use std::sync::mpsc::TryRecvError::{Disconnected, Empty};
++        if let Self::Preparing(worker) = self {
++            *self = match worker.try_recv() {
++                Ok(Ok(scaler)) => Self::Ready(scaler),
++                Ok(Err(error)) => {
++                    tracing::warn!(%error, "720p frame generation: could not prepare color scaling");
++                    Self::Unavailable
++                }
++                Err(Disconnected) => Self::Unavailable,
++                Err(Empty) => return None,
++            };
++        }
++        match self {
++            Self::Ready(scaler) if !scaler.failed => Some(scaler),
++            _ => None,
++        }
++    }
++}
++
++impl FrameGenScaler {
++    fn new(device: &ID3D12Device, format: DXGI_FORMAT) -> windows::core::Result<Self> {
++        Ok(Self {
++            format,
++            composer: Composer::with_pixel_shader(device, format, s!("scale_plane"))?,
++            slots: Vec::new(),
++            failed: false,
++        })
++    }
++
++    pub(crate) fn disable(&mut self) {
++        // keep the slot heaps and textures alive while older lists finish.
++        self.failed = true;
++    }
++
++    /// the scene and premultiplied HUD are already on the card. each draw
++    /// writes one 720p RGBA plane (3.52 MiB), without staging or readback.
++    /// FSR reads the scene only; DLSS also reads the HUD with its alpha intact.
++    /// input transitions are shared with the presenter's display composite.
++    pub(crate) fn record(
++        &mut self,
++        host: &Host,
++        copy: &crate::host::HostList,
++        slot: usize,
++        base: &ID3D12Resource,
++        overlay: Option<&ID3D12Resource>,
++        size: (u32, u32),
++    ) -> windows::core::Result<FrameGenColors> {
++        self.slots.resize_with(self.slots.len().max(slot + 1), || None);
++        let make = || {
++            let (width, height) = size;
++            let desc = D3D12_RESOURCE_DESC {
++                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
++                Width: u64::from(width),
++                Height: height,
++                DepthOrArraySize: 1,
++                MipLevels: 1,
++                Format: self.format,
++                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++                Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
++                ..Default::default()
++            };
++            let mut plane: Option<ID3D12Resource> = None;
++            // SAFETY: the live device receives a fully specified target and a writable result.
++            unsafe {
++                host.device.CreateCommittedResource(
++                    &D3D12_HEAP_PROPERTIES {
++                        Type: D3D12_HEAP_TYPE_DEFAULT,
++                        ..Default::default()
++                    },
++                    D3D12_HEAP_FLAG_NONE,
++                    &desc,
++                    FRAMEGEN_COLOR_STATE,
++                    None,
++                    &mut plane,
++                )?;
++            }
++            plane.ok_or_else(windows::core::Error::empty)
++        };
++        let colors = &mut self.slots[slot];
++        if colors.is_none() {
++            *colors = Some(FrameGenColors {
++                base: make()?,
++                overlay: overlay.map(|_| make()).transpose()?,
++            });
++        }
++        let colors = colors.as_ref().unwrap();
++        let list = &copy.list;
++        for (i, (source, dest)) in std::iter::once((base, &colors.base))
++            .chain(overlay.zip(colors.overlay.as_ref()))
++            .enumerate()
++        {
++            copy.keep(dest);
++            // SAFETY: both resources outlive the list, and this slot's previous flight has completed.
++            unsafe {
++                list.ResourceBarrier(&[crate::host::transition(
++                    dest, FRAMEGEN_COLOR_STATE, D3D12_RESOURCE_STATE_RENDER_TARGET,
++                )]);
++            }
++            let recorded = self.composer.record(
++                host, slot * 2 + i, list, (source, self.format), None, dest, size,
++            );
++            // SAFETY: the previous barrier leaves the target in render target state.
++            unsafe {
++                list.ResourceBarrier(&[crate::host::transition(
++                    dest, D3D12_RESOURCE_STATE_RENDER_TARGET, FRAMEGEN_COLOR_STATE,
++                )]);
++            }
++            recorded?;
++        }
++        Ok(colors.clone())
++    }
++}
++
+ /// Select a legal float-sampled view of a display plane, preserving a typed
+ /// resource's format. Typeless resources use the corresponding display type.
+ pub(crate) fn view(d: &D3D12_RESOURCE_DESC) -> Option<DXGI_FORMAT> {
+@@ -225,6 +388,7 @@
+         };
+         let format = DXGI_FORMAT_R8G8B8A8_UNORM;
+         let mut compositor = Composer::new(host, format).unwrap();
++        let mut fg = FrameGenScaler::new(&host.device, format).unwrap();
+         let list = host.new_list().unwrap();
+         let texture = |width: u64| -> ID3D12Resource {
+             let mut resource = None;
+@@ -303,7 +467,12 @@
+             // sample just the middle pixel of the 3-pixel source into a
+             // smaller target without a second plane.
+             compositor.record(host, 1, cmds, (&overlay, format), None, &single, (1, 1)).unwrap();
++            let fg = fg.record(host, &list, 0, &base, Some(&overlay), (1, 1)).unwrap();
++            let fg_ui = fg.overlay.as_ref().unwrap();
++            let dims = fg_ui.GetDesc();
++            assert_eq!((dims.Width, dims.Height, dims.Format), (1, 1, format));
+             cmds.ResourceBarrier(&[
++                crate::host::transition(fg_ui, FRAMEGEN_COLOR_STATE, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                 crate::host::transition(&output, target, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                 crate::host::transition(&single, target, D3D12_RESOURCE_STATE_COPY_SOURCE),
+             ]);
+@@ -311,6 +480,8 @@
+                 crate::capture::read_back(&host.device, cmds, &output).unwrap();
+             let (scaled_buffer, scaled_footprint) =
+                 crate::capture::read_back(&host.device, cmds, &single).unwrap();
++            let (fg_buffer, fg_footprint) =
++                crate::capture::read_back(&host.device, cmds, fg_ui).unwrap();
+             list.close();
+             host.execute(&[&list]);
+             host.device.GetDeviceRemovedReason().unwrap();
+@@ -332,7 +503,17 @@
+             let start = mapped.cast::<u8>().add(scaled_footprint.Offset as usize);
+             let scaled: [u8; 4] = std::slice::from_raw_parts(start, 4).try_into().unwrap();
+             scaled_buffer.Unmap(0, None);
+-            assert_eq!(scaled, [0, 128, 0, 255]);
++            fg_buffer.Map(0, None, Some(&mut mapped)).unwrap();
++            let start = mapped.cast::<u8>().add(fg_footprint.Offset as usize);
++            let fg_pixel: [u8; 4] = std::slice::from_raw_parts(start, 4).try_into().unwrap();
++            fg_buffer.Unmap(0, None);
++            // The UNORM conversion can round a half component to either adjacent value.
++            for (pixel, expected) in [(scaled, [0, 128, 0, 255]), (fg_pixel, [0, 128, 0, 128])] {
++                assert!(
++                    pixel.into_iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
++                    "unexpected scaled pixel {pixel:?}, expected {expected:?}",
++                );
++            }
+             eprintln!("D3D12 display-plane readback RGBA: {pixels:?}");
+         }
+     }
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -9989,6 +9989,7 @@
+     ahead: Vec<(HostList, u64)>,
+     meter: Meter,
+     composer: Option<crate::compose::Composer>,
++    framegen_scale: Option<crate::compose::FrameGenScale>,
+     /// The F1 settings menu.
+     menu: menu::Menu,
+     /// The swap chain lets a frame be shown at once ([`tearing`]): its flags, kept for
+@@ -10680,6 +10681,7 @@
+                     if p.format != format {
+                         p.composer = None;
+                     }
++                    p.framegen_scale = None;
+                     (p.width, p.height, p.format) = (width, height, format);
+                     tracing::info!(
+                         width,
+@@ -10739,7 +10741,7 @@
+                 static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                 if !SAID.swap(true, Ordering::Relaxed) {
+                     tracing::info!(?guest, width = output.Width, height = output.Height,
+-                        "display output: Series S 720p swap chain (frame generation disabled)");
++                        "display output: Series S 720p swap chain");
+                 }
+             }
+             // Sent ahead ([`late_free_present`]) unless the frame is to be
+@@ -10771,6 +10773,8 @@
+             copy.reset();
+             copy.keep(texture);
+             let list = &copy.list;
++            let framegen_kind = if output_720p { crate::streamline::framegen_kind() } else { None };
++            let mut fg_colors = None;
+             let composed = if let Some((base_fmt, over)) = composition {
+                 if let Some((over, _, _)) = over {
+                     copy.keep(over);
+@@ -10820,6 +10824,25 @@
+                             overlay_format = over_fmt.0,
+                             "display output: compositing two planes (overlay active)"
+                         );
++                    }
++                    if let (Some(kind), Some((over, _, over_fmt))) = (framegen_kind, over)
++                        && base_fmt == format && over_fmt == format
++                    {
++                        let scaler = p.framegen_scale.get_or_insert_with(|| {
++                            crate::compose::FrameGenScale::prepare(&self.device, format)
++                        });
++                        if crate::streamline::framegen_wanted() != 0
++                            && let Some(ready) = scaler.ready()
++                        {
++                            let ui = (kind == "DLSS").then_some(over);
++                            match ready.record(self, copy, compose_slot, texture, ui, (width, height)) {
++                                Ok(colors) => fg_colors = Some(colors),
++                                Err(error) => {
++                                    tracing::warn!(%error, "720p frame generation: could not scale the color planes");
++                                    ready.disable();
++                                }
++                            }
++                        }
+                     }
+                     let mut post = Vec::with_capacity(3);
+                     if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+@@ -10926,15 +10949,14 @@
+             }
+             // FSR 3 frame generation: this frame's prepare dispatch, last in
+             // the list before the Present (its own descriptor heaps).
+-            crate::streamline::fsr::before_present(
+-                &self.device,
+-                &p.swap_chain,
+-                list,
+-                [width, height],
+-                format,
+-                (texture, state_u32),
+-                composed && planes.is_some(),
+-            );
++            let fg_planes = crate::streamline::Planes {
++                base: (texture, state_u32),
++                overlay: overlay.filter(|_| composed && planes.is_some()),
++                size: [width, height],
++                output_720p,
++                scaled_colors: fg_colors.as_ref(),
++            };
++            crate::streamline::fsr::before_present(&self.device, &p.swap_chain, list, format, fg_planes);
+             copy.close();
+             let flown = match slot {
+                 Some(i) => {
+@@ -10963,14 +10985,7 @@
+             crate::replay::record::present(texture, state);
+             let mut showing = crate::timeline::span("the host's Present");
+             // Frame generation: the frame's markers, constants and tags.
+-            let presenting = crate::streamline::present_begins(
+-                frame,
+-                crate::streamline::Planes {
+-                    base: (texture, state_u32),
+-                    overlay: overlay.filter(|_| composed && planes.is_some()),
+-                    size: [width, height],
+-                },
+-            );
++            let presenting = crate::streamline::present_begins(frame, fg_planes);
+             let called = crate::streamline::present_called(&presenting);
+             let shown = p.swap_chain.Present(0, if p.presents_tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) });
+             if shown.is_err() && p.presents_tearing {
+@@ -11082,6 +11097,7 @@
+                 ahead: Vec::new(),
+                 meter,
+                 composer: None,
++                framegen_scale: None,
+                 menu: menu::Menu::new(),
+                 tearing,
+                 presents_tearing: tearing,
+diff --git a/crates/victory-gpu/src/host/menu.rs b/crates/victory-gpu/src/host/menu.rs
+--- a/crates/victory-gpu/src/host/menu.rs
++++ b/crates/victory-gpu/src/host/menu.rs
+@@ -111,7 +111,7 @@
+     "AFTER THAT IT CHANGES, OR TURNS OFF, LIVE.",
+ ];
+ const FRAMEGEN: &str = "VICTORY_MENU_FRAMEGEN";
+-const NO_720P_FRAMEGEN: &str = "FRAME GENERATION UNAVAILABLE AT 720P";
++const NO_720P_MFG: &str = "EXTERNAL MULTI FG UNAVAILABLE AT 720P";
+ /// The console, and the picture row of each: only the one of the console picked is shown.
+ const CONSOLE: &str = "VICTORY_MENU_CONSOLE";
+ const X_RES: &str = "VICTORY_MENU_RES";
+@@ -302,7 +302,7 @@
+ /// Whether a change of `item` shows at once. Frame generation does when this run started with
+ /// it ready (the launcher asks for that whenever Streamline is there).
+ fn live(item: &Item) -> bool {
+-    item.live || (item.var == FRAMEGEN && !super::output_720p_requested() && crate::streamline::framegen_live())
++    item.live || (item.var == FRAMEGEN && crate::streamline::framegen_live())
+ }
+
+ /// `VI_QUICK_FRAMEGEN=1` assigns F1 to frame generation and F2 to settings.
+@@ -528,9 +528,7 @@
+     /// the hotkey's transient choice is shown without changing the saved setting.
+     fn current_setting(&self, row: usize) -> Cow<'_, str> {
+         let item = &ITEMS[row];
+-        if super::output_720p_requested() && item.var == FRAMEGEN {
+-            Cow::Borrowed("0")
+-        } else if super::output_720p_requested() && item.var == MFG {
++        if super::output_720p_requested() && item.var == MFG {
+             Cow::Borrowed("")
+         } else if item.var == FRAMEGEN && quick_framegen() && live(item) {
+             Cow::Owned(crate::streamline::framegen_wanted().to_string())
+@@ -596,7 +594,7 @@
+         } else if self.at == ITEMS.len() + IMPORT {
+             ABOUT_IMPORT
+         } else if ITEMS.get(self.at).is_some_and(|i| i.var == MFG) {
+-            ABOUT_MFG
++            if super::output_720p_requested() { [NO_720P_MFG, "", ""] } else { ABOUT_MFG }
+         } else if ITEMS.get(self.at).is_some_and(|i| i.var == S_RES) {
+             if s_at_1440() { ABOUT_S_RES_1440 } else { ABOUT_S_RES }
+         } else if ITEMS.get(self.at).is_some_and(|i| i.var == DLSS)
+@@ -604,10 +602,6 @@
+             && std::env::var_os("VICTORY_STREAMLINE_DIR").is_none()
+         {
+             ABOUT_NO_DLSS
+-        } else if super::output_720p_requested()
+-            && ITEMS.get(self.at).is_some_and(|i| matches!(i.var, FRAMEGEN | "VICTORY_MENU_FG_TYPE" | MFG))
+-        {
+-            [NO_720P_FRAMEGEN, "", ""]
+         } else if ITEMS.get(self.at).is_some_and(|i| i.var == FRAMEGEN && !live(i))
+             && !matches!(self.values[self.at].as_str(), "" | "0")
+         {
+@@ -648,8 +642,8 @@
+     /// Changes item `i` by `step` (+1 / -1) through its values.
+     fn change(&mut self, i: usize, step: isize) {
+         let item = &ITEMS[i];
+-        if super::output_720p_requested() && matches!(item.var, FRAMEGEN | "VICTORY_MENU_FG_TYPE" | MFG) {
+-            NO_720P_FRAMEGEN.clone_into(&mut self.note);
++        if super::output_720p_requested() && item.var == MFG {
++            NO_720P_MFG.clone_into(&mut self.note);
+             self.changed = true;
+             return;
+         }
+@@ -907,7 +901,7 @@
+         for vk in pressed {
+             let open = Self::open();
+             if quick && vk == VK_F1 {
+-                match (!super::output_720p_requested()).then(crate::streamline::toggle_framegen).flatten() {
++                match crate::streamline::toggle_framegen() {
+                     Some(times) if open => {
+                         self.note = if times == 0 {
+                             "FRAME GENERATION OFF (THIS RUN)".to_owned()
+@@ -926,7 +920,7 @@
+                         if let Some(row) = ITEMS.iter().position(|item| item.var == FRAMEGEN) {
+                             self.at = row;
+                         }
+-                        self.note = if super::output_720p_requested() { NO_720P_FRAMEGEN } else { "F1 NEEDS FRAME GEN READY" }.to_owned();
++                        self.note = "F1 NEEDS FRAME GEN READY".to_owned();
+                         self.changed = true;
+                     }
+                 }
+diff --git a/crates/victory-gpu/src/streamline.rs b/crates/victory-gpu/src/streamline.rs
+--- a/crates/victory-gpu/src/streamline.rs
++++ b/crates/victory-gpu/src/streamline.rs
+@@ -1674,10 +1674,27 @@
+
+ /// The planes a present shows (Series S: the scene and the interface over
+ /// it), the host states they are in, and the back buffer's size.
++#[derive(Clone, Copy)]
+ pub(crate) struct Planes<'a> {
+     pub base: (&'a ID3D12Resource, u32),
+     pub overlay: Option<(&'a ID3D12Resource, u32)>,
+     pub size: [u32; 2],
++    pub output_720p: bool,
++    pub scaled_colors: Option<&'a crate::compose::FrameGenColors>,
++}
++
++impl Planes<'_> {
++    fn accepts_render_size(&self, render: [u32; 2]) -> bool {
++        if !self.output_720p {
++            return true;
++        }
++        let fits = render.into_iter().zip(self.size).all(|(input, output)| input != 0 && input <= output);
++        if !fits {
++            once!(warn, ?render, display = ?self.size,
++                "720p frame generation: the render extent is incompatible with the output");
++        }
++        fits
++    }
+ }
+
+ /// What [`present_begins`] began, for [`present_ends`].
+@@ -1703,7 +1720,19 @@
+     }
+     // Where the interface is no plane of its own (Series X): the copy of
+     // this texture taken in front of the title's interface composite.
+-    let hudless = if planes.overlay.is_none() && hudless_wanted() { hudless_for(planes.base.0) } else { None };
++    let hudless = if !planes.output_720p && planes.overlay.is_none() && hudless_wanted() {
++        hudless_for(planes.base.0)
++    } else {
++        None
++    };
++    let separate_planes = if planes.output_720p {
++        planes.scaled_colors.and_then(|colors| {
++            let state = crate::compose::FRAMEGEN_COLOR_STATE.0 as u32;
++            Some(((&colors.base, state), (colors.overlay.as_ref()?, state)))
++        })
++    } else {
++        planes.overlay.map(|over| (planes.base, over))
++    };
+     let (sl, functions) = (SL.get()?, FUNCTIONS.get()?);
+     let (set_options, marker) = (functions.dlssg_set_options?, functions.pcl_set_marker?);
+     let began = std::time::Instant::now();
+@@ -1731,8 +1760,13 @@
+             .map(|n| (n.id, n.depth.clone(), n.motion.clone(), n.camera))
+     };
+     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
+-    let on = if let Some((id, depth, motion, camera)) = fresh {
+-        PRESENTED_ID.store(id, Relaxed);
++    if let Some((id, ..)) = &fresh {
++        PRESENTED_ID.store(*id, Relaxed);
++    }
++    let on = if let Some((_, depth, motion, camera)) = fresh
++        && (!planes.output_720p || separate_planes.is_some())
++        && planes.accepts_render_size(camera.render)
++    {
+         let plan = PLAN.get()?;
+         // (Frame generation reads the camera's planes and matrices: the
+         // nearer plane is the near one, whichever way the title names them.)
+@@ -1750,8 +1784,8 @@
+         // Two planes: the scene is the colour without the interface, the
+         // interface plane its colour and alpha (premultiplied, as `compose`
+         // blends it).
+-        if let Some((over, over_state)) = planes.overlay {
+-            resources.push((abi::Resource::texture(planes.base.0.as_raw(), planes.base.1), abi::BUFFER_HUDLESS_COLOR, planes.size));
++        if let Some(((base, base_state), (over, over_state))) = separate_planes {
++            resources.push((abi::Resource::texture(base.as_raw(), base_state), abi::BUFFER_HUDLESS_COLOR, planes.size));
+             resources.push((abi::Resource::texture(over.as_raw(), over_state), abi::BUFFER_UI_COLOR_AND_ALPHA, planes.size));
+         } else if let Some(copy) = &hudless {
+             // One plane with the interface drawn into it: the copy taken in
+@@ -1778,7 +1812,7 @@
+             render = ?camera.render,
+             output = ?camera.output,
+             back_buffer = ?planes.size,
+-            interface_plane = planes.overlay.is_some(),
++            interface_plane = separate_planes.is_some(),
+             interface_free_copy = hudless.is_some(),
+             depth_state = format_args!("{:#x}", resources[0].0.state),
+             motion_state = format_args!("{:#x}", resources[1].0.state),
+diff --git a/crates/victory-gpu/src/streamline/fsr.rs b/crates/victory-gpu/src/streamline/fsr.rs
+--- a/crates/victory-gpu/src/streamline/fsr.rs
++++ b/crates/victory-gpu/src/streamline/fsr.rs
+@@ -519,20 +519,22 @@
+     device: &ID3D12Device,
+     swap_chain: &IDXGISwapChain3,
+     list: &ID3D12GraphicsCommandList,
+-    size: [u32; 2],
+     format: DXGI_FORMAT,
+-    base: (&ID3D12Resource, u32),
+-    two_planes: bool,
++    planes: super::Planes<'_>,
+ ) {
+     if !SWAP_CHAIN.load(Acquire) {
+         return;
+     }
+     let Some(ffx) = FFX.get() else { return };
++    let size = planes.size;
++    let two_planes = planes.overlay.is_some();
+     // (Taken at every present: the copies of a texture not presented go.)
+-    let hudless: Option<(ID3D12Resource, u32)> = if two_planes {
+-        Some((base.0.clone(), base.1))
++    let hudless: Option<(ID3D12Resource, u32)> = if planes.output_720p {
++        planes.scaled_colors.map(|colors| (colors.base.clone(), crate::compose::FRAMEGEN_COLOR_STATE.0 as u32))
++    } else if two_planes {
++        Some((planes.base.0.clone(), planes.base.1))
+     } else if super::hudless_wanted() {
+-        super::hudless_for(base.0).map(|copy| (copy, D3D12_RESOURCE_STATE_COPY_DEST.0 as u32))
++        super::hudless_for(planes.base.0).map(|copy| (copy, D3D12_RESOURCE_STATE_COPY_DEST.0 as u32))
+     } else {
+         None
+     };
+@@ -559,7 +561,13 @@
+         once!(warn, "FSR 3 frame generation: the line of submissions did not start; frame generation stays off");
+     }
+     let wanted = super::framegen_wanted() != 0 && line;
+-    let fresh = if wanted { super::fresh_inputs() } else { None };
++    let fresh = if wanted {
++        super::fresh_inputs().filter(|inputs| {
++            (!planes.output_720p || hudless.is_some()) && planes.accepts_render_size(inputs.camera.render)
++        })
++    } else {
++        None
++    };
+     // The context, made at the first upscaling (its sizes are the title's)
+     // and again when they change.
+     if let Some(inputs) = &fresh {
+diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
+--- a/crates/victory-hle/src/modules/gameinput.rs
++++ b/crates/victory-hle/src/modules/gameinput.rs
+@@ -27,6 +27,7 @@
+ // PS4 pads (DualShock 4) and rumble from FrancescoGelosoEterea/VIscosity (d8db7a0).
+ #[cfg(any(windows, test))]
+ mod playstation;
++mod bindings;
+ mod weapon_wheel;
+
+ /// `VI_MOUSE_KEYBOARD=1` selects the gameplay mouse and PC keyboard profile.
+@@ -76,6 +77,7 @@
+ const LEFT_STICK: u32 = 0x1000;
+ const RIGHT_STICK: u32 = 0x2000;
+ const DRIVE_BY_KEY: u8 = 0xa4; // left alt
++const MOUSE_VKS: [u8; 5] = [1, 2, 4, 5, 6];
+
+ /// Devices: host pad slots, the keyboard's stand-in pad, the keyboard.
+ const PADS: usize = 4;
+@@ -523,8 +525,19 @@
+ }
+
+ impl MouseLook {
+-    /// What the mouse adds to the stand-in pad at `now` (microseconds).
++    /// The original stand-in bindings, used without a full input profile.
+     fn pad(&mut self, look: &Look, mouse: Option<&MouseState>, now: u64) -> PadState {
++        let buttons = mouse.map_or(0, |sample| sample.buttons);
++        let held = |bit| if buttons & bit != 0 { 1.0 } else { 0.0 };
++        let mut pad = self.camera(look, mouse, buttons & 0x2 != 0, now);
++        pad.buttons = if buttons & 0x4 != 0 { RIGHT_STICK } else { 0 };
++        pad.left_trigger = held(0x2);
++        pad.right_trigger = held(0x1);
++        pad
++    }
++
++    /// The camera stick alone, with aim determined by the active LT binding.
++    fn camera(&mut self, look: &Look, mouse: Option<&MouseState>, aiming: bool, now: u64) -> PadState {
+         let Some(mouse) = mouse else {
+             *self = MouseLook::default();
+             return PadState::default();
+@@ -543,7 +556,7 @@
+         let (mut x, mut y) = (self.owed.0 + dx, self.owed.1 - dy * look.vertical);
+         let mut owed = x.hypot(y);
+         // No more is kept than the whole stick turns in `bank` seconds.
+-        let speed = if mouse.buttons & 0x2 != 0 { look.speed / look.aim_scale } else { look.speed };
++        let speed = if aiming { look.speed / look.aim_scale } else { look.speed };
+         let most = speed * look.bank.max(look.pay);
+         if owed > most {
+             (x, y) = (x * most / owed, y * most / owed);
+@@ -558,15 +571,7 @@
+             self.owed = (x * left, y * left);
+             look.stick(share, x / owed, y / owed)
+         };
+-        let held = |bit: u32| if mouse.buttons & bit != 0 { 1.0 } else { 0.0 };
+-        PadState {
+-            buttons: if mouse.buttons & 0x4 != 0 { RIGHT_STICK } else { 0 },
+-            left_trigger: held(0x2),
+-            right_trigger: held(0x1),
+-            right_x,
+-            right_y,
+-            ..PadState::default()
+-        }
++        PadState { right_x, right_y, ..PadState::default() }
+     }
+ }
+
+@@ -763,6 +768,14 @@
+     connected: bool,
+     sequence: u64,
+     history: VecDeque<Ref>,
++}
++
++struct InputProfile<'a> {
++    now: u64,
++    pc: bool,
++    playing: bool,
++    look: Option<Look>,
++    bindings: Option<&'a bindings::Bindings>,
+ }
+
+ struct State {
+@@ -867,7 +880,15 @@
+             let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
+             (pads, source.keys(), source.mouse())
+         };
+-        let events = self.state().poll(&self.devices, self.one_pad, pads, keys, mouse);
++        let pc = mouse_keyboard();
++        let profile = InputProfile {
++            now: now(),
++            pc,
++            playing: !pc || !victory_gpu::SETTINGS_MENU_OPEN.load(Ordering::Relaxed),
++            look: look(),
++            bindings: bindings::configured(pc),
++        };
++        let events = self.state().poll(&self.devices, self.one_pad, pads, keys, mouse, profile);
+         self.deliver(events);
+     }
+
+@@ -913,16 +934,20 @@
+         one_pad: bool,
+         pads: [Option<PadState>; PADS],
+         keys: Vec<KeyState>,
+-        mouse: Option<MouseState>,
++        mut mouse: Option<MouseState>,
++        profile: InputProfile<'_>,
+     ) -> Vec<Event> {
+-        let now = now();
++        let InputProfile { now, pc, playing, look, bindings } = profile;
+         let mut events = std::mem::take(&mut self.pending);
+-        let pc = mouse_keyboard();
+-        let mut mouse = mouse;
+-        let playing = !pc || !victory_gpu::SETTINGS_MENU_OPEN.load(Ordering::Relaxed);
+-        let look = look();
+         let any_pad = pads.iter().any(Option::is_some);
+-        let keyboard = if one_pad || !any_pad { fallback(&keys) } else { PadState::default() };
++        let stand_in = one_pad || !any_pad;
++        let custom_keys = bindings.map(|b| {
++            if stand_in && playing { b.keyboard(&keys) } else { bindings::Actions::default() }
++        });
++        let keyboard = custom_keys.map_or_else(
++            || if stand_in { fallback(&keys) } else { PadState::default() },
++            bindings::Actions::pad,
++        );
+         let mut wheel_pad = None;
+         let mut drive_by_fire = false;
+         if pc {
+@@ -930,7 +955,7 @@
+                 || p.left_trigger > 0.1 || p.right_trigger > 0.1 || p.right_x.hypot(p.right_y) > 0.25;
+             // there is no guest vehicle context yet. left alt explicitly selects
+             // drive-by input without changing the source pad's pedals.
+-            let playing_mouse = mouse.as_ref().filter(|_| playing && look.is_some() && (one_pad || !any_pad));
++            let playing_mouse = mouse.as_ref().filter(|_| playing && look.is_some() && stand_in);
+             let drive_by = playing_mouse.is_some() && !self.wheel.is_open()
+                 && keys.iter().any(|key| key.virtual_key == DRIVE_BY_KEY);
+             let manual = drive_by || interrupts_wheel(&keyboard) || pads.iter().flatten().any(interrupts_wheel);
+@@ -958,16 +983,31 @@
+             if let Some(sample) = &mut mouse { sample.buttons &= !captured; }
+         }
+         let playing_mouse = mouse.as_ref().filter(|_| playing);
+-        let mut looked = look.map_or_else(PadState::default, |l| self.look.pad(&l, playing_mouse, now));
++        let (mut controls, mut looked) = if let Some((bindings, keys)) = bindings.zip(custom_keys) {
++            let clicks = playing_mouse.filter(|_| stand_in).map_or(0, |sample| sample.buttons);
++            let mapped = bindings.with_mouse(keys, clicks).pad();
++            let camera = look.map_or_else(PadState::default, |l| {
++                self.look.camera(&l, playing_mouse, mapped.left_trigger != 0.0, now)
++            });
++            (mapped, camera)
++        } else {
++            (keyboard, look.map_or_else(PadState::default, |l| self.look.pad(&l, playing_mouse, now)))
++        };
+         if let Some(wheel) = wheel_pad {
+             self.look.owed = (0.0, 0.0);
+             looked = wheel;
++            if bindings.is_some() {
++                // the wheel owns the right stick while choosing a weapon.
++                controls.right_x = 0.0;
++                controls.right_y = 0.0;
++            }
+         } else if drive_by_fire {
+             looked.buttons |= RIGHT_SHOULDER;
+         }
++        let stand_in_state = merged(controls, looked);
+         self.update(devices, MOUSE, mouse.map(Value::Mouse), now, &mut events);
+         if one_pad {
+-            let pad = pads.into_iter().flatten().fold(merged(keyboard, looked), merged);
++            let pad = pads.into_iter().flatten().fold(stand_in_state, merged);
+             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
+             self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+             return events;
+@@ -975,7 +1015,7 @@
+         for (slot, pad) in pads.into_iter().enumerate() {
+             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
+         }
+-        let fallback = (!any_pad).then(|| Value::Pad(merged(keyboard, looked)));
++        let fallback = (!any_pad).then_some(Value::Pad(stand_in_state));
+         self.update(devices, FALLBACK, fallback, now, &mut events);
+         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+         events
+@@ -1706,9 +1746,9 @@
+             let physical = if menu_open && !pc {
+                 0
+             } else {
+-                [0x01, 0x02, 0x04, 0x05, 0x06].into_iter().enumerate()
++                super::MOUSE_VKS.into_iter().enumerate()
+                     // SAFETY: virtual-key state query.
+-                    .fold(0, |bits, (i, vk)| bits | ((unsafe { GetAsyncKeyState(vk) } < 0) as u32) << i)
++                    .fold(0, |bits, (i, vk)| bits | ((unsafe { GetAsyncKeyState(i32::from(vk)) } < 0) as u32) << i)
+             };
+             let buttons = if pc {
+                 super::mouse_buttons_for_play(&mut self.mouse_held_before_gameplay, physical, !refocused && !menu_open)
+@@ -2401,6 +2441,84 @@
+         assert!(profile_pad_keys(None, false).is_empty());
+     }
+
++    fn poll_custom(
++        hub: &Hub,
++        bindings: &bindings::Bindings,
++        now: u64,
++        keys: &[u8],
++        mouse: MouseState,
++        physical: Option<PadState>,
++    ) -> PadState {
++        hub.state().poll(
++            &hub.devices,
++            hub.one_pad,
++            [physical, None, None, None],
++            keys.iter().copied().map(key).collect(),
++            Some(mouse),
++            InputProfile { now, pc: true, playing: true, look: Some(Look::PC), bindings: Some(bindings) },
++        );
++        let reading = current(hub, GAMEPAD_KIND, FALLBACK).unwrap();
++        let state = pad(reading);
++        release(reading);
++        state
++    }
++
++    #[test]
++    fn custom_input_uses_only_bound_keys_and_mouse_buttons_beside_the_physical_pad() {
++        let (hub, _) = fake_with(true);
++        let bindings = bindings::Bindings::parse("87:LeftUp,70:X,1:RB,2:B,4:Y,5:RightUp,6:RightLeft");
++        let physical = PadState { buttons: A, left_x: 0.45, ..PadState::default() };
++        let buttons = MouseState { buttons: 0x1f, ..MouseState::default() };
++        let state = poll_custom(hub, &bindings, 0, b"WFCZ", buttons, Some(physical));
++        assert_eq!(state.buttons, A | B | X | Y | RIGHT_SHOULDER);
++        assert_eq!((state.left_trigger, state.right_trigger), (0.0, 0.0));
++        assert_eq!((state.left_x, state.left_y, state.right_x, state.right_y), (0.45, 1.0, -1.0, 1.0));
++
++        let empty = bindings::Bindings::parse("none");
++        assert_eq!(poll_custom(hub, &empty, 8_000, b"WFCZ", buttons, Some(physical)), physical);
++    }
++
++    #[test]
++    fn custom_mouse_buttons_do_not_take_over_the_wheel_or_drive_by() {
++        let (hub, _) = fake_with(true);
++        let bindings = bindings::Bindings::parse("1:RT,2:LT,4:X,5:Y,164:A");
++        let poll = |now, wheel_y, buttons, keys: &[u8]| poll_custom(
++            hub, &bindings, now, keys, MouseState { wheel_y, buttons, ..MouseState::default() }, None,
++        );
++        assert_eq!(poll(0, 0, 0, b""), PadState::default());
++        assert_eq!(poll(1_000, 120, 0, b"").buttons, LEFT_SHOULDER);
++        let sector = poll(221_000, 120, 0, b"");
++        let cycling = poll(321_000, 120, 2, b"");
++        assert_eq!((cycling.buttons, cycling.left_trigger), (LEFT_SHOULDER | RIGHT, 0.0));
++        assert_eq!((cycling.right_x, cycling.right_y), (sector.right_x, sector.right_y));
++
++        let middle = poll(401_000, 120, 4, b"");
++        assert_eq!(middle.buttons, LEFT_SHOULDER | RIGHT_SHOULDER);
++        assert_eq!(poll(423_000, 120, 5, b"").right_trigger, 0.0);
++        assert_eq!(poll(481_000, 120, 5, b""), PadState::default());
++        let alt = [DRIVE_BY_KEY];
++        assert_eq!(poll(489_000, 120, 1, &alt), PadState::default());
++        assert_eq!(poll(497_000, 120, 0, &alt), PadState::default());
++        let drive_by = poll(505_000, 120, 1, &alt);
++        assert_eq!((drive_by.buttons, drive_by.left_trigger, drive_by.right_trigger), (RIGHT_SHOULDER, 0.0, 0.0));
++    }
++
++    #[test]
++    fn custom_aim_sensitivity_follows_lt_not_which_mouse_button_is_held() {
++        let bindings = bindings::Bindings::parse("81:LT,2:B");
++        let (hub, _) = fake_with(true);
++        let (aim, _) = fake_with(true);
++        for state in [hub, aim] {
++            poll_custom(state, &bindings, 0, b"", mouse_at(0, 0), None);
++        }
++        let cursor = MouseState { buttons: 2, ..mouse_at(6, 0) };
++        let free = poll_custom(hub, &bindings, 8_000, b"", cursor, None);
++        let aimed = poll_custom(aim, &bindings, 8_000, b"Q", cursor, None);
++        assert_eq!((free.buttons, free.left_trigger), (B, 0.0));
++        assert_eq!((aimed.buttons, aimed.left_trigger), (B, 1.0));
++        assert!(aimed.right_x < free.right_x && aimed.right_x > Look::PC.dead_zone);
++    }
++
+     /// The stand-in pad carries the mouse's stick beside the keyboard's keys.
+     #[test]
+     fn the_stand_in_pad_takes_the_mouse_and_the_keys() {
+diff --git a/crates/victory-hle/src/modules/gameinput/bindings.rs b/crates/victory-hle/src/modules/gameinput/bindings.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/victory-hle/src/modules/gameinput/bindings.rs
+@@ -0,0 +1,183 @@
++use std::ffi::OsString;
++use std::sync::LazyLock;
++
++use super::{
++    A, B, DOWN, DRIVE_BY_KEY, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, MOUSE_VKS,
++    PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK, UP, VIEW, X, Y,
++};
++
++// the game's button bits occupy 0..14. the next bits represent triggers and
++// axis directions until the held keys and mouse buttons have been combined.
++const LT: u32 = 1 << 14;
++const RT: u32 = 1 << 15;
++const LEFT_UP: u32 = 1 << 16;
++const LEFT_DOWN: u32 = 1 << 17;
++const LEFT_LEFT: u32 = 1 << 18;
++const LEFT_RIGHT: u32 = 1 << 19;
++const RIGHT_UP: u32 = 1 << 20;
++const RIGHT_DOWN: u32 = 1 << 21;
++const RIGHT_LEFT: u32 = 1 << 22;
++const RIGHT_RIGHT: u32 = 1 << 23;
++const BUTTONS: u32 = LT - 1;
++const MAX_PROFILE_BYTES: usize = 4096;
++
++#[derive(Clone, Copy, Default)]
++pub(super) struct Actions(u32);
++
++impl Actions {
++    pub(super) fn pad(self) -> PadState {
++        let on = |bit| if self.0 & bit != 0 { 1.0 } else { 0.0 };
++        PadState {
++            buttons: self.0 & BUTTONS,
++            left_trigger: on(LT),
++            right_trigger: on(RT),
++            left_x: on(LEFT_RIGHT) - on(LEFT_LEFT),
++            left_y: on(LEFT_UP) - on(LEFT_DOWN),
++            right_x: on(RIGHT_RIGHT) - on(RIGHT_LEFT),
++            right_y: on(RIGHT_UP) - on(RIGHT_DOWN),
++        }
++    }
++}
++
++pub(super) struct Bindings([u32; 256]);
++
++/// VI_MOUSE_KEYBOARD_BINDINGS supplies the full stand-in pad mapping when
++/// VI_MOUSE_KEYBOARD=1. an absent switch keeps the existing profile. empty
++/// and "none" are explicit profiles without any buttons assigned.
++pub(super) fn configured(mouse_keyboard: bool) -> Option<&'static Bindings> {
++    static BINDINGS: LazyLock<Option<Bindings>> = LazyLock::new(|| {
++        from_override(std::env::var_os("VI_MOUSE_KEYBOARD_BINDINGS"))
++    });
++    if mouse_keyboard { BINDINGS.as_ref() } else { None }
++}
++
++fn from_override(value: Option<OsString>) -> Option<Bindings> {
++    value.map(|value| {
++        if let Some(text) = value.to_str() {
++            Bindings::parse(text)
++        } else {
++            tracing::warn!("VI_MOUSE_KEYBOARD_BINDINGS: invalid text");
++            Bindings([0; 256])
++        }
++    })
++}
++
++fn supported_key(vk: u8) -> bool {
++    // the host supplies side-specific modifiers. left alt keeps its
++    // separate drive-by function and must never reach the binding table.
++    MOUSE_VKS.contains(&vk)
++        || ((8..=254).contains(&vk) && !(16..=18).contains(&vk) && vk != DRIVE_BY_KEY)
++}
++
++fn action(name: &str) -> Option<u32> {
++    Some(match name.to_ascii_lowercase().as_str() {
++        "a" => A,
++        "b" => B,
++        "x" => X,
++        "y" => Y,
++        "lb" => LEFT_SHOULDER,
++        "rb" => RIGHT_SHOULDER,
++        "lt" => LT,
++        "rt" => RT,
++        "l3" => LEFT_STICK,
++        "r3" => RIGHT_STICK,
++        "menu" => MENU,
++        "view" => VIEW,
++        "up" => UP,
++        "down" => DOWN,
++        "left" => LEFT,
++        "right" => RIGHT,
++        "leftup" => LEFT_UP,
++        "leftdown" => LEFT_DOWN,
++        "leftleft" => LEFT_LEFT,
++        "leftright" => LEFT_RIGHT,
++        "rightup" => RIGHT_UP,
++        "rightdown" => RIGHT_DOWN,
++        "rightleft" => RIGHT_LEFT,
++        "rightright" => RIGHT_RIGHT,
++        _ => return None,
++    })
++}
++
++impl Bindings {
++    pub(super) fn parse(text: &str) -> Self {
++        let mut bindings = Self([0; 256]);
++        if text.trim().eq_ignore_ascii_case("none") {
++            return bindings;
++        }
++        if text.len() > MAX_PROFILE_BYTES {
++            tracing::warn!("VI_MOUSE_KEYBOARD_BINDINGS: profile is too long");
++            return bindings;
++        }
++        let mut invalid = 0;
++        for entry in text.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
++            let pair = entry.split_once(':').and_then(|(key, name)| {
++                let key = key.trim();
++                let vk = key.parse::<u8>().ok()?;
++                if !key.bytes().all(|b| b.is_ascii_digit()) || !supported_key(vk) {
++                    return None;
++                }
++                Some((usize::from(vk), action(name.trim())?))
++            });
++            if let Some((vk, action)) = pair {
++                bindings.0[vk] = action;
++            } else {
++                invalid += 1;
++            }
++        }
++        if invalid > 0 {
++            tracing::warn!(invalid, "VI_MOUSE_KEYBOARD_BINDINGS: unsupported bindings left out");
++        }
++        bindings
++    }
++
++    pub(super) fn keyboard(&self, keys: &[KeyState]) -> Actions {
++        Actions(keys.iter().fold(0, |held, key| {
++            let vk = key.virtual_key;
++            if vk >= 8 { held | self.0[usize::from(vk)] } else { held }
++        }))
++    }
++
++    pub(super) fn with_mouse(&self, held: Actions, buttons: u32) -> Actions {
++        Actions(MOUSE_VKS.into_iter().enumerate().fold(held.0, |held, (index, vk)| {
++            if buttons & (1 << index) != 0 { held | self.0[usize::from(vk)] } else { held }
++        }))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn key(vk: u8) -> KeyState {
++        KeyState { virtual_key: vk, ..KeyState::default() }
++    }
++
++    #[test]
++    fn only_a_missing_override_selects_the_legacy_profile() {
++        assert!(from_override(None).is_none());
++        for text in ["", "none", "  NONE  "] {
++            let empty = from_override(Some(text.into())).unwrap();
++            assert_eq!(empty.with_mouse(empty.keyboard(&[key(b'W')]), 0x1f).pad(), PadState::default());
++        }
++    }
++
++    #[test]
++    fn virtual_keys_are_unique_and_reserved_and_unknown_values_are_ignored() {
++        let bindings = Bindings::parse("65:A,65:Y,66:Y,164:RB,18:B,256:B,0:B,3:B,+67:B,68:Unknown");
++        let pad = bindings.keyboard(&[key(65), key(66), key(67), key(68), key(164), key(18)]).pad();
++        assert_eq!(pad.buttons, Y);
++        // mouse left is not treated as a keyboard key.
++        let mouse = Bindings::parse("1:Menu");
++        assert_eq!(mouse.keyboard(&[key(1)]).pad().buttons, 0);
++        assert_eq!(mouse.with_mouse(Actions::default(), 1).pad().buttons, MENU);
++    }
++
++    #[test]
++    fn mouse_and_keyboard_directions_combine_before_the_axes_are_resolved() {
++        let bindings = Bindings::parse("65:LeftLeft,87:LeftUp,1:LeftRight,2:LT,4:RT,5:RightUp,6:RightLeft");
++        let pad = bindings.with_mouse(bindings.keyboard(&[key(65), key(87)]), 0x1f).pad();
++        assert_eq!((pad.left_x, pad.left_y, pad.right_x, pad.right_y), (0.0, 1.0, -1.0, 1.0));
++        assert_eq!((pad.left_trigger, pad.right_trigger, pad.buttons), (1.0, 1.0, 0));
++    }
++}

@@ -32,11 +32,14 @@ Copy-Item -LiteralPath $icon -Destination (Join-Path $runtime 'VI.ico')
 & (Join-Path $PSScriptRoot 'Set-ViEngineIcon.ps1') -Original $Engine -Icon $icon -Output $brandedEngine
 
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$controllerArt = Join-Path $PSScriptRoot 'Controller.png'
 $compilerArgs = @('/nologo', '/target:winexe', '/optimize+', '/warnaserror+',
     '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
-    '/reference:System.Web.Extensions.dll', "/win32icon:$icon")
+    '/reference:System.Web.Extensions.dll', "/win32icon:$icon",
+    "/resource:$controllerArt,VI.Controller.png")
 $sources = @(
-    (Join-Path $PSScriptRoot 'VisionLauncher.cs'), (Join-Path $PSScriptRoot 'VisionRuntime.cs'))
+    (Join-Path $PSScriptRoot 'VisionLauncher.cs'), (Join-Path $PSScriptRoot 'VisionRuntime.cs'),
+    (Join-Path $PSScriptRoot 'VisionControllerInput.cs'))
 & $compiler @compilerArgs "/out:$package\VI-Settings.exe" @sources
 if ($LASTEXITCODE -ne 0) { throw 'VI Settings compilation failed.' }
 & $compiler @compilerArgs '/define:DIRECT_PLAY' "/out:$package\GTA-VI.exe" @sources

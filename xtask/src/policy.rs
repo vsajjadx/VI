@@ -1,5 +1,5 @@
-//! Rule #1, statically: the repository only ever contains small text files
-//! that we wrote. See docs/asset-policy.md.
+//! Rule #1, statically: the repository contains our source code and explicitly
+//! approved assets. See docs/asset-policy.md.
 //!
 //! This is an allowlist, not a blocklist: a file passes only if its name is
 //! on the list, it is not too big, it is text, and it does not smuggle data
@@ -13,6 +13,10 @@ use anyhow::{Context, Result, bail};
 // (The translator's one file is 570 KiB of source.)
 const MAX_FILE_SIZE: usize = 640 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
+
+const LAUNCHER_CONTROLLER_ART: &str = "scripts/launcher/Controller.png";
+const MAX_CONTROLLER_ART_SIZE: usize = 2300 * 1024;
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh", "py", "cs",
@@ -145,6 +149,18 @@ fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
 
 /// All problems with one file. Pure, for testing.
 pub fn check(path: &str, content: &[u8]) -> Vec<String> {
+    // original artwork approved for the launcher, independent of title data.
+    if path == LAUNCHER_CONTROLLER_ART {
+        return if content.len() > PNG_SIGNATURE.len()
+            && content.len() <= MAX_CONTROLLER_ART_SIZE
+            && content.starts_with(PNG_SIGNATURE)
+        {
+            Vec::new()
+        } else {
+            vec!["controller artwork must be a PNG no larger than 2300 KiB".to_owned()]
+        };
+    }
+
     let mut problems = Vec::new();
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
@@ -236,6 +252,17 @@ mod tests {
         assert!(check("crates/x/src/lib.rs", b"fn main() {}\n").is_empty());
         assert!(check(".gitignore", b"/target/\n").is_empty());
         assert!(check(".githooks/pre-commit", b"#!/bin/sh\n").is_empty());
+    }
+
+    #[test]
+    fn limits_png_to_the_approved_controller_path() {
+        let png = b"\x89PNG\r\n\x1a\n\0";
+        assert!(check(super::LAUNCHER_CONTROLLER_ART, png).is_empty());
+        assert!(!check("scripts/launcher/other.png", png).is_empty());
+        assert!(!check(super::LAUNCHER_CONTROLLER_ART, b"MZ\0").is_empty());
+        let mut oversized = png.to_vec();
+        oversized.resize(super::MAX_CONTROLLER_ART_SIZE + 1, 0);
+        assert!(!check(super::LAUNCHER_CONTROLLER_ART, &oversized).is_empty());
     }
 
     #[test]
