@@ -25,3 +25,23 @@ An earlier build averaged 14.81 base FPS in 109 samples with a similar range
 of draw counts and no pending pipelines. This baseline averaged 15.06 in 24
 samples under the same filter, with a lower average draw count. Camera
 position varied, so the numbers establish a reference range.
+
+## VI v0.2.4 native-frame pacing
+
+The RTX 3080 and Core i7-12700K used the same saved starting state, warm
+shader and pipeline caches, Series S with 720p internal rendering and DLSS
+Quality at 1080p output, and Frame Generation off. PresentMon sampled 16 seconds
+in the house exterior, 16 seconds after confirming the character, and 16 seconds
+while walking near the house. The time since loading the scene varied by run.
+
+The reference measured 19.83, 17.86, and 17.22 native FPS in those windows.
+The walking sample had frame intervals of 506.83 and 488.52 ms. The longest
+interval in the stationary sample was 84.48 ms.
+
+Six translator threads, lower storage-worker priority, three buffer refresh
+threads, and unlocked upload-buffer release measured 18.73, 19.13, 18.91, and
+18.56 FPS in the stationary window, respectively. All four had a shorter
+maximum interval in the walking window. Three buffer refresh threads recorded
+a 1.50-second interval just after confirming the character. The release uses
+the reference engine and its four buffer refresh threads on the tested CPU.
+These are local scene samples. Frame pacing in later areas remains unverified.
