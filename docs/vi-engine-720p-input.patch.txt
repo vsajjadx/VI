@@ -1,0 +1,1375 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -166,6 +166,7 @@
+ | `victory.exe play <exe>` | Series X profile at 2560x1440: sharper, slower (23 here) |
+ | `victory.exe play <exe> --res 1440 --dlss performance --framegen 2 --fg-type fsr` | Series X at 2560x1440 from a 1280x720 scene, with frame generation (33 rendered, 66 shown here) |
+ | `victory.exe play <exe> --series-s --s-1440 --dlss performance` | experimental: the Series S profile with a 2560x1440 picture (38 here, 34 and 68 with frame generation). Only with DLSS Performance: another scene size stops the title at its start |
++| `victory.exe play <exe> --series-s --set VI_OUTPUT_720P=1` | a 1280x720 Windows display buffer with the normal Series S scene and interface sizes. Frame generation is off in this mode. |
+ | `victory.exe play <exe> --res 1080to1440` | Series X, scene at 1920x1080 (26 here) |
+ | `victory.exe play <exe> --series-s --fps 30` | the title's own frame rate |
+ | `victory.exe play <exe> --series-s --set VICTORY_MOUSE_CAPTURE=1 --set VICTORY_PAD_KEYS=pc` | keyboard and mouse (below) |
+@@ -439,3 +440,17 @@
+ 
+ Much of this code, in every link of the chain, was written with AI
+ assistance (here: Claude Code).
++
++
++## PC input
++
++Start with `--set VI_MOUSE_KEYBOARD=1` for relative mouse input and the PC
++keyboard profile. In this mode, the default camera speed setting is 1150
++and right-button aim has 70% mouse sensitivity. Override those with
++`VICTORY_MOUSE_LOOK_SPEED` and `VI_MOUSE_AIM_SENSITIVITY` (percent).
++Scroll to open the weapon wheel and scroll again to move between slots.
++With the wheel open, right click cycles weapons within the current slot
++(D-pad Right) and left click confirms. Hold Tab to control the weapon wheel
++manually. With the wheel closed, right click aims (L2) and left click fires
++(R2). While driving, hold Left Alt to make left click send R1 and disable
++both mouse triggers.
+diff --git a/apps/victory/src/play.rs b/apps/victory/src/play.rs
+--- a/apps/victory/src/play.rs
++++ b/apps/victory/src/play.rs
+@@ -173,6 +173,7 @@
+ 
+ pub(crate) const TARGET_RESERVE_MB: &str = "VICTORY_CARD_ROOM_FOR_TARGETS_MB";
+ pub(crate) const TARGET_RESERVE_PROFILE: &str = "VICTORY_TEXTURE_TARGET_RESERVE_PROFILE";
++pub(crate) const OUTPUT_720P: &str = "VI_OUTPUT_720P";
+ 
+ #[derive(clap::Args, Clone, Debug)]
+ pub(crate) struct Play {
+@@ -422,6 +423,26 @@
+     for (k, v) in o.more.iter().filter_map(|m| m.split_once('=')) {
+         s.insert(k.trim().to_owned(), v.trim().to_owned());
+     }
++    let output_720p = series_s && !o.s_1440
++        && !s.get("VICTORY_NATIVE_1440P").is_some_and(|v| v == "1")
++        && s.iter().any(|(k, v)| k.eq_ignore_ascii_case(OUTPUT_720P) && v == "1");
++    if output_720p {
++        // the upscaler still sees the title's native output. frame
++        // generation expects those dimensions to match the swap chain.
++        s.retain(|k, _| ![
++            "VICTORY_FRAMEGEN", "VICTORY_FRAMEGEN_X", "VICTORY_FSR_FRAMEGEN",
++            "VICTORY_MFG_UNLOCKER", "VICTORY_MFG_UNLOCKER_DLL",
++        ].iter().any(|key| k.eq_ignore_ascii_case(key)));
++        // prevent the automatic MFG offer as well as loading the mod.
++        s.insert("VICTORY_MFG_UNLOCKER".to_owned(), "0".to_owned());
++        if framegen_x.is_some()
++            && !menu.iter().any(|(k, _)| k.eq_ignore_ascii_case("VICTORY_TEXTURE_ROOM_PERCENT"))
++            && !o.more.iter().filter_map(|v| v.split_once('='))
++                .any(|(k, _)| k.trim().eq_ignore_ascii_case("VICTORY_TEXTURE_ROOM_PERCENT"))
++        {
++            s.remove("VICTORY_TEXTURE_ROOM_PERCENT");
++        }
++    }
+     // VI_TEXTURE_TARGET_RESERVE=1 opts the launcher into a profile checked at each start.
+     // the profile marker is internal, and run checks DLSS and the adapter before applying it.
+     s.retain(|k, _| !k.eq_ignore_ascii_case(TARGET_RESERVE_PROFILE));
+@@ -434,7 +455,7 @@
+         && dlss == "quality"
+         && on("VICTORY_DLSS")
+         && s.get("VICTORY_DLSS_MODE").is_some_and(|v| v == "quality")
+-        && !framegen
++        && (!framegen || output_720p)
+         && !on("VICTORY_FRAMEGEN")
+         && !on("VICTORY_FSR_FRAMEGEN")
+         && !on("VICTORY_FSR_PATH")
+@@ -1001,7 +1022,9 @@
+ 
+     let leftover: Vec<String> = std::env::vars_os()
+         .filter_map(|(k, _)| k.into_string().ok())
+-        .filter(|k| k.eq_ignore_ascii_case(TARGET_RESERVE_PROFILE) || (k.starts_with("VICTORY_") && !KEPT.contains(&k.as_str())))
++        .filter(|k| k.eq_ignore_ascii_case(TARGET_RESERVE_PROFILE)
++            || k.eq_ignore_ascii_case(OUTPUT_720P)
++            || (k.starts_with("VICTORY_") && !KEPT.contains(&k.as_str())))
+         .collect();
+     // SAFETY: the first thing this process does: no other thread of ours runs yet.
+     unsafe {
+@@ -1062,6 +1085,34 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn series_s_720p_keeps_upscaling_and_blocks_frame_generation() {
++        let mut o = options();
++        o.series_s = true;
++        o.framegen = Some(2);
++        o.framegen_ready = true;
++        o.more = vec![
++            "VI_OUTPUT_720P=1".to_owned(),
++            "VICTORY_MFG_UNLOCKER=1".to_owned(),
++            "VICTORY_MFG_UNLOCKER_DLL=mod.dll".to_owned(),
++        ];
++        let dir = Path::new(r"C:\nvidia");
++        let (s, _) = settings(&o, &[], Some(dir));
++        let get = |k: &str| s.get(k).map(String::as_str);
++        assert_eq!(get("VICTORY_MENU_S_OUT"), Some("1080"));
++        assert_eq!(get("VICTORY_DLSS"), Some("1"));
++        assert_eq!(get("VICTORY_MENU_FRAMEGEN"), Some("2"));
++        assert_eq!(get("VICTORY_MFG_UNLOCKER"), Some("0"));
++        for key in ["VICTORY_FRAMEGEN", "VICTORY_FSR_FRAMEGEN", "VICTORY_FRAMEGEN_X",
++            "VICTORY_MFG_UNLOCKER_DLL", "VICTORY_TEXTURE_ROOM_PERCENT"] {
++            assert!(!s.contains_key(key), "{key}");
++        }
++        o.s_1440 = true;
++        let (s, _) = settings(&o, &[], Some(dir));
++        assert!(s.contains_key("VICTORY_FRAMEGEN") && s.contains_key("VICTORY_FSR_FRAMEGEN"));
++        assert_eq!(s.get("VICTORY_MFG_UNLOCKER").map(String::as_str), Some("1"));
++    }
+ 
+     fn options() -> Play {
+         Play {
+diff --git a/apps/victory/src/run.rs b/apps/victory/src/run.rs
+--- a/apps/victory/src/run.rs
++++ b/apps/victory/src/run.rs
+@@ -136,6 +136,17 @@
+     // FidelityFX path, which DLSS takes over (`native_1440p::prepare_upscaler`).
+     let mut asked = victory_hle::streamline::Asked::from_env().map_err(anyhow::Error::msg)?;
+     asked.series_s = matches!(console, Console::SeriesS);
++    if std::env::var_os(crate::play::OUTPUT_720P).is_some_and(|v| v == "1") {
++        if asked.series_s && !std::env::var_os("VICTORY_NATIVE_1440P").is_some_and(|v| v == "1") {
++            // also cover direct `run --execute` launches which did not
++            // pass through the play profile.
++            asked.framegen = false;
++            asked.fsr_framegen = false;
++            println!("720p display output requested: frame generation disabled, title upscaling unchanged");
++        } else {
++            eprintln!("720p display output is available only in the standard Series S profile");
++        }
++    }
+     let available = victory_hle::streamline::init(&asked);
+     // `VICTORY_FSR_PATH=1`: the title's FidelityFX path at VICTORY_DLSS_MODE's
+     // scale with its own FidelityFX upscaling (no Streamline): DLSS's
+diff --git a/crates/victory-gpu/src/compose.rs b/crates/victory-gpu/src/compose.rs
+--- a/crates/victory-gpu/src/compose.rs
++++ b/crates/victory-gpu/src/compose.rs
+@@ -121,7 +121,8 @@
+         host: &Host,
+         slot: usize,
+         list: &ID3D12GraphicsCommandList,
+-        planes: [(&ID3D12Resource, DXGI_FORMAT); 2],
++        base: (&ID3D12Resource, DXGI_FORMAT),
++        overlay: Option<(&ID3D12Resource, DXGI_FORMAT)>,
+         back: &ID3D12Resource,
+         (width, height): (u32, u32),
+     ) -> windows::core::Result<()> {
+@@ -145,12 +146,12 @@
+                 views.GetCPUDescriptorHandleForHeapStart(),
+                 views.GetGPUDescriptorHandleForHeapStart(),
+             );
+-            for (i, plane) in planes.iter().enumerate() {
++            for (i, plane) in [Some(base), overlay].into_iter().enumerate() {
+                 let at = D3D12_CPU_DESCRIPTOR_HANDLE {
+                     ptr: cpu.ptr + (i * self.step as usize),
+                 };
+                 let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+-                    Format: plane.1,
++                    Format: plane.map_or(DXGI_FORMAT_R8G8B8A8_UNORM, |(_, format)| format),
+                     ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                     Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                     Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+@@ -160,8 +161,10 @@
+                         },
+                     },
+                 };
++                // a null texture view reads transparent zero, so a scaled
++                // single plane uses the same draw without a dummy texture.
+                 host.device
+-                    .CreateShaderResourceView(Some(plane.0), Some(&desc), at);
++                    .CreateShaderResourceView(plane.map(|(texture, _)| texture), Some(&desc), at);
+             }
+             let rtv = host.rtv(Some(back), None);
+             list.OMSetRenderTargets(1, Some(&rtv), false, None);
+@@ -261,6 +264,7 @@
+         let base = texture(1);
+         let overlay = texture(3);
+         let output = texture(3);
++        let single = texture(1);
+         let target = D3D12_RESOURCE_STATE_RENDER_TARGET;
+         let read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+         let cmds = &list.list;
+@@ -290,18 +294,23 @@
+                     host,
+                     0,
+                     cmds,
+-                    [(&base, format), (&overlay, format)],
++                    (&base, format),
++                    Some((&overlay, format)),
+                     &output,
+                     (3, 1),
+                 )
+                 .unwrap();
+-            cmds.ResourceBarrier(&[crate::host::transition(
+-                &output,
+-                target,
+-                D3D12_RESOURCE_STATE_COPY_SOURCE,
+-            )]);
++            // sample just the middle pixel of the 3-pixel source into a
++            // smaller target without a second plane.
++            compositor.record(host, 1, cmds, (&overlay, format), None, &single, (1, 1)).unwrap();
++            cmds.ResourceBarrier(&[
++                crate::host::transition(&output, target, D3D12_RESOURCE_STATE_COPY_SOURCE),
++                crate::host::transition(&single, target, D3D12_RESOURCE_STATE_COPY_SOURCE),
++            ]);
+             let (buffer, footprint) =
+                 crate::capture::read_back(&host.device, cmds, &output).unwrap();
++            let (scaled_buffer, scaled_footprint) =
++                crate::capture::read_back(&host.device, cmds, &single).unwrap();
+             list.close();
+             host.execute(&[&list]);
+             host.device.GetDeviceRemovedReason().unwrap();
+@@ -319,6 +328,11 @@
+                     "unexpected composite {pixels:?}"
+                 );
+             }
++            scaled_buffer.Map(0, None, Some(&mut mapped)).unwrap();
++            let start = mapped.cast::<u8>().add(scaled_footprint.Offset as usize);
++            let scaled: [u8; 4] = std::slice::from_raw_parts(start, 4).try_into().unwrap();
++            scaled_buffer.Unmap(0, None);
++            assert_eq!(scaled, [0, 128, 0, 255]);
+             eprintln!("D3D12 display-plane readback RGBA: {pixels:?}");
+         }
+     }
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -1127,6 +1127,13 @@
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn output_720p_fits_a_sampleable_widescreen_plane() {
++        assert_eq!(super::output_size_720p((1920, 1080), true), (1280, 720));
++        assert_eq!(super::output_size_720p((1280, 720), true), (1280, 720));
++        assert_eq!(super::output_size_720p((1024, 768), true), (1024, 768));
++        assert_eq!(super::output_size_720p((1920, 1080), false), (1920, 1080));
++    }
+     /// A list of ours is found by its name, with the debug layer's note or not.
+     #[cfg(feature = "diagnostics")]
+     #[test]
+@@ -9933,6 +9940,42 @@
+ }
+ 
+ const BUFFERS: u32 = 2;
++const OUTPUT_720P: (u32, u32) = (1280, 720);
++static OUTPUT_720P_UNAVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// `VI_OUTPUT_720P=1` selects a 720p host swap chain for standard Series S.
++/// the title keeps both its display planes and their original dimensions.
++fn output_720p_requested() -> bool {
++    static ASKED: OnceLock<bool> = OnceLock::new();
++    *ASKED.get_or_init(|| std::env::var_os("VI_OUTPUT_720P").is_some_and(|v| v == "1")
++        && !std::env::var_os("VICTORY_NATIVE_1440P").is_some_and(|v| v == "1"))
++        && crate::console::current() == crate::console::Console::SeriesS
++}
++
++fn output_size_720p(guest: (u32, u32), can_scale: bool) -> (u32, u32) {
++    if can_scale && guest.1 != 0 && u64::from(guest.0) * 9 == u64::from(guest.1) * 16 {
++        OUTPUT_720P
++    } else {
++        guest
++    }
++}
++
++fn disable_output_720p() {
++    if !OUTPUT_720P_UNAVAILABLE.swap(true, Ordering::Relaxed) {
++        tracing::error!("720p output unavailable; restoring the title's output size for this run");
++    }
++}
++
++fn check_output_720p(chain: &IDXGISwapChain3, output: (u32, u32), format: DXGI_FORMAT) -> windows::core::Result<()> {
++    if output_720p_requested() && output == OUTPUT_720P {
++        // SAFETY: the live swap chain owns this descriptor.
++        let desc = unsafe { chain.GetDesc1()? };
++        if (desc.Width, desc.Height, desc.Format) != (output.0, output.1, format) {
++            return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "720p swap-chain size or format differs from the request"));
++        }
++    }
++    Ok(())
++}
+ 
+ struct Presenter {
+     swap_chain: IDXGISwapChain3,
+@@ -10544,13 +10587,14 @@
+     ) -> Option<bool> {
+         // SAFETY: a live resource.
+         let desc = unsafe { texture.GetDesc() };
++        let base_view = crate::compose::view(&desc);
+         let planes = overlay.and_then(|(over, over_state)| {
+             // SAFETY: a live overlay resource.
+             let over_desc = unsafe { over.GetDesc() };
+             Some((
+                 over,
+                 D3D12_RESOURCE_STATES(over_state as i32),
+-                crate::compose::view(&desc)?,
++                base_view?,
+                 crate::compose::view(&over_desc)?,
+             ))
+         });
+@@ -10563,20 +10607,49 @@
+             };
+             format
+         };
+-        let (width, height) = (desc.Width as u32, desc.Height);
++        let guest = (desc.Width as u32, desc.Height);
++        let request_720p = output_720p_requested() && !OUTPUT_720P_UNAVAILABLE.load(Ordering::Relaxed);
++        let (width, height) = if request_720p {
++            // the two-plane path already uses the compositor. a single
++            // SDR plane can use it with a transparent null overlay; keep
++            // other formats in their existing color space and size.
++            let single_sdr = base_view == Some(format)
++                && matches!(format, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM);
++            output_size_720p(guest, planes.is_some() || single_sdr)
++        } else {
++            guest
++        };
++        let output_720p = request_720p && (width, height) == OUTPUT_720P;
++        if request_720p && !output_720p {
++            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++            if !SAID.swap(true, Ordering::Relaxed) {
++                tracing::warn!(?guest, format = desc.Format.0, "720p output cannot scale this source; using the title's size for it");
++            }
++        }
++        let scaled = (width, height) != guest;
++        let composition = match planes {
++            Some((over, over_state, base_fmt, over_fmt)) => Some((base_fmt, Some((over, over_state, over_fmt)))),
++            None if scaled => Some((base_view?, None)),
++            None => None,
++        };
+         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+         if presenter.is_none() {
+             *presenter = match self.presenter(width, height, format) {
+                 Ok(p) => Some(p),
+                 Err(e) => {
+                     tracing::warn!(error = %e, "no swap chain");
++                    if output_720p && scaled {
++                        disable_output_720p();
++                        drop(presenter);
++                        return self.present_planes(texture, state, overlay, frame);
++                    }
+                     return None;
+                 }
+             };
+         }
+         let state_u32 = state;
+         let p = presenter.as_mut()?;
+-        if planes.is_some() && p.composer.is_none() {
++        if !request_720p && planes.is_some() && p.composer.is_none() {
+             match crate::compose::Composer::new(self, format) {
+                 Ok(c) => p.composer = Some(c),
+                 Err(e) => {
+@@ -10595,7 +10668,13 @@
+             let resized = unsafe {
+                 p.swap_chain
+                     .ResizeBuffers(BUFFERS, width, height, format, chain_flags(p.tearing))
+-            };
++            }.and_then(|_| {
++                check_output_720p(&p.swap_chain, (width, height), format).inspect_err(|_| {
++                    // a successful but mismatched DXGI resize invalidated
++                    // our last dimensions. force a resize in the fallback.
++                    (p.width, p.height) = (0, 0);
++                })
++            });
+             match resized {
+                 Ok(()) => {
+                     if p.format != format {
+@@ -10613,16 +10692,25 @@
+                 }
+                 Err(e) => {
+                     tracing::warn!(error = %e, width, height, "swap chain not resized");
++                    if output_720p && scaled {
++                        disable_output_720p();
++                        drop(presenter);
++                        return self.present_planes(texture, state_u32, overlay, frame);
++                    }
+                     return None;
+                 }
+             }
+         }
+-        if planes.is_some() && p.composer.is_none() {
++        if composition.is_some() && p.composer.is_none() {
+             match crate::compose::Composer::new(self, format) {
+                 Ok(c) => p.composer = Some(c),
+                 Err(e) => {
+-                    tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
++                    tracing::warn!(error = %e, "display compositor could not be made");
+                     drop(presenter);
++                    if scaled {
++                        disable_output_720p();
++                        return self.present_planes(texture, state_u32, overlay, frame);
++                    }
+                     return self.present_planes(texture, state_u32, None, frame);
+                 }
+             }
+@@ -10634,6 +10722,26 @@
+             let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
+                 return None;
+             };
++            if output_720p {
++                let output = back.GetDesc();
++                if (output.Width, output.Height, output.Format) != (u64::from(width), height, format) {
++                    tracing::error!(width = output.Width, height = output.Height, format = output.Format.0,
++                        "720p back buffer size or format differs from the request");
++                    if scaled {
++                        (p.width, p.height) = (0, 0);
++                        disable_output_720p();
++                        drop(back);
++                        drop(presenter);
++                        return self.present_planes(texture, state_u32, overlay, frame);
++                    }
++                    return None;
++                }
++                static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++                if !SAID.swap(true, Ordering::Relaxed) {
++                    tracing::info!(?guest, width = output.Width, height = output.Height,
++                        "display output: Series S 720p swap chain (frame generation disabled)");
++                }
++            }
+             // Sent ahead ([`late_free_present`]) unless the frame is to be
+             // read back at once (a saved or listed frame): then a list of
+             // its own, one whose last flight has finished or a new one.
+@@ -10663,35 +10771,47 @@
+             copy.reset();
+             copy.keep(texture);
+             let list = &copy.list;
+-            let composed = if let Some((over, over_state, base_fmt, over_fmt)) = planes {
+-                copy.keep(over);
++            let composed = if let Some((base_fmt, over)) = composition {
++                if let Some((over, _, _)) = over {
++                    copy.keep(over);
++                }
+                 if let Some(composer) = p.composer.as_mut() {
+                     let mut pre = Vec::with_capacity(3);
+                     if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                         pre.push(transition(texture, state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+                     }
+-                    if over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
++                    if let Some((over, over_state, _)) = over
++                        && over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
++                    {
+                         pre.push(transition(over, over_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+                     }
+                     pre.push(transition(&back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET));
+                     list.ResourceBarrier(&pre);
+                     let compose_slot = slot.map_or(0, |i| i + 1);
++                    // the source planes are already on the card. the draw
++                    // writes the swap chain directly (3.52 MiB at 720p);
++                    // the display reads it, with no CPU or staging copy.
+                     if let Err(err) = composer.record(
+                         self,
+                         compose_slot,
+                         list,
+-                        [(texture, base_fmt), (over, over_fmt)],
++                        (texture, base_fmt),
++                        over.map(|(texture, _, format)| (texture, format)),
+                         &back,
+                         (width, height),
+                     ) {
+                         copy.close();
+                         drop(back);
+                         drop(presenter);
+-                        tracing::warn!(%err, "could not record display composite; presenting the base plane");
++                        tracing::warn!(%err, "could not record display composite");
++                        if scaled {
++                            disable_output_720p();
++                            return self.present_planes(texture, state_u32, overlay, frame);
++                        }
+                         return self.present_planes(texture, state_u32, None, frame);
+                     }
+                     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+-                    if !ONCE.swap(true, Ordering::Relaxed) {
++                    if let Some((_, _, over_fmt)) = over && !ONCE.swap(true, Ordering::Relaxed) {
+                         tracing::info!(
+                             frame,
+                             width,
+@@ -10705,7 +10825,9 @@
+                     if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                         post.push(transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, state));
+                     }
+-                    if over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
++                    if let Some((over, over_state, _)) = over
++                        && over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
++                    {
+                         post.push(transition(over, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, over_state));
+                     }
+                     post.push(transition(
+@@ -10722,6 +10844,14 @@
+                 false
+             };
+             if !composed {
++                if scaled {
++                    tracing::error!("720p scaling could not be recorded; refusing an invalid copy between different sizes");
++                    copy.close();
++                    disable_output_720p();
++                    drop(back);
++                    drop(presenter);
++                    return self.present_planes(texture, state_u32, overlay, frame);
++                }
+                 let mut pre = Vec::with_capacity(2);
+                 if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                     pre.push(transition(texture, state, D3D12_RESOURCE_STATE_COPY_SOURCE));
+@@ -10803,7 +10933,7 @@
+                 [width, height],
+                 format,
+                 (texture, state_u32),
+-                composed && overlay.is_some(),
++                composed && planes.is_some(),
+             );
+             copy.close();
+             let flown = match slot {
+@@ -10837,7 +10967,7 @@
+                 frame,
+                 crate::streamline::Planes {
+                     base: (texture, state_u32),
+-                    overlay: overlay.filter(|_| composed),
++                    overlay: overlay.filter(|_| composed && planes.is_some()),
+                     size: [width, height],
+                 },
+             );
+@@ -10937,6 +11067,7 @@
+                     factory.CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?,
+                 ),
+             } };
++            check_output_720p(&swap_chain, (width, height), format)?;
+             let copy = self.new_list()?;
+             copy.close();
+             tracing::info!(width, height, format = format.0, "presenting to a window");
+diff --git a/crates/victory-gpu/src/host/menu.rs b/crates/victory-gpu/src/host/menu.rs
+--- a/crates/victory-gpu/src/host/menu.rs
++++ b/crates/victory-gpu/src/host/menu.rs
+@@ -111,6 +111,7 @@
+     "AFTER THAT IT CHANGES, OR TURNS OFF, LIVE.",
+ ];
+ const FRAMEGEN: &str = "VICTORY_MENU_FRAMEGEN";
++const NO_720P_FRAMEGEN: &str = "FRAME GENERATION UNAVAILABLE AT 720P";
+ /// The console, and the picture row of each: only the one of the console picked is shown.
+ const CONSOLE: &str = "VICTORY_MENU_CONSOLE";
+ const X_RES: &str = "VICTORY_MENU_RES";
+@@ -301,7 +302,7 @@
+ /// Whether a change of `item` shows at once. Frame generation does when this run started with
+ /// it ready (the launcher asks for that whenever Streamline is there).
+ fn live(item: &Item) -> bool {
+-    item.live || (item.var == "VICTORY_MENU_FRAMEGEN" && crate::streamline::framegen_live())
++    item.live || (item.var == FRAMEGEN && !super::output_720p_requested() && crate::streamline::framegen_live())
+ }
+ 
+ /// `VI_QUICK_FRAMEGEN=1` assigns F1 to frame generation and F2 to settings.
+@@ -527,7 +528,11 @@
+     /// the hotkey's transient choice is shown without changing the saved setting.
+     fn current_setting(&self, row: usize) -> Cow<'_, str> {
+         let item = &ITEMS[row];
+-        if item.var == FRAMEGEN && quick_framegen() && live(item) {
++        if super::output_720p_requested() && item.var == FRAMEGEN {
++            Cow::Borrowed("0")
++        } else if super::output_720p_requested() && item.var == MFG {
++            Cow::Borrowed("")
++        } else if item.var == FRAMEGEN && quick_framegen() && live(item) {
+             Cow::Owned(crate::streamline::framegen_wanted().to_string())
+         } else {
+             Cow::Borrowed(self.values[row].as_str())
+@@ -599,6 +604,10 @@
+             && std::env::var_os("VICTORY_STREAMLINE_DIR").is_none()
+         {
+             ABOUT_NO_DLSS
++        } else if super::output_720p_requested()
++            && ITEMS.get(self.at).is_some_and(|i| matches!(i.var, FRAMEGEN | "VICTORY_MENU_FG_TYPE" | MFG))
++        {
++            [NO_720P_FRAMEGEN, "", ""]
+         } else if ITEMS.get(self.at).is_some_and(|i| i.var == FRAMEGEN && !live(i))
+             && !matches!(self.values[self.at].as_str(), "" | "0")
+         {
+@@ -639,6 +648,11 @@
+     /// Changes item `i` by `step` (+1 / -1) through its values.
+     fn change(&mut self, i: usize, step: isize) {
+         let item = &ITEMS[i];
++        if super::output_720p_requested() && matches!(item.var, FRAMEGEN | "VICTORY_MENU_FG_TYPE" | MFG) {
++            NO_720P_FRAMEGEN.clone_into(&mut self.note);
++            self.changed = true;
++            return;
++        }
+         let n = item.values.len() as isize;
+         let now = index_of(item, &self.current_setting(i)).map_or(-1, |x| x as isize);
+         let next = if now < 0 { if step > 0 { 0 } else { n - 1 } } else { (now + step).rem_euclid(n) };
+@@ -893,7 +907,7 @@
+         for vk in pressed {
+             let open = Self::open();
+             if quick && vk == VK_F1 {
+-                match crate::streamline::toggle_framegen() {
++                match (!super::output_720p_requested()).then(crate::streamline::toggle_framegen).flatten() {
+                     Some(times) if open => {
+                         self.note = if times == 0 {
+                             "FRAME GENERATION OFF (THIS RUN)".to_owned()
+@@ -912,7 +926,7 @@
+                         if let Some(row) = ITEMS.iter().position(|item| item.var == FRAMEGEN) {
+                             self.at = row;
+                         }
+-                        self.note = "F1 NEEDS FRAME GEN READY".to_owned();
++                        self.note = if super::output_720p_requested() { NO_720P_FRAMEGEN } else { "F1 NEEDS FRAME GEN READY" }.to_owned();
+                         self.changed = true;
+                     }
+                 }
+diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
+--- a/crates/victory-hle/src/modules/gameinput.rs
++++ b/crates/victory-hle/src/modules/gameinput.rs
+@@ -27,6 +27,13 @@
+ // PS4 pads (DualShock 4) and rumble from FrancescoGelosoEterea/VIscosity (d8db7a0).
+ #[cfg(any(windows, test))]
+ mod playstation;
++mod weapon_wheel;
++
++/// `VI_MOUSE_KEYBOARD=1` selects the gameplay mouse and PC keyboard profile.
++pub(super) fn mouse_keyboard() -> bool {
++    static ENABLED: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VI_MOUSE_KEYBOARD").is_some_and(|v| v == "1"));
++    *ENABLED
++}
+ 
+ /// Stops the motors of the PlayStation pads read over HID, before the
+ /// process ends (XInput pads stop by themselves when it does).
+@@ -68,6 +75,7 @@
+ const RIGHT_SHOULDER: u32 = 0x800;
+ const LEFT_STICK: u32 = 0x1000;
+ const RIGHT_STICK: u32 = 0x2000;
++const DRIVE_BY_KEY: u8 = 0xa4; // left alt
+ 
+ /// Devices: host pad slots, the keyboard's stand-in pad, the keyboard.
+ const PADS: usize = 4;
+@@ -165,7 +173,7 @@
+ 
+ const _: () = assert!(size_of::<KeyState>() == 12 && size_of::<PadState>() == 28);
+ 
+-/// GameInput v0: cumulative motion; scroll axes are not sampled.
++/// GameInput v0: cumulative motion and scroll axes.
+ #[repr(C)]
+ #[derive(Clone, Copy, Debug, Default, PartialEq)]
+ struct MouseState {
+@@ -184,6 +192,7 @@
+ fn apply_mouse_sample(
+     mouse: &mut MouseState,
+     (dx, dy): (i64, i64),
++    (wheel_x, wheel_y): (i64, i64),
+     buttons: u32,
+     menu_open: bool,
+ ) -> MouseState {
+@@ -192,9 +201,21 @@
+     } else {
+         mouse.position_x += dx;
+         mouse.position_y += dy;
++        mouse.wheel_x += wheel_x;
++        mouse.wheel_y += wheel_y;
+         mouse.buttons = buttons;
+     }
+     *mouse
++}
++
++/// keep buttons already held when focus returns out of gameplay until released.
++fn mouse_buttons_for_play(held: &mut u32, physical: u32, accepting: bool) -> u32 {
++    if !accepting {
++        *held = physical;
++        return 0;
++    }
++    *held &= physical;
++    physical & !*held
+ }
+ 
+ /// Host input, or a fake in tests.
+@@ -299,7 +320,11 @@
+ 
+ fn pad_keys() -> &'static [(u8, PadKey)] {
+     static KEYS: LazyLock<Vec<(u8, PadKey)>> = LazyLock::new(|| {
+-        let keys = parse_pad_keys(&std::env::var("VICTORY_PAD_KEYS").unwrap_or_default());
++        let profile = std::env::var("VICTORY_PAD_KEYS").ok();
++        let mut keys = parse_pad_keys(profile.as_deref().unwrap_or(if mouse_keyboard() { "pc" } else { "" }));
++        if mouse_keyboard() {
++            keys.retain(|(key, _)| *key != DRIVE_BY_KEY);
++        }
+         if !keys.is_empty() {
+             tracing::info!(keys = keys.len(), "the keyboard's stand-in pad has keys of the start's (VICTORY_PAD_KEYS)");
+         }
+@@ -406,6 +431,9 @@
+     /// seconds of the whole stick (`VICTORY_MOUSE_LOOK_BANK`, in
+     /// milliseconds; 0: none, the stick follows the pointer's speed alone).
+     bank: f32,
++    /// Seconds a small motion is spread over, and its sensitivity while aiming.
++    pay: f32,
++    aim_scale: f32,
+ }
+ 
+ /// The seconds within which the stick pays what the pointer has moved: a
+@@ -415,7 +443,10 @@
+ const LOOK_PAY: f32 = 0.05;
+ 
+ impl Look {
+-    const DEFAULT: Look = Look { speed: 2400.0, dead_zone: 0.2, curve: 1.0, vertical: 1.0, bank: 0.35 };
++    const DEFAULT: Look = Look {
++        speed: 2400.0, dead_zone: 0.2, curve: 1.0, vertical: 1.0, bank: 0.35, pay: LOOK_PAY, aim_scale: 1.0,
++    };
++    const PC: Look = Look { speed: 1150.0, bank: 0.055, pay: 0.024, aim_scale: 0.7, ..Self::DEFAULT };
+ 
+     /// What `get` (the environment) asks for; `None`: no mapping.
+     fn from(get: impl Fn(&str) -> Option<String>) -> Option<Look> {
+@@ -423,13 +454,20 @@
+             return None;
+         }
+         let number = |name: &str| get(name).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite());
+-        let d = Look::DEFAULT;
++        let pc = get("VI_MOUSE_KEYBOARD").as_deref() == Some("1");
++        let d = if pc { Look::PC } else { Look::DEFAULT };
+         Some(Look {
+             speed: number("VICTORY_MOUSE_LOOK_SPEED").map_or(d.speed, |v| v.clamp(100.0, 100_000.0)),
+             dead_zone: number("VICTORY_MOUSE_LOOK_DEADZONE").map_or(d.dead_zone, |v| (v / 100.0).clamp(0.0, 0.9)),
+             curve: number("VICTORY_MOUSE_LOOK_CURVE").map_or(d.curve, |v| (v / 100.0).clamp(0.2, 4.0)),
+             vertical: number("VICTORY_MOUSE_LOOK_VERTICAL").map_or(d.vertical, |v| (v / 100.0).clamp(-4.0, 4.0)),
+             bank: number("VICTORY_MOUSE_LOOK_BANK").map_or(d.bank, |v| (v / 1000.0).clamp(0.0, 3.0)),
++            aim_scale: if pc {
++                number("VI_MOUSE_AIM_SENSITIVITY").map_or(d.aim_scale, |v| (v / 100.0).clamp(0.1, 2.0))
++            } else {
++                d.aim_scale
++            },
++            ..d
+         })
+     }
+ 
+@@ -451,7 +489,7 @@
+     static LOOK: LazyLock<Option<Look>> = LazyLock::new(|| {
+         let look = Look::from(|name| std::env::var(name).ok());
+         if let Some(l) = look
+-            && super::lifecycle::enabled("VICTORY_MOUSE_CAPTURE")
++            && super::lifecycle::mouse_capture_enabled()
+         {
+             tracing::info!(
+                 speed = l.speed,
+@@ -459,6 +497,7 @@
+                 curve = l.curve,
+                 vertical = l.vertical,
+                 bank = l.bank,
++                aim_sensitivity = l.aim_scale,
+                 "the captured mouse is the stand-in pad's right stick and triggers (VICTORY_MOUSE_LOOK=0: the mouse device alone)"
+             );
+         }
+@@ -498,7 +537,8 @@
+         let (mut x, mut y) = (self.owed.0 + dx, self.owed.1 - dy * look.vertical);
+         let mut owed = x.hypot(y);
+         // No more is kept than the whole stick turns in `bank` seconds.
+-        let most = look.speed * look.bank.max(LOOK_PAY);
++        let speed = if mouse.buttons & 0x2 != 0 { look.speed / look.aim_scale } else { look.speed };
++        let most = speed * look.bank.max(look.pay);
+         if owed > most {
+             (x, y) = (x * most / owed, y * most / owed);
+             owed = most;
+@@ -507,8 +547,8 @@
+             self.owed = (0.0, 0.0);
+             (0.0, 0.0)
+         } else {
+-            let share = (owed / (LOOK_PAY * look.speed)).min(1.0);
+-            let left = 1.0 - (share * look.speed * seconds).min(owed) / owed;
++            let share = (owed / (look.pay * speed)).min(1.0);
++            let left = 1.0 - (share * speed * seconds).min(owed) / owed;
+             self.owed = (x * left, y * left);
+             look.stick(share, x / owed, y / owed)
+         };
+@@ -728,6 +768,10 @@
+     running: Vec<(u64, ThreadId)>,
+     /// The mouse as the stand-in pad's stick ([`Look`]).
+     look: MouseLook,
++    wheel: weapon_wheel::WeaponWheel,
++    drive_by_clicks: u32,
++    drive_by_active: bool,
++    drive_by_wait_for_release: bool,
+ }
+ 
+ pub struct Hub {
+@@ -776,6 +820,10 @@
+                 pending: Vec::new(),
+                 running: Vec::new(),
+                 look: MouseLook::default(),
++                wheel: weapon_wheel::WeaponWheel::default(),
++                drive_by_clicks: 0,
++                drive_by_active: false,
++                drive_by_wait_for_release: false,
+             }),
+             returned: Condvar::new(),
+         }));
+@@ -863,19 +911,65 @@
+     ) -> Vec<Event> {
+         let now = now();
+         let mut events = std::mem::take(&mut self.pending);
+-        let looked = look().map_or_else(PadState::default, |l| self.look.pad(&l, mouse.as_ref(), now));
++        let pc = mouse_keyboard();
++        let mut mouse = mouse;
++        let playing = !pc || !victory_gpu::SETTINGS_MENU_OPEN.load(Ordering::Relaxed);
++        let look = look();
++        let any_pad = pads.iter().any(Option::is_some);
++        let keyboard = if one_pad || !any_pad { fallback(&keys) } else { PadState::default() };
++        let mut wheel_pad = None;
++        let mut drive_by_fire = false;
++        if pc {
++            let interrupts_wheel = |p: &PadState| p.buttons & (LEFT_SHOULDER | MENU | B) != 0
++                || p.left_trigger > 0.1 || p.right_trigger > 0.1 || p.right_x.hypot(p.right_y) > 0.25;
++            // there is no guest vehicle context yet. left alt explicitly selects
++            // drive-by input without changing the source pad's pedals.
++            let playing_mouse = mouse.as_ref().filter(|_| playing && look.is_some() && (one_pad || !any_pad));
++            let drive_by = playing_mouse.is_some() && !self.wheel.is_open()
++                && keys.iter().any(|key| key.virtual_key == DRIVE_BY_KEY);
++            let manual = drive_by || interrupts_wheel(&keyboard) || pads.iter().flatten().any(interrupts_wheel);
++            let scroll = playing_mouse.map(|mouse| mouse.wheel_y);
++            let buttons = mouse.as_ref().map_or(0, |sample| sample.buttons);
++            wheel_pad = self.wheel.pad(scroll, buttons, manual, now);
++            // clicks consumed by the wheel cannot reach the title as a mouse
++            // press or a trigger, even when the button is still down after confirm.
++            let mut captured = self.wheel.captured_buttons();
++            let held = buttons & (weapon_wheel::CONFIRM_CLICK | weapon_wheel::CYCLE_CLICK);
++            let left_held = held & weapon_wheel::CONFIRM_CLICK != 0;
++            self.drive_by_clicks &= held;
++            if drive_by {
++                // a click carried over from aiming must be released before it
++                // can fire in drive-by mode.
++                self.drive_by_wait_for_release = left_held
++                    && (!self.drive_by_active || self.drive_by_wait_for_release);
++                drive_by_fire = left_held && !self.drive_by_wait_for_release
++                    && captured & weapon_wheel::CONFIRM_CLICK == 0;
++                self.drive_by_clicks |= held;
++                captured |= weapon_wheel::CONFIRM_CLICK | weapon_wheel::CYCLE_CLICK;
++            }
++            self.drive_by_active = drive_by;
++            captured |= self.drive_by_clicks;
++            if let Some(sample) = &mut mouse { sample.buttons &= !captured; }
++        }
++        let playing_mouse = mouse.as_ref().filter(|_| playing);
++        let mut looked = look.map_or_else(PadState::default, |l| self.look.pad(&l, playing_mouse, now));
++        if let Some(wheel) = wheel_pad {
++            self.look.owed = (0.0, 0.0);
++            looked = wheel;
++        } else if drive_by_fire {
++            looked.buttons |= RIGHT_SHOULDER;
++        }
+         self.update(devices, MOUSE, mouse.map(Value::Mouse), now, &mut events);
+         if one_pad {
+-            let pad = pads.into_iter().flatten().fold(merged(fallback(&keys), looked), merged);
++            let pad = pads.into_iter().flatten().fold(merged(keyboard, looked), merged);
+             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
+             self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+             return events;
+         }
+-        let any_pad = pads.iter().any(Option::is_some);
+         for (slot, pad) in pads.into_iter().enumerate() {
+             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
+         }
+-        let fallback = (!any_pad).then(|| Value::Pad(merged(fallback(&keys), looked)));
++        let fallback = (!any_pad).then(|| Value::Pad(merged(keyboard, looked)));
+         self.update(devices, FALLBACK, fallback, now, &mut events);
+         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+         events
+@@ -1568,6 +1662,9 @@
+     pub(super) struct Host {
+         empty_until: [Option<Instant>; PADS],
+         mouse: MouseState,
++        mouse_generation: usize,
++        mouse_unfocused: bool,
++        mouse_held_before_gameplay: u32,
+         /// The input snapshot for this poll and the HID connection owning each slot.
+         pads: [Option<PadState>; PADS],
+         hid_slots: [Option<u64>; PADS],
+@@ -1591,16 +1688,33 @@
+ 
+     impl Source for Host {
+         fn mouse(&mut self) -> Option<MouseState> {
+-            let delta = crate::modules::lifecycle::captured_mouse_delta()?;
++            let pc = super::mouse_keyboard();
++            let Some(capture) = crate::modules::lifecycle::captured_mouse() else {
++                self.mouse_unfocused = pc;
++                return None;
++            };
++            let new_generation = std::mem::replace(&mut self.mouse_generation, capture.generation) != capture.generation;
++            let was_unfocused = std::mem::take(&mut self.mouse_unfocused);
++            let refocused = new_generation || was_unfocused;
+             let menu_open = victory_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed);
+-            let buttons = if menu_open {
++            let physical = if menu_open && !pc {
+                 0
+             } else {
+                 [0x01, 0x02, 0x04, 0x05, 0x06].into_iter().enumerate()
+                     // SAFETY: virtual-key state query.
+                     .fold(0, |bits, (i, vk)| bits | ((unsafe { GetAsyncKeyState(vk) } < 0) as u32) << i)
+             };
+-            Some(super::apply_mouse_sample(&mut self.mouse, delta, buttons, menu_open))
++            let buttons = if pc {
++                super::mouse_buttons_for_play(&mut self.mouse_held_before_gameplay, physical, !refocused && !menu_open)
++            } else {
++                physical
++            };
++            if refocused {
++                // focus can leave and return between polls. reset the
++                // stand-in's history before delivering the new capture.
++                return None;
++            }
++            Some(super::apply_mouse_sample(&mut self.mouse, capture.motion, capture.wheel, buttons, menu_open))
+         }
+         fn pad(&mut self, slot: usize) -> Option<PadState> {
+             // XInput first; HID PlayStation pads (PS4 and PS5) take the slots XInput leaves free
+@@ -2043,16 +2157,16 @@
+     #[test]
+     fn mouse_motion_and_buttons_are_suppressed_while_settings_menu_is_open() {
+         let mut mouse = MouseState::default();
+-        let active = apply_mouse_sample(&mut mouse, (12, -5), 0b11, false);
+-        assert_eq!(active, MouseState { position_x: 12, position_y: -5, buttons: 0b11, ..Default::default() });
++        let active = apply_mouse_sample(&mut mouse, (12, -5), (30, 120), 0b11, false);
++        assert_eq!(active, MouseState { position_x: 12, position_y: -5, buttons: 0b11, wheel_x: 30, wheel_y: 120 });
+ 
+         // Opening the F1 menu drops motion deltas and clears buttons while keeping position.
+-        let paused = apply_mouse_sample(&mut mouse, (40, 25), 0b01, true);
+-        assert_eq!(paused, MouseState { position_x: 12, position_y: -5, buttons: 0, ..Default::default() });
++        let paused = apply_mouse_sample(&mut mouse, (40, 25), (120, 120), 0b01, true);
++        assert_eq!(paused, MouseState { position_x: 12, position_y: -5, buttons: 0, wheel_x: 30, wheel_y: 120 });
+ 
+         // Closing the F1 menu resumes cleanly from the preserved position with no jump.
+-        let resumed = apply_mouse_sample(&mut mouse, (3, 4), 0b10, false);
+-        assert_eq!(resumed, MouseState { position_x: 15, position_y: -1, buttons: 0b10, ..Default::default() });
++        let resumed = apply_mouse_sample(&mut mouse, (3, 4), (-30, -240), 0b10, false);
++        assert_eq!(resumed, MouseState { position_x: 15, position_y: -1, buttons: 0b10, wheel_x: 0, wheel_y: -120 });
+     }
+ 
+     fn mouse_at(x: i64, y: i64) -> MouseState {
+@@ -2064,7 +2178,7 @@
+     /// soon after the pointer is.
+     #[test]
+     fn the_captured_mouse_is_the_right_stick() {
+-        let look = Look { speed: 2000.0, dead_zone: 0.25, curve: 1.0, vertical: 1.0, bank: 0.5 };
++        let look = Look { speed: 2000.0, dead_zone: 0.25, bank: 0.5, ..Look::DEFAULT };
+         let mut m = MouseLook::default();
+         assert_eq!(m.pad(&look, Some(&mouse_at(0, 0)), 0), PadState::default());
+         // 8 pixels every 8 ms to the right: 1,000 pixels a second, half the way past the dead zone.
+@@ -2094,7 +2208,7 @@
+     /// stick's pushes add up to the pointer's way, up to the bank.
+     #[test]
+     fn a_fast_hand_is_turned_after_and_not_lost() {
+-        let look = Look { speed: 2000.0, dead_zone: 0.25, curve: 1.0, vertical: 1.0, bank: 0.5 };
++        let look = Look { speed: 2000.0, dead_zone: 0.25, bank: 0.5, ..Look::DEFAULT };
+         // The pixels a pad's stick turns in one 8 ms sample, from its reach.
+         let turned = |pad: &PadState| {
+             let reach = pad.right_x.hypot(pad.right_y);
+@@ -2137,7 +2251,7 @@
+     /// the direction is kept, and the settings turn and scale it.
+     #[test]
+     fn the_mouse_stick_keeps_the_direction() {
+-        let look = Look { speed: 1000.0, dead_zone: 0.0, curve: 1.0, vertical: 1.0, bank: 0.5 };
++        let look = Look { speed: 1000.0, dead_zone: 0.0, bank: 0.5, ..Look::DEFAULT };
+         // 3 left and 4 up every 8 ms, steadily: 625 pixels a second, three parts left to four up.
+         let steady = |look: &Look, dx: i64, dy: i64| {
+             let mut m = MouseLook::default();
+@@ -2190,9 +2304,35 @@
+             ("VICTORY_MOUSE_LOOK_VERTICAL", "-80"),
+             ("VICTORY_MOUSE_LOOK_BANK", "250"),
+         ]));
+-        assert_eq!(set, Some(Look { speed: 4500.0, dead_zone: 0.15, curve: 0.6, vertical: -0.8, bank: 0.25 }));
++        assert_eq!(set, Some(Look { speed: 4500.0, dead_zone: 0.15, curve: 0.6, vertical: -0.8, bank: 0.25, ..Look::DEFAULT }));
+         let wild = Look::from(env(&[("VICTORY_MOUSE_LOOK_SPEED", "1"), ("VICTORY_MOUSE_LOOK_DEADZONE", "x")])).unwrap();
+         assert_eq!((wild.speed, wild.dead_zone), (100.0, Look::DEFAULT.dead_zone));
++    }
++
++    #[test]
++    fn the_pc_mouse_responds_faster_and_keeps_real_aim_and_fire() {
++        let profile = Look::from(|key| (key == "VI_MOUSE_KEYBOARD").then(|| "1".into())).unwrap();
++        let pulse = |look: &Look, buttons| {
++            let mut mouse = MouseLook::default();
++            mouse.pad(look, Some(&mouse_at(0, 0)), 0);
++            mouse.pad(look, Some(&MouseState { buttons, ..mouse_at(6, 0) }), 8_000)
++        };
++        let free = pulse(&profile, 0);
++        let aimed = pulse(&profile, 0x2);
++        let fired = pulse(&profile, 0x1);
++        assert!(free.right_x > pulse(&Look::DEFAULT, 0).right_x);
++        assert!(aimed.right_x < free.right_x && aimed.right_x > profile.dead_zone);
++        assert_eq!((aimed.left_trigger, aimed.right_trigger), (1.0, 0.0));
++        assert_eq!((fired.left_trigger, fired.right_trigger), (0.0, 1.0));
++    }
++
++    #[test]
++    fn held_mouse_buttons_must_be_released_after_refocusing() {
++        let mut held = 0;
++        assert_eq!(mouse_buttons_for_play(&mut held, 0b01, false), 0);
++        assert_eq!(mouse_buttons_for_play(&mut held, 0b11, true), 0b10);
++        assert_eq!(mouse_buttons_for_play(&mut held, 0b10, true), 0b10);
++        assert_eq!(mouse_buttons_for_play(&mut held, 0b11, true), 0b11);
+     }
+ 
+     /// `VICTORY_PAD_KEYS`: a key given a button is that button alone, the
+@@ -2239,7 +2379,7 @@
+     fn the_stand_in_pad_takes_the_mouse_and_the_keys() {
+         let keys = [KeyState { virtual_key: b'W', scan_code: 0x11, ..Default::default() }];
+         let mut m = MouseLook::default();
+-        let look = Look { speed: 1000.0, dead_zone: 0.0, curve: 1.0, vertical: 1.0, bank: 0.5 };
++        let look = Look { speed: 1000.0, dead_zone: 0.0, bank: 0.5, ..Look::DEFAULT };
+         m.pad(&look, Some(&mouse_at(0, 0)), 0);
+         let mouse = m.pad(&look, Some(&MouseState { buttons: 1, ..mouse_at(25, 0) }), 8_000);
+         let pad = merged(fallback_with(&keys, &[]), mouse);
+diff --git a/crates/victory-hle/src/modules/gameinput/weapon_wheel.rs b/crates/victory-hle/src/modules/gameinput/weapon_wheel.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/victory-hle/src/modules/gameinput/weapon_wheel.rs
+@@ -0,0 +1,184 @@
++use super::{LEFT_SHOULDER, PadState, RIGHT};
++
++const DETENT: i64 = 120;
++const OPEN_US: u64 = 220_000;
++const SELECT_US: u64 = 100_000;
++const PULSE_US: u64 = 80_000;
++pub(super) const CONFIRM_CLICK: u32 = 0x1;
++pub(super) const CYCLE_CLICK: u32 = 0x2;
++const CLICKS: u32 = CONFIRM_CLICK | CYCLE_CLICK;
++const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
++const SECTORS: [(f32, f32); 8] = [
++    (0.0, 1.0), (DIAGONAL, DIAGONAL), (1.0, 0.0), (DIAGONAL, -DIAGONAL),
++    (0.0, -1.0), (-DIAGONAL, -DIAGONAL), (-1.0, 0.0), (-DIAGONAL, DIAGONAL),
++];
++
++struct Gesture {
++    opened_at: u64,
++    slot: usize,
++    selection_at: Option<u64>,
++    confirm: bool,
++    cycles: u8,
++    pulse_at: Option<u64>,
++    next_pulse: u64,
++}
++
++#[derive(Default)]
++pub(super) struct WeaponWheel {
++    last: Option<i64>,
++    remainder: i64,
++    buttons: u32,
++    consumed: u32,
++    slot: usize,
++    active: Option<Gesture>,
++}
++
++impl WeaponWheel {
++    pub(super) fn is_open(&self) -> bool {
++        self.active.is_some()
++    }
++
++    /// the mouse buttons belong to the wheel until it closes and the player
++    /// releases the buttons that the wheel consumed.
++    pub(super) fn captured_buttons(&self) -> u32 {
++        if self.active.is_some() { CLICKS } else { self.consumed }
++    }
++
++    /// on the input poll thread: while L1 is held, the stick chooses a sector
++    /// and a D-pad right pulse chooses another weapon in that sector. only
++    /// a left click releases L1 to commit the selection during play.
++    pub(super) fn pad(&mut self, scroll: Option<i64>, buttons: u32, cancel: bool, now: u64) -> Option<PadState> {
++        let last = std::mem::replace(&mut self.last, scroll);
++        let pressed = buttons & !std::mem::replace(&mut self.buttons, buttons);
++        self.consumed &= buttons;
++        if self.active.is_some() {
++            self.consumed |= buttons & CLICKS;
++        }
++        if scroll.is_none() || cancel {
++            self.remainder = 0;
++            self.active = None;
++            return None;
++        }
++        let steps = last.zip(scroll).map_or(0, |(before, after)| {
++            let moved = self.remainder + after.saturating_sub(before).clamp(-7 * DETENT, 7 * DETENT);
++            self.remainder = moved % DETENT;
++            moved / DETENT
++        });
++        let advance = |slot: usize, steps: i64| (slot as i64 + steps).rem_euclid(SECTORS.len() as i64) as usize;
++        if self.active.is_none() && steps != 0 && buttons & CLICKS == 0 {
++            self.active = Some(Gesture {
++                opened_at: now,
++                slot: self.slot,
++                selection_at: None,
++                confirm: false,
++                cycles: 0,
++                pulse_at: None,
++                next_pulse: 0,
++            });
++            tracing::debug!("weapon wheel holds L1");
++        }
++        let active = self.active.as_mut()?;
++        if !active.confirm {
++            if steps != 0 {
++                active.slot = advance(active.slot, steps);
++                active.selection_at = None;
++                active.cycles = 0;
++                if active.pulse_at.take().is_some() {
++                    active.next_pulse = now.saturating_add(PULSE_US);
++                }
++            }
++            if pressed & CYCLE_CLICK != 0 {
++                active.cycles = active.cycles.saturating_add(1).min(8);
++            }
++            active.confirm = pressed & CONFIRM_CLICK != 0;
++        }
++        if now.saturating_sub(active.opened_at) < OPEN_US {
++            return Some(PadState { buttons: LEFT_SHOULDER, ..PadState::default() });
++        }
++        let selected_at = *active.selection_at.get_or_insert_with(|| {
++            tracing::debug!(sector = active.slot, "weapon wheel sends the direction while L1 is held");
++            now
++        });
++        let settled = now.saturating_sub(selected_at) >= SELECT_US;
++        if active.pulse_at.is_some_and(|at| now.saturating_sub(at) >= PULSE_US) {
++            active.pulse_at = None;
++            active.next_pulse = now.saturating_add(PULSE_US);
++        }
++        if settled && active.pulse_at.is_none() && active.cycles != 0 && now >= active.next_pulse {
++            active.pulse_at = Some(now);
++            active.cycles -= 1;
++            tracing::debug!(sector = active.slot, "weapon wheel cycles the current sector with D-pad right");
++        }
++        if active.confirm && settled && active.pulse_at.is_none() && active.cycles == 0 {
++            self.slot = active.slot;
++            self.active = None;
++            tracing::debug!(sector = self.slot, "weapon wheel releases L1 to confirm");
++            return None;
++        }
++        let (right_x, right_y) = SECTORS[active.slot];
++        let buttons = LEFT_SHOULDER | if active.pulse_at.is_some() { RIGHT } else { 0 };
++        Some(PadState { buttons, right_x, right_y, ..PadState::default() })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn scrolling_opens_and_rotates_but_idle_time_does_not_confirm() {
++        let mut wheel = WeaponWheel::default();
++        assert_eq!(wheel.pad(Some(0), 0, false, 0), None);
++        assert_eq!(wheel.pad(Some(60), 0, false, 8_000), None);
++        let opening = wheel.pad(Some(120), 0, false, 16_000).unwrap();
++        assert_eq!(opening, PadState { buttons: LEFT_SHOULDER, ..PadState::default() });
++        assert!(wheel.pad(Some(240), 0, false, 101_000).is_some());
++        let selecting = wheel.pad(Some(240), 0, false, 236_000).unwrap();
++        assert_eq!((selecting.right_x, selecting.right_y), (1.0, 0.0));
++        assert_eq!(wheel.pad(Some(240), 0, false, 936_000), Some(selecting));
++        assert_eq!(wheel.pad(Some(240), CONFIRM_CLICK, false, 937_000), None);
++        assert_eq!(wheel.captured_buttons(), CONFIRM_CLICK);
++        assert_eq!(wheel.pad(Some(240), 0, false, 950_000), None);
++        assert_eq!(wheel.captured_buttons(), 0);
++    }
++
++    #[test]
++    fn a_slow_poll_sends_direction_even_if_confirm_was_pressed_early() {
++        let mut wheel = WeaponWheel::default();
++        assert_eq!(wheel.pad(Some(0), 0, false, 0), None);
++        assert!(wheel.pad(Some(120), 0, false, 1_000).is_some());
++        let selecting = wheel.pad(Some(120), CONFIRM_CLICK, false, 501_000).unwrap();
++        assert_eq!(selecting.buttons, LEFT_SHOULDER);
++        assert_eq!((selecting.right_x, selecting.right_y), (DIAGONAL, DIAGONAL));
++        assert_eq!(wheel.pad(Some(120), CONFIRM_CLICK, false, 601_000), None);
++    }
++
++    #[test]
++    fn right_click_cycles_the_current_sector_once_and_never_aims() {
++        let mut wheel = WeaponWheel::default();
++        assert_eq!(wheel.pad(Some(0), 0, false, 0), None);
++        assert!(wheel.pad(Some(120), 0, false, 1_000).is_some());
++        let direction = wheel.pad(Some(120), 0, false, 221_000).unwrap();
++        let cycling = wheel.pad(Some(120), CYCLE_CLICK, false, 321_000).unwrap();
++        assert_eq!(cycling.buttons, LEFT_SHOULDER | RIGHT);
++        assert_eq!((cycling.right_x, cycling.right_y), (direction.right_x, direction.right_y));
++        assert_eq!((cycling.left_trigger, cycling.right_trigger), (0.0, 0.0));
++        assert_eq!(wheel.captured_buttons(), CLICKS);
++        assert_eq!(wheel.pad(Some(120), CYCLE_CLICK, false, 520_000), Some(direction));
++        assert_eq!(wheel.pad(Some(120), CLICKS, false, 600_000), None);
++        assert_eq!(wheel.captured_buttons(), CLICKS);
++    }
++
++    #[test]
++    fn focus_and_manual_input_cancel_without_leaking_held_clicks() {
++        let mut wheel = WeaponWheel::default();
++        assert_eq!(wheel.pad(Some(0), 0, false, 0), None);
++        assert!(wheel.pad(Some(-120), 0, false, 8_000).is_some());
++        assert_eq!(wheel.pad(Some(-240), CYCLE_CLICK, true, 24_000), None);
++        assert_eq!(wheel.captured_buttons(), CYCLE_CLICK);
++        assert_eq!(wheel.pad(Some(-240), 0, false, 432_000), None);
++        assert!(wheel.pad(Some(-360), 0, false, 440_000).is_some());
++        assert_eq!(wheel.pad(None, 0, false, 450_000), None);
++        assert_eq!(wheel.pad(Some(-960), 0, false, 730_000), None);
++    }
++}
+diff --git a/crates/victory-hle/src/modules/lifecycle.rs b/crates/victory-hle/src/modules/lifecycle.rs
+--- a/crates/victory-hle/src/modules/lifecycle.rs
++++ b/crates/victory-hle/src/modules/lifecycle.rs
+@@ -16,6 +16,7 @@
+ use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+ use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+ use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
++use windows_sys::Win32::UI::Input as raw;
+ use windows_sys::Win32::UI::WindowsAndMessaging::{self as wm, HMENU};
+ use windows_sys::core::{PCSTR, PCWSTR, w};
+ 
+@@ -202,12 +203,49 @@
+     center: (i32, i32),
+     reference: Option<(i32, i32)>,
+     hidden: i32,
++    generation: usize,
++    raw: bool,
++    raw_motion: bool,
++    raw_wheel: bool,
++    motion: (i64, i64),
++    wheel: (i64, i64),
+ }
+ static MOUSE_CAPTURE: std::sync::LazyLock<Mutex<MouseCapture>> =
+     std::sync::LazyLock::new(|| Mutex::new(MouseCapture::default()));
+ 
++pub(super) fn mouse_capture_enabled() -> bool {
++    if !super::gameinput::mouse_keyboard() {
++        return enabled("VICTORY_MOUSE_CAPTURE");
++    }
++    static CAPTURE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++        std::env::var_os("VICTORY_MOUSE_CAPTURE").is_none_or(|v| v != "0")
++    });
++    *CAPTURE
++}
++
++/// returns whether raw motion is registered and whether wheel messages must also be raw.
++fn register_raw_mouse(hwnd: HWND) -> (bool, bool) {
++    const SIZE: u32 = size_of::<raw::RAWINPUTDEVICE>() as u32;
++    let mut existing = [raw::RAWINPUTDEVICE::default(); 32];
++    let mut count = existing.len() as u32;
++    // SAFETY: the array has count entries. keep any existing registration
++    // for the process's mouse instead of replacing it on focus.
++    let found = unsafe { raw::GetRegisteredRawInputDevices(existing.as_mut_ptr(), &mut count, SIZE) };
++    let Some(devices) = existing.get(..found as usize) else { return (false, false) };
++    for device in devices {
++        if device.usUsagePage == 1 && (device.usUsage == 0 || device.usUsage == 2) {
++            let registered = device.usUsage == 2 && (device.hwndTarget == hwnd || device.hwndTarget.is_null());
++            let no_legacy = device.dwFlags & raw::RIDEV_NOLEGACY == raw::RIDEV_NOLEGACY;
++            return (registered, registered && no_legacy);
++        }
++    }
++    let device = raw::RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, hwndTarget: hwnd, dwFlags: 0 };
++    // SAFETY: one initialized mouse registration. keep normal mouse messages enabled.
++    (unsafe { raw::RegisterRawInputDevices(&device, 1, SIZE) != 0 }, false)
++}
++
+ fn capture_mouse(hwnd: HWND, active: bool) {
+-    if !enabled("VICTORY_MOUSE_CAPTURE") { return; }
++    if !mouse_capture_enabled() { return; }
+     let mut state = MOUSE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+     // SAFETY: runs on the window thread; local geometry, balanced cursor count.
+     unsafe {
+@@ -230,8 +268,14 @@
+         area.top += origin.y; area.bottom += origin.y;
+         if wm::ClipCursor(&area) == 0 { return; }
+         if state.window == 0 {
++            static NEXT_GENERATION: AtomicUsize = AtomicUsize::new(1);
+             state.hidden = 1 + (wm::ShowCursor(0) + 1).max(0);
+             for _ in 1..state.hidden { wm::ShowCursor(0); }
++            if super::gameinput::mouse_keyboard() {
++                state.generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
++                (state.raw, state.raw_wheel) = register_raw_mouse(hwnd);
++                state.raw_motion = state.raw;
++            }
+         }
+         if state.center != center { state.reference = None; }
+         state.window = hwnd as usize;
+@@ -239,12 +283,24 @@
+     }
+ }
+ 
+-pub(super) fn captured_mouse_delta() -> Option<(i64, i64)> {
+-    if !enabled("VICTORY_MOUSE_CAPTURE") { return None; }
++/// counts kept until the input poll consumes a sample.
++pub(super) struct CapturedMouse {
++    pub(super) motion: (i64, i64),
++    pub(super) wheel: (i64, i64),
++    pub(super) generation: usize,
++}
++
++pub(super) fn captured_mouse() -> Option<CapturedMouse> {
++    if !mouse_capture_enabled() { return None; }
+     let mut state = MOUSE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+     // SAFETY: sampling and warping serialize with capture/focus messages.
+     unsafe {
+         if state.window == 0 || wm::GetForegroundWindow() as usize != state.window { return None; }
++        let wheel = std::mem::take(&mut state.wheel);
++        let generation = state.generation;
++        if state.raw_motion {
++            return Some(CapturedMouse { motion: std::mem::take(&mut state.motion), wheel, generation });
++        }
+         let mut point = POINT::default();
+         if wm::GetCursorPos(&mut point) == 0 { state.reference = None; return None; }
+         let point = (point.x, point.y);
+@@ -255,7 +311,67 @@
+             .map_or_else(crate::modules::gameinput::mouse_look, |v| v == "1");
+         let warped = (warp && wm::SetCursorPos(state.center.0, state.center.1) != 0)
+             .then_some(state.center);
+-        Some(mouse_motion(&mut state.reference, point, warped))
++        let motion = mouse_motion(&mut state.reference, point, warped);
++        Some(CapturedMouse { motion, wheel, generation })
++    }
++}
++
++/// on the window thread: read relative raw counts with no cursor warping.
++/// use the signed wheel messages whenever Windows supplies them. a
++/// no-legacy registration reads the wheel from raw input instead so one
++/// physical turn is counted only once. the title still receives all messages.
++fn capture_mouse_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) {
++    if !matches!(message, wm::WM_INPUT | wm::WM_MOUSEWHEEL | wm::WM_MOUSEHWHEEL)
++        || !super::gameinput::mouse_keyboard()
++        || victory_gpu::SETTINGS_MENU_OPEN.load(Ordering::Relaxed)
++    {
++        return;
++    }
++    // SAFETY: a plain window query.
++    if unsafe { wm::GetForegroundWindow() } != hwnd {
++        return;
++    }
++    if message == wm::WM_INPUT {
++        const HEADER: u32 = size_of::<raw::RAWINPUTHEADER>() as u32;
++        let mut input = raw::RAWINPUT::default();
++        let mut bytes = size_of::<raw::RAWINPUT>() as u32;
++        // SAFETY: LPARAM is the WM_INPUT handle and input is a buffer of bytes
++        // length. only complete mouse packets are used.
++        let read = unsafe { raw::GetRawInputData(lparam as raw::HRAWINPUT, raw::RID_INPUT, (&mut input as *mut raw::RAWINPUT).cast(), &mut bytes, HEADER) };
++        if read == u32::MAX || read < HEADER + size_of::<raw::RAWMOUSE>() as u32 || input.header.dwType != raw::RIM_TYPEMOUSE {
++            return;
++        }
++        // SAFETY: the complete packet has the mouse tag and its button fields
++        // have the documented union layout.
++        let (mouse, buttons) = unsafe {
++            let mouse = input.data.mouse;
++            (mouse, mouse.Anonymous.Anonymous)
++        };
++        let delta = i64::from(buttons.usButtonData as i16);
++        let flags = u32::from(buttons.usButtonFlags);
++        let mut state = MOUSE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
++        if state.window != hwnd as usize || !state.raw { return; }
++        if mouse.usFlags & raw::MOUSE_MOVE_ABSOLUTE != 0 {
++            if state.raw_motion {
++                state.raw_motion = false;
++                state.reference = None;
++                state.motion = (0, 0);
++            }
++        } else if mouse.lLastX != 0 || mouse.lLastY != 0 {
++            state.raw_motion = true;
++            state.motion.0 += i64::from(mouse.lLastX);
++            state.motion.1 += i64::from(mouse.lLastY);
++        }
++        if state.raw_wheel {
++            if flags & wm::RI_MOUSE_WHEEL != 0 { state.wheel.1 += delta; }
++            if flags & wm::RI_MOUSE_HWHEEL != 0 { state.wheel.0 += delta; }
++        }
++    } else {
++        let mut state = MOUSE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
++        if state.window != hwnd as usize || state.raw_wheel { return; }
++        let delta = i64::from((wparam >> 16) as i16);
++        if message == wm::WM_MOUSEWHEEL { state.wheel.1 += delta; }
++        else { state.wheel.0 += delta; }
+     }
+ }
+ 
+@@ -422,6 +538,7 @@
+     wparam: WPARAM,
+     lparam: LPARAM,
+ ) -> LRESULT {
++    capture_mouse_message(hwnd, message, wparam, lparam);
+     #[cfg(feature = "diagnostics")]
+     victory_gpu::request_game_window_capture(hwnd, message, wparam, lparam);
+     if message == wm::WM_SETCURSOR {

@@ -21,6 +21,7 @@ internal sealed class ViSettings
     public string CacheDirectory { get; set; }
     public int Framegen { get; set; }
     public bool FramegenReady { get; set; }
+    public bool MouseKeyboard { get; set; }
     public bool NightFill { get; set; }
     public int Fps { get; set; }
     public bool CloseOnLaunch { get; set; }
@@ -55,6 +56,9 @@ internal static class ViRuntime
     private static readonly Regex ShaderSummary = new Regex(@"^(\d+) shaders in the cache, (\d+) do not translate,");
     private static readonly Regex PipelineSummary = new Regex(@"^\d+ made in .* \((\d+) have no host pipeline, (\d+) ended their process\);");
     private static readonly Regex LibrarySummary = new Regex(@"^(\d+) of (\d+) in the pipeline library in ");
+    internal static readonly Regex PreparationProgress = new Regex(
+        @"^\s*(\d+)\s+of\s+(\d+)(?:\s+in the (?:pipeline )?library)?(?:\s*[, ]|$)",
+        RegexOptions.CultureInvariant);
     private static readonly char[] InvalidConsoleArg = { '\r', '\n', '\0' };
 
     public static string LogsDirectory { get { return Path.Combine(RuntimeHome, "logs"); } }
@@ -167,10 +171,16 @@ internal static class ViRuntime
             (match.Groups[2].Length == 0 ? "" : "\\\"")) + "\"";
     }
 
+    private static bool Uses720Output(ViSettings settings)
+    {
+        return settings.Profile == "series-s" && settings.Resolution == "s-720";
+    }
+
     private static IEnumerable<string> PlayArgs(ViSettings settings)
     {
         yield return "play";
         yield return Game(settings);
+        bool output720 = Uses720Output(settings);
         if (settings.Profile == "series-s" && settings.Resolution == "s-1440")
             yield return "--s-1440";
         else if (settings.Profile == "series-s") yield return "--series-s";
@@ -179,12 +189,12 @@ internal static class ViRuntime
             ? settings.Resolution : "1440";
         yield return "--dlss";
         yield return settings.Dlss;
-        if (settings.Framegen >= 2 && settings.Framegen <= 6)
+        if (!output720 && settings.Framegen >= 2 && settings.Framegen <= 6)
         {
             yield return "--framegen";
             yield return settings.Framegen.ToString(CultureInfo.InvariantCulture);
         }
-        if (settings.FramegenReady && settings.Dlss != "off")
+        if (!output720 && settings.FramegenReady && settings.Dlss != "off")
             yield return "--framegen-ready";
         yield return "--fg-type";
         yield return settings.FramegenType;
@@ -192,7 +202,7 @@ internal static class ViRuntime
         yield return Math.Max(1, Math.Min(settings.Fps, 1000)).ToString(CultureInfo.InvariantCulture);
         // Four helpers reduced the native-frame tail on the measured 20-thread Alder Lake configuration.
         string processor = Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER") ?? "";
-        if (settings.Framegen == 0 && Environment.ProcessorCount == 20 &&
+        if ((settings.Framegen == 0 || output720) && Environment.ProcessorCount == 20 &&
             processor.IndexOf("Family 6 Model 151", StringComparison.OrdinalIgnoreCase) >= 0)
         {
             yield return "--set";
@@ -203,6 +213,16 @@ internal static class ViRuntime
         yield return "VI_TEXTURE_TARGET_RESERVE=1";
         yield return "--set";
         yield return "VI_QUICK_FRAMEGEN=1";
+        if (output720)
+        {
+            yield return "--set";
+            yield return "VI_OUTPUT_720P=1";
+        }
+        if (settings.MouseKeyboard)
+        {
+            yield return "--set";
+            yield return "VI_MOUSE_KEYBOARD=1";
+        }
         if (settings.NightFill)
         {
             yield return "--set";
@@ -347,7 +367,7 @@ internal static class ViRuntime
             !File.Exists(Path.Combine(engineDir, "sl.interposer.dll")))
             RunCommand(settings, new[] { "get-dlss" }, progress, null);
         const string fsr = "amd_fidelityfx_framegeneration_dx12.dll";
-        if ((settings.Framegen >= 2 || settings.FramegenReady && settings.Dlss != "off") && settings.FramegenType != "dlss" &&
+        if (!Uses720Output(settings) && (settings.Framegen >= 2 || settings.FramegenReady && settings.Dlss != "off") && settings.FramegenType != "dlss" &&
             !File.Exists(Path.Combine(path, "amd-fidelityfx", fsr)) &&
             !File.Exists(Path.Combine(engineDir, "fidelityfx", fsr)) &&
             !File.Exists(Path.Combine(engineDir, fsr)))
@@ -558,12 +578,13 @@ internal static class ViRuntime
                 {
                     writer.WriteLine(e.Data);
                     if (record != null) record(e.Data);
-                    if (progress != null && e.Data.Length <= 160 &&
-                        (e.Data.Contains("shaders in the cache") || e.Data.Contains("pipelines known") ||
-                         e.Data.Contains("in the library") || e.Data.StartsWith("Downloading ", StringComparison.Ordinal)) &&
-                        progressClock.ElapsedMilliseconds >= 350)
+                    bool stage = ShaderSummary.IsMatch(e.Data) || e.Data.Contains(" pipelines known, ") ||
+                        PipelineSummary.IsMatch(e.Data) || e.Data.StartsWith("into the pipeline library: ", StringComparison.Ordinal) ||
+                        LibrarySummary.IsMatch(e.Data) || e.Data.StartsWith("Downloading ", StringComparison.Ordinal);
+                    if (stage || (progressClock.ElapsedMilliseconds >= 350 && PreparationProgress.IsMatch(e.Data)))
                     {
-                        progress(e.Data);
+                        writer.Flush();
+                        if (progress != null) progress(e.Data);
                         progressClock.Restart();
                     }
                 }

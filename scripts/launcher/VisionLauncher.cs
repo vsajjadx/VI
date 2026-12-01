@@ -22,10 +22,6 @@ internal sealed class VisionLauncher : Form
     private static readonly Color AccentInk = Color.FromArgb(13, 41, 34);
     private static readonly Color Selection = Color.FromArgb(35, 92, 83);
 
-    private static readonly Regex ProgressCount = new Regex(
-        @"^\s*(\d+)\s+of\s+(\d+)(?:\s+in the (?:pipeline )?library)?(?:\s*[, ]|$)",
-        RegexOptions.CultureInvariant);
-
     private readonly TextBox game = new TextBox();
     private readonly string cacheDirectory;
     private readonly bool nightFill;
@@ -44,6 +40,7 @@ internal sealed class VisionLauncher : Form
     private readonly CheckBox focusPlay = Toggle("Select Play on startup");
     private readonly CheckBox revalidateGame = Toggle("Check game path on startup");
     private readonly CheckBox framegenReady = Toggle("Prepare frame generation for F1");
+    private readonly CheckBox mouseKeyboard = Toggle("Mouse and keyboard");
     private readonly Button play = ActionButton("Play", true);
     private readonly Label status = new Label {
         ForeColor = Foreground, Dock = DockStyle.Top, AutoEllipsis = true,
@@ -132,9 +129,12 @@ internal sealed class VisionLauncher : Form
         focusPlay.Checked = settings.FocusPlayOnStart;
         revalidateGame.Checked = settings.RevalidateGameDirectory;
         framegenReady.Checked = settings.FramegenReady;
+        mouseKeyboard.Checked = settings.MouseKeyboard;
         profile.SelectedIndexChanged += (sender, args) => SetResolutions(Value(resolution));
         framegenType.SelectedIndexChanged += (sender, args) => KeepFsrAtTwoFrames();
         framegen.SelectedIndexChanged += (sender, args) => KeepFsrAtTwoFrames();
+        resolution.SelectedIndexChanged += (sender, args) => SetFramegenAvailability();
+        SetFramegenAvailability();
         KeepFsrAtTwoFrames();
         if (settings.RevalidateGameDirectory) CheckStartupStatus(settings);
         ActiveControl = settings.FocusPlayOnStart ? (Control)play : game;
@@ -195,6 +195,7 @@ internal sealed class VisionLauncher : Form
         AddChoice(options, 1, 4, "Frame rate cap", fps);
 
         graphics.Controls.Add(options, 0, 1);
+        graphics.Controls.Add(mouseKeyboard, 0, 2);
         help.SetToolTip(profile, "Series S uses a smaller internal render resolution.");
         help.SetToolTip(framegenType, "Auto selects DLSS or FSR on the current GPU. FSR supports up to 2×.");
         help.SetToolTip(framegen, "Frame generation adds display frames. The game's render rate is measured separately.");
@@ -303,6 +304,7 @@ internal sealed class VisionLauncher : Form
         resolution.Items.Clear();
         if (seriesS) {
             resolution.Items.Add(new Option("1080p", "1080"));
+            resolution.Items.Add(new Option("720p", "s-720"));
             resolution.Items.Add(new Option("1440p", "s-1440"));
         } else {
             resolution.Items.Add(new Option("1440p", "1440"));
@@ -310,6 +312,13 @@ internal sealed class VisionLauncher : Form
             resolution.Items.Add(new Option("4K", "4k"));
         }
         SelectValue(resolution, selected);
+    }
+
+    private void SetFramegenAvailability()
+    {
+        bool available = Value(resolution) != "s-720";
+        framegen.Enabled = framegenType.Enabled = framegenReady.Enabled = available;
+        help.SetToolTip(resolution, available ? null : "720p uses the Series S picture and output scaling. Frame generation is unavailable in this mode.");
     }
 
     private void KeepFsrAtTwoFrames()
@@ -332,6 +341,7 @@ internal sealed class VisionLauncher : Form
             CloseOnLaunch = closeOnLaunch.Checked,
             FocusPlayOnStart = focusPlay.Checked,
             FramegenReady = framegenReady.Checked,
+            MouseKeyboard = mouseKeyboard.Checked,
             RevalidateGameDirectory = revalidateGame.Checked
         };
     }
@@ -395,13 +405,14 @@ internal sealed class VisionLauncher : Form
 
         line = line.Trim();
         status.Text = line.Length > 240 ? line.Substring(0, 240) : line;
-        Match match = ProgressCount.Match(line);
+        Match match = ViRuntime.PreparationProgress.Match(line);
         int done, total;
         if (match.Success && int.TryParse(match.Groups[1].Value, out done)
             && int.TryParse(match.Groups[2].Value, out total) && total > 0) {
             progress.Style = ProgressBarStyle.Continuous;
             progress.Value = Math.Min(100, (int)(100L * done / total));
         } else if (line.IndexOf("shader", StringComparison.OrdinalIgnoreCase) >= 0
+            || line.Contains(" pipelines known, ")
             || line.StartsWith("into the pipeline library", StringComparison.OrdinalIgnoreCase)) {
             progress.Style = ProgressBarStyle.Marquee;
         }
