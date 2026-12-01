@@ -2,9 +2,9 @@
 
 Extract the complete VI archive beside your own title executable. **GTA-VI.exe** starts the game using saved choices. **VI-Settings.exe** opens a normal desktop window with the console profile, resolution, upscaling, frame generation, frame cap and startup controls. The game opens fullscreen.
 
-Use **Compile shaders** to scan the title without starting it. **Deep warm-up** also prepares the recorded pipelines and the host pipeline library. Both actions keep compatible results. With **Deep warm-up before playing**, both launch entries reuse completed preparation while the engine, title, display driver, settings and cache are compatible. **Refresh preparation** rechecks the prep using the existing cache. On a build that needs its first-play warm-up, VI enters the 3D scene once and restarts the engine in the background without opening a command window. The completion marker lets later runs start ready.
+Use **Compile shaders** to scan the title without starting it. **Deep warm-up** also prepares the recorded pipelines and the host pipeline library. Both actions keep compatible results. Both launch entries automatically run the shader and deep pipeline preparation before the first compatible play. They reuse the completed results afterward while the engine, title, display driver, settings and cache are compatible. The launcher keeps existing cache locations and selects the default automatically. **Refresh preparation** rechecks the prep using the existing cache. On a build that needs its first-play warm-up, VI enters the 3D scene once and restarts the engine in the background without opening a command window. The completion marker lets later runs start ready.
 
-VI migrates existing engine launch options and uses the existing runtime home, saves and caches when it detects an existing VIsion installation. Driver pipeline preparation can run once when the engine moves to its new path. A fresh installation uses the VI-Cache folder next to the game unless you choose a different folder.
+VI migrates existing engine launch options and uses the existing runtime home, saves and caches when it detects an existing VIsion installation. Driver pipeline preparation can run once when the engine moves to its new path. A fresh installation uses the VI-Cache folder next to the game.
 
 The Windows package includes the compatibility engine and the two VI launch entries. Graphics SDKs are obtained separately with the engine's original download commands when required. For the Microsoft Agility runtime, run the following from the package folder if you need the SDK supplied by the previous installation.
 
@@ -13,6 +13,18 @@ The Windows package includes the compatibility engine and the two VI launch entr
 The compatibility engine comes from VIctory-Neo by KyleS98 and contributors, revision d0cc1c46af043d8731346be1ceccadd5ad75da8c, via Project VIsion 0.1.1 and its engine changes. The engine is under GPL-3.0-or-later. The game uses the same VI icon as the launcher and hides the pointer over the active fullscreen client. Closing the game window runs the title shutdown routine and ends the process. F10 toggles the rendered FPS counter and also shows the measured output rate when frame generation is presenting extra frames.
 
 The complete corresponding engine source is the **VI-Engine-Source.zip** asset beside the Windows download. It includes the source used for the shipped engine, Cargo lockfile and build scripts. The [v0.2.1 engine patch](vi-engine-v0.2.1.patch.txt) records the changes from the v0.2.0 corresponding source.
+
+## راهنمای اجرا
+
+۱. فایل **VI-Windows-x64.zip** را کنار فایل بازی خودتان، **game_scarlett_master.exe**، استخراج کنید. پوشهٔ **VI-Runtime** باید کنار فایل‌های اجرا بماند.
+
+۲. برای اجرای مستقیم، **GTA-VI.exe** را باز کنید. **VI-Settings.exe** تنظیمات را در پنجرهٔ عادی باز می‌کند. پس از تغییر تنظیمات، **Save settings** یا **Play** را بزنید تا هر دو فایل از همان پروفایل استفاده کنند. خود بازی تمام‌صفحه باز می‌شود.
+
+۳. در اولین اجرا VI به‌صورت خودکار کش شیدرها و **Deep warm-up** پایپ‌لاین‌ها را آماده می‌کند. این مرحله ممکن است طول بکشد. کش و نتیجهٔ تکمیل‌شده ذخیره می‌شوند و تا وقتی سازگار باشند در اجراهای بعدی به‌کار می‌روند. دکمهٔ **Deep warm-up** در تنظیمات همان آماده‌سازی را بدون باز کردن بازی اجرا می‌کند.
+
+۴. برای دیدن FPS خام، **Frame generation** را روی **Off** بگذارید. در بازی **F10** شمارنده را روشن و خاموش می‌کند. وقتی فریم‌جنریشن فریم اضافه ارائه کند، نرخ خروجی هم نمایش داده می‌شود. **F1** منوی تنظیمات داخل بازی را باز می‌کند.
+
+اگر موتور به آماده‌سازی یک‌بارهٔ داخل صحنهٔ سه‌بعدی نیاز داشته باشد، خودش اجرای دوم را بدون پنجرهٔ فرمان آغاز می‌کند.
 
 ## Building the package
 

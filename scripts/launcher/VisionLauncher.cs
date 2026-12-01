@@ -25,23 +25,21 @@ internal sealed class VisionLauncher : Form
         RegexOptions.CultureInvariant);
 
     private readonly TextBox game = new TextBox();
-    private readonly TextBox cache = new TextBox();
+    private readonly string cacheDirectory;
     private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X", "series-x"));
     private readonly ComboBox resolution = Choice();
     private readonly ComboBox dlss = Choice(
-        new Option("Off", "off"), new Option("DLAA", "dlaa"), new Option("Quality", "quality"),
-        new Option("Balanced", "balanced"), new Option("Performance", "performance"));
+        new Option("FSR (game)", "off"), new Option("DLSS DLAA", "dlaa"), new Option("DLSS Quality", "quality"),
+        new Option("DLSS Balanced", "balanced"), new Option("DLSS Performance", "performance"));
     private readonly ComboBox framegenType = Choice(
         new Option("Auto", "auto"), new Option("DLSS", "dlss"), new Option("FSR 3", "fsr"));
     private readonly ComboBox framegen = Choice(new Option("Off", "0"), new Option("2×", "2"));
     private readonly ComboBox fps = Choice(
         new Option("Uncapped", "1000"), new Option("30 FPS", "30"), new Option("60 FPS", "60"),
         new Option("120 FPS", "120"), new Option("144 FPS", "144"));
-    private readonly CheckBox warm = Toggle("Deep warm-up before playing");
     private readonly CheckBox closeOnLaunch = Toggle("Close launcher when the game starts");
     private readonly CheckBox focusPlay = Toggle("Select Play on startup");
     private readonly CheckBox revalidateGame = Toggle("Check game path on startup");
-    private readonly Label cacheLocation = new Label { ForeColor = Muted, Dock = DockStyle.Fill, AutoEllipsis = true, Height = 22 };
     private readonly Button play = ActionButton("Play", true);
     private readonly Label status = new Label { ForeColor = Muted, Dock = DockStyle.Top, AutoEllipsis = true, Height = 32 };
     private readonly ProgressBar progress = new ProgressBar { Dock = DockStyle.Top, Height = 8, Visible = false };
@@ -106,14 +104,13 @@ internal sealed class VisionLauncher : Form
 
         var settings = ViRuntime.Load();
         game.Text = settings.GamePath ?? "";
-        cache.Text = settings.CacheDirectory ?? "";
+        cacheDirectory = settings.CacheDirectory;
         SelectValue(profile, settings.Profile);
         SetResolutions(settings.Resolution);
         SelectValue(dlss, settings.Dlss);
         SelectValue(framegenType, settings.FramegenType);
         SelectNumber(framegen, settings.Framegen, 3, 6, "× (saved)");
         SelectNumber(fps, settings.Fps, 1, 999, " FPS");
-        warm.Checked = settings.WarmBeforePlay;
         closeOnLaunch.Checked = settings.CloseOnLaunch;
         focusPlay.Checked = settings.FocusPlayOnStart;
         revalidateGame.Checked = settings.RevalidateGameDirectory;
@@ -122,9 +119,6 @@ internal sealed class VisionLauncher : Form
         framegen.SelectedIndexChanged += (sender, args) => KeepFsrAtTwoFrames();
         KeepFsrAtTwoFrames();
         if (settings.RevalidateGameDirectory) CheckStartupStatus(settings);
-        game.Validated += (sender, args) => UpdateCacheLocation();
-        cache.TextChanged += (sender, args) => UpdateCacheLocation();
-        UpdateCacheLocation();
         ActiveControl = settings.FocusPlayOnStart ? (Control)play : game;
     }
 
@@ -166,16 +160,6 @@ internal sealed class VisionLauncher : Form
         browseGame.Click += (sender, args) => BrowseGame();
         rows.Controls.Add(browseGame, 2, 1);
 
-        StylePath(cache, "Shader cache");
-        rows.Controls.Add(Caption("Shader cache"), 0, 2);
-        rows.Controls.Add(cache, 1, 2);
-        var cacheActions = ButtonRow();
-        AddAction(cacheActions, "Browse…", BrowseCache);
-        AddAction(cacheActions, "Default", () => cache.Clear());
-        rows.Controls.Add(cacheActions, 2, 2);
-        help.SetToolTip(cache, "Leave blank to reuse the default VI shader cache.");
-        rows.Controls.Add(cacheLocation, 1, 3);
-        rows.SetColumnSpan(cacheLocation, 2);
 
         paths.Controls.Add(rows);
         outer.Controls.Add(paths, 0, 0);
@@ -191,7 +175,7 @@ internal sealed class VisionLauncher : Form
         }
         AddChoice(options, 0, 0, "Console profile", profile);
         AddChoice(options, 2, 0, "Resolution", resolution);
-        AddChoice(options, 0, 1, "DLSS upscaling", dlss);
+        AddChoice(options, 0, 1, "Upscaling", dlss);
         AddChoice(options, 2, 1, "Frame generation", framegen);
         AddChoice(options, 0, 2, "Frame rate cap", fps);
         AddChoice(options, 2, 2, "FG backend", framegenType);
@@ -207,7 +191,6 @@ internal sealed class VisionLauncher : Form
     {
         startup = Section("Startup");
         var toggles = ButtonRow();
-        toggles.Controls.Add(warm);
         toggles.Controls.Add(closeOnLaunch);
         toggles.Controls.Add(focusPlay);
         toggles.Controls.Add(revalidateGame);
@@ -242,29 +225,6 @@ internal sealed class VisionLauncher : Form
             CheckFileExists = true
         }) {
             if (dialog.ShowDialog(this) == DialogResult.OK) game.Text = dialog.FileName;
-        }
-    }
-
-    private void BrowseCache()
-    {
-        using (var dialog = new FolderBrowserDialog {
-            Description = "Select the VI shader cache folder",
-            SelectedPath = cache.Text
-        }) {
-            if (dialog.ShowDialog(this) == DialogResult.OK) cache.Text = dialog.SelectedPath;
-        }
-    }
-
-    private void UpdateCacheLocation()
-    {
-        try {
-            string location = ViRuntime.EffectiveCache(ReadSettings());
-            cacheLocation.Text = location;
-            help.SetToolTip(cacheLocation, location);
-        } catch (ArgumentException) {
-            cacheLocation.Text = "";
-        } catch (InvalidOperationException) {
-            cacheLocation.Text = "";
         }
     }
 
@@ -312,8 +272,7 @@ internal sealed class VisionLauncher : Form
             FramegenType = Value(framegenType),
             Framegen = Number(framegen),
             Fps = Number(fps),
-            CacheDirectory = cache.Text.Trim(),
-            WarmBeforePlay = warm.Checked,
+            CacheDirectory = cacheDirectory,
             CloseOnLaunch = closeOnLaunch.Checked,
             FocusPlayOnStart = focusPlay.Checked,
             RevalidateGameDirectory = revalidateGame.Checked

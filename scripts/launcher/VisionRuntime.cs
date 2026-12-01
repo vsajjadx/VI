@@ -21,7 +21,6 @@ internal sealed class ViSettings
     public string CacheDirectory { get; set; }
     public int Framegen { get; set; }
     public int Fps { get; set; }
-    public bool WarmBeforePlay { get; set; }
     public bool CloseOnLaunch { get; set; }
     public bool FocusPlayOnStart { get; set; }
     public bool RevalidateGameDirectory { get; set; }
@@ -30,11 +29,10 @@ internal sealed class ViSettings
     {
         Profile = "series-s";
         Resolution = "1080";
-        Dlss = "performance";
+        Dlss = "quality";
         FramegenType = "auto";
-        Framegen = 2;
+        Framegen = 0;
         Fps = 1000;
-        WarmBeforePlay = true;
         CloseOnLaunch = true;
         FocusPlayOnStart = true;
         RevalidateGameDirectory = true;
@@ -98,7 +96,6 @@ internal static class ViRuntime
             settings.Dlss = Value(engine, "dlss", settings.Dlss);
             settings.Framegen = Value(engine, "framegen", settings.Framegen);
             settings.Fps = Value(engine, "fps", settings.Fps);
-            settings.WarmBeforePlay = Value(engine, "warm_before_play", settings.WarmBeforePlay);
             settings.CloseOnLaunch = Value(startup, "close_on_launch", settings.CloseOnLaunch);
             settings.FocusPlayOnStart = Value(startup, "focus_play_on_start", settings.FocusPlayOnStart);
             settings.RevalidateGameDirectory = Value(startup, "revalidate_game_dir", settings.RevalidateGameDirectory);
@@ -188,6 +185,14 @@ internal static class ViRuntime
         yield return settings.FramegenType;
         yield return "--fps";
         yield return Math.Max(1, Math.Min(settings.Fps, 1000)).ToString(CultureInfo.InvariantCulture);
+        // Four helpers reduced the native-frame tail on the measured 20-thread Alder Lake configuration.
+        string processor = Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER") ?? "";
+        if (settings.Framegen == 0 && Environment.ProcessorCount == 20 &&
+            processor.IndexOf("Family 6 Model 151", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            yield return "--set";
+            yield return "VICTORY_WIDE_THREADS=4";
+        }
         // Keep the installed build's in-game warm-up. It marks this engine hash after the
         // first completed warm run, then restarts itself with these exact game options.
     }
@@ -239,7 +244,7 @@ internal static class ViRuntime
         WithEngine(() =>
         {
             EnsureSdk(settings, progress);
-            if (settings.WarmBeforePlay) RunPreparation(settings, "preload", false, progress);
+            RunPreparation(settings, "preload", false, progress);
             if (progress != null) progress("Starting the game…");
             using (Process process = Process.Start(StartInfo(settings, PlayArgs(settings), false))) { }
         });
