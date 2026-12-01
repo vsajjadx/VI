@@ -1,0 +1,286 @@
+diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
+--- a/crates/victory-hle/src/modules/gameinput.rs
++++ b/crates/victory-hle/src/modules/gameinput.rs
+@@ -318,13 +318,19 @@
+     keys
+ }
+
++fn profile_pad_keys(profile: Option<&str>, mouse_keyboard: bool) -> Vec<(u8, PadKey)> {
++    let default = if mouse_keyboard { "pc,LShift=L3,RShift=L3,Space=A" } else { "" };
++    let mut keys = parse_pad_keys(profile.unwrap_or(default));
++    if mouse_keyboard {
++        keys.retain(|(key, _)| *key != DRIVE_BY_KEY);
++    }
++    keys
++}
++
+ fn pad_keys() -> &'static [(u8, PadKey)] {
+     static KEYS: LazyLock<Vec<(u8, PadKey)>> = LazyLock::new(|| {
+         let profile = std::env::var("VICTORY_PAD_KEYS").ok();
+-        let mut keys = parse_pad_keys(profile.as_deref().unwrap_or(if mouse_keyboard() { "pc" } else { "" }));
+-        if mouse_keyboard() {
+-            keys.retain(|(key, _)| *key != DRIVE_BY_KEY);
+-        }
++        let keys = profile_pad_keys(profile.as_deref(), mouse_keyboard());
+         if !keys.is_empty() {
+             tracing::info!(keys = keys.len(), "the keyboard's stand-in pad has keys of the start's (VICTORY_PAD_KEYS)");
+         }
+@@ -2374,6 +2380,27 @@
+         assert_eq!(fallback_with(&[at(0x11, b'Z')], &pc).left_y, 1.0);
+     }
+
++    #[test]
++    fn the_mouse_keyboard_default_maps_both_shifts_to_l3_and_space_to_a() {
++        let key = |virtual_key, scan_code| KeyState { virtual_key, scan_code, ..Default::default() };
++        let left_shift = key(0xA0, 0x2A);
++        let right_shift = key(0xA1, 0x36);
++        let space = key(0x20, 0x39);
++
++        let defaults = profile_pad_keys(None, true);
++        assert_eq!(fallback_with(&[left_shift], &defaults).buttons, LEFT_STICK);
++        assert_eq!(fallback_with(&[right_shift], &defaults).buttons, LEFT_STICK);
++        assert_eq!(fallback_with(&[space], &defaults).buttons, A);
++        assert_eq!(fallback_with(&[left_shift, right_shift, space], &defaults).buttons, LEFT_STICK | A);
++
++        let explicit = profile_pad_keys(Some("pc,LShift=B,RShift=Y"), true);
++        assert_eq!(fallback_with(&[left_shift], &explicit).buttons, B);
++        assert_eq!(fallback_with(&[right_shift], &explicit).buttons, Y);
++        assert_eq!(fallback_with(&[space], &explicit).buttons, X);
++        assert!(profile_pad_keys(Some(""), true).is_empty());
++        assert!(profile_pad_keys(None, false).is_empty());
++    }
++
+     /// The stand-in pad carries the mouse's stick beside the keyboard's keys.
+     #[test]
+     fn the_stand_in_pad_takes_the_mouse_and_the_keys() {
+diff --git a/crates/victory-hle/src/modules/gameinput/weapon_wheel.rs b/crates/victory-hle/src/modules/gameinput/weapon_wheel.rs
+--- a/crates/victory-hle/src/modules/gameinput/weapon_wheel.rs
++++ b/crates/victory-hle/src/modules/gameinput/weapon_wheel.rs
+@@ -1,4 +1,4 @@
+-use super::{LEFT_SHOULDER, PadState, RIGHT};
++use super::{LEFT_SHOULDER, PadState, RIGHT, RIGHT_SHOULDER};
+
+ const DETENT: i64 = 120;
+ const OPEN_US: u64 = 220_000;
+@@ -6,21 +6,59 @@
+ const PULSE_US: u64 = 80_000;
+ pub(super) const CONFIRM_CLICK: u32 = 0x1;
+ pub(super) const CYCLE_CLICK: u32 = 0x2;
+-const CLICKS: u32 = CONFIRM_CLICK | CYCLE_CLICK;
++const SHOULDER_CLICK: u32 = 0x4;
++const SELECTION_CLICKS: u32 = CONFIRM_CLICK | CYCLE_CLICK;
++const CLICKS: u32 = SELECTION_CLICKS | SHOULDER_CLICK;
+ const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
+ const SECTORS: [(f32, f32); 8] = [
+     (0.0, 1.0), (DIAGONAL, DIAGONAL), (1.0, 0.0), (DIAGONAL, -DIAGONAL),
+     (0.0, -1.0), (-DIAGONAL, -DIAGONAL), (-1.0, 0.0), (-DIAGONAL, DIAGONAL),
+ ];
+
++#[derive(Default)]
++struct ButtonPulse {
++    queued: u8,
++    at: Option<u64>,
++    next: u64,
++}
++
++impl ButtonPulse {
++    fn press(&mut self) {
++        self.queued = self.queued.saturating_add(1).min(8);
++    }
++
++    fn clear(&mut self, now: u64) {
++        self.queued = 0;
++        if self.at.take().is_some() {
++            self.next = now.saturating_add(PULSE_US);
++        }
++    }
++
++    fn idle(&self) -> bool {
++        self.at.is_none() && self.queued == 0
++    }
++
++    fn advance(&mut self, settled: bool, now: u64) -> bool {
++        if self.at.is_some_and(|at| now.saturating_sub(at) >= PULSE_US) {
++            self.at = None;
++            self.next = now.saturating_add(PULSE_US);
++        }
++        if settled && self.at.is_none() && self.queued != 0 && now >= self.next {
++            self.at = Some(now);
++            self.queued -= 1;
++            return true;
++        }
++        false
++    }
++}
++
+ struct Gesture {
+     opened_at: u64,
+     slot: usize,
+     selection_at: Option<u64>,
+     confirm: bool,
+-    cycles: u8,
+-    pulse_at: Option<u64>,
+-    next_pulse: u64,
++    cycle: ButtonPulse,
++    shoulder: ButtonPulse,
+ }
+
+ #[derive(Default)]
+@@ -45,13 +83,14 @@
+     }
+
+     /// on the input poll thread: while L1 is held, the stick chooses a sector
+-    /// and a D-pad right pulse chooses another weapon in that sector. only
+-    /// a left click releases L1 to commit the selection during play.
++    /// and right click pulses D-pad right. middle click pulses RB after
++    /// the wheel opens. left click releases L1 to commit the selection.
+     pub(super) fn pad(&mut self, scroll: Option<i64>, buttons: u32, cancel: bool, now: u64) -> Option<PadState> {
+         let last = std::mem::replace(&mut self.last, scroll);
+         let pressed = buttons & !std::mem::replace(&mut self.buttons, buttons);
+         self.consumed &= buttons;
+-        if self.active.is_some() {
++        let was_open = self.active.is_some();
++        if was_open {
+             self.consumed |= buttons & CLICKS;
+         }
+         if scroll.is_none() || cancel {
+@@ -65,15 +104,14 @@
+             moved / DETENT
+         });
+         let advance = |slot: usize, steps: i64| (slot as i64 + steps).rem_euclid(SECTORS.len() as i64) as usize;
+-        if self.active.is_none() && steps != 0 && buttons & CLICKS == 0 {
++        if !was_open && steps != 0 && buttons & SELECTION_CLICKS == 0 {
+             self.active = Some(Gesture {
+                 opened_at: now,
+                 slot: self.slot,
+                 selection_at: None,
+                 confirm: false,
+-                cycles: 0,
+-                pulse_at: None,
+-                next_pulse: 0,
++                cycle: ButtonPulse::default(),
++                shoulder: ButtonPulse::default(),
+             });
+             tracing::debug!("weapon wheel holds L1");
+         }
+@@ -82,13 +120,14 @@
+             if steps != 0 {
+                 active.slot = advance(active.slot, steps);
+                 active.selection_at = None;
+-                active.cycles = 0;
+-                if active.pulse_at.take().is_some() {
+-                    active.next_pulse = now.saturating_add(PULSE_US);
+-                }
++                active.cycle.clear(now);
+             }
+             if pressed & CYCLE_CLICK != 0 {
+-                active.cycles = active.cycles.saturating_add(1).min(8);
++                active.cycle.press();
++            }
++            // a click carried into the opening gesture is not a request for RB.
++            if was_open && pressed & SHOULDER_CLICK != 0 {
++                active.shoulder.press();
+             }
+             active.confirm = pressed & CONFIRM_CLICK != 0;
+         }
+@@ -100,23 +139,26 @@
+             now
+         });
+         let settled = now.saturating_sub(selected_at) >= SELECT_US;
+-        if active.pulse_at.is_some_and(|at| now.saturating_sub(at) >= PULSE_US) {
+-            active.pulse_at = None;
+-            active.next_pulse = now.saturating_add(PULSE_US);
+-        }
+-        if settled && active.pulse_at.is_none() && active.cycles != 0 && now >= active.next_pulse {
+-            active.pulse_at = Some(now);
+-            active.cycles -= 1;
++        if active.cycle.advance(settled, now) {
+             tracing::debug!(sector = active.slot, "weapon wheel cycles the current sector with D-pad right");
+         }
+-        if active.confirm && settled && active.pulse_at.is_none() && active.cycles == 0 {
++        if active.shoulder.advance(settled, now) {
++            tracing::debug!("weapon wheel pulses RB");
++        }
++        if active.confirm && settled && active.cycle.idle() && active.shoulder.idle() {
+             self.slot = active.slot;
+             self.active = None;
+             tracing::debug!(sector = self.slot, "weapon wheel releases L1 to confirm");
+             return None;
+         }
+         let (right_x, right_y) = SECTORS[active.slot];
+-        let buttons = LEFT_SHOULDER | if active.pulse_at.is_some() { RIGHT } else { 0 };
++        let mut buttons = LEFT_SHOULDER;
++        if active.cycle.at.is_some() {
++            buttons |= RIGHT;
++        }
++        if active.shoulder.at.is_some() {
++            buttons |= RIGHT_SHOULDER;
++        }
+         Some(PadState { buttons, right_x, right_y, ..PadState::default() })
+     }
+ }
+@@ -165,8 +207,50 @@
+         assert_eq!((cycling.left_trigger, cycling.right_trigger), (0.0, 0.0));
+         assert_eq!(wheel.captured_buttons(), CLICKS);
+         assert_eq!(wheel.pad(Some(120), CYCLE_CLICK, false, 520_000), Some(direction));
+-        assert_eq!(wheel.pad(Some(120), CLICKS, false, 600_000), None);
+-        assert_eq!(wheel.captured_buttons(), CLICKS);
++        assert_eq!(wheel.pad(Some(120), SELECTION_CLICKS, false, 600_000), None);
++        assert_eq!(wheel.captured_buttons(), SELECTION_CLICKS);
++    }
++
++    #[test]
++    fn middle_click_pulses_rb_only_after_a_fresh_press_in_the_open_wheel() {
++        let middle = SHOULDER_CLICK;
++        let mut wheel = WeaponWheel::default();
++        assert_eq!(wheel.pad(Some(0), middle, false, 0), None);
++        assert_eq!(wheel.captured_buttons(), 0);
++        let opening = wheel.pad(Some(120), middle, false, 1_000).unwrap();
++        assert_eq!(opening.buttons, LEFT_SHOULDER);
++        let selecting = wheel.pad(Some(120), middle, false, 221_000).unwrap();
++        assert_eq!(wheel.pad(Some(120), middle, false, 321_000), Some(selecting));
++        assert_eq!(wheel.pad(Some(120), 0, false, 329_000), Some(selecting));
++
++        let pulsed = wheel.pad(Some(120), middle, false, 337_000).unwrap();
++        assert_eq!(pulsed.buttons, LEFT_SHOULDER | RIGHT_SHOULDER);
++        assert_eq!((pulsed.right_x, pulsed.right_y), (selecting.right_x, selecting.right_y));
++        assert_ne!(wheel.captured_buttons() & middle, 0);
++        assert_eq!(wheel.pad(Some(120), middle, false, 416_000), Some(pulsed));
++        assert_eq!(wheel.pad(Some(120), middle, false, 417_000), Some(selecting));
++        assert_eq!(wheel.pad(Some(120), middle, false, 540_000), Some(selecting));
++
++        assert_eq!(wheel.pad(Some(120), middle | CONFIRM_CLICK, false, 550_000), None);
++        assert_eq!(wheel.captured_buttons(), middle | CONFIRM_CLICK);
++        assert_eq!(wheel.pad(Some(120), 0, false, 560_000), None);
++        assert_eq!(wheel.captured_buttons(), 0);
++    }
++
++    #[test]
++    fn a_middle_click_during_the_opening_delay_waits_for_the_wheel() {
++        let middle = SHOULDER_CLICK;
++        let mut wheel = WeaponWheel::default();
++        assert_eq!(wheel.pad(Some(0), 0, false, 0), None);
++        assert_eq!(wheel.pad(Some(120), 0, false, 1_000).unwrap().buttons, LEFT_SHOULDER);
++        assert_eq!(wheel.pad(Some(120), middle, false, 90_000).unwrap().buttons, LEFT_SHOULDER);
++        assert_eq!(wheel.pad(Some(120), 0, false, 110_000).unwrap().buttons, LEFT_SHOULDER);
++        assert_eq!(wheel.pad(Some(120), 0, false, 221_000).unwrap().buttons, LEFT_SHOULDER);
++
++        let pulsed = wheel.pad(Some(120), 0, false, 321_000).unwrap();
++        assert_eq!(pulsed.buttons, LEFT_SHOULDER | RIGHT_SHOULDER);
++        assert_eq!(wheel.pad(Some(120), CONFIRM_CLICK, false, 330_000), Some(pulsed));
++        assert_eq!(wheel.pad(Some(120), CONFIRM_CLICK, false, 401_000), None);
+     }
+
+     #[test]
+diff --git a/crates/victory-hle/src/modules/lifecycle.rs b/crates/victory-hle/src/modules/lifecycle.rs
+--- a/crates/victory-hle/src/modules/lifecycle.rs
++++ b/crates/victory-hle/src/modules/lifecycle.rs
+@@ -729,7 +729,7 @@
+
+     #[test]
+     fn mouse_reference_handles_focus_reset_and_warp() {
+-        if !enabled("VICTORY_MOUSE_CAPTURE") { assert_eq!(captured_mouse_delta(), None); }
++        if !mouse_capture_enabled() { assert!(captured_mouse().is_none()); }
+         let mut reference = None;
+         assert_eq!(mouse_motion(&mut reference, (480, 390), None), (0, 0));
+         assert_eq!(mouse_motion(&mut reference, (500, 400), None), (20, 10));

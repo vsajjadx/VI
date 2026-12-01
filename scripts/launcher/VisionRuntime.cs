@@ -35,6 +35,7 @@ internal sealed class ViSettings
         Dlss = "quality";
         FramegenType = "auto";
         Framegen = 0;
+        MouseKeyboard = true;
         NightFill = true;
         Fps = 1000;
         CloseOnLaunch = true;

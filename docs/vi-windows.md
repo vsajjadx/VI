@@ -12,13 +12,13 @@ The Windows package includes the compatibility engine and the two VI launch entr
 
 The compatibility engine comes from VIctory-Neo by KyleS98 and contributors, revision d0cc1c46af043d8731346be1ceccadd5ad75da8c, via Project VIsion 0.1.1 and its engine changes. The engine is under GPL-3.0-or-later. The game uses the same VI icon as the launcher and hides the pointer over the active fullscreen client. Closing the game window runs the title shutdown routine and ends the process. F10 toggles the rendered FPS counter and also shows the measured output rate when frame generation is presenting extra frames.
 
-The complete corresponding engine source is the **VI-Engine-Source.zip** asset beside the Windows download. It includes the source used for the shipped engine, Cargo lockfile and build scripts. The [v0.2.1 engine patch](vi-engine-v0.2.1.patch.txt) records the changes from the v0.2.0 corresponding source. The [capture and F1 patch](https://github.com/vsajjadx/VI/blob/v0.2.6/docs/vi-engine-capture-f1.patch.txt) records the v0.2.6 changes. The [720p and input patch](https://github.com/vsajjadx/VI/blob/v0.2.7/docs/vi-engine-720p-input.patch.txt) records the changes in v0.2.7.
+The complete corresponding engine source is the **VI-Engine-Source.zip** asset beside the Windows download. It includes the source used for the shipped engine, Cargo lockfile and build scripts. The [v0.2.1 engine patch](vi-engine-v0.2.1.patch.txt) records the changes from the v0.2.0 corresponding source. The [capture and F1 patch](https://github.com/vsajjadx/VI/blob/v0.2.6/docs/vi-engine-capture-f1.patch.txt) records the v0.2.6 changes. The [720p and input patch](https://github.com/vsajjadx/VI/blob/v0.2.7/docs/vi-engine-720p-input.patch.txt) records the changes in v0.2.7. The [v0.2.8 input patch](vi-engine-v0.2.8-keyboard.patch.txt) applies to the v0.2.7 engine source.
 
 ## Input and display
 
 In Series S, select **720p** for a 1280×720 output. VI scales the composed frame on the GPU and keeps the original game UI layout. Frame generation is unavailable in this mode. The settings of other resolutions are retained when you switch back.
 
-Enable **Mouse and keyboard** for relative mouse movement. Use WASD to move. Scroll to open the weapon wheel and scroll again to move between slots. With the wheel open, right click cycles weapons within the current slot (D-pad Right) and left click confirms. With the wheel closed, right click aims (L2) and left click fires (R2). While driving, hold Left Alt to make left click send R1 and disable both mouse triggers. Tune mouse speed and aim sensitivity with `VICTORY_MOUSE_LOOK_SPEED` and `VI_MOUSE_AIM_SENSITIVITY`.
+**Mouse and keyboard** is on by default for a fresh installation. If your saved settings have it off, turn it on in **VI Settings**. Use **WASD** to move, either **Shift** key to sprint (L3), and **Space** to jump. Scroll to open the weapon wheel and scroll again to move between slots. With the wheel open, right click cycles weapons within the current slot (D-pad Right), middle click presses RB, and left click confirms. With the wheel closed, right click aims (L2) and left click fires (R2). While driving, hold Left Alt to make left click send R1 and disable both mouse triggers. Tune mouse speed and aim sensitivity with `VICTORY_MOUSE_LOOK_SPEED` and `VI_MOUSE_AIM_SENSITIVITY`.
 
 ## Low-light interiors
 
@@ -49,7 +49,7 @@ Keep capture files outside the source repository.
 
 برای خروجی ۱۲۸۰×۷۲۰، پروفایل **Series S** و گزینهٔ **720p** را انتخاب کنید. چیدمان رابط داخلی بازی حفظ می‌شود. در این حالت فریم‌جنریشن غیرفعال است و تنظیم قبلی با برگشت به رزولوشن‌های دیگر دوباره در دسترس است.
 
-برای ورودی ماوس و کیبورد، **Mouse and keyboard** را فعال کنید. با WASD حرکت کنید. با چرخ ماوس منوی سلاح را باز کنید و دوباره بچرخانید تا بین خانه‌های منو جابه‌جا شوید. در منوی باز، کلیک راست (D-pad Right) بین سلاح‌های همان خانه جابه‌جا می‌شود و کلیک چپ انتخاب را تأیید می‌کند. وقتی منو بسته است، کلیک راست برای نشانه‌گیری (L2) و کلیک چپ برای شلیک (R2) است. موقع رانندگی Alt چپ را نگه دارید تا کلیک چپ R1 را بزند و هیچ‌یک از دو دکمهٔ ماوس L2 یا R2 را فعال نکند.
+در نصب تازه، گزینهٔ **Mouse and keyboard** به‌صورت پیش‌فرض روشن است. اگر در تنظیمات ذخیره‌شده خاموش است، آن را در **VI Settings** روشن کنید. با **WASD** حرکت کنید، با **Shift چپ یا راست** بدوید (L3) و با **Space** بپرید. با چرخ ماوس منوی سلاح را باز کنید و دوباره بچرخانید تا بین خانه‌های منو جابه‌جا شوید. در منوی باز، کلیک راست (D-pad Right) بین سلاح‌های همان خانه جابه‌جا می‌شود، فشار دکمهٔ وسط ماوس RB را می‌زند و کلیک چپ انتخاب را تأیید می‌کند. وقتی منو بسته است، کلیک راست برای نشانه‌گیری (L2) و کلیک چپ برای شلیک (R2) است. موقع رانندگی Alt چپ را نگه دارید تا کلیک چپ R1 را بزند و هیچ‌یک از دو دکمهٔ ماوس L2 یا R2 را فعال نکند.
 
 اگر موتور به آماده‌سازی یک‌بارهٔ داخل صحنهٔ سه‌بعدی نیاز داشته باشد، خودش اجرای دوم را بدون پنجرهٔ فرمان آغاز می‌کند.
 
