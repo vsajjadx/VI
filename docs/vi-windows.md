@@ -17,6 +17,8 @@ The complete corresponding engine source is the **VI-Engine-Source.zip** asset b
 The [v0.2.9 controller binding and 720p frame-generation patch](vi-engine-v0.2.9-input-fg.patch.txt) applies to the v0.2.8 engine source.
 The [v0.2.10 launch fix](vi-engine-v0.2.10-startup.patch.txt) applies to the v0.2.9 engine source. Both Windows launch entries prevent optional console prompts from holding the game at startup. Existing engine settings saved as UTF-8 with a leading BOM are read in full.
 
+The [v0.2.12 texture-pool patch](vi-engine-v0.2.12-texture-pools.patch.txt) applies to the v0.2.11 engine source. Both launch entries put textures that the driver can place at 4 KiB alignment in separate GPU heaps. During the return-to-house test, most textures were ready on arrival and some still appeared black.
+
 ## Input and display
 
 In Series S, select **720p** for a 1280×720 output. VI scales the scene and interface on the GPU and keeps the original game UI layout. With **DLSS Quality**, **Balanced** or **Performance**, use **Frame generation** and **Prepare frame generation for F2** on supported hardware.

@@ -274,6 +274,11 @@ internal static class ViRuntime
         // the engine checks the selected adapter and graphics settings on each start.
         yield return "--set";
         yield return "VI_TEXTURE_TARGET_RESERVE=1";
+        // the driver chooses which textures can use the small placement pool.
+        yield return "--set";
+        yield return "VICTORY_POOL_SMALL=1";
+        yield return "--set";
+        yield return "VI_TEXTURE_SPLIT_SMALL=1";
         yield return "--set";
         yield return "VI_FRAMEGEN_HOTKEY=F2";
         if (output720)
