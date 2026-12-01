@@ -58,7 +58,7 @@ internal sealed class VisionLauncher : Form
     private readonly CheckBox closeOnLaunch = Toggle("Close launcher when the game starts");
     private readonly CheckBox focusPlay = Toggle("Select Play on startup");
     private readonly CheckBox revalidateGame = Toggle("Check game path on startup");
-    private readonly CheckBox framegenReady = Toggle("Prepare frame generation for F1");
+    private readonly CheckBox framegenReady = Toggle("Prepare frame generation for F2");
     private readonly CheckBox mouseKeyboard = Toggle("Enable mouse and keyboard");
     private readonly Button graphicsTab = ActionButton("Graphics");
     private readonly Button mouseTab = ActionButton("Mouse and keyboard");
@@ -968,7 +968,7 @@ internal sealed class VisionLauncher : Form
         toggles.Controls.Add(focusPlay, 0, 1);
         toggles.Controls.Add(revalidateGame, 0, 2);
         toggles.Controls.Add(framegenReady, 0, 3);
-        help.SetToolTip(framegenReady, "With DLSS upscaling, keeps the selected backend ready so F1 can turn it on during play.");
+        help.SetToolTip(framegenReady, "With DLSS upscaling, keeps the selected backend ready so F2 can toggle it during play.");
         startup.Controls.Add(toggles, 0, 1);
         outer.Controls.Add(startup, 0, 0);
     }

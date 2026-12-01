@@ -19,7 +19,7 @@ The [v0.2.10 launch fix](vi-engine-v0.2.10-startup.patch.txt) applies to the v0.
 
 ## Input and display
 
-In Series S, select **720p** for a 1280×720 output. VI scales the scene and interface on the GPU and keeps the original game UI layout. With **DLSS Quality**, **Balanced** or **Performance**, use **Frame generation** and **Prepare frame generation for F1** on supported hardware.
+In Series S, select **720p** for a 1280×720 output. VI scales the scene and interface on the GPU and keeps the original game UI layout. With **DLSS Quality**, **Balanced** or **Performance**, use **Frame generation** and **Prepare frame generation for F2** on supported hardware.
 
 **Mouse and Keyboard** is on by default for a fresh installation. Each control in its VI Settings tab has three binding slots. Click a slot to assign or replace a keyboard key or mouse button. Click a control on the diagram to open its first empty slot, or its first binding when all three slots are filled. A connected XInput controller highlights active controls on the diagram. Set **Look sensitivity** and **Aim sensitivity** independently. Choose **Save settings** or **Play** to apply the changes to both launch entries. **Restore defaults** resets the bindings and sensitivities.
 
@@ -31,9 +31,9 @@ Both launch entries enable the tuned indirect-light fill. It makes the furnishin
 
 ## In-game keys and render capture
 
-**F1** toggles the frame-generation backend that was prepared for this run.
-**F2** opens the in-game settings. If Frame Generation starts off, enable
-**Prepare frame generation for F1** before starting the game to use the hotkey.
+**F1** opens the in-game settings. **F2** toggles the frame-generation backend
+that was prepared for this run. If Frame Generation starts off, enable
+**Prepare frame generation for F2** before starting the game to use the hotkey.
 Preparing a backend reserves video memory even while frame generation is off.
 
 Open the **DEBUG** tab in VI Settings, choose **Render diagnostics** and press **F12** in each scene.
@@ -51,9 +51,9 @@ Keep capture files outside the source repository.
 
 ۳. در اولین اجرا VI به‌صورت خودکار کش شیدرها و **Deep warm-up** پایپ‌لاین‌ها را آماده می‌کند. این مرحله ممکن است طول بکشد. کش و نتیجهٔ تکمیل‌شده ذخیره می‌شوند و تا وقتی سازگار باشند در اجراهای بعدی به‌کار می‌روند. دکمهٔ **Deep warm-up** در تنظیمات همان آماده‌سازی را بدون باز کردن بازی اجرا می‌کند.
 
-۴. برای دیدن FPS خام، **Frame generation** را روی **Off** بگذارید. در بازی **F10** شمارنده را روشن و خاموش می‌کند. وقتی فریم‌جنریشن فریم اضافه ارائه کند، نرخ خروجی هم نمایش داده می‌شود. **F2** منوی تنظیمات را باز می‌کند. **F1** فریم‌جنریشن آماده را قطع و وصل می‌کند. اگر بازی را با فریم‌جنریشن خاموش شروع می‌کنید، پیش از اجرا **Prepare frame generation for F1** را فعال کنید. این گزینه برای آماده نگه داشتن تولید فریم از حافظهٔ کارت استفاده می‌کند.
+۴. برای دیدن FPS خام، **Frame generation** را روی **Off** بگذارید. در بازی **F10** شمارنده را روشن و خاموش می‌کند. وقتی فریم‌جنریشن فریم اضافه ارائه کند، نرخ خروجی هم نمایش داده می‌شود. **F1** منوی تنظیمات را باز می‌کند. **F2** فریم‌جنریشن آماده را قطع و وصل می‌کند. اگر بازی را با فریم‌جنریشن خاموش شروع می‌کنید، پیش از اجرا **Prepare frame generation for F2** را فعال کنید. این گزینه برای آماده نگه داشتن تولید فریم از حافظهٔ کارت استفاده می‌کند.
 
-برای خروجی ۱۲۸۰×۷۲۰، پروفایل **Series S** و گزینهٔ **720p** را انتخاب کنید. چیدمان رابط داخلی بازی حفظ می‌شود. روی سخت‌افزار سازگار و با **DLSS Quality**، **Balanced** یا **Performance**، گزینه‌های **Frame generation** و **Prepare frame generation for F1** در دسترس‌اند.
+برای خروجی ۱۲۸۰×۷۲۰، پروفایل **Series S** و گزینهٔ **720p** را انتخاب کنید. چیدمان رابط داخلی بازی حفظ می‌شود. روی سخت‌افزار سازگار و با **DLSS Quality**، **Balanced** یا **Performance**، گزینه‌های **Frame generation** و **Prepare frame generation for F2** در دسترس‌اند.
 
 در نصب تازه، **Mouse and Keyboard** به‌صورت پیش‌فرض روشن است. هر کنترل در این تب سه جای نگاشت دارد. روی هر جای خالی یا پُر کلیک کنید تا کلید کیبورد یا دکمهٔ ماوس آن را تعیین کنید. با کلیک روی خود تصویر، اولین جای خالی باز می‌شود. اگر هر سه پُر باشند، جای اول باز می‌شود. هنگام استفاده از دستهٔ سازگار با XInput، کنترل‌های فعال روی تصویر روشن می‌شوند. حساسیت حرکت و نشانه‌گیری جداگانه تنظیم می‌شود. برای اعمال در هر دو فایل اجرا، **Save settings** یا **Play** را بزنید. **Restore defaults** نگاشت‌ها و حساسیت را به پیش‌فرض برمی‌گرداند.
 

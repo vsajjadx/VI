@@ -275,7 +275,7 @@ internal static class ViRuntime
         yield return "--set";
         yield return "VI_TEXTURE_TARGET_RESERVE=1";
         yield return "--set";
-        yield return "VI_QUICK_FRAMEGEN=1";
+        yield return "VI_FRAMEGEN_HOTKEY=F2";
         if (output720)
         {
             yield return "--set";
