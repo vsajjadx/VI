@@ -193,6 +193,9 @@ internal static class ViRuntime
             yield return "--set";
             yield return "VICTORY_WIDE_THREADS=4";
         }
+        // the engine checks the selected adapter and graphics settings on each start.
+        yield return "--set";
+        yield return "VI_TEXTURE_TARGET_RESERVE=1";
         // Keep the installed build's in-game warm-up. It marks this engine hash after the
         // first completed warm run, then restarts itself with these exact game options.
     }

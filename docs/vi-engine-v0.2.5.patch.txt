@@ -1,0 +1,235 @@
+diff --git a/apps/victory/src/main.rs b/apps/victory/src/main.rs
+index b7ee76f..9b0e4fd 100644
+--- a/apps/victory/src/main.rs
++++ b/apps/victory/src/main.rs
+@@ -426,10 +426,15 @@ fn main() -> Result<()> {
+                 play::preload(&ready.exe);
+             }
+             victory_core::logging::init("info");
++            // capture the selected hardware after play sets VICTORY_ADAPTER and before
++            // MFG Unlocker can substitute its description and PCI device ID.
++            let reserve_adapter = std::env::var_os(play::TARGET_RESERVE_PROFILE)
++                .filter(|v| v == "1")
++                .and_then(|_| victory_hle::streamline::adapter_identity());
+             // F1's MFG UNLOCKER: the mod, before the layer makes its device or loads Streamline.
+             play::load_mfg();
+             let console = if ready.series_s { Console::SeriesS } else { Console::SeriesX };
+-            run::run(&ready.exe, Unimplemented::Trap, false, true, console)
++            run::run(&ready.exe, Unimplemented::Trap, false, true, console, reserve_adapter)
+         });
+         if let Err(e) = &done
+             && bare
+@@ -526,7 +531,7 @@ fn main() -> Result<()> {
+             title_args,
+         } => {
+             victory_hle::runtime::set_title_args(title_args);
+-            run::run(&exe, unimplemented, strict, execute, console)
++            run::run(&exe, unimplemented, strict, execute, console, None)
+         }
+         #[cfg(all(windows, feature = "diagnostics"))]
+         Command::Replay(options) => replay::run(options),
+diff --git a/apps/victory/src/play.rs b/apps/victory/src/play.rs
+index cb923a5..e48f921 100644
+--- a/apps/victory/src/play.rs
++++ b/apps/victory/src/play.rs
+@@ -171,6 +171,9 @@ const DLSS_MODES: [&str; 5] = ["off", "dlaa", "quality", "balanced", "performanc
+ /// start, 0xc0000094, a division by zero in the title, 2026-11-28).
+ const S_SIZES: [(&str, &str); 4] = [("1080", "dlaa"), ("720", "quality"), ("626", "balanced"), ("540", "performance")];
+
++pub(crate) const TARGET_RESERVE_MB: &str = "VICTORY_CARD_ROOM_FOR_TARGETS_MB";
++pub(crate) const TARGET_RESERVE_PROFILE: &str = "VICTORY_TEXTURE_TARGET_RESERVE_PROFILE";
++
+ #[derive(clap::Args, Clone, Debug)]
+ pub(crate) struct Play {
+     /// The title's executable. Without it: `game_scarlett_master.exe` beside
+@@ -419,6 +422,28 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
+     for (k, v) in o.more.iter().filter_map(|m| m.split_once('=')) {
+         s.insert(k.trim().to_owned(), v.trim().to_owned());
+     }
++    // VI_TEXTURE_TARGET_RESERVE=1 opts the launcher into a profile checked at each start.
++    // the profile marker is internal, and run checks DLSS and the adapter before applying it.
++    s.retain(|k, _| !k.eq_ignore_ascii_case(TARGET_RESERVE_PROFILE));
++    let on = |k: &str| s.get(k).is_some_and(|v| v == "1");
++    if on("VI_TEXTURE_TARGET_RESERVE")
++        && series_s
++        && !o.s_1440
++        && dlss_on
++        && s_res == "720"
++        && dlss == "quality"
++        && on("VICTORY_DLSS")
++        && s.get("VICTORY_DLSS_MODE").is_some_and(|v| v == "quality")
++        && !framegen
++        && !on("VICTORY_FRAMEGEN")
++        && !on("VICTORY_FSR_FRAMEGEN")
++        && !on("VICTORY_FSR_PATH")
++        && !on("VICTORY_NATIVE_1440P")
++        && !on("VICTORY_RENDER_1080P")
++        && !s.keys().any(|k| k.eq_ignore_ascii_case(TARGET_RESERVE_MB))
++    {
++        s.insert(TARGET_RESERVE_PROFILE.to_owned(), "1".to_owned());
++    }
+     // For the menu: what it shows as the current choices.
+     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
+     set("VICTORY_MENU_CONSOLE", if series_s { "series-s" } else { "series-x" });
+@@ -976,7 +1001,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
+
+     let leftover: Vec<String> = std::env::vars_os()
+         .filter_map(|(k, _)| k.into_string().ok())
+-        .filter(|k| k.starts_with("VICTORY_") && !KEPT.contains(&k.as_str()))
++        .filter(|k| k.eq_ignore_ascii_case(TARGET_RESERVE_PROFILE) || (k.starts_with("VICTORY_") && !KEPT.contains(&k.as_str())))
+         .collect();
+     // SAFETY: the first thing this process does: no other thread of ours runs yet.
+     unsafe {
+@@ -1055,6 +1080,48 @@ mod tests {
+         }
+     }
+
++    #[test]
++    fn texture_target_reserve_follows_each_series_s_restart() {
++        let dir = Path::new(r"C:\nvidia");
++        let mut o = options();
++        o.series_s = true;
++        assert!(!settings(&o, &[], Some(dir)).0.contains_key(TARGET_RESERVE_PROFILE));
++        o.more.push("victory_texture_target_reserve_profile=1".to_owned());
++        assert!(!settings(&o, &[], Some(dir)).0.keys().any(|k| k.eq_ignore_ascii_case(TARGET_RESERVE_PROFILE)));
++        o.more.push("VI_TEXTURE_TARGET_RESERVE=1".to_owned());
++        let (s, _) = settings(&o, &[], Some(dir));
++        assert_eq!(s.get(TARGET_RESERVE_PROFILE).map(String::as_str), Some("1"));
++        assert!(!s.contains_key(TARGET_RESERVE_MB));
++        let args = restart_args(&o, Path::new(GAME));
++        assert!(args.iter().any(|a| a == "VI_TEXTURE_TARGET_RESERVE=1"));
++        assert!(!args.iter().any(|a| a.to_string_lossy().starts_with(TARGET_RESERVE_PROFILE)));
++        assert!(!KEPT.contains(&TARGET_RESERVE_MB) && !KEPT.contains(&TARGET_RESERVE_PROFILE));
++        for saved in [
++            "VICTORY_MENU_CONSOLE=series-x",
++            "VICTORY_MENU_S_RES=540",
++            "VICTORY_MENU_DLSS=off",
++            "VICTORY_MENU_FRAMEGEN=2",
++            "VICTORY_RENDER_1080P=1",
++            "VICTORY_NATIVE_1440P=1",
++            "VICTORY_FSR_PATH=1",
++            "VICTORY_FSR_FRAMEGEN=1",
++            "VICTORY_CARD_ROOM_FOR_TARGETS_MB=0",
++        ] {
++            assert!(!settings(&o, &parse_menu(saved), Some(dir)).0.contains_key(TARGET_RESERVE_PROFILE), "{saved}");
++        }
++        assert!(!settings(&o, &[], None).0.contains_key(TARGET_RESERVE_PROFILE));
++        o.s_1440 = true;
++        assert!(!settings(&o, &[], Some(dir)).0.contains_key(TARGET_RESERVE_PROFILE));
++        o.s_1440 = false;
++        o.framegen_ready = true;
++        assert!(!settings(&o, &[], Some(dir)).0.contains_key(TARGET_RESERVE_PROFILE));
++        o.no_framegen_ready = true;
++        o.more.push(format!("{TARGET_RESERVE_MB}=2560"));
++        let (s, _) = settings(&o, &[], Some(dir));
++        assert!(!s.contains_key(TARGET_RESERVE_PROFILE));
++        assert_eq!(s.get(TARGET_RESERVE_MB).map(String::as_str), Some("2560"));
++    }
++
+     #[test]
+     fn a_restart_keeps_the_options_of_the_command_line() {
+         use clap::Parser;
+diff --git a/apps/victory/src/run.rs b/apps/victory/src/run.rs
+index 2fc234a..abf9769 100644
+--- a/apps/victory/src/run.rs
++++ b/apps/victory/src/run.rs
+@@ -15,6 +15,15 @@ fn skip_cpu_check(value: Option<&str>) -> bool {
+     value == Some("1")
+ }
+
++#[cfg(any(windows, test))]
++fn texture_target_reserve_mb(name_before_mod: &str, luid_before_mod: u64, selected_luid: Option<u64>) -> Option<&'static str> {
++    // the measured series s 720p route used a desktop RTX 3080. keep the
++    // default headroom unless that same adapter remains selected after the mod loads.
++    (name_before_mod.trim().eq_ignore_ascii_case("NVIDIA GeForce RTX 3080")
++        && selected_luid == Some(luid_before_mod))
++        .then_some("2048")
++}
++
+ #[cfg(any(windows, test))]
+ fn check_cpu_features_with(has_avx2: bool, skip_env: Option<&str>) -> Result<()> {
+     if has_avx2 || skip_cpu_check(skip_env) {
+@@ -109,6 +118,7 @@ pub fn run(
+     strict: bool,
+     execute: bool,
+     console: Console,
++    reserve_adapter: Option<(String, u64)>,
+ ) -> Result<()> {
+     use std::sync::Arc;
+     use victory_hle::{HleResolver, HostPolicy};
+@@ -170,6 +180,35 @@ pub fn run(
+     // patched image goes to a folder of its own, beside the stock one.
+     let render_1080p = std::env::var("VICTORY_RENDER_1080P").as_deref() == Ok("1");
+     let native_1440p = render_1080p || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
++    use crate::play::TARGET_RESERVE_MB;
++    // the profile lowers the headroom for future render targets before the
++    // host creates them. it does not move bytes or change how targets are used.
++    // series s can use DLSS through the title's existing upscaler path even
++    // when it is a build the optional executable patch does not recognise.
++    if execute
++        && !native_1440p
++        && let Some((name, luid)) = reserve_adapter.as_ref()
++        && std::env::var_os(TARGET_RESERVE_MB).is_none()
++        && available.dlss
++        && asked.series_s
++        && !asked.framegen
++        && !asked.fsr_framegen
++        && !fsr_path
++        && upscaler.is_some_and(|mode| {
++            mode == victory_hle::streamline::Mode::Quality && mode.render_size([1920, 1080]) == [1280, 720]
++        })
++        && !std::env::var_os("VICTORY_D3D12_WARP").is_some_and(|v| v == "1")
++        && let Some(mb) = texture_target_reserve_mb(
++            name,
++            *luid,
++            victory_hle::streamline::adapter_identity().map(|(_, luid)| luid),
++        )
++    {
++        // SAFETY: Windows serializes environment changes; the title and host
++        // device, which read this setting, have not started yet.
++        unsafe { std::env::set_var(TARGET_RESERVE_MB, mb) };
++        println!("texture room   reserving {mb} MiB for Series S render targets");
++    }
+     let images = if native_1440p {
+         // (On the Series S profile too: its preset with a 2560x1440 output in place of its
+         // 1920x1080 one, VIctory-Neo. Its images go to folders of their own.)
+@@ -768,8 +807,18 @@ mod cpu_check_tests {
+     }
+ }
+
++#[cfg(test)]
++#[test]
++fn target_reserve_uses_only_the_measured_adapter() {
++    assert_eq!(texture_target_reserve_mb("nvidia geforce rtx 3080", 1, Some(1)), Some("2048"));
++    assert_eq!(texture_target_reserve_mb("NVIDIA GeForce RTX 3080", 1, Some(2)), None);
++    assert_eq!(texture_target_reserve_mb("NVIDIA GeForce RTX 3080", 1, None), None);
++    assert_eq!(texture_target_reserve_mb("NVIDIA GeForce RTX 3080 Ti", 1, Some(1)), None);
++    assert_eq!(texture_target_reserve_mb("NVIDIA GeForce RTX 3080 Laptop GPU", 1, Some(1)), None);
++}
++
+ #[cfg(not(windows))]
+-pub fn run(_: &Path, _: Unimplemented, _: bool, _: bool, _: Console) -> Result<()> {
++pub fn run(_: &Path, _: Unimplemented, _: bool, _: bool, _: Console, _: Option<(String, u64)>) -> Result<()> {
+     anyhow::bail!("running titles requires Windows")
+ }
+
+diff --git a/crates/victory-gpu/src/streamline.rs b/crates/victory-gpu/src/streamline.rs
+index b583b6e..1879225 100644
+--- a/crates/victory-gpu/src/streamline.rs
++++ b/crates/victory-gpu/src/streamline.rs
+@@ -672,6 +672,15 @@ pub fn adapter_name() -> Option<String> {
+     default_adapter().map(|a| a.0)
+ }
+
++/// the selected adapter's description and the two halves of its dxgi luid.
++/// the name may be intercepted by a mod; the luid identifies the adapter
++/// across those queries in the same process.
++pub fn adapter_identity() -> Option<(String, u64)> {
++    default_adapter().map(|(name, luid)| {
++        (name, (u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart))
++    })
++}
++
+ /// Whether a card of this name runs DLSS Frame Generation: a GeForce RTX of
+ /// the 40 or 50 series ("NVIDIA GeForce RTX 4070 SUPER", "... RTX 5090 Laptop GPU"),
+ /// or a workstation card of those generations ("NVIDIA RTX 2000 Ada Generation",

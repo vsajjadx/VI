@@ -45,3 +45,24 @@ maximum interval in the walking window. Three buffer refresh threads recorded
 a 1.50-second interval just after confirming the character. The release uses
 the reference engine and its four buffer refresh threads on the tested CPU.
 These are local scene samples. Frame pacing in later areas remains unverified.
+
+## VI v0.2.5 texture admission
+
+An A/B test started from the same cloned save, with warm caches, 720p Series S,
+DLSS Quality at 1080p output and Frame Generation off on the RTX 3080. The
+texture queue kept about 1,800 MiB unused for future render targets after entry
+into the house. The smaller 2,048 MiB initial reserve let new textures use the
+remaining memory and the missing plaid detail returned on the player's shirt.
+
+In four five-second samples after the entry path, mean texture admission
+attempts held for room fell from 25,415 to zero. Mean frame rate from the engine
+log was 20.6 FPS before and 20.5 FPS after. Peak reported VRAM use during those
+four samples was 7,721 MiB out of a 9,198 MiB budget. These measurements cover
+the house entry. The packaged engine repeated the zero held attempts and
+visible shirt detail. Its camera ended pointed farther towards the kitchen
+windows. That sample averaged 18.8 FPS. Facing back into the room later gave
+five-second samples of 20.6–21.6 FPS. Distant interiors remain unverified.
+
+The runtime applies the smaller reserve only on the tested adapter and profile
+at launch. It reevaluates that choice after changes in the in-game menu. Apply
+[the engine patch](vi-engine-v0.2.5.patch.txt) to v0.2.4's corresponding source.
