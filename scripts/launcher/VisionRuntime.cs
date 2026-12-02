@@ -58,6 +58,7 @@ internal static class ViRuntime
     private static readonly string LegacyHome = Path.Combine(Local, "victory");
     private static readonly string LocalHome = Path.Combine(Local, "VI", "runtime");
     private static readonly Regex ShaderSummary = new Regex(@"^(\d+) shaders in the cache, (\d+) do not translate,");
+    private static readonly Regex ShaderCacheEntry = new Regex(@"^[0-9a-f]{2}[\\/][0-9a-f]{62}$");
     private static readonly Regex PipelineSummary = new Regex(@"^\d+ made in .* \((\d+) have no host pipeline, (\d+) ended their process\);");
     private static readonly Regex LibrarySummary = new Regex(@"^(\d+) of (\d+) in the pipeline library in ");
     private static readonly Regex WaterSummary = new Regex(@"^Water pipeline preparation checked (\d+) local entries\.$");
@@ -425,8 +426,8 @@ internal static class ViRuntime
     {
         WithEngine(() =>
         {
-            EnsureSdk(settings, progress);
             RunPreparation(settings, "preload", false, progress);
+            EnsureSdk(settings, progress);
             bool water = PrepareWater(settings, progress);
             if (progress != null) progress("Starting the game…");
             using (Process process = Process.Start(StartInfo(settings, PlayArgs(settings), false, water))) { }
@@ -466,8 +467,8 @@ internal static class ViRuntime
     {
         WithEngine(() =>
         {
-            EnsureSdk(settings, progress);
             RunPreparation(settings, "preload", false, progress);
+            EnsureSdk(settings, progress);
             bool water = PrepareWater(settings, progress);
             string folder = NewCaptureFolder();
             var capture = new[] { "--set", "VI_CAPTURE_HOTKEY=1", "--set", "VICTORY_CAPTURE=" + folder };
@@ -487,8 +488,8 @@ internal static class ViRuntime
                 "RenderDoc", "renderdoccmd.exe");
             if (!File.Exists(renderDoc))
                 throw new InvalidOperationException("Install 64-bit RenderDoc in Program Files to capture frames.");
-            EnsureSdk(settings, progress);
             RunPreparation(settings, "preload", false, progress);
+            EnsureSdk(settings, progress);
             bool water = PrepareWater(settings, progress);
 
             string folder = NewCaptureFolder();
@@ -539,14 +540,25 @@ internal static class ViRuntime
             !File.Exists(Path.Combine(path, streamline)) &&
             !File.Exists(Path.Combine(engineDir, streamline)) &&
             !File.Exists(Path.Combine(engineDir, "sl.interposer.dll")))
-            RunCommand(settings, new[] { "get-dlss" }, progress, null);
+            TryDownloadSdk(settings, "get-dlss", "NVIDIA DLSS", progress);
         const string fsr = "amd_fidelityfx_framegeneration_dx12.dll";
         if (SupportsFramegen(settings.Resolution, settings.Dlss) &&
             (settings.Framegen >= 2 || settings.FramegenReady && settings.Dlss != "off") && settings.FramegenType != "dlss" &&
             !File.Exists(Path.Combine(path, "amd-fidelityfx", fsr)) &&
             !File.Exists(Path.Combine(engineDir, "fidelityfx", fsr)) &&
             !File.Exists(Path.Combine(engineDir, fsr)))
-            RunCommand(settings, new[] { "get-fsr" }, progress, null);
+            TryDownloadSdk(settings, "get-fsr", "AMD Frame Generation", progress);
+    }
+
+    private static void TryDownloadSdk(ViSettings settings, string command, string feature, Action<string> progress)
+    {
+        try { RunCommand(settings, new[] { command }, progress, null); }
+        catch (InvalidOperationException error)
+        {
+            // the engine selects the available features at startup. keep the
+            // user's choice so a later start can use the SDK once it is installed.
+            if (progress != null) progress(feature + " is unavailable. " + error.Message);
+        }
     }
 
     private sealed class PrepReceipt
@@ -643,6 +655,14 @@ internal static class ViRuntime
         return file.Exists && file.Length > 0;
     }
 
+    private static bool IsPublishedShader(string folder, string path)
+    {
+        string prefix = folder + Path.DirectorySeparatorChar;
+        path = Path.GetFullPath(path);
+        return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            ShaderCacheEntry.IsMatch(path.Substring(prefix.Length)) && HasData(path);
+    }
+
     private static PrepReceipt ValidReceipt(string cache, string mode, string key)
     {
         try
@@ -651,10 +671,9 @@ internal static class ViRuntime
             if (!File.Exists(path)) return null;
             var receipt = new JavaScriptSerializer().Deserialize<PrepReceipt>(File.ReadAllText(path));
             if (receipt == null || receipt.Key != key || receipt.ShaderCount <= 0 ||
-                String.IsNullOrEmpty(receipt.SampleShader) || !HasData(receipt.SampleShader))
+                String.IsNullOrEmpty(receipt.SampleShader) ||
+                !IsPublishedShader(Path.Combine(cache, "shaders"), receipt.SampleShader))
                 return null;
-            string shaders = Path.GetFullPath(Path.Combine(cache, "shaders")) + Path.DirectorySeparatorChar;
-            if (!Path.GetFullPath(receipt.SampleShader).StartsWith(shaders, StringComparison.OrdinalIgnoreCase)) return null;
             if (mode == "preload")
             {
                 if (receipt.LibraryCount > 0 && !HasData(Pipelines(cache, "host-pipelines.bin"))) return null;
@@ -690,11 +709,12 @@ internal static class ViRuntime
             if (progress != null) progress("Using saved preparation.");
             return;
         }
-        var result = new PrepReceipt { Key = key, LibraryCandidates = -1 };
+        var result = new PrepReceipt { Key = key, ShaderCount = -1, LibraryCandidates = -1 };
         int crashed = 0;
         bool driverStage = false;
         result.HadPipelineBook = HasData(Pipelines(cache, "known-pipelines.bin"));
-        RunCommand(settings, new[] { mode, Path.GetDirectoryName(Game(settings)) }, progress, line =>
+        string title = Path.GetDirectoryName(Game(settings));
+        string logPath = RunCommand(settings, new[] { mode, title }, progress, line =>
         {
             Match summary = ShaderSummary.Match(line);
             if (summary.Success)
@@ -717,14 +737,22 @@ internal static class ViRuntime
             }
         });
         string shaders = Path.Combine(cache, "shaders");
+        if (result.ShaderCount < 0)
+            throw new InvalidOperationException("The engine did not report a finished shader scan.\n\n" + logPath);
+        if (result.ShaderCount == 0)
+        {
+            string message = result.UnsupportedShaders == 0 ? "No readable shaders were found in " + title + "." :
+                "Shader preparation could not cache any of the " + result.UnsupportedShaders + " shaders it scanned in " + title + ".";
+            throw new InvalidOperationException(message + "\n\n" + logPath);
+        }
         if (Directory.Exists(shaders))
             result.SampleShader = Directory.EnumerateFiles(shaders, "*", SearchOption.AllDirectories)
-                .FirstOrDefault(HasData);
-        if (result.ShaderCount <= 0 || result.SampleShader == null)
-            throw new InvalidOperationException("The shader scan did not save its cache. See the latest VI preparation log.");
+                .FirstOrDefault(path => IsPublishedShader(shaders, path));
+        if (result.SampleShader == null)
+            throw new InvalidOperationException("The scan reported shaders but found no completed shader cache entries in " + shaders + ".\n\n" + logPath);
         if (mode == "preload" && (!driverStage || crashed > 0 || result.LibraryCandidates < 0 ||
             (result.LibraryCandidates > 0 && (result.LibraryCount <= 0 || !HasData(Pipelines(cache, "host-pipelines.bin"))))))
-            throw new InvalidOperationException("The pipeline preparation did not finish. Its completed work is kept. See the latest VI preparation log.");
+            throw new InvalidOperationException("The pipeline preparation did not finish. Its completed work is kept.\n\n" + logPath);
         // Zero previously seen PSOs is valid. Once gameplay creates the first book, warm it once.
         // Unsupported outcomes are recorded as counts and are never reported as built.
         WriteAtomic(ReceiptPath(cache, mode, key), new JavaScriptSerializer().Serialize(result));
@@ -738,7 +766,7 @@ internal static class ViRuntime
                 ? "Preparation saved." : "Preparation saved. Unsupported shaders and pipelines are listed in the log.");
     }
 
-    private static void RunCommand(ViSettings settings, string[] args, Action<string> progress, Action<string> record, bool water = false)
+    private static string RunCommand(ViSettings settings, string[] args, Action<string> progress, Action<string> record, bool water = false)
     {
         string logDir = LogsDirectory;
         Directory.CreateDirectory(logDir);
@@ -747,13 +775,17 @@ internal static class ViRuntime
         using (var process = new Process { StartInfo = StartInfo(settings, args, true, water) })
         {
             writer.WriteLine(process.StartInfo.Arguments);
+            writer.WriteLine("Cache: " + process.StartInfo.EnvironmentVariables["VICTORY_CACHE_DIR"]);
             var progressClock = Stopwatch.StartNew();
+            bool unresolvedHost = false;
             DataReceivedEventHandler line = (sender, e) =>
             {
                 if (e.Data == null) return;
                 lock (writer)
                 {
                     writer.WriteLine(e.Data);
+                    unresolvedHost |= e.Data.IndexOf("could not resolve host", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        e.Data.IndexOf("remote name could not be resolved", StringComparison.OrdinalIgnoreCase) >= 0;
                     if (record != null) record(e.Data);
                     bool stage = ShaderSummary.IsMatch(e.Data) || e.Data.Contains(" pipelines known, ") ||
                         PipelineSummary.IsMatch(e.Data) || e.Data.StartsWith("into the pipeline library: ", StringComparison.Ordinal) ||
@@ -773,7 +805,9 @@ internal static class ViRuntime
             process.BeginErrorReadLine();
             process.WaitForExit();
             if (process.ExitCode != 0)
-                throw new InvalidOperationException("VI " + args[0] + " exited with code " + process.ExitCode + ".\n\n" + logPath);
+                throw new InvalidOperationException("VI " + args[0] + " exited with code " + process.ExitCode + "." +
+                    (unresolvedHost ? " This PC could not resolve the download server's name." : "") + "\n\n" + logPath);
         }
+        return logPath;
     }
 }
