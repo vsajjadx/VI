@@ -60,6 +60,7 @@ internal static class ViRuntime
     private static readonly Regex ShaderSummary = new Regex(@"^(\d+) shaders in the cache, (\d+) do not translate,");
     private static readonly Regex PipelineSummary = new Regex(@"^\d+ made in .* \((\d+) have no host pipeline, (\d+) ended their process\);");
     private static readonly Regex LibrarySummary = new Regex(@"^(\d+) of (\d+) in the pipeline library in ");
+    private static readonly Regex WaterSummary = new Regex(@"^Water pipeline preparation checked (\d+) local entries\.$");
     internal static readonly Regex PreparationProgress = new Regex(
         @"^\s*(\d+)\s+of\s+(\d+)(?:\s+in the (?:pipeline )?library)?(?:\s*[, ]|$)",
         RegexOptions.CultureInvariant);
@@ -69,11 +70,14 @@ internal static class ViRuntime
 
     public static string EnginePath { get { return Path.Combine(Root, "VI-Runtime", "VI-Engine.exe"); } }
 
+    private static string WaterCompilerPath { get { return Path.Combine(Root, "VI-Runtime", "VI-Water-Compiler.exe"); } }
+
     private static string RuntimeHome
     {
         get
         {
             string configured = Environment.GetEnvironmentVariable("VICTORY_HOME");
+            if (String.IsNullOrWhiteSpace(configured)) configured = Environment.GetEnvironmentVariable("VI_HOME");
             if (!String.IsNullOrWhiteSpace(configured)) return Path.GetFullPath(configured);
             // existing installs keep the live engine's F1 settings, saves, SDKs and shader cache.
             return File.Exists(LegacyConfig) && Directory.Exists(LegacyHome) ? LegacyHome : LocalHome;
@@ -157,6 +161,7 @@ internal static class ViRuntime
     {
         string folder = settings.CacheDirectory;
         if (String.IsNullOrWhiteSpace(folder)) folder = Environment.GetEnvironmentVariable("VICTORY_CACHE_DIR");
+        if (String.IsNullOrWhiteSpace(folder)) folder = Environment.GetEnvironmentVariable("VI_CACHE_DIR");
         if (String.IsNullOrWhiteSpace(folder))
         {
             string home = RuntimeHome;
@@ -270,19 +275,37 @@ internal static class ViRuntime
         {
             yield return "--set";
             yield return "VICTORY_WIDE_THREADS=4";
+            yield return "--set";
+            yield return "VI_WIDE_THREADS=4";
         }
         // the engine checks the selected adapter and graphics settings on each start.
         yield return "--set";
         yield return "VI_TEXTURE_TARGET_RESERVE=1";
-        // the driver chooses which textures can use the small placement pool.
+        bool measuredNative = settings.Profile == "series-s" && settings.Resolution == "1080" &&
+            settings.Dlss == "quality" && settings.Framegen == 0;
+        // the measured native profile used the normal pool and split small texture views.
         yield return "--set";
-        yield return "VICTORY_POOL_SMALL=1";
+        yield return measuredNative ? "VICTORY_POOL_SMALL=0" : "VICTORY_POOL_SMALL=1";
+        yield return "--set";
+        yield return measuredNative ? "VI_POOL_SMALL=0" : "VI_POOL_SMALL=1";
+        if (measuredNative)
+        {
+            yield return "--set";
+            yield return "VICTORY_PLACED_READS=0";
+            yield return "--set";
+            yield return "VI_PLACED_READS=0";
+        }
         yield return "--set";
         yield return "VI_TEXTURE_SPLIT_SMALL=1";
         yield return "--set";
         yield return "VI_TEXTURE_SPAN_EXACT_HEAD=1";
         yield return "--set";
         yield return "VI_TEXTURE_POOL_FAST_COUNT=1";
+        foreach (string optimization in new[] { "VI_TABLE_SAME=1", "VI_TEXTURE_CATCHUP_HEADROOM=1", "VI_HEAP_SLOT_MASK=1" })
+        {
+            yield return "--set";
+            yield return optimization;
+        }
         yield return "--set";
         yield return "VI_FG_WARMUP_ACTUAL_BACKEND=1";
         yield return "--set";
@@ -340,7 +363,7 @@ internal static class ViRuntime
         // first completed warm run, then restarts itself with these exact game options.
     }
 
-    private static ProcessStartInfo StartInfo(ViSettings settings, IEnumerable<string> args, bool capture)
+    private static ProcessStartInfo StartInfo(ViSettings settings, IEnumerable<string> args, bool capture, bool water = false)
     {
         if (!File.Exists(EnginePath)) throw new FileNotFoundException("Missing VI runtime. Extract the complete VI release.", EnginePath);
         var info = new ProcessStartInfo(EnginePath)
@@ -356,6 +379,16 @@ internal static class ViRuntime
         info.EnvironmentVariables["VI_LAUNCHER_NONINTERACTIVE"] = "1";
         info.EnvironmentVariables["VICTORY_HOME"] = RuntimeHome;
         info.EnvironmentVariables["VICTORY_CACHE_DIR"] = EffectiveCache(settings);
+        info.EnvironmentVariables["VI_HOME"] = info.EnvironmentVariables["VICTORY_HOME"];
+        info.EnvironmentVariables["VI_CACHE_DIR"] = info.EnvironmentVariables["VICTORY_CACHE_DIR"];
+        info.EnvironmentVariables.Remove("VI_WATER_FOLD");
+        info.EnvironmentVariables.Remove("VI_WATER_FOLD_DIR");
+        info.EnvironmentVariables.Remove("VI_WATER_COMPILER");
+        if (water)
+        {
+            info.EnvironmentVariables["VI_WATER_COMPILER"] = WaterCompilerPath;
+            info.EnvironmentVariables["VI_WATER_FOLD"] = "1";
+        }
         info.EnvironmentVariables.Remove("VICTORY_PRELOAD");
         info.EnvironmentVariables.Remove("VICTORY_LOG_FILE");
         return info;
@@ -390,9 +423,30 @@ internal static class ViRuntime
         {
             EnsureSdk(settings, progress);
             RunPreparation(settings, "preload", false, progress);
+            bool water = PrepareWater(settings, progress);
             if (progress != null) progress("Starting the game…");
-            using (Process process = Process.Start(StartInfo(settings, PlayArgs(settings), false))) { }
+            using (Process process = Process.Start(StartInfo(settings, PlayArgs(settings), false, water))) { }
         });
+    }
+
+    private static bool PrepareWater(ViSettings settings, Action<string> progress)
+    {
+        if (!File.Exists(WaterCompilerPath)) return false;
+        try
+        {
+            int ready = 0;
+            RunCommand(settings, new[] { "prepare-water-fold" }, progress, line =>
+            {
+                Match summary = WaterSummary.Match(line);
+                if (summary.Success) ready = Count(summary, 1);
+            }, true);
+            return ready >= 2;
+        }
+        catch (InvalidOperationException exception)
+        {
+            if (progress != null) progress("Using standard water lighting. " + exception.Message);
+            return false;
+        }
     }
 
     private static string NewCaptureFolder()
@@ -410,9 +464,10 @@ internal static class ViRuntime
         {
             EnsureSdk(settings, progress);
             RunPreparation(settings, "preload", false, progress);
+            bool water = PrepareWater(settings, progress);
             string folder = NewCaptureFolder();
             var capture = new[] { "--set", "VI_CAPTURE_HOTKEY=1", "--set", "VICTORY_CAPTURE=" + folder };
-            var start = StartInfo(settings, PlayArgs(settings).Concat(capture), false);
+            var start = StartInfo(settings, PlayArgs(settings).Concat(capture), false, water);
             if (String.IsNullOrWhiteSpace(start.EnvironmentVariables["VICTORY_LOG"]))
                 start.EnvironmentVariables["VICTORY_LOG"] = "info";
             using (Process process = Process.Start(start)) { }
@@ -430,12 +485,13 @@ internal static class ViRuntime
                 throw new InvalidOperationException("Install 64-bit RenderDoc in Program Files to capture frames.");
             EnsureSdk(settings, progress);
             RunPreparation(settings, "preload", false, progress);
+            bool water = PrepareWater(settings, progress);
 
             string folder = NewCaptureFolder();
             // launch the engine itself so renderdoc is loaded before its first d3d12 device.
             var args = new[] { "capture", "--working-dir", Path.GetDirectoryName(EnginePath),
                 "--capture-file", Path.Combine(folder, "VI"), "--opt-hook-children", EnginePath };
-            var start = StartInfo(settings, args.Concat(PlayArgs(settings)), true);
+            var start = StartInfo(settings, args.Concat(PlayArgs(settings)), true, water);
             start.FileName = renderDoc;
             if (progress != null) progress("Starting with RenderDoc…");
             using (Process process = Process.Start(start))
@@ -458,7 +514,11 @@ internal static class ViRuntime
 
     public static void Prepare(ViSettings settings, Action<string> progress, bool refresh)
     {
-        WithEngine(() => RunPreparation(settings, "preload", refresh, progress));
+        WithEngine(() =>
+        {
+            RunPreparation(settings, "preload", refresh, progress);
+            PrepareWater(settings, progress);
+        });
     }
 
     public static void CompileShaders(ViSettings settings, Action<string> progress)
@@ -589,6 +649,8 @@ internal static class ViRuntime
             if (receipt == null || receipt.Key != key || receipt.ShaderCount <= 0 ||
                 String.IsNullOrEmpty(receipt.SampleShader) || !HasData(receipt.SampleShader))
                 return null;
+            string shaders = Path.GetFullPath(Path.Combine(cache, "shaders")) + Path.DirectorySeparatorChar;
+            if (!Path.GetFullPath(receipt.SampleShader).StartsWith(shaders, StringComparison.OrdinalIgnoreCase)) return null;
             if (mode == "preload")
             {
                 if (receipt.LibraryCount > 0 && !HasData(Pipelines(cache, "host-pipelines.bin"))) return null;
@@ -672,13 +734,13 @@ internal static class ViRuntime
                 ? "Preparation saved." : "Preparation saved. Unsupported shaders and pipelines are listed in the log.");
     }
 
-    private static void RunCommand(ViSettings settings, string[] args, Action<string> progress, Action<string> record)
+    private static void RunCommand(ViSettings settings, string[] args, Action<string> progress, Action<string> record, bool water = false)
     {
         string logDir = LogsDirectory;
         Directory.CreateDirectory(logDir);
         string logPath = Path.Combine(logDir, args[0] + "-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff") + ".log");
         using (var writer = new StreamWriter(logPath, false, new UTF8Encoding(false)))
-        using (var process = new Process { StartInfo = StartInfo(settings, args, true) })
+        using (var process = new Process { StartInfo = StartInfo(settings, args, true, water) })
         {
             writer.WriteLine(process.StartInfo.Arguments);
             var progressClock = Stopwatch.StartNew();

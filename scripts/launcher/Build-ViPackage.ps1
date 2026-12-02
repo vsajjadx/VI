@@ -4,20 +4,108 @@ param(
     [Parameter(Mandatory)][string]$EngineSource,
     [Parameter(Mandatory)][string]$Output,
     [string]$IconFile,
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version,
+    [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$EngineSourceCommit,
+    [string]$WaterCompiler,
+    [string]$WaterCompilerSource
 )
 $ErrorActionPreference = 'Stop'
+
+function Assert-EngineSourceFiles([string[]]$Files, [bool]$IncludeWaterCompiler) {
+    if (($Files -cnotcontains 'apps/vi-runtime/Cargo.toml' -and
+         $Files -cnotcontains 'apps/victory/Cargo.toml') -or
+        $Files -cnotcontains 'Cargo.lock' -or $Files -cnotcontains 'LICENSE') {
+        throw 'Select the full source of the supplied engine.'
+    }
+    if ($IncludeWaterCompiler) {
+        foreach ($file in 'tools/vi-water-compiler/Cargo.toml',
+                          'tools/vi-water-compiler/src/main.rs',
+                          'tools/vi-water-compiler/stage.py') {
+            if ($Files -cnotcontains $file) { throw "Missing corresponding Water Compiler source: $file" }
+        }
+    }
+    # match the source-only formats in the repository policy, including the
+    # explicitly approved controller art and the old and new bcpack table paths.
+    $extensions = '.rs', '.toml', '.md', '.txt', '.lock', '.yml', '.yaml', '.json',
+                  '.hlsl', '.hlsli', '.ps1', '.cmd', '.sh', '.py', '.cs'
+    $names = '.gitignore', '.gitattributes', '.editorconfig', '.vi-root', '.victory-root',
+             'pre-commit', 'LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE'
+    $approvedAssets = 'scripts/launcher/Controller.png', 'crates/vi-formats/src/bcpack-tables.bin',
+                      'crates/victory-formats/src/bcpack-tables.bin'
+    foreach ($file in $Files) {
+        if ($file -match '(^|/)(\.git|\.codex-attachments|\.vi-prepared|target|cache|caches|vi-cache|saves)(/|$)' -or
+            ($approvedAssets -cnotcontains $file -and
+             $names -cnotcontains [IO.Path]::GetFileName($file) -and
+             $extensions -notcontains [IO.Path]::GetExtension($file))) {
+            throw "Unexpected file in engine source: $file"
+        }
+    }
+}
+
+function Get-ExportedSourceFiles([string]$Directory) {
+    if (!(Test-Path -LiteralPath $Directory -PathType Container) -or
+        (Test-Path -LiteralPath (Join-Path $Directory '.git'))) {
+        throw 'Supply -EngineSourceCommit for the engine checkout, or pass an exported source directory.'
+    }
+    $items = @(Get-Item -LiteralPath $Directory) + @(Get-ChildItem -LiteralPath $Directory -Force -Recurse)
+    if ($items | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }) {
+        throw 'Use an exported source directory with regular files and directories.'
+    }
+    $items | Where-Object { !$_.PSIsContainer } | ForEach-Object {
+        $_.FullName.Substring($Directory.Length + 1).Replace('\', '/')
+    }
+}
+
 $Engine = (Resolve-Path -LiteralPath $Engine).Path
-$EngineSource = (Resolve-Path -LiteralPath $EngineSource).Path
+$EngineSource = (Resolve-Path -LiteralPath $EngineSource).Path.TrimEnd('\', '/')
 $Output = [IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $Output) { throw 'Choose a new output directory.' }
-if (!(Test-Path -LiteralPath (Join-Path $EngineSource 'apps\victory\Cargo.toml') -PathType Leaf)) {
-    throw 'Select the full source of the supplied engine.'
-}
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-if ($Output.StartsWith($repo.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Keep binaries and source archives outside the repository.'
+if ($WaterCompilerSource) {
+    if (!$WaterCompiler) { throw '-WaterCompilerSource requires -WaterCompiler.' }
+    $WaterCompilerSource = (Resolve-Path -LiteralPath $WaterCompilerSource).Path.TrimEnd('\', '/')
 }
+foreach ($sourceRoot in @($repo, $EngineSource, $WaterCompilerSource) | Where-Object { $_ }) {
+    if ($Output.StartsWith($sourceRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Keep binaries and source archives outside the source directories.'
+    }
+}
+if ($WaterCompiler) {
+    $WaterCompiler = (Resolve-Path -LiteralPath $WaterCompiler).Path
+    if (!(Test-Path -LiteralPath $WaterCompiler -PathType Leaf) -or [IO.Path]::GetExtension($WaterCompiler) -ine '.exe') {
+        throw 'Select the built Water Compiler executable.'
+    }
+}
+if ($EngineSourceCommit) {
+    $gitRoot = & git -C $EngineSource rev-parse --show-toplevel
+    if ($LASTEXITCODE -ne 0 -or [IO.Path]::GetFullPath($gitRoot) -ine $EngineSource) {
+        throw 'Select the root of the engine source checkout.'
+    }
+    $commit = & git -C $EngineSource rev-parse --verify "${EngineSourceCommit}^{commit}"
+    if ($LASTEXITCODE -ne 0 -or $commit -ine $EngineSourceCommit) {
+        throw 'Select the full commit hash of the supplied engine source.'
+    }
+    $tree = & git -C $EngineSource -c core.quotepath=false ls-tree -r --full-tree $commit
+    if ($LASTEXITCODE -ne 0) { throw 'Could not list the engine source commit.' }
+    $sourceFiles = @($tree | ForEach-Object {
+        if ($_ -notmatch '^100(644|755) blob [0-9a-f]{40}\t(.+)$') {
+            throw 'The source archive must contain regular tracked files.'
+        }
+        $Matches[2]
+    })
+} else {
+    $sourceFiles = @(Get-ExportedSourceFiles $EngineSource)
+}
+$waterPrefix = 'tools/vi-water-compiler/'
+$waterFiles = @()
+if ($WaterCompilerSource) {
+    if ($sourceFiles | Where-Object { $_ -like "$waterPrefix*" }) {
+        throw 'The engine source already contains the Water Compiler. Omit -WaterCompilerSource.'
+    }
+    $waterFiles = @(Get-ExportedSourceFiles $WaterCompilerSource)
+    $sourceFiles += @($waterFiles | ForEach-Object { $waterPrefix + $_ })
+}
+Assert-EngineSourceFiles $sourceFiles ([bool]$WaterCompiler)
 
 $package = Join-Path $Output 'VI'
 $runtime = Join-Path $package 'VI-Runtime'
@@ -33,6 +121,9 @@ Copy-Item -LiteralPath $icon -Destination (Join-Path $runtime 'VI.ico')
 $engineArgs = @{ Original = $Engine; Icon = $icon; Output = $brandedEngine }
 if ($Version) { $engineArgs.Version = $Version }
 & (Join-Path $PSScriptRoot 'Set-ViEngineIcon.ps1') @engineArgs
+if ($WaterCompiler) {
+    Copy-Item -LiteralPath $WaterCompiler -Destination (Join-Path $runtime 'VI-Water-Compiler.exe')
+}
 
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $controllerArt = Join-Path $PSScriptRoot 'Controller.png'
@@ -67,13 +158,31 @@ using System.Reflection;
     }
 }
 
-Copy-Item -LiteralPath (Join-Path $EngineSource 'LICENSE') -Destination (Join-Path $runtime 'LICENSE-GPL-3.0.txt')
 Copy-Item -LiteralPath (Join-Path $repo 'docs\vi-windows.md') -Destination (Join-Path $package 'README.md')
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $package 'LICENSE')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $sourceArchive = Join-Path $Output 'VI-Engine-Source.zip'
 $releaseArchive = Join-Path $Output 'VI-Windows-x64.zip'
-[IO.Compression.ZipFile]::CreateFromDirectory($EngineSource, $sourceArchive)
+if ($EngineSourceCommit) {
+    & git -C $EngineSource archive --format=zip "--output=$sourceArchive" $commit
+    if ($LASTEXITCODE -ne 0) { throw 'Could not archive the engine source commit.' }
+} else {
+    [IO.Compression.ZipFile]::CreateFromDirectory($EngineSource, $sourceArchive)
+}
+$sourceMode = if ($waterFiles.Count) { [IO.Compression.ZipArchiveMode]::Update } else { [IO.Compression.ZipArchiveMode]::Read }
+$zip = [IO.Compression.ZipFile]::Open($sourceArchive, $sourceMode)
+try {
+    foreach ($file in $waterFiles) {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $zip, (Join-Path $WaterCompilerSource $file), ($waterPrefix + $file))
+    }
+    $archivedFiles = @($zip.Entries | Where-Object Name | ForEach-Object { $_.FullName.Replace('\', '/') })
+    Assert-EngineSourceFiles $archivedFiles ([bool]$WaterCompiler)
+    [IO.Compression.ZipFileExtensions]::ExtractToFile(
+        $zip.GetEntry('LICENSE'), (Join-Path $runtime 'LICENSE-GPL-3.0.txt'))
+} finally {
+    $zip.Dispose()
+}
 [IO.Compression.ZipFile]::CreateFromDirectory($package, $releaseArchive)
 
 foreach ($path in @($releaseArchive, $sourceArchive)) {

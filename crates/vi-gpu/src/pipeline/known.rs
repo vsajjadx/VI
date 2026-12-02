@@ -379,6 +379,50 @@ pub fn use_library(shaders: PathBuf) {
     crate::shader_cache::use_shader_cache(shaders);
 }
 
+/// prepares only the folded water recipes already recorded on this PC.
+pub fn prepare_water_fold(shaders: PathBuf) -> std::io::Result<usize> {
+    use std::io::Error;
+
+    if !super::water_fold::enabled() {
+        return Ok(0);
+    }
+    let dir = shaders.with_file_name("pipelines");
+    if !dir.join(PIPELINES).is_file() {
+        return Ok(0);
+    }
+    let book = WarmCatalog::open(&dir)?;
+    let which = book.water_fold_recipes();
+    if which.is_empty() {
+        return Ok(0);
+    }
+    use_library(shaders);
+    let Some(_) = crate::host::host() else {
+        return Err(Error::other("no Direct3D device for water pipeline preparation"));
+    };
+    if vi_shader::emit::host_settings()[0] != 32 {
+        return Ok(0);
+    }
+    let make = || {
+        let mut ready = 0;
+        book.make_selected(&which, true, |_, result| {
+            if result.is_some_and(|(_, made)| made) {
+                ready += 1;
+            }
+        })?;
+        Ok::<usize, Error>(ready)
+    };
+    if super::library::check_water(make)? == which.len() {
+        tracing::info!(pipelines = which.len(), "folded water pipelines loaded from the library");
+        return Ok(which.len());
+    }
+    if make()? != which.len() || super::library::check_water(make)? != which.len() {
+        return Err(Error::other("the folded water pipelines could not all be stored"));
+    }
+    keep_library()?;
+    tracing::info!(pipelines = which.len(), "folded water pipelines prepared");
+    Ok(which.len())
+}
+
 /// Writes the library [`use_library`] filled.
 pub fn keep_library() -> std::io::Result<()> {
     super::library::save_checked()
@@ -426,7 +470,30 @@ impl WarmCatalog {
         self.entries.iter().map(|&(at, end)| pipeline_key(&self.pipelines[at..end])).collect()
     }
 
-    pub fn make(&self, which: &[usize], mut each: impl FnMut(usize, Option<(f64, bool)>)) -> std::io::Result<()> {
+    fn water_fold_recipes(&self) -> Vec<usize> {
+        self.entries.iter().enumerate().filter_map(|(index, &(at, end))| {
+            let entry = &self.pipelines[at..end];
+            let stage = STAGES.iter().position(|&stage| stage == "compute")? as u8;
+            let hash: &[u8; 8] = entry.get(18..26)?.try_into().ok()?;
+            (entry.len() == 51
+                && entry[16] == 1
+                && entry[17] == stage
+                && entry[50] == 0
+                && super::make::water_light_prefix(hash))
+                .then_some(index)
+        }).collect()
+    }
+
+    pub fn make(&self, which: &[usize], each: impl FnMut(usize, Option<(f64, bool)>)) -> std::io::Result<()> {
+        self.make_selected(which, false, each)
+    }
+
+    fn make_selected(
+        &self,
+        which: &[usize],
+        require_folded: bool,
+        mut each: impl FnMut(usize, Option<(f64, bool)>),
+    ) -> std::io::Result<()> {
         use std::io::{Error, ErrorKind};
         if which.is_empty() {
             return Ok(());
@@ -446,7 +513,9 @@ impl WarmCatalog {
             let (shaders, graphics) = parse(&self.pipelines[at..end], &mut read)?;
             each(n, None);
             let began = std::time::Instant::now();
-            let made = HostPipeline::new(&shaders, graphics.as_deref()).is_some();
+            let made = (!require_folded || shaders.iter().all(|shader| {
+                shader.translated().is_some_and(|translated| translated.folded_water)
+            })) && HostPipeline::new(&shaders, graphics.as_deref()).is_some();
             each(n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
         }
         Ok(())

@@ -129,8 +129,12 @@ pub(crate) enum C {
     WaitsForGroups,
     WaitsForBuffers,
     IndirectBounded,
+    /// direct graphics buffer refreshes checked and left to an earlier read.
+    DirectTableBufferRefreshChecks,
+    DirectTableBufferRefreshSkipped,
 }
 const COUNTERS: usize = 80;
+const _: () = assert!((C::DirectTableBufferRefreshSkipped as usize) < COUNTERS);
 /// One of some sets of counters, each in lines of the processor's memory of
 /// its own: a set for all threads had them wait for each other's lines at
 /// every list call (what counts here is summed up for the log alone).
@@ -1376,6 +1380,13 @@ pub(crate) fn log(frames: f64) {
         c[C::IndirectBounded as usize],
         barrier_test()
     );
+    if c[C::DirectTableBufferRefreshChecks as usize] > 0.0 {
+        tracing::info!(
+            "  direct graphics table buffer refreshes per frame (VI_TABLE_SAME): {:.0} checked, {:.0} already recorded",
+            c[C::DirectTableBufferRefreshChecks as usize],
+            c[C::DirectTableBufferRefreshSkipped as usize],
+        );
+    }
     // What is compared after submissions, largest first, and how much of
     // it shaders had written.
     let compared = COMPARED.lock().unwrap_or_else(|e| e.into_inner()).take();

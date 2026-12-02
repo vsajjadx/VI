@@ -95,11 +95,20 @@ fn leave_out() -> &'static [String] {
 /// `VI_WATER_LIGHT=0` (an empty value, an earlier version's saved OFF, runs them too).
 const WATER_LIGHT: [&str; 2] = ["5dc3b25986622949", "6f225b641c5b0708"];
 
+pub(super) fn is_water_light(shader: &Shader) -> bool {
+    shader.stage == "compute" && WATER_LIGHT.iter().any(|hash| shader.is(hash))
+}
+
+pub(super) fn water_light_prefix(hash: &[u8; 8]) -> bool {
+    let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    WATER_LIGHT.contains(&hex.as_str())
+}
+
 fn water_light_left_out(shaders: &[Arc<Shader>]) -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
     *ASKED.get_or_init(|| std::env::var_os("VI_WATER_LIGHT").is_some_and(|v| v == "0"))
         && vi_shader::emit::host_settings()[0] == 32
-        && shaders.iter().any(|s| WATER_LIGHT.iter().any(|h| s.is(h)))
+        && shaders.iter().any(|s| is_water_light(s))
 }
 
 /// Whether the title's own ray tracing is asked for: its structure builder

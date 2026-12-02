@@ -946,7 +946,10 @@ impl HostPipeline {
         };
         // Not from the library if it has static samplers (their places in the
         // driver's table differ between runs: `library::with_static_samplers`).
-        let _samplers = super::library::with_static_samplers(!samplers.is_empty());
+        // the folded water descriptions use the saved sampler order from
+        // their local preparation. keep every other pipeline's old policy.
+        let folded_water = compute.and_then(|cs| cs.translated()).is_some_and(|t| t.folded_water);
+        let _samplers = super::library::with_static_samplers(!samplers.is_empty() && !folded_water);
         let code = |i: usize| {
             stages.get(i).and_then(|(s, _)| s.translated()).map_or(
                 D3D12_SHADER_BYTECODE::default(),
@@ -973,6 +976,7 @@ impl HostPipeline {
             );
             let pso = match made {
                 Ok(pso) => pso,
+                Err(_) if super::library::checking_water() => return None,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host pipeline refused");
                     host.log_messages();

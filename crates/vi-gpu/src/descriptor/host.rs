@@ -29,6 +29,24 @@ fn raw_view_clamp() -> bool {
 /// 5 ms of a frame, timeline thin-6).
 struct Slots(Vec<std::sync::atomic::AtomicU64>);
 
+#[cfg(test)]
+mod slot_mask_tests {
+    use super::Slots;
+
+    #[test]
+    fn masked_parts_match_the_original_order_across_words() {
+        let slots = Slots::new(166);
+        for slot in [0, 1, 7, 13, 15, 16, 29, 63, 64, 65, 79, 80, 95, 96, 127, 128, 129, 165] {
+            slots.put(slot);
+        }
+        for parts in [1, 2, 3, 8, 16, 32, 63, 64, 65] {
+            for part in 0..parts {
+                assert_eq!(slots.all_in_part(part, parts), slots.all(|slot| slot % parts == part));
+            }
+        }
+    }
+}
+
 impl Slots {
     fn new(count: usize) -> Self {
         let mut bits = Vec::new();
@@ -66,6 +84,20 @@ impl Slots {
         let mut out = Vec::new();
         for (n, bits) in self.0.iter().enumerate() {
             Self::of(n, bits.load(std::sync::atomic::Ordering::Acquire), &mut out, &which);
+        }
+        out
+    }
+
+    /// the same ordered snapshot as [`Self::all`] for one modulo partition.
+    fn all_in_part(&self, part: u32, parts: u32) -> Vec<u32> {
+        if 64 % parts != 0 {
+            return self.all(|slot| slot % parts == part);
+        }
+        // each word begins at the same remainder, so only walk its live bits in this part.
+        let mask = (part..64).step_by(parts as usize).fold(0, |mask, bit| mask | (1u64 << bit));
+        let mut out = Vec::new();
+        for (n, bits) in self.0.iter().enumerate() {
+            Self::of(n, bits.load(std::sync::atomic::Ordering::Acquire) & mask, &mut out, &|_| true);
         }
         out
     }
@@ -3657,8 +3689,12 @@ impl HostHeap {
 
     /// Of [`HostHeap::buffer_slots`], those of one of `parts` parts: every
     /// slot is in the same part each time.
-    pub(crate) fn buffer_slots_of(&self, part: u32, parts: u32) -> Vec<u32> {
-        self.buffers.all(|slot| slot % parts == part)
+    pub(crate) fn buffer_slots_of(&self, part: u32, parts: u32, mask: bool) -> Vec<u32> {
+        if mask {
+            self.buffers.all_in_part(part, parts)
+        } else {
+            self.buffers.all(|slot| slot % parts == part)
+        }
     }
 
     /// The title slots whose buffer view was written, or went, since the

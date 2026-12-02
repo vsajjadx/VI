@@ -10501,6 +10501,10 @@ impl Meter {
                 let rest = all.saturating_sub(looks + mapped + same + staged + made + views);
                 let parts = crate::draw::HEAP_TEXTURE_REST.each_ref().map(|n| n.swap(0, Ordering::Relaxed) / 1_000_000);
                 let waits = crate::descriptor::LOCK_WAITS.each_ref().map(|n| n.swap(0, Ordering::Relaxed) / 1_000_000);
+                let catchup = crate::draw::TEXTURE_CATCHUP_PASSES.swap(0, Ordering::Relaxed);
+                if catchup > 0 {
+                    tracing::info!("texture passes with raised byte budget (VI_TEXTURE_CATCHUP_HEADROOM), last 5 seconds: {catchup}");
+                }
                 let passes = crate::draw::HEAP_TEXTURE_PASSES.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
                 let slots = crate::draw::HEAP_TEXTURE_SLOTS.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
                 if all > 0 {

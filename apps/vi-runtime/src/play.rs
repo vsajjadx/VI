@@ -158,6 +158,9 @@ const KEPT: &[&str] = &[
     "VI_FIDELITYFX_DIR",
     "VI_LOG",
     "VI_PRELOAD_PROGRESS",
+    "VI_WATER_FOLD",
+    "VI_WATER_COMPILER",
+    "VI_WATER_FOLD_DIR",
 ];
 
 const RESOLUTIONS: [&str; 6] = ["1440", "1080to1440", "4k", "wide", "ultrawide", "1080"];

@@ -311,6 +311,9 @@ enum Command {
         #[arg(long, hide = true, requires = "record_for")]
         reuse: bool,
     },
+    /// Prepare the corrected water pipelines from the local shader book.
+    #[cfg(windows)]
+    PrepareWaterFold,
     /// Play: the title with this fork's settings, as a start with no
     /// command at all does (a double click on the program beside the
     /// title's `game_scarlett_master.exe`). F1 in the game is the settings
@@ -515,6 +518,14 @@ fn main() -> Result<()> {
                 saved.save().context("saving shader preload completion")?;
             }
             preload_progress::emit("complete", 1, 1);
+            Ok(())
+        }
+        #[cfg(windows)]
+        Command::PrepareWaterFold => {
+            let _lock = preload_cache::lock()?;
+            let shaders = vi_core::Config::load()?.cache_subdir("shaders")?;
+            let count = vi_hle::known_pipelines::prepare_water_fold(shaders)?;
+            println!("Water pipeline preparation checked {count} local entries.");
             Ok(())
         }
         #[cfg(windows)]

@@ -158,6 +158,9 @@ thread_local! {
     /// milliseconds and the bytes that run may take, in place of the
     /// pass's own per frame.
     static PASS_BUDGET: std::cell::Cell<Option<(u64, u64, bool)>> = const { std::cell::Cell::new(None) };
+    /// direct read-only buffer ranges already recorded by this title thread.
+    static DIRECT_BUFFER_REFRESHES: std::cell::RefCell<DirectBufferRefreshes> =
+        const { std::cell::RefCell::new(DirectBufferRefreshes::new()) };
 }
 
 /// The milliseconds of every frame the pass that uploads textures picked
@@ -760,6 +763,26 @@ fn heap_spread() -> bool {
     *ON.get_or_init(|| std::env::var_os("VI_HEAP_SPREAD").is_none_or(|v| v != "0"))
 }
 
+/// `VI_HEAP_SLOT_MASK=1` narrows the slot walk to its scheduled bits and removes duplicate looks.
+/// only cpu-side slot indices change. no title or gpu bytes move differently and shaders use the same views.
+fn heap_slot_mask() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VI_HEAP_SLOT_MASK").is_some_and(|v| v == "1"))
+}
+
+/// the snapshots are sorted, but a changed slot does not have to be live in the scheduled snapshot.
+/// keep scheduled slots first and append only the changes that they do not contain.
+fn append_new_heap_slots(slots: &mut Vec<u32>, mut changed: Vec<u32>) {
+    let mut scheduled = slots.iter().copied().peekable();
+    changed.retain(|changed| {
+        while scheduled.peek().is_some_and(|slot| slot < changed) {
+            scheduled.next();
+        }
+        scheduled.peek() != Some(changed)
+    });
+    slots.extend(changed);
+}
+
 /// The host copy and range the buffer view of each of a heap's slots reads
 /// ([`State::heap_buffers`]), by slot.
 #[derive(Default)]
@@ -805,6 +828,14 @@ impl<T> HeapRanges<T> {
 #[cfg(test)]
 mod heap_range_tests {
     use super::{HEAP_ROUND, HeapRanges};
+
+    #[test]
+    fn only_slots_in_both_snapshots_are_removed_from_changes() {
+        let mut scheduled = vec![0, 16, 32, 64];
+        // 48 belongs to the scheduled partition but is absent from its live snapshot.
+        super::append_new_heap_slots(&mut scheduled, vec![0, 1, 16, 31, 48, 64, 65]);
+        assert_eq!(scheduled, [0, 16, 32, 64, 1, 31, 48, 65]);
+    }
 
     /// Round by round every slot is looked at again once, whatever was
     /// written between, and what a slot holds is what was found last.
@@ -1130,6 +1161,7 @@ fn before<T>(slot: usize, f: impl FnOnce() -> T) -> T {
 /// bake draw), their loops' nanoseconds by kind, and the passes that stopped
 /// at their time and at their bytes.
 pub(crate) static HEAP_TEXTURE_PASSES: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+pub(crate) static TEXTURE_CATCHUP_PASSES: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Marks the last traced draw as not run on the host.
@@ -1227,8 +1259,13 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         // The written ones, and this pass's part of the others.
         let (part, parts) = ((*passes % HEAP_ROUND) as u32, HEAP_ROUND as u32);
         ranges.forget_part(part, parts);
-        let mut slots = host.buffer_slots_of(part, parts);
-        slots.extend(changed);
+        let mask = heap_slot_mask();
+        let mut slots = host.buffer_slots_of(part, parts, mask);
+        if mask {
+            append_new_heap_slots(&mut slots, changed);
+        } else {
+            slots.extend(changed);
+        }
         slots
     } else {
         changed
@@ -3319,7 +3356,18 @@ impl State {
         // waiting. Keep the usual pressure and residency checks in force.
         let scene_catchup = startup_textures && on_time >= 1024
             && !crate::residency::pressured() && !crate::residency::critical_commit();
-        let (per_frame, span) = if scene_catchup || catchup && on_time >= 1024 {
+        let (per_frame, span) = if frame_pass && !scene_catchup && texture_catchup_headroom() {
+            let bytes = catchup_bytes(
+                per_frame,
+                on_time,
+                room,
+                crate::residency::pressured() || crate::residency::critical_commit(),
+            );
+            if bytes > per_frame {
+                TEXTURE_CATCHUP_PASSES.fetch_add(1, Ordering::Relaxed);
+            }
+            (bytes, span)
+        } else if scene_catchup || catchup && on_time >= 1024 {
             (per_frame * 3, span * 3)
         } else {
             (per_frame, span)
@@ -4743,7 +4791,8 @@ impl State {
             return;
         };
         if let Some(view) = host.mirror(index, handle, true) {
-            readable(list, u.kind, &view);
+            let same_buffer = !compute && u.kind == ResourceType::Srv && table_same();
+            readable_inner(list, u.kind, &view, same_buffer);
             // Up to date by this draw: not the texture pass's to make.
             if crate::descriptor::host::is_texture_view(&view) {
                 host.texture_slot_tabled(index, true);
@@ -6320,14 +6369,70 @@ fn table_records_hash(table: u64, slots: std::ops::Range<u32>, mut hash: RecordH
     hash.0
 }
 
+/// `VI_TABLE_SAME=1` removes repeat recording of direct graphics buffer reads.
+fn table_same() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VI_TABLE_SAME").is_some_and(|value| value == "1"))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DirectBufferRefresh {
+    epoch: u64,
+    copy: usize,
+    address: u64,
+    len: u64,
+}
+
+struct DirectBufferRefreshes([Option<DirectBufferRefresh>; 64]);
+
+impl DirectBufferRefreshes {
+    const fn new() -> Self {
+        Self([None; 64])
+    }
+
+    /// a collision can only fall back to `HostList::defer_refresh`.
+    fn recorded(&mut self, read: DirectBufferRefresh) -> bool {
+        let slot = ((read.copy >> 4) ^ (read.address as usize >> 4) ^ (read.len as usize >> 4)) & (self.0.len() - 1);
+        self.0[slot].replace(read) == Some(read)
+    }
+}
+
 fn readable(list: &HostList, kind: ResourceType, view: &View) {
+    readable_inner(list, kind, view, false);
+}
+
+fn readable_inner(list: &HostList, kind: ResourceType, view: &View, same_buffer: bool) {
     const UNORDERED_ACCESS: u32 = 0x8;
     let placed = crate::descriptor::host::placed_texture(view);
     let view = placed.as_ref().unwrap_or(view);
     // Buffer views read title memory: their range is copied at submission;
     // what shaders write through unordered access goes back to it after.
     if let Some((shadow, address, len)) = crate::descriptor::host::buffer_copy(view) {
-        shadow.refresh(list, address, len);
+        // adapted from Darner v2026.12.01.02's direct table reuse. the descriptor
+        // and shadow are still resolved by the recording thread. its first read
+        // queues the title memory → host copy refresh for the shader at submission.
+        // a repeat at the same epoch only avoids the recording lock that already
+        // rejected it. no additional bytes move. resets and deferred title writes
+        // change the epoch. texture, depth and unordered access handling still runs.
+        let recorded = same_buffer
+            && DIRECT_BUFFER_REFRESHES.with_borrow_mut(|seen| {
+                seen.recorded(DirectBufferRefresh {
+                    epoch: list.epoch(),
+                    copy: std::sync::Arc::as_ptr(&shadow) as usize,
+                    address,
+                    len,
+                })
+            });
+        if !recorded {
+            shadow.refresh(list, address, len);
+        }
+        #[cfg(feature = "diagnostics")]
+        if same_buffer {
+            crate::copystat::add(crate::copystat::C::DirectTableBufferRefreshChecks, 1);
+            if recorded {
+                crate::copystat::add(crate::copystat::C::DirectTableBufferRefreshSkipped, 1);
+            }
+        }
         if kind == ResourceType::Uav {
             // A shader that cannot store to buffers leaves the range as
             // the title has it: nothing to find afterwards.
@@ -6604,6 +6709,19 @@ static PASS_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
 static PASS_FRAME_NANOS: AtomicU64 = AtomicU64::new(0);
 const STARTUP_TEXTURE_FRAME_MS: u64 = 24;
 
+/// `VI_TEXTURE_CATCHUP_HEADROOM=1` raises only the normal frame pass's byte ceiling
+/// for a backlog that fits. the existing startup burst keeps its own time cap.
+/// title bytes still detile into upload memory, then cross the bus once into
+/// the card texture sampled by the host shader.
+fn texture_catchup_headroom() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VI_TEXTURE_CATCHUP_HEADROOM").is_some_and(|v| v == "1"))
+}
+
+fn catchup_bytes(plain: u64, due: usize, room: bool, pressured: bool) -> u64 {
+    if due >= 1024 && room && !pressured { plain.saturating_mul(3) } else { plain }
+}
+
 /// Request only the queue's census when even a possible startup burst has
 /// spent its shared frame allowance. Required passes have no shared cap.
 fn texture_snapshot_limit(cap: Option<u64>, spent_ns: u64, startup: bool, baking: bool) -> usize {
@@ -6669,6 +6787,33 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::staging_budget_per_frame;
+
+    #[test]
+    fn direct_table_buffer_refreshes_require_the_same_epoch_and_range() {
+        use super::{DirectBufferRefresh, DirectBufferRefreshes};
+
+        let mut seen = DirectBufferRefreshes::new();
+        let first = DirectBufferRefresh { epoch: 1, copy: 0x1000, address: 0x2000, len: 256 };
+        for read in [
+            first,
+            DirectBufferRefresh { address: 0x2010, ..first },
+            DirectBufferRefresh { len: 272, ..first },
+            DirectBufferRefresh { copy: 0x1010, ..first },
+            DirectBufferRefresh { epoch: 2, ..first },
+        ] {
+            assert!(!seen.recorded(read));
+            assert!(seen.recorded(read));
+        }
+    }
+
+    #[test]
+    fn texture_catchup_requires_backlog_and_memory_headroom() {
+        use super::catchup_bytes;
+        assert_eq!(catchup_bytes(64, 1024, true, false), 192);
+        assert_eq!(catchup_bytes(64, 1023, true, false), 64);
+        assert_eq!(catchup_bytes(64, 1024, false, false), 64);
+        assert_eq!(catchup_bytes(64, 1024, true, true), 64);
+    }
 
     #[test]
     fn a_frames_pass_runs_share_the_texspk_cap() {

@@ -643,6 +643,23 @@ pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> Stri
     h.finalize().to_hex()[..32].to_owned()
 }
 
+thread_local! {
+    static READ_ONLY_WATER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn checking_water() -> bool { READ_ONLY_WATER.get() }
+
+/// probes the target recipes without a driver compile or a store on a miss.
+/// the caller keeps the flag on its own offline preparation thread.
+pub(super) fn check_water<R>(run: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { READ_ONLY_WATER.set(self.0); }
+    }
+    let _restore = Restore(READ_ONLY_WATER.replace(true));
+    run()
+}
+
 /// The pipeline named `name`: loaded from the library by `load` if it is
 /// there with the same description, else made by `create` and stored.
 pub(crate) fn pipeline(
@@ -652,6 +669,9 @@ pub(crate) fn pipeline(
 ) -> windows::core::Result<ID3D12PipelineState> {
     let wide = HSTRING::from(name);
     let Some(library) = library().filter(|_| !STATIC_SAMPLERS.get()) else {
+        if checking_water() {
+            return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL));
+        }
         MADE.fetch_add(1, Ordering::Relaxed);
         let began = std::time::Instant::now();
         let made = create();
@@ -680,6 +700,9 @@ pub(crate) fn pipeline(
         }
         Err(e) => e,
     };
+    if checking_water() {
+        return Err(refused);
+    }
     // Compiled outside any lock: compiles take up to seconds.
     let pso = {
         let _call = call("make", name);

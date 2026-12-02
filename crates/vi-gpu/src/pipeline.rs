@@ -191,6 +191,7 @@ fn program_name_in(bytes: &[u8]) -> Option<String> {
 #[cfg(windows)]
 pub(crate) struct Translated {
     pub(crate) host: vi_shader::emit::HostShader,
+    pub(crate) folded_water: bool,
     /// A compute program's threads in a group.
     pub(crate) threads: Option<[u32; 3]>,
     pub(crate) used: Vec<vi_shader::UsedResource>,
@@ -212,7 +213,12 @@ impl Shader {
     pub(crate) fn translated(&self) -> Option<&Translated> {
         self.translated
             .get_or_init(|| {
-                let done = translate(&self.container);
+                let done = translate(&self.container).map(|mut translated| {
+                    if make::is_water_light(self) {
+                        translated.folded_water = water_fold::apply(&self.container, &mut translated.host);
+                    }
+                    translated
+                });
                 // `VI_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
                 // translated (`.dxil`), by the hash crash reports name it with
                 if let Some(dir) = std::env::var_os("VI_SHADER_SAVE") {
@@ -364,6 +370,7 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
     let tables = crate::draw::TablePlan::new(&used, &host.root_indexed_views);
     Ok(Translated {
         host,
+        folded_water: false,
         threads,
         used,
         tables,
@@ -942,6 +949,8 @@ pub mod known;
 mod library;
 #[cfg(windows)]
 mod make;
+#[cfg(windows)]
+mod water_fold;
 #[cfg(windows)]
 pub(crate) mod pieces;
 pub(crate) mod samplers;
