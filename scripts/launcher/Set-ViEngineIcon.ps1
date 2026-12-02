@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$Original,
     [Parameter(Mandatory)][string]$Icon,
     [Parameter(Mandatory)][string]$Output,
-    [switch]$VerifyOnly
+    [switch]$VerifyOnly,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +26,7 @@ public static class ViEngineIconResource
 {
     private const int IconImage = 3;
     private const int IconGroup = 14;
+    private const int VersionResource = 16;
     private const int GroupId = 101;
     private const uint DataFileImageResource = 0x22;
 
@@ -105,35 +107,104 @@ public static class ViEngineIconResource
         return checked((value + alignment - 1) & ~(alignment - 1));
     }
 
-    private static byte[] ResourceTree(Icon icon, uint rva)
+    private static void PadVersionBlock(BinaryWriter writer)
+    {
+        while (writer.BaseStream.Position % 4 != 0) writer.Write((byte)0);
+    }
+
+    private static byte[] VersionBlock(string key, bool text, byte[] value, params byte[][] children)
+    {
+        using (var stream = new MemoryStream())
+        using (var writer = new BinaryWriter(stream))
+        {
+            writer.Write((ushort)0);
+            writer.Write(checked((ushort)(text ? value.Length / 2 : value.Length)));
+            writer.Write((ushort)(text ? 1 : 0));
+            writer.Write(Encoding.Unicode.GetBytes(key + "\0"));
+            PadVersionBlock(writer);
+            writer.Write(value);
+            foreach (byte[] child in children)
+            {
+                PadVersionBlock(writer);
+                writer.Write(child);
+            }
+            stream.Position = 0;
+            writer.Write(checked((ushort)stream.Length));
+            return stream.ToArray();
+        }
+    }
+
+    private static byte[] VersionString(string key, string value)
+    {
+        return VersionBlock(key, true, Encoding.Unicode.GetBytes(value + "\0"));
+    }
+
+    private static byte[] VersionInfo(string release)
+    {
+        if (String.IsNullOrEmpty(release)) return null;
+        Version v = Version.Parse(release);
+        int revision = Math.Max(0, v.Revision);
+        Require(v.Major <= 65534 && v.Minor <= 65534 && v.Build >= 0 &&
+                v.Build <= 65534 && revision <= 65534, "Invalid release version.");
+        uint high = ((uint)v.Major << 16) | (uint)v.Minor;
+        uint low = ((uint)v.Build << 16) | (uint)revision;
+        string file = new Version(v.Major, v.Minor, v.Build, revision).ToString();
+
+        // VS_FIXEDFILEINFO: Windows NT application, with the matching file and product version.
+        uint[] fields = { 0xFEEF04BD, 0x00010000, high, low, high, low, 0x3f, 0, 0x00040004, 1, 0, 0, 0 };
+        byte[] fixedInfo = new byte[fields.Length * 4];
+        for (int i = 0; i < fields.Length; ++i) Put32(fixedInfo, i * 4, fields[i]);
+        byte[] strings = VersionBlock("StringFileInfo", true, new byte[0],
+            VersionBlock("040904B0", true, new byte[0],
+                VersionString("FileDescription", "VI"),
+                VersionString("FileVersion", file),
+                VersionString("OriginalFilename", "VI-Engine.exe"),
+                VersionString("ProductName", "VI"),
+                VersionString("ProductVersion", release)));
+        byte[] translations = VersionBlock("VarFileInfo", true, new byte[0],
+            VersionBlock("Translation", false, new byte[] { 0x09, 0x04, 0xB0, 0x04 }));
+        return VersionBlock("VS_VERSION_INFO", false, fixedInfo, strings, translations);
+    }
+
+    private static byte[] ResourceTree(Icon icon, byte[] version, uint rva)
     {
         const uint Directory = 0x80000000;
-        const int RootSize = 32;
+        int typeCount = version == null ? 2 : 3;
         int imageCount = icon.Images.Length;
-        int imageType = RootSize;
+        int imageType = 16 + 8 * typeCount;
         int groupType = imageType + 16 + 8 * imageCount;
-        int language = groupType + 24;
-        int entry = language + 24 * (imageCount + 1);
-        int payload = entry + 16 * (imageCount + 1);
+        int versionType = groupType + 24;
+        int language = versionType + (version == null ? 0 : 24);
+        int terminalCount = imageCount + typeCount - 1;
+        int entry = language + 24 * terminalCount;
+        int payload = entry + 16 * terminalCount;
         int size = payload + Align(icon.Group.Length, 4);
         foreach (byte[] bytes in icon.Images) size = checked(size + Align(bytes.Length, 4));
+        if (version != null) size = checked(size + Align(version.Length, 4));
         byte[] data = new byte[size];
 
         // the pe tree has numeric type, name, and neutral-language levels.
         // directory links are relative to the tree; payload links are rvas.
-        Put16(data, 14, 2);
+        Put16(data, 14, (ushort)typeCount);
         Put32(data, 16, IconImage);
         Put32(data, 20, Directory | (uint)imageType);
         Put32(data, 24, IconGroup);
         Put32(data, 28, Directory | (uint)groupType);
         Put16(data, imageType + 14, (ushort)imageCount);
         Put16(data, groupType + 14, 1);
-        for (int i = 0; i <= imageCount; ++i)
+        if (version != null)
+        {
+            Put32(data, 32, VersionResource);
+            Put32(data, 36, Directory | (uint)versionType);
+            Put16(data, versionType + 14, 1);
+        }
+        for (int i = 0; i < terminalCount; ++i)
         {
             bool group = i == imageCount;
-            int name = group ? groupType + 16 : imageType + 16 + 8 * i;
-            byte[] bytes = group ? icon.Group : icon.Images[i];
-            Put32(data, name, group ? GroupId : (uint)(i + 1));
+            bool versionEntry = i > imageCount;
+            int name = versionEntry ? versionType + 16 : group ? groupType + 16 : imageType + 16 + 8 * i;
+            byte[] bytes = versionEntry ? version : group ? icon.Group : icon.Images[i];
+            Put32(data, name, versionEntry ? 1u : group ? GroupId : (uint)(i + 1));
             Put32(data, name + 4, Directory | (uint)language);
             Put16(data, language + 14, 1);
             Put32(data, language + 20, (uint)entry);
@@ -203,7 +274,7 @@ public static class ViEngineIconResource
         }
     }
 
-    public static void Embed(string original, string output, string iconPath)
+    public static void Embed(string original, string output, string iconPath, string release)
     {
         Image source = new Image(original);
         source.RequireResourceFree();
@@ -225,7 +296,7 @@ public static class ViEngineIconResource
         foreach (Section existing in source.Sections.Values)
             Require((ulong)existing.Address + Math.Max(existing.VirtualSize, (uint)existing.Length) <= (uint)address,
                     "The resource section would overlap an original section.");
-        byte[] resources = ResourceTree(new Icon(iconPath), (uint)address);
+        byte[] resources = ResourceTree(new Icon(iconPath), VersionInfo(release), (uint)address);
         int rawSize = Align(resources.Length, fileAlignment);
         int imageSize = Align(checked(address + resources.Length), sectionAlignment);
         byte[] result = new byte[checked(offset + rawSize)];
@@ -265,7 +336,7 @@ public static class ViEngineIconResource
             || (at >= image.Resource && at < image.Resource + 8);
     }
 
-    private static void VerifyResources(string path, Icon icon)
+    private static void VerifyResources(string path, Icon icon, byte[] version)
     {
         IntPtr module = LoadLibraryEx(path, IntPtr.Zero, DataFileImageResource);
         Win32(module != IntPtr.Zero, "LoadLibraryEx resource-only");
@@ -273,33 +344,37 @@ public static class ViEngineIconResource
         {
             var types = new HashSet<long>();
             Win32(EnumResourceTypes(module, (m, type, state) => types.Add(type.ToInt64()), IntPtr.Zero), "EnumResourceTypes");
-            Require(types.SetEquals(new long[] { IconImage, IconGroup }), "Unexpected PE resource type.");
-            foreach (int kind in new int[] { IconGroup, IconImage })
+            int[] expectedTypes = version == null
+                ? new int[] { IconImage, IconGroup }
+                : new int[] { IconImage, IconGroup, VersionResource };
+            Require(types.Count == expectedTypes.Length, "Unexpected PE resource type count.");
+            foreach (int kind in expectedTypes)
             {
+                Require(types.Contains(kind), "Missing PE resource type.");
                 IntPtr type = (IntPtr)kind;
                 var names = new HashSet<long>();
                 Win32(EnumResourceNames(module, type, (m, t, name, state) => names.Add(name.ToInt64()), IntPtr.Zero), "EnumResourceNames");
                 int first = kind == IconGroup ? GroupId : 1;
-                int count = kind == IconGroup ? 1 : icon.Images.Length;
-                Require(names.Count == count, "Unexpected number of icon resources.");
+                int count = kind == IconImage ? icon.Images.Length : 1;
+                Require(names.Count == count, "Unexpected number of resources.");
                 for (int i = 0; i < count; ++i)
                 {
                     IntPtr name = (IntPtr)(first + i);
-                    Require(names.Contains(first + i), "Missing icon resource.");
+                    Require(names.Contains(first + i), "Missing PE resource.");
                     var languages = new HashSet<ushort>();
                     Win32(EnumResourceLanguages(module, type, name, (m, t, n, language, state) => languages.Add(language), IntPtr.Zero), "EnumResourceLanguages");
                     Require(languages.SetEquals(new ushort[] { 0 }), "Unexpected icon resource language.");
                     IntPtr found = FindResourceEx(module, type, name, 0);
                     Win32(found != IntPtr.Zero, "FindResourceEx");
-                    byte[] expected = kind == IconGroup ? icon.Group : icon.Images[i];
-                    Require(SizeofResource(module, found) == expected.Length, "Icon resource size differs.");
+                    byte[] expected = kind == VersionResource ? version : kind == IconGroup ? icon.Group : icon.Images[i];
+                    Require(SizeofResource(module, found) == expected.Length, "PE resource size differs.");
                     IntPtr resource = LoadResource(module, found);
                     Win32(resource != IntPtr.Zero, "LoadResource");
                     IntPtr data = LockResource(resource);
                     Require(data != IntPtr.Zero, "Could not read the icon resource.");
                     byte[] actual = new byte[expected.Length];
                     Marshal.Copy(data, actual, 0, actual.Length);
-                    EqualBytes(expected, 0, actual, 0, actual.Length, "Icon resource bytes differ.");
+                    EqualBytes(expected, 0, actual, 0, actual.Length, "PE resource bytes differ.");
                 }
             }
         }
@@ -309,7 +384,7 @@ public static class ViEngineIconResource
         }
     }
 
-    public static void Verify(string original, string output, string iconPath)
+    public static void Verify(string original, string output, string iconPath, string release)
     {
         Image source = new Image(original);
         source.RequireResourceFree();
@@ -335,7 +410,14 @@ public static class ViEngineIconResource
             EqualBytes(source.Data, before.Header, result.Data, after.Header, 40, "Changed original PE section layout: " + entry.Key);
             EqualBytes(source.Data, before.Offset, result.Data, after.Offset, before.Length, "Changed original PE section bytes: " + entry.Key);
         }
-        VerifyResources(output, new Icon(iconPath));
+        VerifyResources(output, new Icon(iconPath), VersionInfo(release));
+        if (!String.IsNullOrEmpty(release))
+        {
+            var info = System.Diagnostics.FileVersionInfo.GetVersionInfo(output);
+            Require(info.FileDescription == "VI" && info.ProductName == "VI" &&
+                    info.OriginalFilename == "VI-Engine.exe" && info.ProductVersion == release,
+                    "Windows did not read the expected engine version metadata.");
+        }
     }
 }
 '@
@@ -347,13 +429,13 @@ if (!$VerifyOnly) {
     if (!(Test-Path -LiteralPath $parent -PathType Container)) { throw "Create the output folder first: $parent" }
     $temporary = Join-Path $parent ('.vi-engine-icon-' + [Guid]::NewGuid().ToString('N') + '.exe')
     try {
-        [ViEngineIconResource]::Embed($sourcePath, $temporary, $iconPath)
-        [ViEngineIconResource]::Verify($sourcePath, $temporary, $iconPath)
+        [ViEngineIconResource]::Embed($sourcePath, $temporary, $iconPath, $Version)
+        [ViEngineIconResource]::Verify($sourcePath, $temporary, $iconPath, $Version)
         [IO.File]::Move($temporary, $outputPath)
     } finally {
         if (Test-Path -LiteralPath $temporary -PathType Leaf) { Remove-Item -LiteralPath $temporary }
     }
 } else {
-    [ViEngineIconResource]::Verify($sourcePath, $outputPath, $iconPath)
+    [ViEngineIconResource]::Verify($sourcePath, $outputPath, $iconPath, $Version)
 }
 Write-Output "Verified all original PE section bytes and the embedded icon: $outputPath"

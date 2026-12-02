@@ -280,6 +280,21 @@ internal static class ViRuntime
         yield return "--set";
         yield return "VI_TEXTURE_SPLIT_SMALL=1";
         yield return "--set";
+        yield return "VI_TEXTURE_SPAN_EXACT_HEAD=1";
+        yield return "--set";
+        yield return "VI_TEXTURE_POOL_FAST_COUNT=1";
+        yield return "--set";
+        yield return "VI_FG_WARMUP_ACTUAL_BACKEND=1";
+        yield return "--set";
+        yield return "VI_WINDOW_BRAND=1";
+        if (supportsFramegen && (settings.Framegen >= 2 || settings.FramegenReady) && settings.FramegenType != "dlss")
+        {
+            yield return "--set";
+            yield return "VI_STREAMLINE_FSR_PRESENT=1";
+            yield return "--set";
+            yield return "VICTORY_STREAMLINE_PRESENT=1";
+        }
+        yield return "--set";
         yield return "VI_FRAMEGEN_HOTKEY=F2";
         if (output720)
         {

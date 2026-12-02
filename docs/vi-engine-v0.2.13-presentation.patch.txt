@@ -1,0 +1,518 @@
+diff --git a/apps/victory/src/play.rs b/apps/victory/src/play.rs
+index 6a13734..a851837 100644
+--- a/apps/victory/src/play.rs
++++ b/apps/victory/src/play.rs
+@@ -1019,8 +1019,12 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
+         && let Some(mark) = warmup_mark(&home, &program)
+         && !mark.exists()
+     {
+-        println!("First start of this version of victory.exe: the game restarts by itself {WARMUP_SECONDS} seconds after it");
+-        println!("loads into the game (press A at the title screen), once (a new version's first run otherwise stays at about 14 fps).");
++        // VI_FG_WARMUP_ACTUAL_BACKEND=1 leaves the announcement to the presenter,
++        // which can tell whether streamline actually owns the swap chain.
++        if !s.get("VI_FG_WARMUP_ACTUAL_BACKEND").is_some_and(|v| v == "1") {
++            println!("First start of this version of victory.exe: the game restarts by itself {WARMUP_SECONDS} seconds after it");
++            println!("loads into the game (press A at the title screen), once (a new version's first run otherwise stays at about 14 fps).");
++        }
+         s.insert("VICTORY_WARMUP_RESTART".to_owned(), WARMUP_SECONDS.to_string());
+         s.insert("VICTORY_WARMUP_MARK".to_owned(), mark.to_string_lossy().into_owned());
+     }
+diff --git a/crates/victory-gpu/src/descriptor/host.rs b/crates/victory-gpu/src/descriptor/host.rs
+index d331dd4..7e6237e 100644
+--- a/crates/victory-gpu/src/descriptor/host.rs
++++ b/crates/victory-gpu/src/descriptor/host.rs
+@@ -671,6 +671,8 @@ pub(crate) enum Rule {
+     /// address range of an older texture's larger levels says nothing.
+     #[default]
+     Start,
++    /// Like [`Rule::Start`], with each head limited to its texture's size.
++    StartSized,
+     /// Whenever their spans at full size overlap (the rule until run
+     /// 188, where it made null the slots of textures packed as above:
+     /// each view written took its neighbours out of the queue and off the
+@@ -735,6 +737,16 @@ impl Spans {
+                 .range(start.saturating_sub(HEAD - 1)..start.saturating_add(HEAD))
+                 .map(|(at, _)| *at)
+                 .collect(),
++            Rule::StartSized => {
++                // the ranges are metadata for title memory; no texture bytes
++                // move. keeping adjacent small views lets shaders still use them.
++                let head_end = end.min(start.saturating_add(HEAD));
++                self.by_start
++                    .range(start.saturating_sub(HEAD - 1)..head_end)
++                    .filter(|&(&at, &(old_end, _))| at >= start || old_end > start)
++                    .map(|(&at, _)| at)
++                    .collect()
++            }
+             Rule::Overlap | Rule::Never => self.overlapping(start, end),
+         };
+         let mut stale = Vec::new();
+@@ -924,12 +936,14 @@ pub(crate) static STALE: [std::sync::atomic::AtomicU64; 5] =
+ /// ([`Rule`]): where it starts in the block of their smallest levels, by
+ /// default; `VICTORY_STALE_TEXTURES=0`: never, as before;
+ /// `VICTORY_STALE_TEXTURES=overlap`: wherever their spans overlap, the rule
+-/// until run 188.
++/// until run 188. `VI_TEXTURE_SPAN_EXACT_HEAD=1` caps the default rule's head
++/// blocks at the texture size so adjacent small views stay live (#1391).
+ fn stale_rule() -> Rule {
+     static RULE: std::sync::OnceLock<Rule> = std::sync::OnceLock::new();
+     *RULE.get_or_init(|| match std::env::var("VICTORY_STALE_TEXTURES").as_deref() {
+         Ok("0") => Rule::Never,
+         Ok("overlap") => Rule::Overlap,
++        _ if std::env::var_os("VI_TEXTURE_SPAN_EXACT_HEAD").is_some_and(|v| v == "1") => Rule::StartSized,
+         _ => Rule::Start,
+     })
+ }
+@@ -6362,6 +6376,31 @@ mod tests {
+         assert_eq!(spans.by_slot.get(&9), Some(&b));
+     }
+
++    #[test]
++    fn adjacent_small_texture_heads_stay_in_either_order() {
++        let left = (1, 0x10000, 0x10100);
++        let right = (2, 0x10100, 0x10300);
++        for pair in [[left, right], [right, left]] {
++            let mut spans = Spans { rule: Rule::StartSized, ..Spans::default() };
++            for (slot, start, end) in pair {
++                assert!(spans.note(slot, start, end, true).is_empty());
++            }
++            assert_eq!(spans.by_slot.get(&1), Some(&left.1));
++            assert_eq!(spans.by_slot.get(&2), Some(&right.1));
++        }
++    }
++
++    #[test]
++    fn an_overlapping_small_texture_head_replaces_its_neighbours() {
++        let mut spans = Spans { rule: Rule::StartSized, ..Spans::default() };
++        assert!(spans.note(1, 0x10000, 0x10100, true).is_empty());
++        assert!(spans.note(2, 0x10100, 0x10300, true).is_empty());
++        assert!(spans.note(3, 0x10300, 0x10400, true).is_empty());
++        assert_eq!(spans.note(4, 0x100f0, 0x10300, true), [1, 2]);
++        assert_eq!(spans.by_slot.get(&3), Some(&0x10300));
++        assert_eq!(spans.by_slot.get(&4), Some(&0x100f0));
++    }
++
+     /// A texture written where another starts replaces it: at the same
+     /// address with another length, or inside the block of its smallest
+     /// levels. The packed neighbours of the one replaced stay.
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index aab4018..d7807db 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -9979,6 +9979,9 @@ fn check_output_720p(chain: &IDXGISwapChain3, output: (u32, u32), format: DXGI_F
+
+ struct Presenter {
+     swap_chain: IDXGISwapChain3,
++    /// when streamline wraps the fidelityfx chain, hold its sdk interface
++    /// while fidelityfx's frame-generation context still uses it.
++    _fsr_swap_chain: Option<IDXGISwapChain3>,
+     width: u32,
+     height: u32,
+     format: DXGI_FORMAT,
+@@ -10956,7 +10959,7 @@ impl Host {
+                 output_720p,
+                 scaled_colors: fg_colors.as_ref(),
+             };
+-            crate::streamline::fsr::before_present(&self.device, &p.swap_chain, list, format, fg_planes);
++            crate::streamline::fsr::before_present(&self.device, list, format, fg_planes);
+             copy.close();
+             let flown = match slot {
+                 Some(i) => {
+@@ -11030,6 +11033,7 @@ impl Host {
+             None => window(width, height)?,
+         };
+         PRESENTED_WINDOW.store(hwnd.0 as usize, Ordering::Release);
++        post_window_brand(hwnd);
+         set_window_icons(hwnd);
+         self.log_video_memory("right before the swap chain is made");
+         // SAFETY: plain object creation for our window.
+@@ -11061,7 +11065,19 @@ impl Host {
+                     .CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None)
+                     .and_then(|s| s.cast::<IDXGISwapChain3>())
+             });
+-            let swap_chain = if let Some(swap_chain) = fsr { swap_chain } else { match proxied {
++            let mut fsr_swap_chain = None;
++            let swap_chain = if let Some(swap_chain) = fsr {
++                // VI_STREAMLINE_FSR_PRESENT=1 lets the dlss upscaler retire its
++                // resources via the common present hook even with an fsr chain.
++                // only the presentation interface changes; no frame bytes move.
++                static HOOK: OnceLock<bool> = OnceLock::new();
++                if *HOOK.get_or_init(|| std::env::var_os("VI_STREAMLINE_FSR_PRESENT").is_some_and(|v| v == "1")) {
++                    fsr_swap_chain = Some(swap_chain.clone());
++                    crate::streamline::present_hooked(swap_chain)
++                } else {
++                    swap_chain
++                }
++            } else { match proxied {
+                 Some(Ok(swap_chain)) => {
+                     crate::streamline::swap_chain_made(true, None);
+                     // Frame generation must be off across a change between
+@@ -11090,6 +11106,7 @@ impl Host {
+             let meter = Meter::new(&swap_chain);
+             Ok(Presenter {
+                 swap_chain,
++                _fsr_swap_chain: fsr_swap_chain,
+                 width,
+                 height,
+                 format,
+@@ -11804,6 +11821,26 @@ fn set_window_icons(hwnd: HWND) {
+     }
+ }
+
++/// VI_WINDOW_BRAND=1 gives the selected game window the release caption.
++fn window_brand() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VI_WINDOW_BRAND").is_some_and(|v| v == "1"))
++}
++
++fn post_window_brand(hwnd: HWND) {
++    if !window_brand() {
++        return;
++    }
++    static MESSAGE: OnceLock<u32> = OnceLock::new();
++    // SAFETY: this process and the title window procedure use this name.
++    let message = *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("VI.BrandGameWindow.v1")) });
++    if message != 0 {
++        // SAFETY: the selected window belongs to this process. No pointer
++        // crosses threads; the window thread changes the caption itself.
++        let _ = unsafe { PostMessageW(Some(hwnd), message, WPARAM(0), LPARAM(0)) };
++    }
++}
++
+ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
+     const CLASS: PCWSTR = w!("VIctory");
+     // SAFETY: registers our class once and creates a window of it.
+@@ -11831,7 +11868,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
+         CreateWindowExW(
+             WINDOW_EX_STYLE(0),
+             CLASS,
+-            w!("VIctory"),
++            if window_brand() { w!("VI") } else { w!("VIctory") },
+             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+             CW_USEDEFAULT,
+             CW_USEDEFAULT,
+diff --git a/crates/victory-gpu/src/host/menu.rs b/crates/victory-gpu/src/host/menu.rs
+index 2e54d32..9cfae87 100644
+--- a/crates/victory-gpu/src/host/menu.rs
++++ b/crates/victory-gpu/src/host/menu.rs
+@@ -246,6 +246,10 @@ pub(crate) fn warmup_seconds() -> Option<u64> {
+     get("VICTORY_WARMUP_RESTART").parse().ok().filter(|s| *s > 0)
+ }
+
++fn warmup_restart_allowed(actual_only: bool, backend: impl FnOnce() -> Option<&'static str>) -> bool {
++    !actual_only || backend() == Some("DLSS")
++}
++
+ /// Marks this victory.exe as warmed up, whether it went down. Only a
+ /// written mark can end the warm-up: the launcher arms a new one whenever
+ /// none exists (`apps/victory/src/play.rs`, `warmup_mark`), so the write's
+@@ -816,6 +820,14 @@ impl Menu {
+         if DONE.load(Ordering::Relaxed) {
+             return;
+         }
++        // VI_FG_WARMUP_ACTUAL_BACKEND=1 waits for the presenter to confirm an
++        // actual dlss-g swap chain. auto also arms the timer on cards that
++        // reject dlss-g and use the fsr or native presenter instead.
++        static ACTUAL_ONLY: OnceLock<bool> = OnceLock::new();
++        let actual_only = *ACTUAL_ONLY.get_or_init(|| get("VI_FG_WARMUP_ACTUAL_BACKEND") == "1");
++        if !warmup_restart_allowed(actual_only, crate::streamline::framegen_kind) {
++            return;
++        }
+         let ever = crate::list::draws_ever();
+         let this_frame = ever.saturating_sub(LAST.swap(ever, Ordering::Relaxed));
+         if BEGAN.get().is_none() && this_frame < SCENE_DRAWS {
+@@ -1107,6 +1119,14 @@ impl Menu {
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn warmup_restart_uses_the_backend_only_when_requested() {
++        assert!(warmup_restart_allowed(false, || panic!("legacy mode need not query the backend")));
++        assert!(warmup_restart_allowed(true, || Some("DLSS")));
++        assert!(!warmup_restart_allowed(true, || Some("FSR 3")));
++        assert!(!warmup_restart_allowed(true, || None));
++    }
++
+     #[test]
+     fn framegen_hotkey_keeps_default_and_legacy_bindings() {
+         let default = MenuKeys { settings: VK_F1, framegen: None };
+diff --git a/crates/victory-gpu/src/pool.rs b/crates/victory-gpu/src/pool.rs
+index 8efca7f..f86546b 100644
+--- a/crates/victory-gpu/src/pool.rs
++++ b/crates/victory-gpu/src/pool.rs
+@@ -211,6 +211,8 @@ struct Block<B> {
+     since: u64,
+ }
+
++type BlockCount = fn() -> Option<&'static AtomicUsize>;
++
+ struct Pool<B> {
+     /// `None`: a block let go, its place to be used again.
+     blocks: Vec<Option<Block<B>>>,
+@@ -220,11 +222,17 @@ struct Pool<B> {
+     spare: usize,
+     most: usize,
+     retry_growth_at: u64,
++    block_count: Option<BlockCount>,
+ }
+
+ impl<B: Clone> Pool<B> {
+     const fn new(most: usize) -> Pool<B> {
+-        Pool { blocks: Vec::new(), resting: VecDeque::new(), spare: 0, most, retry_growth_at: 0 }
++        Pool { blocks: Vec::new(), resting: VecDeque::new(), spare: 0, most, retry_growth_at: 0, block_count: None }
++    }
++
++    const fn with_block_count(mut self, count: BlockCount) -> Self {
++        self.block_count = Some(count);
++        self
+     }
+
+     /// A piece of `len` bytes and the memory it lies in, and whether that
+@@ -317,6 +325,9 @@ impl<B: Clone> Pool<B> {
+             }
+         };
+         self.blocks[i] = Some(Block { memory, free: Ranges::new(BLOCK), used_to: 0, made, since: crate::host::now_ms() });
++        if let Some(count) = self.block_count.and_then(|get| get()) {
++            count.fetch_add(1, Ordering::Relaxed);
++        }
+         i
+     }
+
+@@ -346,11 +357,16 @@ impl<B: Clone> Pool<B> {
+         let most = limit.min(self.most);
+         let previous = std::mem::replace(&mut self.spare, most);
+         if sweep || any || most < previous {
++            let block_count = self.block_count.and_then(|get| get());
+             let mut spare = 0;
+             for block in &mut self.blocks {
+                 if block.as_ref().is_some_and(|b| b.free.whole(BLOCK)) {
+                     spare += 1;
+                     if spare > most {
++                        // stop crediting the heap before releasing its last pool reference.
++                        if let Some(count) = block_count {
++                            count.fetch_sub(1, Ordering::Relaxed);
++                        }
+                         *block = None;
+                         LET_GO[0].fetch_add(1, Ordering::Relaxed);
+                         LET_GO[1].fetch_add(BLOCK, Ordering::Relaxed);
+@@ -425,8 +441,8 @@ struct Upload(ID3D12Resource, *mut u8);
+ // SAFETY: the mapping is written by the owners of its pieces, each its own.
+ unsafe impl Send for Upload {}
+
+-static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT));
+-static SMALL_TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT));
++static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT).with_block_count(fast_texture_count));
++static SMALL_TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT).with_block_count(fast_texture_count));
+ static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::new(STAGING_KEPT));
+
+ /// `VI_TEXTURE_SPLIT_SMALL=1` separates heap alignments for an A/B test.
+@@ -461,7 +477,20 @@ pub(crate) fn texture_room() -> u64 {
+     (texture_blocks() as u64 * BLOCK).saturating_sub(HELD.load(Ordering::Relaxed))
+ }
+
++/// `VI_TEXTURE_POOL_FAST_COUNT=1` lets the texture budget read one shared
++/// total without locking either pool on a recording thread. pool mutations
++/// publish under the owning lock; readers use only the number, not the
++/// blocks or their texture bytes. no copies change.
++fn fast_texture_count() -> Option<&'static AtomicUsize> {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    static BLOCKS: AtomicUsize = AtomicUsize::new(0);
++    ON.get_or_init(|| std::env::var_os("VI_TEXTURE_POOL_FAST_COUNT").is_some_and(|v| v == "1")).then_some(&BLOCKS)
++}
++
+ fn texture_blocks() -> usize {
++    if let Some(count) = fast_texture_count() {
++        return count.load(Ordering::Relaxed);
++    }
+     let regular = lock(&TEXTURES).blocks();
+     regular + if small_apart() { lock(&SMALL_TEXTURES).blocks() } else { 0 }
+ }
+@@ -961,6 +990,46 @@ mod tests {
+         }
+     }
+
++    #[test]
++    fn texture_block_total_tracks_both_pools_and_ignores_staging() {
++        static BLOCKS: AtomicUsize = AtomicUsize::new(0);
++        fn count() -> Option<&'static AtomicUsize> { Some(&BLOCKS) }
++        let regular = std::thread::spawn(|| {
++            let mut pool = Pool::new(2).with_block_count(count);
++            pool.add(1u32, 0);
++            pool.add(2, 0);
++            pool
++        });
++        let mut small = Pool::new(2).with_block_count(count);
++        let (piece, ..) = small.take(BLOCK / 2, 4096, 0, || Some(3u32)).unwrap();
++        let mut regular = regular.join().unwrap();
++
++        let assert_count = |regular: &Pool<u32>, small: &Pool<u32>, count| {
++            assert_eq!(regular.blocks() + small.blocks(), count);
++            assert_eq!(BLOCKS.load(Ordering::Relaxed), count);
++        };
++        assert_count(&regular, &small, 3);
++
++        small.give(piece, 0);
++        small.reclaim(REST - 1, 0, true);
++        assert_count(&regular, &small, 3);
++        small.reclaim(REST, 0, true);
++        assert_count(&regular, &small, 2);
++
++        regular.reclaim(REST, 1, true);
++        assert_count(&regular, &small, 1);
++        assert_eq!(regular.add(4, 0), 1);
++        assert_count(&regular, &small, 2);
++
++        let mut staging = Pool::new(STAGING_KEPT);
++        staging.add(5u32, 0);
++        staging.reclaim(0, 0, true);
++        assert_count(&regular, &small, 2);
++
++        regular.reclaim(REST, 0, true);
++        assert_count(&regular, &small, 0);
++    }
++
+     #[test]
+     fn ranges_are_cut_aligned_and_join_again() {
+         let mut r = Ranges::new(1024);
+diff --git a/crates/victory-gpu/src/streamline/fsr.rs b/crates/victory-gpu/src/streamline/fsr.rs
+index d5fdc97..ca82640 100644
+--- a/crates/victory-gpu/src/streamline/fsr.rs
++++ b/crates/victory-gpu/src/streamline/fsr.rs
+@@ -278,7 +278,8 @@ static HUDLESS_GIVEN: AtomicU64 = AtomicU64::new(0);
+ /// frame ids.
+ struct Live {
+     swap_chain_context: Box<Context>,
+-    /// The swap chain (not a reference of ours: the presenter holds it).
++    /// The FidelityFX interface. The presenter holds this reference even
++    /// when its presentation calls go through a Streamline proxy.
+     swap_chain: *mut c_void,
+     /// The context and what it was made for: display and largest render size,
+     /// back buffer format, flags, and the format of the colour without the
+@@ -517,7 +518,6 @@ unsafe extern "C" fn generate(params: *mut Header, user: *mut c_void) -> u32 {
+ /// the scene.
+ pub(crate) fn before_present(
+     device: &ID3D12Device,
+-    swap_chain: &IDXGISwapChain3,
+     list: &ID3D12GraphicsCommandList,
+     format: DXGI_FORMAT,
+     planes: super::Planes<'_>,
+@@ -665,7 +665,7 @@ pub(crate) fn before_present(
+     let on = prepared && wanted;
+     let mut configure = ConfigureFrameGeneration {
+         header: Header::new(CONFIGURE_FRAMEGENERATION),
+-        swap_chain: swap_chain.as_raw(),
++        swap_chain: live.swap_chain,
+         present_callback: std::ptr::null(),
+         present_callback_user: std::ptr::null_mut(),
+         frame_generation_callback: Some(generate),
+diff --git a/crates/victory-hle/src/modules/lifecycle.rs b/crates/victory-hle/src/modules/lifecycle.rs
+index e6f96eb..8c6bd85 100644
+--- a/crates/victory-hle/src/modules/lifecycle.rs
++++ b/crates/victory-hle/src/modules/lifecycle.rs
+@@ -99,6 +99,8 @@ pub extern "system" fn UnregisterAppConstrainedChangeNotification(registration:
+ /// `title_window` looks for this property by its name too, to know the
+ /// title's window from the others of the process.
+ const TITLE_PROC: PCWSTR = w!("victory.wndproc");
++const BRAND_CAPTION: PCWSTR = w!("VI");
++const BRAND_PROP: PCWSTR = w!("vi.window.caption");
+
+ /// Fullscreen, the English keyboard and the mouse capture are asked for
+ /// (`=1`, or the F1 menu): left unset, the window and input stay as before.
+@@ -106,6 +108,19 @@ pub(super) fn enabled(name: &str) -> bool {
+     std::env::var_os(name).is_some_and(|v| v == "1")
+ }
+
++/// `VI_WINDOW_BRAND=1` accepts the presenter's notification on the window's
++/// own thread. The notification selects the presentation window alone.
++fn window_brand_message() -> u32 {
++    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *MESSAGE.get_or_init(|| {
++        if !enabled("VI_WINDOW_BRAND") {
++            return 0;
++        }
++        // SAFETY: the name, also registered by the presenter, is static.
++        unsafe { wm::RegisterWindowMessageW(w!("VI.BrandGameWindow.v1")) }
++    })
++}
++
+ fn fullscreen(hwnd: HWND) {
+     if !enabled("VICTORY_FULLSCREEN") {
+         return;
+@@ -538,6 +553,16 @@ extern "system" fn window_proc(
+     wparam: WPARAM,
+     lparam: LPARAM,
+ ) -> LRESULT {
++    if message >= 0xc000 && message == window_brand_message() {
++        // SAFETY: this procedure runs on the window's owning thread. the
++        // property and nested WM_SETTEXT point to a static caption.
++        unsafe {
++            if wm::SetPropW(hwnd, BRAND_PROP, BRAND_CAPTION.cast_mut().cast()) != 0 {
++                wm::SetWindowTextW(hwnd, BRAND_CAPTION);
++            }
++        }
++        return 0;
++    }
+     capture_mouse_message(hwnd, message, wparam, lparam);
+     #[cfg(feature = "diagnostics")]
+     victory_gpu::request_game_window_capture(hwnd, message, wparam, lparam);
+@@ -577,9 +602,16 @@ extern "system" fn window_proc(
+     // SAFETY: the procedure `hook` stored, called the way the system would.
+     let result = unsafe {
+         let title = wm::GetPropW(hwnd, TITLE_PROC);
++        let lparam = if message == wm::WM_SETTEXT {
++            let caption = wm::GetPropW(hwnd, BRAND_PROP);
++            if caption.is_null() { lparam } else { caption as LPARAM }
++        } else {
++            lparam
++        };
+         if message == wm::WM_NCDESTROY {
+             victory_gpu::forget_game_window(hwnd);
+             wm::RemovePropW(hwnd, TITLE_PROC);
++            wm::RemovePropW(hwnd, BRAND_PROP);
+         }
+         let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
+         wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
+@@ -895,6 +927,43 @@ mod tests {
+         }
+     }
+
++    #[test]
++    fn only_the_presentation_window_keeps_its_vi_caption() {
++        let null = std::ptr::null_mut();
++        let make_window = || {
++            CreateWindowExW(0, w!("STATIC"), w!("initial"), 0, 0, 0, 10, 10, null, null, null, null)
++        };
++        let game = make_window();
++        let other = make_window();
++        assert!(!game.is_null() && !other.is_null());
++        // SAFETY: this test thread owns both hidden windows and the text buffers.
++        let (initial, changed, other_changed) = unsafe {
++            let caption = |hwnd| {
++                let mut text = [0u16; 16];
++                let len = wm::GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32);
++                String::from_utf16_lossy(&text[..len as usize])
++            };
++            let message = wm::RegisterWindowMessageW(w!("VI.BrandGameWindow.v1"));
++            assert_ne!(message, 0);
++            assert_ne!(wm::PostMessageW(game, message, 0, 0), 0);
++            let mut posted = wm::MSG::default();
++            assert_ne!(wm::PeekMessageW(&mut posted, game, message, message, wm::PM_REMOVE), 0);
++            wm::DispatchMessageW(&posted);
++            let initial = caption(game);
++            wm::SetWindowTextW(game, w!("guest update"));
++            wm::SetWindowTextW(other, w!("other update"));
++            let changed = caption(game);
++            let other_changed = caption(other);
++            wm::DestroyWindow(game);
++            wm::DestroyWindow(other);
++            (initial, changed, other_changed)
++        };
++        let branded = enabled("VI_WINDOW_BRAND");
++        assert_eq!(initial, if branded { "VI" } else { "initial" });
++        assert_eq!(changed, if branded { "VI" } else { "guest update" });
++        assert_eq!(other_changed, "other update");
++    }
++
+     thread_local! {
+         /// The system commands `recording` received, low four bits cleared.
+         static COMMANDS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };

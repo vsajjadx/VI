@@ -5,11 +5,19 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+
+#if DIRECT_PLAY
+[assembly: AssemblyTitle("VI")]
+#else
+[assembly: AssemblyTitle("VI Settings")]
+#endif
+[assembly: AssemblyProduct("VI")]
 
 internal sealed class VisionLauncher : Form
 {
