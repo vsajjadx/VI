@@ -283,13 +283,17 @@ internal static class ViRuntime
         yield return "VI_TEXTURE_TARGET_RESERVE=1";
         bool measuredNative = settings.Profile == "series-s" && settings.Resolution == "1080" &&
             settings.Dlss == "quality" && settings.Framegen == 0;
-        // the measured native profile used the normal pool and split small texture views.
+        // the split texture heaps and the 2 gib target reserve kept the tested series s route populated.
         yield return "--set";
-        yield return measuredNative ? "VICTORY_POOL_SMALL=0" : "VICTORY_POOL_SMALL=1";
+        yield return "VICTORY_POOL_SMALL=1";
         yield return "--set";
-        yield return measuredNative ? "VI_POOL_SMALL=0" : "VI_POOL_SMALL=1";
+        yield return "VI_POOL_SMALL=1";
         if (measuredNative)
         {
+            yield return "--set";
+            yield return "VICTORY_CARD_ROOM_FOR_TARGETS_MB=2048";
+            yield return "--set";
+            yield return "VI_CARD_ROOM_FOR_TARGETS_MB=2048";
             yield return "--set";
             yield return "VICTORY_PLACED_READS=0";
             yield return "--set";
