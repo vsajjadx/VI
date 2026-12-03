@@ -291,6 +291,8 @@ internal static class ViRuntime
             // the alder lake dx12 engine averaged 24.18 and 23.51 fps with these switches.
             yield return "--no-framegen-ready";
             foreach (string value in new[] {
+                "VI_ALIAS_DIRECT_COPY=1", "VI_SCOPED_INDIRECT_BATCH=1", "VI_BATCH_DYNAMIC_RELEASE=1",
+                "VI_GRAPHICS_ROOT_WORDS=1", "VI_SCRATCH_PRE_RESIDENT=1", "VI_SCRATCH_RIGHTSIZE=1",
                 "VI_READ_ONLY_DEPTH_TWIN=1", "VI_JOIN_WRITES_CACHE=1", "VI_CARD_HOLDER_INDEX=1",
                 "VI_SEND_OVERLAP_RECORD=1", "VI_CARD_COMPARE_WAVE_FOLD=1",
                 "VICTORY_THIN_THREADS=4", "VICTORY_WIDE_THREADS=4",
