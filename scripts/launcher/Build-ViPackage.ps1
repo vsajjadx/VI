@@ -8,7 +8,8 @@ param(
     [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$EngineSourceCommit,
     [string]$WaterCompiler,
     [string]$WaterCompilerSource,
-    [switch]$AlderLakeDx12
+    [switch]$AlderLakeDx12,
+    [switch]$Native2404
 )
 $ErrorActionPreference = 'Stop'
 
@@ -58,6 +59,13 @@ function Get-ExportedSourceFiles([string]$Directory) {
 }
 
 $Engine = (Resolve-Path -LiteralPath $Engine).Path
+if ($Native2404) {
+    $measured = 'F8869080E6A5F80FE685E04C8D6AE3CF' + '6605CD22C731CC84C82DF021B9AD54EF'
+    if (!$AlderLakeDx12 -or $Version -ne '0.2.16' -or
+        (Get-FileHash -LiteralPath $Engine -Algorithm SHA256).Hash -ne $measured) {
+        throw 'Select the measured 0.2.16 Alder Lake DX12 engine for this package.'
+    }
+}
 $EngineSource = (Resolve-Path -LiteralPath $EngineSource).Path.TrimEnd('\', '/')
 $Output = [IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $Output) { throw 'Choose a new output directory.' }
@@ -119,9 +127,14 @@ if ($IconFile) {
     & (Join-Path $PSScriptRoot 'New-ViIcon.ps1') -Output $icon
 }
 Copy-Item -LiteralPath $icon -Destination (Join-Path $runtime 'VI.ico')
-$engineArgs = @{ Original = $Engine; Icon = $icon; Output = $brandedEngine }
-if ($Version) { $engineArgs.Version = $Version }
-& (Join-Path $PSScriptRoot 'Set-ViEngineIcon.ps1') @engineArgs
+if ($Native2404) {
+    # keep the measured executable intact. the launcher verifies and installs it beside the old engine.
+    Copy-Item -LiteralPath $Engine -Destination (Join-Path $runtime 'VI-Engine-v0.2.16.exe')
+} else {
+    $engineArgs = @{ Original = $Engine; Icon = $icon; Output = $brandedEngine }
+    if ($Version) { $engineArgs.Version = $Version }
+    & (Join-Path $PSScriptRoot 'Set-ViEngineIcon.ps1') @engineArgs
+}
 if ($WaterCompiler) {
     Copy-Item -LiteralPath $WaterCompiler -Destination (Join-Path $runtime 'VI-Water-Compiler.exe')
 }
@@ -133,6 +146,7 @@ $compilerArgs = @('/nologo', '/target:winexe', '/optimize+', '/warnaserror+',
     '/reference:System.Web.Extensions.dll', "/win32icon:$icon",
     "/resource:$controllerArt,VI.Controller.png")
 if ($AlderLakeDx12) { $compilerArgs += '/define:ALDER_LAKE_DX12' }
+if ($Native2404) { $compilerArgs += '/define:NATIVE_2404' }
 $sources = @(
     (Join-Path $PSScriptRoot 'VisionLauncher.cs'), (Join-Path $PSScriptRoot 'VisionRuntime.cs'),
     (Join-Path $PSScriptRoot 'VisionControllerInput.cs'))

@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -72,6 +73,112 @@ internal static class ViRuntime
     public static string EnginePath { get { return Path.Combine(Root, "VI-Runtime", "VI-Engine.exe"); } }
 
     private static string WaterCompilerPath { get { return Path.Combine(Root, "VI-Runtime", "VI-Water-Compiler.exe"); } }
+
+#if NATIVE_2404
+    // these hashes identify host executables, not title assets.
+    private const string ReleaseEngine = "F8869080E6A5F80FE685E04C8D6AE3CF" + "6605CD22C731CC84C82DF021B9AD54EF";
+    private static readonly string[] CompatibleEngines = {
+        "4A0B42D89F516349B368AE35BFD4BA9B" + "8E7E3E3CEEEC4512A2A8C71485BA1E56",
+        "E8D8C7167374B87B6C5211E731C0E0FB" + "228E268A2C68C0768C5FA083C510B55D"
+    };
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetSystemCpuSetInformation([Out] byte[] records, int size, out int used, IntPtr process, uint flags);
+
+    private static bool HasMeasuredListCpus()
+    {
+        if (Environment.ProcessorCount != 20) return false;
+        using (var process = Process.GetCurrentProcess())
+        {
+            if ((process.ProcessorAffinity.ToInt64() & 0xFFFFF) != 0xFFFFF) return false;
+            try
+            {
+                int size;
+                GetSystemCpuSetInformation(null, 0, out size, process.Handle, 0);
+                if (size <= 0 || size > 1 << 20) return false;
+                var records = new byte[size];
+                if (!GetSystemCpuSetInformation(records, size, out size, process.Handle, 0)) return false;
+                var classes = Enumerable.Repeat(-1, 20).ToArray();
+                for (int pos = 0; pos < size; )
+                {
+                    if (size - pos < 8) return false;
+                    int length = BitConverter.ToInt32(records, pos);
+                    if (length < 8 || length > size - pos) return false;
+                    if (BitConverter.ToInt32(records, pos + 4) == 0)
+                    {
+                        if (length < 20 || BitConverter.ToUInt16(records, pos + 12) != 0) return false;
+                        int index = records[pos + 14];
+                        if (index >= classes.Length || classes[index] >= 0 || (records[pos + 19] & 6) == 2) return false;
+                        classes[index] = records[pos + 18];
+                    }
+                    pos += length;
+                }
+                return classes.All(x => x >= 0) && classes.Take(16).Min() > classes.Skip(16).Max();
+            }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+    }
+
+    private static string DigestEngine(string path)
+    {
+        using (var file = File.OpenRead(path))
+        using (var sha = SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
+    }
+
+    private static void ActivateRelease(ViSettings settings)
+    {
+        string folder = Path.GetDirectoryName(EnginePath);
+        string staged = Path.Combine(folder, "VI-Engine-v0.2.16.exe");
+        const string backupPrefix = "VI-Engine-before-v0.2.16-";
+        if (File.Exists(staged))
+        {
+            CheckDx12Processor();
+            if (DigestEngine(staged) != ReleaseEngine)
+                throw new InvalidDataException("The VI engine update is incomplete. Extract the complete release again.");
+            if (!File.Exists(EnginePath)) File.Move(staged, EnginePath);
+            else
+            {
+                string previous = DigestEngine(EnginePath);
+                if (previous == ReleaseEngine) File.Delete(staged);
+                else
+                {
+                    // a same-volume replace retains the old contents and timestamp for cache verification and recovery.
+                    string backup = Path.Combine(folder, backupPrefix + previous + "-" + Guid.NewGuid().ToString("N") + ".exe");
+                    File.Replace(staged, EnginePath, backup);
+                }
+            }
+        }
+        if (!File.Exists(EnginePath)) throw new FileNotFoundException("Extract the complete VI release.", EnginePath);
+        // completed launches do not hash or copy the engine. only consider old evidence when a current receipt is missing.
+        string cache = EffectiveCache(settings);
+        if (!Directory.Exists(Path.Combine(cache, ".vi-prepared"))) return;
+        foreach (string mode in new[] { "shaders", "preload" })
+        {
+            string key = Key(settings, mode);
+            if (ValidReceipt(cache, mode, key) != null) continue;
+            foreach (string known in CompatibleEngines)
+            {
+                foreach (string backup in Directory.EnumerateFiles(folder, backupPrefix + known + "-*.exe"))
+                {
+                    var old = new FileInfo(backup);
+                    string stamp = EnginePath.ToUpperInvariant() + "|" + old.Length + "|" + old.LastWriteTimeUtc.Ticks;
+                    string priorKey = KeyWithEngineStamp(settings, mode, stamp);
+                    var receipt = ValidReceipt(cache, mode, priorKey);
+                    if (receipt == null || receipt.UnsupportedShaders < 0 || (mode == "preload" &&
+                        (receipt.LibraryCandidates < 0 || receipt.LibraryCount < 0 || receipt.LibraryCount > receipt.LibraryCandidates ||
+                        receipt.NoHostPipelines < 0)) || DigestEngine(backup) != known || DigestEngine(EnginePath) != ReleaseEngine) continue;
+                    receipt.Key = key;
+                    WriteAtomic(ReceiptPath(cache, mode, key), new JavaScriptSerializer().Serialize(receipt));
+                    break;
+                }
+            }
+        }
+    }
+
+    // used by offline installation checks. the actual launchers use the same locked activation path.
+    private static void PrepareInstalledEngine(ViSettings settings) { WithEngine(settings, () => { }); }
+#endif
 
     private static string RuntimeHome
     {
@@ -225,9 +332,9 @@ internal static class ViRuntime
         return pairs.Count == 0 ? "none" : String.Join(",", pairs);
     }
 
-    private static HashSet<string> EngineMenuKeys()
+    private static Dictionary<string, string> EngineMenu()
     {
-        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
         try
         {
             string path = Path.Combine(RuntimeHome, "victory-settings.txt");
@@ -235,14 +342,22 @@ internal static class ViRuntime
             foreach (string line in text.Split('\n'))
             {
                 int equals = line.IndexOf('=');
-                if (equals > 0) keys.Add(line.Substring(0, equals).Trim());
+                if (equals > 0) values[line.Substring(0, equals).Trim()] = line.Substring(equals + 1).Trim();
             }
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         catch (DecoderFallbackException) { }
-        return keys;
+        return values;
     }
+
+#if NATIVE_2404
+    private static bool AllowsMenuValue(Dictionary<string, string> menu, string name, string expected)
+    {
+        string value;
+        return !menu.TryGetValue(name, out value) || String.IsNullOrEmpty(value) || value == expected;
+    }
+#endif
 
     private static IEnumerable<string> PlayArgs(ViSettings settings)
     {
@@ -286,6 +401,14 @@ internal static class ViRuntime
             settings.Dlss == "quality" && settings.Framegen == 0;
 #if ALDER_LAKE_DX12
         bool measuredDx12 = measuredNative && !settings.FramegenReady;
+#if NATIVE_2404
+        var savedMenu = EngineMenu();
+        measuredDx12 = measuredDx12 && AllowsMenuValue(savedMenu, "VICTORY_MENU_CONSOLE", "series-s") &&
+            AllowsMenuValue(savedMenu, "VICTORY_MENU_DLSS", "quality") &&
+            AllowsMenuValue(savedMenu, "VICTORY_MENU_S_RES", "720") &&
+            AllowsMenuValue(savedMenu, "VICTORY_MENU_FRAMEGEN", "0") &&
+            AllowsMenuValue(savedMenu, "VICTORY_BVH_BUILDER", "0");
+#endif
         if (measuredDx12)
         {
             // the alder lake dx12 engine averaged 24.18 and 23.51 fps with these switches.
@@ -298,6 +421,10 @@ internal static class ViRuntime
                 "VICTORY_THIN_THREADS=4", "VICTORY_WIDE_THREADS=4",
                 "VICTORY_STREAMLINE_PRESENT=1", "VI_STREAMLINE_FSR_PRESENT=0",
                 "VICTORY_TEXTURE_ROOM_PERCENT=86",
+#if NATIVE_2404
+                "VI_TITLE_PRIORITY_MAX=0", "VICTORY_PRELUDE_UPLOADS=0", "VICTORY_WARMUP_RESTART=0",
+                "VICTORY_AMBIENT_REFLECT_IN=CS_TemporalResolve2_Opaque",
+#endif
                 // the saved in-game menu can override the command-line frame generation choice.
                 "VICTORY_FRAMEGEN=0", "VICTORY_FSR_FRAMEGEN=0", "VICTORY_FRAMEGEN_X=0",
                 "VICTORY_MENU_FRAMEGEN=0"
@@ -306,6 +433,14 @@ internal static class ViRuntime
                 yield return "--set";
                 yield return value;
             }
+#if NATIVE_2404
+            // the measured route gave 24.04 and 24.43 fps on this split. leave scheduling to windows on other layouts.
+            if (HasMeasuredListCpus())
+            {
+                yield return "--set";
+                yield return "VICTORY_THREAD_CPUS=victory-list=0-15";
+            }
+#endif
         }
 #endif
         // the split texture heaps and the 2 gib target reserve kept the tested series s route populated.
@@ -363,15 +498,19 @@ internal static class ViRuntime
                 yield return "VI_MOUSE_KEYBOARD_BINDINGS=" + EncodeMouseBindings(settings.MouseBindings);
             }
             // an explicit launcher choice takes precedence over the engine settings file.
-            var menuKeys = EngineMenuKeys();
-            if (settings.MouseSensitivity.HasValue || !menuKeys.Contains("VICTORY_MOUSE_LOOK_SPEED"))
+#if NATIVE_2404
+            var menu = savedMenu;
+#else
+            var menu = EngineMenu();
+#endif
+            if (settings.MouseSensitivity.HasValue || !menu.ContainsKey("VICTORY_MOUSE_LOOK_SPEED"))
             {
                 int percent = Math.Max(25, Math.Min(settings.MouseSensitivity ?? 100, 650));
                 int speed = (int)Math.Round(65000.0 / percent);
                 yield return "--set";
                 yield return "VICTORY_MOUSE_LOOK_SPEED=" + speed.ToString(CultureInfo.InvariantCulture);
             }
-            if (!menuKeys.Contains("VICTORY_MOUSE_LOOK_BANK"))
+            if (!menu.ContainsKey("VICTORY_MOUSE_LOOK_BANK"))
             {
                 yield return "--set";
                 yield return "VICTORY_MOUSE_LOOK_BANK=110";
@@ -396,14 +535,21 @@ internal static class ViRuntime
         // first completed warm run, then restarts itself with these exact game options.
     }
 
-    private static ProcessStartInfo StartInfo(ViSettings settings, IEnumerable<string> args, bool capture, bool water = false)
-    {
 #if ALDER_LAKE_DX12
+    private static void CheckDx12Processor()
+    {
         // the packaged engine uses LLVM's alderlake instruction target for the entire executable.
         string cpu = Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0",
             "Identifier", "") as string ?? "";
         if (!cpu.StartsWith("Intel64 Family 6 Model 151 ", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("This DX12 package requires Intel Alder Lake (family 6, model 151). Use the standard VI Windows package on this PC.");
+    }
+#endif
+
+    private static ProcessStartInfo StartInfo(ViSettings settings, IEnumerable<string> args, bool capture, bool water = false)
+    {
+#if ALDER_LAKE_DX12
+        CheckDx12Processor();
 #endif
         if (!File.Exists(EnginePath)) throw new FileNotFoundException("Missing VI runtime. Extract the complete VI release.", EnginePath);
         var info = new ProcessStartInfo(EnginePath)
@@ -434,7 +580,7 @@ internal static class ViRuntime
         return info;
     }
 
-    private static void WithEngine(Action operation)
+    private static void WithEngine(ViSettings settings, Action operation)
     {
         using (var mutex = new Mutex(false, @"Local\VI.Runtime.Launch"))
         {
@@ -451,6 +597,9 @@ internal static class ViRuntime
                     if (processes.Length != 0)
                         throw new InvalidOperationException("Close the current game or shader preparation first.");
                 }
+#if NATIVE_2404
+                ActivateRelease(settings);
+#endif
                 operation();
             }
             finally { mutex.ReleaseMutex(); }
@@ -459,7 +608,7 @@ internal static class ViRuntime
 
     public static void Play(ViSettings settings, Action<string> progress)
     {
-        WithEngine(() =>
+        WithEngine(settings, () =>
         {
             RunPreparation(settings, "preload", false, progress);
             EnsureSdk(settings, progress);
@@ -500,7 +649,7 @@ internal static class ViRuntime
 
     public static void PlayDiagnostics(ViSettings settings, Action<string> progress)
     {
-        WithEngine(() =>
+        WithEngine(settings, () =>
         {
             RunPreparation(settings, "preload", false, progress);
             EnsureSdk(settings, progress);
@@ -517,7 +666,7 @@ internal static class ViRuntime
 
     public static void PlayCapture(ViSettings settings, Action<string> progress)
     {
-        WithEngine(() =>
+        WithEngine(settings, () =>
         {
             string renderDoc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 "RenderDoc", "renderdoccmd.exe");
@@ -554,7 +703,7 @@ internal static class ViRuntime
 
     public static void Prepare(ViSettings settings, Action<string> progress, bool refresh)
     {
-        WithEngine(() =>
+        WithEngine(settings, () =>
         {
             RunPreparation(settings, "preload", refresh, progress);
             PrepareWater(settings, progress);
@@ -563,7 +712,7 @@ internal static class ViRuntime
 
     public static void CompileShaders(ViSettings settings, Action<string> progress)
     {
-        WithEngine(() => RunPreparation(settings, "shaders", false, progress));
+        WithEngine(settings, () => RunPreparation(settings, "shaders", false, progress));
     }
 
     private static void EnsureSdk(ViSettings settings, Action<string> progress)
@@ -659,13 +808,18 @@ internal static class ViRuntime
 
     private static string Key(ViSettings settings, string mode)
     {
+        return KeyWithEngineStamp(settings, mode, Stamp(EnginePath));
+    }
+
+    private static string KeyWithEngineStamp(ViSettings settings, string mode, string engineStamp)
+    {
         string env = String.Join(";", Environment.GetEnvironmentVariables().Keys.Cast<string>()
             .Where(k => k.StartsWith("VICTORY_", StringComparison.OrdinalIgnoreCase) &&
                         k != "VICTORY_PRELOAD" && k != "VICTORY_LOG_FILE" && k != "VICTORY_DATA_DIR")
             .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
             .Select(k => k + "=" + Environment.GetEnvironmentVariable(k)));
         string manifest = String.Join("\n", new[] {
-            "vi-prep-1", mode, Stamp(Game(settings)), Stamp(EnginePath), EffectiveCache(settings),
+            "vi-prep-1", mode, Stamp(Game(settings)), engineStamp, EffectiveCache(settings),
             DriverStamp(), settings.Profile, settings.Resolution, settings.Dlss, settings.FramegenType,
             settings.Framegen.ToString(CultureInfo.InvariantCulture),
             Stamp(Path.Combine(RuntimeHome, "victory-settings.txt")), env,
