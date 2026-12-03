@@ -284,6 +284,28 @@ internal static class ViRuntime
         yield return "VI_TEXTURE_TARGET_RESERVE=1";
         bool measuredNative = settings.Profile == "series-s" && settings.Resolution == "1080" &&
             settings.Dlss == "quality" && settings.Framegen == 0;
+#if ALDER_LAKE_DX12
+        bool measuredDx12 = measuredNative && !settings.FramegenReady;
+        if (measuredDx12)
+        {
+            // the alder lake dx12 engine averaged 24.18 and 23.51 fps with these switches.
+            yield return "--no-framegen-ready";
+            foreach (string value in new[] {
+                "VI_READ_ONLY_DEPTH_TWIN=1", "VI_JOIN_WRITES_CACHE=1", "VI_CARD_HOLDER_INDEX=1",
+                "VI_SEND_OVERLAP_RECORD=1", "VI_CARD_COMPARE_WAVE_FOLD=1",
+                "VICTORY_THIN_THREADS=4", "VICTORY_WIDE_THREADS=4",
+                "VICTORY_STREAMLINE_PRESENT=1", "VI_STREAMLINE_FSR_PRESENT=0",
+                "VICTORY_TEXTURE_ROOM_PERCENT=86",
+                // the saved in-game menu can override the command-line frame generation choice.
+                "VICTORY_FRAMEGEN=0", "VICTORY_FSR_FRAMEGEN=0", "VICTORY_FRAMEGEN_X=0",
+                "VICTORY_MENU_FRAMEGEN=0"
+            })
+            {
+                yield return "--set";
+                yield return value;
+            }
+        }
+#endif
         // the split texture heaps and the 2 gib target reserve kept the tested series s route populated.
         yield return "--set";
         yield return "VICTORY_POOL_SMALL=1";
@@ -362,7 +384,11 @@ internal static class ViRuntime
         if (settings.NightFill)
         {
             yield return "--set";
+#if ALDER_LAKE_DX12
+            yield return measuredDx12 ? "VI_AMBIENT_NIGHT_FILL=0.1" : "VI_AMBIENT_NIGHT_FILL=0.075";
+#else
             yield return "VI_AMBIENT_NIGHT_FILL=0.075";
+#endif
         }
         // Keep the installed build's in-game warm-up. It marks this engine hash after the
         // first completed warm run, then restarts itself with these exact game options.
@@ -370,6 +396,13 @@ internal static class ViRuntime
 
     private static ProcessStartInfo StartInfo(ViSettings settings, IEnumerable<string> args, bool capture, bool water = false)
     {
+#if ALDER_LAKE_DX12
+        // the packaged engine uses LLVM's alderlake instruction target for the entire executable.
+        string cpu = Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            "Identifier", "") as string ?? "";
+        if (!cpu.StartsWith("Intel64 Family 6 Model 151 ", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("This DX12 package requires Intel Alder Lake (family 6, model 151). Use the standard VI Windows package on this PC.");
+#endif
         if (!File.Exists(EnginePath)) throw new FileNotFoundException("Missing VI runtime. Extract the complete VI release.", EnginePath);
         var info = new ProcessStartInfo(EnginePath)
         {

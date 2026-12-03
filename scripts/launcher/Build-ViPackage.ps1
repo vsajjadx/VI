@@ -7,7 +7,8 @@ param(
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version,
     [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$EngineSourceCommit,
     [string]$WaterCompiler,
-    [string]$WaterCompilerSource
+    [string]$WaterCompilerSource,
+    [switch]$AlderLakeDx12
 )
 $ErrorActionPreference = 'Stop'
 
@@ -131,6 +132,7 @@ $compilerArgs = @('/nologo', '/target:winexe', '/optimize+', '/warnaserror+',
     '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
     '/reference:System.Web.Extensions.dll', "/win32icon:$icon",
     "/resource:$controllerArt,VI.Controller.png")
+if ($AlderLakeDx12) { $compilerArgs += '/define:ALDER_LAKE_DX12' }
 $sources = @(
     (Join-Path $PSScriptRoot 'VisionLauncher.cs'), (Join-Path $PSScriptRoot 'VisionRuntime.cs'),
     (Join-Path $PSScriptRoot 'VisionControllerInput.cs'))

@@ -82,3 +82,9 @@ Pass the resulting executable and corresponding source to the VI packaging scrip
     .\scripts\launcher\Build-ViPackage.ps1 -Engine <victory.exe> -EngineSource <engine-source-directory> -Output <new-directory>
 
 The two launch entries are compiled from the same C# launcher and runtime sources with the Windows .NET Framework compiler. The release uses the original Settings icon for both launch entries and the running game. Pass the release's `VI-Runtime\VI.ico` to `-IconFile` when repackaging the same artwork.
+
+## Alder Lake DX12 package
+
+This separate package targets Intel family 6, model 151. Both launch entries use the measured DX12 options with Series S, 1080p output, DLSS Quality, Frame generation Off and Prepare frame generation for F2 disabled. The two runs on an i7-12700K and RTX 3080 averaged 24.18 and 23.51 native FPS on the same route with a prepared cache.
+
+For this engine source, set `VI_CARD_COMPARE_WAVE_DXC` to the Windows SDK `dxc.exe` and build `cargo build --locked --release -p victory --target x86_64-pc-windows-msvc` with `RUSTFLAGS` set to `-C target-cpu=alderlake`. The measured binary also used LLVM profile-guided optimization from a local run. To use a local profile, append `-C profile-use=<path to your merged profile>` to `RUSTFLAGS`. Pass `-AlderLakeDx12` to `Build-ViPackage.ps1` when packaging this build.
