@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -51,14 +51,16 @@ internal sealed class VisionLauncher : Form
 
     private readonly TextBox game = new TextBox();
     private readonly string cacheDirectory;
-    private readonly bool nightFill;
+    private readonly CheckBox nightFillToggle = Toggle("Night lighting fill");
+    private readonly Dictionary<string, ComboBox> advancedChoices = new Dictionary<string, ComboBox>(StringComparer.Ordinal);
+    private Dictionary<string, string> startupOptions;
     private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X", "series-x"));
     private readonly ComboBox resolution = Choice();
     private readonly ComboBox dlss = Choice(
         new Option("FSR (game)", "off"), new Option("DLSS DLAA", "dlaa"), new Option("DLSS Quality", "quality"),
         new Option("DLSS Balanced", "balanced"), new Option("DLSS Performance", "performance"));
     private readonly ComboBox framegenType = Choice(
-        new Option("Auto", "auto"), new Option("DLSS", "dlss"), new Option("FSR 3", "fsr"));
+        new Option("Auto (GPU based)", "auto"), new Option("DLSS FG", "dlss"), new Option("FSR 3 FG", "fsr"));
     private readonly ComboBox framegen = Choice(new Option("Off", "0"), new Option("2×", "2"));
     private readonly ComboBox fps = Choice(
         new Option("Uncapped", "1000"), new Option("30 FPS", "30"), new Option("60 FPS", "60"),
@@ -70,7 +72,11 @@ internal sealed class VisionLauncher : Form
     private readonly CheckBox mouseKeyboard = Toggle("Enable mouse and keyboard");
     private readonly Button graphicsTab = ActionButton("Graphics");
     private readonly Button mouseTab = ActionButton("Mouse and keyboard");
+    private readonly Button advancedTab = ActionButton("Advanced");
+    private readonly Button savesTab = ActionButton("Saves");
     private readonly Button debugTab = ActionButton("DEBUG");
+    private readonly Panel advancedPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, AutoScroll = true, Visible = false };
+    private readonly Panel savesPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, Visible = false };
     private readonly Panel graphicsPage = new Panel { Dock = DockStyle.Fill, BackColor = Background };
     private readonly Panel mousePage = new Panel { Dock = DockStyle.Fill, BackColor = Background, Visible = false };
     private readonly Panel debugPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, Visible = false };
@@ -108,6 +114,7 @@ internal sealed class VisionLauncher : Form
     private FlowLayoutPanel actions;
     private string progressNotice;
     private bool busy;
+    private bool updatingFramegen;
     private bool closeWhenFinished;
     private readonly bool directPlay;
 
@@ -137,10 +144,16 @@ internal sealed class VisionLauncher : Form
         ForeColor = Foreground;
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(940, 610);
-        MinimumSize = SizeFromClientSize(new Size(900, 610));
+        ClientSize = new Size(940, 700);
+        MinimumSize = SizeFromClientSize(new Size(900, 680));
 
         var settings = ViRuntime.Load();
+        startupOptions = settings.AdvancedOptions;
+        if (ViRuntime.OlderRtx)
+        {
+            framegenType.Items.RemoveAt(1);
+            framegenType.SelectedIndex = 0;
+        }
         defaultMouseBindings = ViRuntime.DefaultMouseBindings();
         mouseBindings = LimitBindingSlots(settings.MouseBindings);
         mouseSensitivity = settings.MouseSensitivity;
@@ -150,15 +163,21 @@ internal sealed class VisionLauncher : Form
         var tabs = ButtonRow();
         tabs.Padding = new Padding(22, 12, 22, 0);
         tabs.TabIndex = 0;
-        graphicsTab.AccessibleRole = mouseTab.AccessibleRole = debugTab.AccessibleRole = AccessibleRole.PageTab;
+        graphicsTab.AccessibleRole = mouseTab.AccessibleRole = advancedTab.AccessibleRole = savesTab.AccessibleRole = debugTab.AccessibleRole = AccessibleRole.PageTab;
         graphicsTab.Click += (sender, args) => SelectPage(LauncherPage.Graphics);
         mouseTab.Click += (sender, args) => SelectPage(LauncherPage.Mouse);
         debugTab.Click += (sender, args) => SelectPage(LauncherPage.Debug);
+        advancedTab.Click += (sender, args) => SelectPage(LauncherPage.Advanced);
+        savesTab.Click += (sender, args) => SelectPage(LauncherPage.Saves);
         tabs.Controls.Add(graphicsTab);
         tabs.Controls.Add(mouseTab);
+        tabs.Controls.Add(advancedTab);
+        tabs.Controls.Add(savesTab);
         tabs.Controls.Add(debugTab);
         pages.Controls.Add(graphicsPage);
         pages.Controls.Add(mousePage);
+        pages.Controls.Add(advancedPage);
+        pages.Controls.Add(savesPage);
         pages.Controls.Add(debugPage);
         content.Controls.Add(pages);
         content.Controls.Add(tabs);
@@ -167,6 +186,7 @@ internal sealed class VisionLauncher : Form
         var outer = Grid(1);
         outer.Padding = new Padding(22, 10, 22, 6);
         outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        graphicsPage.AutoScroll = true;
         graphicsPage.Controls.Add(outer);
 
         SuspendLayout();
@@ -179,6 +199,8 @@ internal sealed class VisionLauncher : Form
         BuildMaintenance(lowerCards);
         outer.Controls.Add(lowerCards, 0, 2);
         BuildMousePage();
+        BuildAdvancedPage();
+        BuildSavesPage();
         BuildDebugPage();
         SelectPage(LauncherPage.Graphics);
         BuildFooter();
@@ -189,7 +211,7 @@ internal sealed class VisionLauncher : Form
 
         game.Text = settings.GamePath ?? "";
         cacheDirectory = settings.CacheDirectory;
-        nightFill = settings.NightFill;
+        nightFillToggle.Checked = settings.NightFill;
         SelectValue(profile, settings.Profile);
         SetResolutions(settings.Resolution);
         SelectValue(dlss, settings.Dlss);
@@ -206,6 +228,10 @@ internal sealed class VisionLauncher : Form
         framegen.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         resolution.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         dlss.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
+        framegenReady.CheckedChanged += (sender,args) => UpdateAdvancedDependencies();
+        mouseKeyboard.CheckedChanged += (sender,args) => UpdateAdvancedDependencies();
+        advancedChoices["VICTORY_THIN"].SelectedIndexChanged += (sender,args) => UpdateAdvancedDependencies();
+        advancedChoices["VICTORY_MOUSE_CAPTURE"].SelectedIndexChanged += (sender,args) => UpdateAdvancedDependencies();
         UpdateFramegenChoices();
         if (settings.RevalidateGameDirectory) CheckStartupStatus(settings);
         if (directPlay) {
@@ -269,7 +295,7 @@ internal sealed class VisionLauncher : Form
 
         // the owner-drawn combo height includes its item, border, and row spacing.
         float choiceRowHeight = Font.Height + 26;
-        options.RowCount = 4;
+        options.RowCount = 6;
         for (int row = 0; row < options.RowCount; row++)
             options.RowStyles.Add(row % 2 == 0 ? new RowStyle(SizeType.AutoSize) : new RowStyle(SizeType.Absolute, choiceRowHeight));
 
@@ -279,6 +305,15 @@ internal sealed class VisionLauncher : Form
         AddChoice(options, 0, 2, "FG backend", framegenType);
         AddChoice(options, 1, 2, "Frame generation", framegen);
         AddChoice(options, 2, 2, "Frame rate cap", fps);
+        AddExtraChoice(options, 0, 4, "VICTORY_FULLSCREEN");
+        AddExtraChoice(options, 1, 4, "VICTORY_DLSS_PRESET");
+        var adapter = Caption(String.IsNullOrEmpty(ViRuntime.GpuName) ? "Auto: selected DXGI GPU" :
+            ViRuntime.GpuName + (ViRuntime.OlderRtx ? " / FSR 3" : ViRuntime.NativeDlssFg ? " / DLSS FG" : " / Auto"));
+        adapter.AutoEllipsis = true;
+        adapter.AutoSize = false;
+        adapter.Dock = DockStyle.Fill;
+        options.Controls.Add(Caption("Detected GPU"), 2, 4);
+        options.Controls.Add(adapter, 2, 5);
 
         graphics.Controls.Add(options, 0, 1);
         help.SetToolTip(profile, "Series S uses a smaller internal render resolution.");
@@ -288,15 +323,19 @@ internal sealed class VisionLauncher : Form
         outer.Controls.Add(graphics, 0, 1);
     }
 
-    private enum LauncherPage { Graphics, Mouse, Debug }
+    private enum LauncherPage { Graphics, Mouse, Advanced, Saves, Debug }
 
     private void SelectPage(LauncherPage page)
     {
         graphicsPage.Visible = page == LauncherPage.Graphics;
         mousePage.Visible = page == LauncherPage.Mouse;
+        advancedPage.Visible = page == LauncherPage.Advanced;
+        savesPage.Visible = page == LauncherPage.Saves;
         debugPage.Visible = page == LauncherPage.Debug;
         SelectTab(graphicsTab, page == LauncherPage.Graphics);
         SelectTab(mouseTab, page == LauncherPage.Mouse);
+        SelectTab(advancedTab, page == LauncherPage.Advanced);
+        SelectTab(savesTab, page == LauncherPage.Saves);
         SelectTab(debugTab, page == LauncherPage.Debug);
         UpdateControllerPolling(ActiveForm == this);
     }
@@ -370,12 +409,19 @@ internal sealed class VisionLauncher : Form
         input.Margin = new Padding(0, 0, 0, 8);
         input.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         input.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        input.RowCount = 4;
+        input.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        input.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        input.RowStyles.Add(new RowStyle(SizeType.Absolute, Font.Height + 26));
+        input.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         input.Controls.Add(mouseKeyboard, 0, 0);
         input.SetColumnSpan(mouseKeyboard, 2);
         lookSlider.Value = Math.Max(lookSlider.Minimum, Math.Min(lookSlider.Maximum, mouseSensitivity ?? 100));
         aimSlider.Value = Math.Max(aimSlider.Minimum, Math.Min(aimSlider.Maximum, mouseAimSensitivity ?? 70));
-        input.Controls.Add(SensitivityControl("Look sensitivity", lookSlider), 0, 1);
-        input.Controls.Add(SensitivityControl("Aim sensitivity", aimSlider), 1, 1);
+        AddExtraChoice(input, 0, 1, "VICTORY_MOUSE_CAPTURE");
+        AddExtraChoice(input, 1, 1, "VICTORY_IME_ENGLISH");
+        input.Controls.Add(SensitivityControl("Look sensitivity", lookSlider), 0, 3);
+        input.Controls.Add(SensitivityControl("Aim sensitivity", aimSlider), 1, 3);
         lookSlider.ValueChanged += (sender, args) => mouseSensitivity = lookSlider.Value;
         aimSlider.ValueChanged += (sender, args) => mouseAimSensitivity = aimSlider.Value;
         layout.Controls.Add(input, 0, 0);
@@ -1026,6 +1072,116 @@ internal sealed class VisionLauncher : Form
         outer.Controls.Add(maintenance, 1, 0);
     }
 
+    private void AddExtraChoice(TableLayoutPanel grid, int column, int row, string key)
+    {
+        ViOptionSpec spec = Array.Find(ViOptionSpec.All, s => s.Key == key);
+        if (spec == null) throw new InvalidOperationException("Unknown startup option: " + key);
+        var choices = new Option[spec.Values.Length];
+        for (int i = 0; i < choices.Length; ++i) choices[i] = new Option(spec.Labels[i], spec.Values[i]);
+        var box = Choice(choices);
+        box.Name = key;
+        SelectValue(box, startupOptions[key]);
+        advancedChoices.Add(key, box);
+        AddChoice(grid, column, row, spec.Label, box);
+        help.SetToolTip(box, spec.Help);
+    }
+
+    private Dictionary<string, string> ReadAdvancedChoices()
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pair in advancedChoices) values[pair.Key] = Value(pair.Value);
+        return ViRuntime.NormalizeAdvanced(values);
+    }
+
+    private void BuildAdvancedPage()
+    {
+        var outer = Grid(1);
+        outer.Padding = new Padding(22, 10, 22, 8);
+        outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        var notice = Caption("Startup settings / changes take effect on the next launch. Compatibility options can trade correctness for speed.");
+        notice.MaximumSize = new Size(825,0);
+        outer.Controls.Add(notice,0,0);
+        int row = 1;
+        foreach (string group in new[] {"Lighting","Performance","Compatibility"})
+        {
+            var card = Section(group);
+            var grid = Grid(3);
+            for (int col = 0; col < 3; ++col) grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/3));
+            int pairs = (Array.FindAll(ViOptionSpec.All, s => s.Group == group).Length + 2) / 3;
+            grid.RowCount = 2 * pairs + (group == "Lighting" ? 1 : 0);
+            for (int r = 0; r < 2 * pairs; ++r)
+                grid.RowStyles.Add(r % 2 == 0 ? new RowStyle(SizeType.AutoSize) : new RowStyle(SizeType.Absolute, Font.Height + 26));
+            if (group == "Lighting") grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            int i = 0;
+            foreach (var spec in ViOptionSpec.All)
+                if (spec.Group == group) { AddExtraChoice(grid,i%3,2*(i/3),spec.Key); ++i; }
+            if (group == "Lighting")
+            {
+                grid.Controls.Add(nightFillToggle,0,2*((i+2)/3));
+                grid.SetColumnSpan(nightFillToggle,3);
+            }
+            card.Controls.Add(grid,0,1);
+            outer.Controls.Add(card,0,row++);
+        }
+        var buttons = ButtonRow();
+        AddAction(buttons,"Restore rendering defaults",ResetRenderingDefaults);
+        outer.Controls.Add(buttons,0,row++);
+        var limits = Caption("Native DLSS/FSR only. Unverified MFG unlockers and incomplete ray tracing are not offered.");
+        limits.MaximumSize = new Size(825,0);
+        outer.Controls.Add(limits,0,row);
+        advancedPage.Controls.Add(outer);
+    }
+
+    private void ResetRenderingDefaults()
+    {
+        var defaults = new ViSettings();
+        SelectValue(profile,defaults.Profile);
+        SetResolutions(defaults.Resolution);
+        SelectValue(dlss,defaults.Dlss);
+        SelectValue(framegenType,"auto");
+        SelectValue(framegen,"0");
+        SelectValue(fps,"1000");
+        framegenReady.Checked = defaults.FramegenReady;
+        nightFillToggle.Checked = defaults.NightFill;
+        foreach (var spec in ViOptionSpec.All) SelectValue(advancedChoices[spec.Key],spec.Default);
+        UpdateFramegenChoices();
+        status.Text = "Rendering defaults restored. Save settings to keep them.";
+    }
+
+    private void BuildSavesPage()
+    {
+        var outer = Grid(1);
+        outer.Padding = new Padding(22,10,22,6);
+        outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        var card = Section("Save management");
+        var description = Caption("Export creates a new ZIP in the game's Saves folder. Import validates and stages a ZIP; the current save is backed up before replacement at the next start. Game preferences are preserved.");
+        description.MaximumSize = new Size(820,0);
+        card.Controls.Add(description,0,1);
+        var buttons = ButtonRow();
+        AddAction(buttons,"Export save",async () => await Run("Exporting save...", "Save exported to the Saves folder.", ViRuntime.ExportSave));
+        AddAction(buttons,"Import ZIP...",async () => {
+            using (var pick = new OpenFileDialog { Filter = "VI save archives (*.zip)|*.zip", CheckFileExists = true })
+            {
+                if (pick.ShowDialog(this) != DialogResult.OK) return;
+                if (MessageBox.Show(this,"Stage this save for the next game start? Your current save will be backed up first.",
+                    "Import save",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning) != DialogResult.OK) return;
+                string archive = pick.FileName;
+                await Run("Validating save...", "Save staged. It will be imported at next launch.",
+                    (settings,report) => ViRuntime.ImportSave(settings,archive,report));
+            }
+        });
+        AddAction(buttons,"Open Saves folder",() => {
+            try {
+                string folder = ViRuntime.SavesFolder(ReadSettings());
+                Directory.CreateDirectory(folder);
+                Process.Start("explorer.exe", "\""+folder+"\"");
+            } catch (Exception error) { ShowError(error); }
+        });
+        card.Controls.Add(buttons,0,2);
+        outer.Controls.Add(card,0,0);
+        savesPage.Controls.Add(outer);
+    }
+
     private void BuildDebugPage()
     {
         var tools = Grid(3);
@@ -1137,8 +1293,45 @@ internal sealed class VisionLauncher : Form
     {
         bool supported = ViRuntime.SupportsFramegen(Value(resolution), Value(dlss));
         framegen.Enabled = framegenType.Enabled = framegenReady.Enabled = supported;
-        help.SetToolTip(dlss, supported ? null : "720p frame generation requires DLSS Quality, Balanced, or Performance.");
-        if (Value(framegenType) == "fsr" && Number(framegen) > 2) SelectValue(framegen, "2");
+        help.SetToolTip(dlss, supported ? null : "Frame generation requires supported DLSS upscaling in this engine.");
+        int max = ViRuntime.MultiFrameGpu && Value(framegenType) != "fsr" ? 6 : 2;
+        // Rebuild only when the allowed values change, avoiding a recursive event.
+        int wanted = framegen.SelectedItem == null ? 0 : Number(framegen);
+        if (framegen.Items.Count != max || (max > 2 && framegen.Items.Count != 6))
+        {
+            if (updatingFramegen) return;
+            updatingFramegen = true;
+            try {
+                framegen.Items.Clear();
+                framegen.Items.Add(new Option("Off","0"));
+                for (int n=2; n<=max; ++n) framegen.Items.Add(new Option(n+"x",n.ToString(CultureInfo.InvariantCulture)));
+                SelectValue(framegen, Math.Min(wanted,max).ToString(CultureInfo.InvariantCulture));
+            } finally { updatingFramegen = false; }
+        }
+        else if (wanted > max) SelectValue(framegen,max.ToString(CultureInfo.InvariantCulture));
+        ComboBox model;
+        if (advancedChoices.TryGetValue("VICTORY_DLSS_PRESET",out model)) model.Enabled = Value(dlss) != "off";
+        UpdateAdvancedDependencies();
+    }
+
+    private void UpdateAdvancedDependencies()
+    {
+        ComboBox thin, asyncSubmit, capture;
+        if (advancedChoices.TryGetValue("VICTORY_THIN",out thin) &&
+            advancedChoices.TryGetValue("VICTORY_ASYNC_SUBMIT",out asyncSubmit)) {
+            bool usesThin = Value(thin) == "1";
+            bool requiresAsync = !usesThin && ViRuntime.SupportsFramegen(Value(resolution),Value(dlss)) &&
+                (framegenReady.Checked || framegen.SelectedItem != null && Number(framegen) >= 2);
+            if (requiresAsync) SelectValue(asyncSubmit,"1");
+            asyncSubmit.Enabled = !usesThin && !requiresAsync;
+            help.SetToolTip(asyncSubmit,usesThin ? "Thin lists already provide async submission." :
+                requiresAsync ? "Required for frame generation when Thin lists are off." :
+                "Asynchronous submissions without Thin command lists.");
+        }
+        if (advancedChoices.TryGetValue("VICTORY_MOUSE_CAPTURE",out capture)) {
+            bool mouseLook = mouseKeyboard.Checked && Value(capture) != "0";
+            lookSlider.Enabled = aimSlider.Enabled = mouseLook;
+        }
     }
 
     private ViSettings ReadSettings()
@@ -1149,13 +1342,14 @@ internal sealed class VisionLauncher : Form
             Resolution = Value(resolution),
             Dlss = Value(dlss),
             FramegenType = Value(framegenType),
-            Framegen = Number(framegen),
+            Framegen = ViRuntime.SupportsFramegen(Value(resolution),Value(dlss)) ? Number(framegen) : 0,
             Fps = Number(fps),
             CacheDirectory = cacheDirectory,
-            NightFill = nightFill,
+            NightFill = nightFillToggle.Checked,
+            AdvancedOptions = ReadAdvancedChoices(),
             CloseOnLaunch = closeOnLaunch.Checked,
             FocusPlayOnStart = focusPlay.Checked,
-            FramegenReady = framegenReady.Checked,
+            FramegenReady = framegenReady.Checked && ViRuntime.SupportsFramegen(Value(resolution),Value(dlss)),
             MouseKeyboard = mouseKeyboard.Checked,
             MouseBindings = mouseBindings,
             MouseSensitivity = mouseSensitivity,
@@ -1214,7 +1408,7 @@ internal sealed class VisionLauncher : Form
     private void SetBusy(bool active)
     {
         busy = active;
-        graphicsPage.Enabled = mousePage.Enabled = debugPage.Enabled = actions.Enabled = !active;
+        graphicsPage.Enabled = mousePage.Enabled = advancedPage.Enabled = savesPage.Enabled = debugPage.Enabled = actions.Enabled = !active;
         UpdateControllerPolling(ActiveForm == this);
         Interlocked.Exchange(ref progressNotice, null);
         progress.Visible = active;

@@ -1,15 +1,84 @@
-using Microsoft.Win32;
+﻿using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Management;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
+
+
+// Startup-only choices removed from F1. Every key here is consumed by the
+// released engine; the menu and the argument builder share this whitelist.
+internal sealed class ViOptionSpec
+{
+    internal readonly string Key, Label, Group, Default, LegacyEmpty, Help;
+    internal readonly string[] Values, Labels;
+    internal ViOptionSpec(string key, string label, string group, string initial, string empty,
+        string help, params string[] choices)
+    {
+        Key = key; Label = label; Group = group; Default = initial; LegacyEmpty = empty; Help = help;
+        Values = new string[choices.Length / 2]; Labels = new string[Values.Length];
+        for (int i = 0; i < Values.Length; ++i) { Values[i] = choices[i * 2]; Labels[i] = choices[i * 2 + 1]; }
+    }
+    internal string Normalize(string value, bool legacy)
+    {
+        if (value == null) return Default;
+        if (legacy && value.Length == 0) value = LegacyEmpty;
+        return Array.IndexOf(Values, value) >= 0 ? value : Default;
+    }
+    private static ViOptionSpec Toggle(string key, string label, string group, bool initial, bool empty, string help)
+    {
+        return new ViOptionSpec(key, label, group, initial ? "1" : "0", empty ? "1" : "0", help,
+            "1", "On", "0", "Off");
+    }
+    private static ViOptionSpec Stage(string key, string label, string help)
+    {
+        return new ViOptionSpec(key, label, "Performance", "2", "0", help,
+            "2", "Stage 2 (default)", "1", "Stage 1", "0", "Off");
+    }
+    internal static readonly ViOptionSpec[] All = {
+        Toggle("VICTORY_FULLSCREEN", "Borderless fullscreen", "Display", true, false, "Applies at the next game start."),
+        new ViOptionSpec("VICTORY_DLSS_PRESET", "DLSS model", "Display", "default", "default",
+            "The requested model is used when DLSS upscaling is active; SDK support varies.",
+            "default","Default","k","K","j","J","m","M","l","L"),
+        new ViOptionSpec("VICTORY_MOUSE_CAPTURE", "Mouse capture", "Input", "auto", "auto",
+            "Auto captures the mouse in mouse/keyboard mode. Off releases it and disables captured-mouse camera control.",
+            "auto","Auto","1","On","0","Off"),
+        Toggle("VICTORY_IME_ENGLISH", "English keyboard layout", "Input", false, false,
+            "Selects the installed en-US keyboard layout on the game window's thread."),
+        new ViOptionSpec("VICTORY_AMBIENT", "Light estimate", "Lighting", "0.8", "0",
+            "Approximate indirect lighting; Off removes this estimate.",
+            "0.8","0.8 (default)","1","1.0","0.5","0.5","0","Off"),
+        Toggle("VICTORY_AMBIENT_SPECULAR","Reflection estimate","Lighting",true,false,"Approximate reflections where the ray-tracing path is unavailable."),
+        new ViOptionSpec("VICTORY_AMBIENT_AIR","Fog cap","Lighting","1.5","0","Limits fog scatter relative to the surrounding light.",
+            "1.5","1.5 (default)","1","1.0","2","2.0","0","None"),
+        Toggle("VICTORY_WATER_LIGHT","Water lighting correction","Lighting",true,true,"Controls the engine's corrected water pipeline; applies before preparation."),
+        new ViOptionSpec("VICTORY_LEAVE_OUT","Heat haze / decal passes","Compatibility","02384a60fda6f2d0,731a39171b568298","",
+            "Compatibility mode omits two known problematic passes. Original passes may smear or slow down.",
+            "02384a60fda6f2d0,731a39171b568298","Compatibility (default)","","Original (experimental)"),
+        Toggle("VICTORY_EARLY_DEPTH","Early depth test","Performance",true,false,"Preserves supported early-depth tests during shader translation. Cache keys follow the choice."),
+        Toggle("VICTORY_WC_NO_BACK","Skip large copy-backs","Performance",true,false,"Keep large eligible write-combined GPU writes on the card. Off uses the conservative copy-back path."),
+        new ViOptionSpec("VICTORY_SOFT_VIEWS","Deferred memory views","Compatibility","copies","0","Use soft copy views to reduce mapping stalls; Off uses normal mapping.",
+            "copies","Copy views (default)","0","Off"),
+        Toggle("VICTORY_TEXTURE_NO_WAIT","Nonblocking texture reads","Performance",true,false,"Off waits for mapped texture bytes; may reduce corruption at the cost of stalls."),
+        Stage("VICTORY_RELAY","GPU relay","Experimental GPU relay stages; compare for visual defects and frame pacing."),
+        Stage("VICTORY_CARD_STEPS","GPU copy steps","Selects the GPU-assisted copy/fill submission stage."),
+        Stage("VICTORY_INDIRECT_BATCH","Indirect batching","Selects how indirect argument batches are combined."),
+        new ViOptionSpec("VICTORY_CARD_BUFFERS_MIN_KB","GPU compare threshold","Performance","64","64","Minimum size for eligible GPU buffer comparisons.",
+            "64","64 KB (default)","1024","1024 KB"),
+        Toggle("VICTORY_PORT_CONSTANTS","In-place constant heap","Compatibility",false,false,"Experimental: use the existing constant-heap in-place path; may affect correctness."),
+        Toggle("VICTORY_THIN","Thin command lists","Performance",true,false,"Parallel recording of title command lists; disable for compatibility testing."),
+        new ViOptionSpec("VICTORY_JOIN_PARTS","Join submission parts","Performance","8","1","Maximum parts per combined submission.",
+            "8","8 (default)","1","1 (Off)"),
+        Toggle("VICTORY_ASYNC_SUBMIT","Async submit without Thin","Performance",false,false,"Thin already uses asynchronous submission. With Thin off, async is required for frame generation."),
+    };
+}
 
 internal sealed class ViSettings
 {
@@ -26,6 +95,7 @@ internal sealed class ViSettings
     public int? MouseSensitivity { get; set; }
     public int? MouseAimSensitivity { get; set; }
     public bool NightFill { get; set; }
+    public Dictionary<string, string> AdvancedOptions { get; set; }
     public int Fps { get; set; }
     public bool CloseOnLaunch { get; set; }
     public bool FocusPlayOnStart { get; set; }
@@ -130,8 +200,74 @@ internal static class ViRuntime
         if (live.TryGetValue("VICTORY_VI_AIM_PERCENT", out n)) settings.MouseAimSensitivity = Math.Max(10, Math.Min(n, 200));
         if (live.ContainsKey("VICTORY_VI_PANEL_FG") && live.TryGetValue("VICTORY_MENU_FRAMEGEN", out n))
             settings.Framegen = n >= 2 && n <= 6 ? n : 0;
+        settings.AdvancedOptions = NormalizeAdvanced(settings.AdvancedOptions, ReadMenuValues());
+        if (OlderRtx && String.Equals(settings.FramegenType, "dlss", StringComparison.OrdinalIgnoreCase))
+            settings.FramegenType = "auto";
         return settings;
     }
+
+    private static Dictionary<string, string> ReadMenuValues()
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        try {
+            foreach (string line in File.ReadAllLines(Path.Combine(RuntimeHome, "victory-settings.txt"), Encoding.UTF8)) {
+                int i = line.IndexOf('=');
+                if (i > 0) result[line.Substring(0,i).Trim()] = line.Substring(i+1).Trim();
+            }
+        } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        return result;
+    }
+
+    internal static Dictionary<string, string> NormalizeAdvanced(Dictionary<string, string> choices,
+        Dictionary<string, string> legacy = null)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var spec in ViOptionSpec.All) {
+            string value;
+            if (choices != null && choices.TryGetValue(spec.Key, out value)) result[spec.Key] = spec.Normalize(value, false);
+            else if (legacy != null && legacy.TryGetValue(spec.Key, out value)) result[spec.Key] = spec.Normalize(value, true);
+            else result[spec.Key] = spec.Default;
+        }
+        return result;
+    }
+
+    internal static Dictionary<string, string> EffectiveAdvanced(ViSettings settings)
+    {
+        var values = NormalizeAdvanced(settings.AdvancedOptions);
+        if (values["VICTORY_MOUSE_CAPTURE"] == "auto") values["VICTORY_MOUSE_CAPTURE"] = settings.MouseKeyboard ? "1" : "0";
+        if (SupportsFramegen(settings.Resolution, settings.Dlss) && (settings.Framegen >= 2 || settings.FramegenReady)
+            && values["VICTORY_THIN"] == "0")
+            values["VICTORY_ASYNC_SUBMIT"] = "1";
+        return values;
+    }
+
+    private static string DetectGpu()
+    {
+        // Informational only: the Rust resolver makes the authoritative
+        // decision using the DXGI adapter actually selected for the title.
+        try {
+            var names = new List<string>();
+            using (var searcher = new ManagementObjectSearcher("root\\CIMV2", "SELECT Name FROM Win32_VideoController"))
+            {
+                searcher.Options.Timeout = TimeSpan.FromSeconds(2);
+                using (var found = searcher.Get()) foreach (ManagementObject item in found)
+                    using (item) { string name = item["Name"] as string; if (!String.IsNullOrWhiteSpace(name)) names.Add(name); }
+            }
+            string selected = Environment.GetEnvironmentVariable("VICTORY_ADAPTER");
+            if (!String.IsNullOrWhiteSpace(selected)) {
+                var matching = names.Where(n => n.IndexOf(selected, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
+                if (matching.Length == 1) return matching[0];
+            }
+            // If several GPUs are present we cannot claim which one DXGI chose.
+            return names.Count == 1 ? names[0] : "";
+        } catch (Exception) { return ""; }
+    }
+
+    private static readonly Lazy<string> Gpu = new Lazy<string>(DetectGpu);
+    internal static string GpuName { get { return Gpu.Value; } }
+    internal static bool OlderRtx { get { return Regex.IsMatch(GpuName, @"\bRTX\s+(20|30)\d{2}\b", RegexOptions.IgnoreCase); } }
+    internal static bool MultiFrameGpu { get { return Regex.IsMatch(GpuName, @"\bRTX\s+50\d{2}\b", RegexOptions.IgnoreCase); } }
+    internal static bool NativeDlssFg { get { return Regex.IsMatch(GpuName, @"\bRTX\s+(40|50)\d{2}\b|\bRTX.*\b(Ada|Blackwell)\b", RegexOptions.IgnoreCase); } }
 
     private static Dictionary<string, int> ReadLiveMenuSettings()
     {
@@ -172,6 +308,12 @@ internal static class ViRuntime
 
     public static void Save(ViSettings settings)
     {
+        // Do not race an in-game F1 write with a stale launcher form.
+        var games = Process.GetProcessesByName("VI-Engine");
+        bool running = games.Length != 0;
+        foreach (var game in games) game.Dispose();
+        if (running) throw new InvalidOperationException("Close the game before saving startup settings. Use F1 for live controls.");
+        settings.AdvancedOptions = NormalizeAdvanced(settings.AdvancedOptions);
         WriteAtomic(ConfigPath, new JavaScriptSerializer().Serialize(settings));
         SyncLiveMenuSettings(settings);
     }
@@ -232,8 +374,9 @@ internal static class ViRuntime
 
     internal static bool SupportsFramegen(string resolution, string upscaler)
     {
-        return resolution != "s-720" || upscaler == "quality" ||
-            upscaler == "balanced" || upscaler == "performance";
+        // This engine's FSR/DLSS FG paths both depend on DLSS upscaling.
+        return upscaler != "off" && (resolution != "s-720" || upscaler == "quality" ||
+            upscaler == "balanced" || upscaler == "performance");
     }
 
     public static Dictionary<string, int[]> DefaultMouseBindings()
@@ -311,6 +454,8 @@ internal static class ViRuntime
             yield return "--framegen-ready";
         yield return "--fg-type";
         yield return settings.FramegenType;
+        yield return "--set";
+        yield return "VI_LAUNCHER_OWNS_GRAPHICS=1";
         yield return "--fps";
         yield return Math.Max(1, Math.Min(settings.Fps, 1000)).ToString(CultureInfo.InvariantCulture);
         // Four helpers reduced the native-frame tail on the measured 20-thread Alder Lake configuration.
@@ -406,7 +551,7 @@ internal static class ViRuntime
             // Cursor sampling keeps mouse look working if raw input never
             // reaches the focused presentation window. Preserve key bindings.
             foreach (string value in new[] {
-                "VI_MOUSE_CURSOR_MOTION=1", "VICTORY_MOUSE_CAPTURE=1",
+                "VI_MOUSE_CURSOR_MOTION=1",
                 "VICTORY_MOUSE_LOOK=1", "VICTORY_MOUSE_WARP=1"
             })
             {
@@ -448,6 +593,12 @@ internal static class ViRuntime
             yield return "VI_AMBIENT_NIGHT_FILL=0.075";
 #endif
         }
+        // Explicit startup options go last, after all profile optimizations.
+        foreach (var choice in EffectiveAdvanced(settings).OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            yield return "--set";
+            yield return choice.Key + "=" + choice.Value;
+        }
         // Keep the installed build's in-game warm-up. It marks this engine hash after the
         // first completed warm run, then restarts itself with these exact game options.
     }
@@ -462,9 +613,10 @@ internal static class ViRuntime
             throw new InvalidOperationException("This DX12 package requires Intel Alder Lake (family 6, model 151). Use the standard VI Windows package on this PC.");
 #endif
         if (!File.Exists(EnginePath)) throw new FileNotFoundException("Missing VI runtime. Extract the complete VI release.", EnginePath);
+        var commandArgs = args.ToArray();
         var info = new ProcessStartInfo(EnginePath)
         {
-            Arguments = String.Join(" ", args.Select(Quote)),
+            Arguments = String.Join(" ", commandArgs.Select(Quote)),
             WorkingDirectory = Path.GetDirectoryName(EnginePath),
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -485,6 +637,11 @@ internal static class ViRuntime
             info.EnvironmentVariables["VI_WATER_COMPILER"] = WaterCompilerPath;
             info.EnvironmentVariables["VI_WATER_FOLD"] = "1";
         }
+        // Precompile and warm use the same shader-affecting switches as play.
+        // Play resolves its arguments itself; preparation children inherit these.
+        if (commandArgs.Length > 0 && (commandArgs[0] == "shaders" || commandArgs[0] == "preload" || commandArgs[0] == "prepare-water-fold"))
+            foreach (var choice in EffectiveAdvanced(settings))
+                info.EnvironmentVariables[choice.Key] = choice.Value;
         info.EnvironmentVariables.Remove("VICTORY_PRELOAD");
         info.EnvironmentVariables.Remove("VICTORY_LOG_FILE");
         return info;
@@ -527,7 +684,7 @@ internal static class ViRuntime
 
     private static bool PrepareWater(ViSettings settings, Action<string> progress)
     {
-        if (!File.Exists(WaterCompilerPath)) return false;
+        if (EffectiveAdvanced(settings)["VICTORY_WATER_LIGHT"] == "0" || !File.Exists(WaterCompilerPath)) return false;
         try
         {
             int ready = 0;
@@ -622,6 +779,23 @@ internal static class ViRuntime
         WithEngine(() => RunPreparation(settings, "shaders", false, progress));
     }
 
+    public static string SavesFolder(ViSettings settings)
+    {
+        return Path.Combine(Path.GetDirectoryName(Game(settings)), "Saves");
+    }
+
+    public static void ExportSave(ViSettings settings, Action<string> progress)
+    {
+        WithEngine(() => RunCommand(settings, new[] { "save-export", Game(settings) }, progress, line => {
+            if (line.StartsWith("Save exported:", StringComparison.Ordinal) && progress != null) progress(line);
+        }));
+    }
+
+    public static void ImportSave(ViSettings settings, string archive, Action<string> progress)
+    {
+        WithEngine(() => RunCommand(settings, new[] { "save-import", Game(settings), Path.GetFullPath(archive) }, progress, null));
+    }
+
     private static void EnsureSdk(ViSettings settings, Action<string> progress)
     {
         string path = RuntimeHome;
@@ -634,7 +808,8 @@ internal static class ViRuntime
             TryDownloadSdk(settings, "get-dlss", "NVIDIA DLSS", progress);
         const string fsr = "amd_fidelityfx_framegeneration_dx12.dll";
         if (SupportsFramegen(settings.Resolution, settings.Dlss) &&
-            (settings.Framegen >= 2 || settings.FramegenReady && settings.Dlss != "off") && settings.FramegenType != "dlss" &&
+            (settings.Framegen >= 2 || settings.FramegenReady && settings.Dlss != "off") &&
+            (OlderRtx || settings.FramegenType == "fsr" || settings.FramegenType == "auto" && !NativeDlssFg) &&
             !File.Exists(Path.Combine(path, "amd-fidelityfx", fsr)) &&
             !File.Exists(Path.Combine(engineDir, "fidelityfx", fsr)) &&
             !File.Exists(Path.Combine(engineDir, fsr)))
@@ -721,7 +896,8 @@ internal static class ViRuntime
             .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
             .Select(k => k + "=" + Environment.GetEnvironmentVariable(k)));
         string manifest = String.Join("\n", new[] {
-            "vi-prep-1", mode, Stamp(Game(settings)), Stamp(EnginePath), EffectiveCache(settings),
+            "vi-prep-2", mode, Stamp(Game(settings)), Stamp(EnginePath), EffectiveCache(settings),
+            String.Join(";", EffectiveAdvanced(settings).OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + "=" + kv.Value)),
             DriverStamp(), settings.Profile, settings.Resolution, settings.Dlss, settings.FramegenType,
             settings.Framegen.ToString(CultureInfo.InvariantCulture),
             Stamp(Path.Combine(RuntimeHome, "victory-settings.txt")), env,

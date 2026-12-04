@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Engine,
     [Parameter(Mandatory)][string]$EngineSource,
@@ -130,7 +130,7 @@ $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $controllerArt = Join-Path $PSScriptRoot 'Controller.png'
 $compilerArgs = @('/nologo', '/target:winexe', '/optimize+', '/warnaserror+',
     '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
-    '/reference:System.Web.Extensions.dll', "/win32icon:$icon",
+    '/reference:System.Web.Extensions.dll', '/reference:System.Management.dll', "/win32icon:$icon",
     "/resource:$controllerArt,VI.Controller.png")
 if ($AlderLakeDx12) { $compilerArgs += '/define:ALDER_LAKE_DX12' }
 $sources = @(

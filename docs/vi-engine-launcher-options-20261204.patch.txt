@@ -1,0 +1,218 @@
+--- a/apps/victory/src/main.rs
++++ b/apps/victory/src/main.rs
+@@ -317,6 +317,15 @@
+     /// menu, F3 the stats panel.
+     #[cfg(windows)]
+     Play(play::Play),
++    /// Print the effective graphics settings without starting a game.
++    #[cfg(windows)]
++    LauncherPlan(play::Play),
++    /// Export the current title's save to a new ZIP in its Saves folder.
++    #[cfg(windows)]
++    SaveExport { game: PathBuf },
++    /// Validate and stage a ZIP; the existing save is backed up at next start.
++    #[cfg(windows)]
++    SaveImport { game: PathBuf, archive: PathBuf },
+     /// Fetch NVIDIA's DLSS and frame generation files from NVIDIA's GitHub
+     /// (about 70 MB) to where `play` looks for them.
+     #[cfg(windows)]
+@@ -513,6 +522,12 @@
+         #[cfg(windows)]
+         Command::Play(_) => unreachable!("handled above"),
+         #[cfg(windows)]
++        Command::LauncherPlan(o) => play::launcher_plan(&o),
++        #[cfg(windows)]
++        Command::SaveExport { game } => launcher_save(&game, None),
++        #[cfg(windows)]
++        Command::SaveImport { game, archive } => launcher_save(&game, Some(&archive)),
++        #[cfg(windows)]
+         Command::GetDlss => play::get_dlss(),
+         #[cfg(windows)]
+         Command::GetFsr => play::get_fsr(),
+@@ -592,6 +607,37 @@
+     Ok(())
+ }
+ 
++/// The same title ID and data configuration as run.rs. The launcher holds
++/// its existing launch mutex and refuses to call this while a game runs.
++#[cfg(windows)]
++fn launcher_save(game: &std::path::Path, archive: Option<&std::path::Path>) -> Result<()> {
++    use anyhow::Context;
++    use victory_hle::save_share as saves;
++    anyhow::ensure!(game.is_file(), "game executable is missing");
++    let game_dir = game.parent().context("game directory is missing")?;
++    let manifest = std::fs::read_to_string(game_dir.join("MicrosoftGame.config"))?;
++    let title = victory_hle::runtime::Title::from_manifest(&manifest);
++    anyhow::ensure!(title.id != 0, "could not identify the title's save directory");
++    let cfg = victory_core::Config::load()?;
++    let data = cfg.data_dir.join(format!("{:08X}", title.id));
++    victory_core::ensure_outside_repo(&data)?;
++    if let Some(archive) = archive {
++        anyhow::ensure!(archive.is_file() && archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")), "select a ZIP save archive");
++        anyhow::ensure!(!data.join("import-pending").exists(), "a save import is already staged; start the game to apply it first");
++        let parent = archive.parent().context("archive folder missing")?;
++        let name = archive.file_name().and_then(|n| n.to_str()).context("invalid save file name")?;
++        saves::stage(&data, parent, name)?;
++        println!("Save import staged. The current save is unchanged until the next game start.");
++    } else {
++        let folder = game_dir.join("Saves");
++        victory_core::ensure_outside_repo(&folder)?;
++        let name = format!("Save {} - {}", saves::stamp(), std::process::id());
++        let zip = saves::export(&data, &folder, &name)?;
++        println!("Save exported: {}", zip.display());
++    }
++    Ok(())
++}
++
+ /// Paths given on the command line, or the configured game + test titles.
+ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+     if !paths.is_empty() {
+--- a/apps/victory/src/play.rs
++++ b/apps/victory/src/play.rs
+@@ -330,13 +330,46 @@
+             .is_some_and(|(_, value)| value.trim() == "1")
+ }
+ 
++/// A launcher that owns its graphics controls must not be overridden by
++/// stale F1 startup-only choices. Plain command-line starts retain the legacy
++/// menu behavior. These are configuration changes, not additional GPU copies.
++fn launcher_choices(o: &Play) -> bool {
++    o.more.iter().rev().filter_map(|s| s.split_once('='))
++        .find(|(k, _)| k.trim() == "VI_LAUNCHER_OWNS_GRAPHICS")
++        .is_some_and(|(_, v)| v.trim() == "1")
++}
++
++fn launcher_options(o: &Play, adapter: &str) -> Play {
++    let mut resolved = o.clone();
++    if !launcher_choices(o) { return resolved; }
++    let native_dlss = victory_hle::streamline::dlss_framegen_card(adapter);
++    // Auto always uses the selected host adapter, not the first WMI entry.
++    // On older RTX cards an explicit unsupported DLSS choice is safely
++    // resolved to the built-in FSR path too. No external unlocker is loaded.
++    if older_rtx(adapter) {
++        resolved.fg_type = "fsr".into();
++    } else if native_dlss && o.fg_type == "auto" {
++        resolved.fg_type = "dlss".into();
++    }
++    let multi = native_dlss && adapter.to_ascii_uppercase().contains("RTX 50");
++    if resolved.fg_type == "fsr" || (native_dlss && !multi) {
++        resolved.framegen = resolved.framegen.map(|_| 2);
++    }
++    if resolved.dlss == "off" {
++        resolved.framegen = None;
++        resolved.framegen_ready = false;
++        resolved.no_framegen_ready = true;
++    }
++    resolved
++}
++
+ /// The settings of a start and whether it is the Series S profile: the
+ /// options, what the menu saved over them (`menu`), `--set` over both.
+ /// `streamline`: the folder with NVIDIA's files, if there is one.
+ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (BTreeMap<String, String>, bool) {
+     let launcher_720p = explicit_720p(o);
+     let saved = |k: &str| {
+-        if launcher_720p && matches!(k, "VICTORY_MENU_CONSOLE" | "VICTORY_MENU_RES"
++        if launcher_choices(o) || launcher_720p && matches!(k, "VICTORY_MENU_CONSOLE" | "VICTORY_MENU_RES"
+             | "VICTORY_MENU_DLSS" | "VICTORY_MENU_S_RES" | "VICTORY_MENU_FRAMEGEN" | "VICTORY_MENU_FG_TYPE")
+         {
+             return None;
+@@ -436,6 +469,9 @@
+         set("VICTORY_FRAME_INTERVAL_MS", &format!("{:.3}", 1000.0 / f64::from(fps)));
+     }
+     for (k, v) in menu.iter().filter(|(k, _)| !k.starts_with("VICTORY_MENU_")) {
++        if launcher_choices(o) && matches!(k.as_str(), "VICTORY_FRAME_INTERVAL_MS" | "VICTORY_FRAME_INTERVAL_US" | "VICTORY_MFG_UNLOCKER_DLL") {
++            continue;
++        }
+         if v.is_empty() {
+             s.remove(k);
+         } else {
+@@ -444,6 +480,10 @@
+     }
+     for (k, v) in o.more.iter().filter_map(|m| m.split_once('=')) {
+         s.insert(k.trim().to_owned(), v.trim().to_owned());
++    }
++    if launcher_choices(o) {
++        s.remove("VICTORY_MFG_UNLOCKER_DLL");
++        s.insert("VICTORY_MFG_UNLOCKER".into(), "0".into());
+     }
+     let output_720p = series_s && !o.s_1440
+         && !s.get("VICTORY_NATIVE_1440P").is_some_and(|v| v == "1")
+@@ -971,7 +1011,10 @@
+     std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
+     let menu_file = home.join("victory-settings.txt");
+     let menu = parse_menu(&std::fs::read_to_string(&menu_file).unwrap_or_default());
+-    let picked = if explicit_720p(o) {
++    let adapter = if launcher_choices(o) { victory_hle::streamline::adapter_name().unwrap_or_default() } else { String::new() };
++    let resolved = launcher_options(o, &adapter);
++    let o = &resolved;
++    let picked = if launcher_choices(o) || explicit_720p(o) {
+         None
+     } else {
+         menu.iter().rev().find(|(k, _)| k == "VICTORY_MENU_DLSS").map(|(_, v)| v.as_str())
+@@ -981,6 +1024,9 @@
+     }
+     let streamline = streamline_dir(&here);
+     let (mut s, series_s) = settings(o, &menu, streamline.as_deref());
++    if launcher_choices(o) {
++        println!("Frame generation policy: {} -> {} ({}x requested)", adapter, o.fg_type, o.framegen.unwrap_or(0));
++    }
+     // FSR 3 made ready: AMD's files, asked for only where they would be used (FSR 3 chosen,
+     // or a card without DLSS Frame Generation).
+     if s.contains_key("VICTORY_FSR_FRAMEGEN") {
+@@ -1072,6 +1118,20 @@
+         }
+     }
+     Ok(Ready { exe, series_s })
++}
++
++/// Read-only launch diagnostic: the same option resolver and settings map as
++/// prepare(), without starting the title or downloading SDKs.
++pub(crate) fn launcher_plan(o: &Play) -> Result<()> {
++    let here = std::env::current_exe()?.parent().unwrap_or(Path::new(".")).to_path_buf();
++    let menu = parse_menu(&std::fs::read_to_string(home()?.join("victory-settings.txt")).unwrap_or_default());
++    let adapter = victory_hle::streamline::adapter_name().unwrap_or_default();
++    let resolved = launcher_options(o, &adapter);
++    let (settings, _) = settings(&resolved, &menu, streamline_dir(&here).as_deref());
++    println!("adapter={adapter}");
++    println!("fg-policy={}", resolved.fg_type);
++    for (k, v) in settings { println!("{k}={v}"); }
++    Ok(())
+ }
+ 
+ /// The native arguments for a warm-up or F1 restart. The resolved title
+@@ -1305,6 +1365,34 @@
+     }
+ 
+     #[test]
++    fn launcher_policy_uses_native_backends_and_ignores_stale_menu() {
++        let mut o = options();
++        o.more = vec!["VI_LAUNCHER_OWNS_GRAPHICS=1".into()];
++        o.framegen = Some(6);
++        o.series_s = true;
++        let menu = parse_menu("VICTORY_MENU_CONSOLE=series-x\nVICTORY_MENU_FG_TYPE=dlss\nVICTORY_MENU_FPS=30\nVICTORY_MENU_DLSS=off\nVICTORY_MENU_S_RES=540\nVICTORY_FRAME_INTERVAL_MS=33.333\nVICTORY_MFG_UNLOCKER=1\n");
++        for (gpu, backend, times) in [("NVIDIA GeForce RTX 3080","fsr","2"),
++            ("NVIDIA GeForce RTX 2060","fsr","2"),
++            ("NVIDIA GeForce RTX 4070 SUPER","dlss","2"),
++            ("NVIDIA GeForce RTX 5090","dlss","6")] {
++            let picked = launcher_options(&o, gpu);
++            let (s, series_s) = settings(&picked, &menu, Some(Path::new("x")));
++            assert!(series_s);
++            assert_eq!(s["VICTORY_MENU_FG_TYPE"],backend);
++            assert_eq!(s["VICTORY_FRAMEGEN_X"],times);
++            assert_eq!(s.contains_key("VICTORY_FSR_FRAMEGEN"),backend == "fsr");
++            assert_eq!(s.contains_key("VICTORY_FRAMEGEN"),backend == "dlss");
++            assert_eq!(s["VICTORY_DLSS_MODE"],"quality");
++            assert_eq!(s["VICTORY_FRAME_INTERVAL_MS"],"0");
++            assert_eq!(s["VICTORY_MFG_UNLOCKER"],"0");
++        }
++        o.fg_type = "dlss".into();
++        assert_eq!(launcher_options(&o,"NVIDIA GeForce RTX 3080").fg_type,"fsr");
++        o.dlss = "off".into();
++        assert!(launcher_options(&o,"NVIDIA GeForce RTX 3080").framegen.is_none());
++    }
++
++    #[test]
+     fn frame_cap_uses_the_effective_clock_and_title_rate() {
+         let mut o = options();
+         for (fps, ms, us) in [(30, "33.333", "33333"), (60, "16.667", "16667"),
