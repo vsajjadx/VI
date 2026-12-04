@@ -109,6 +109,7 @@ internal sealed class VisionLauncher : Form
     private string progressNotice;
     private bool busy;
     private bool closeWhenFinished;
+    private readonly bool directPlay;
 
     [STAThread]
     private static void Main()
@@ -117,7 +118,7 @@ internal sealed class VisionLauncher : Form
         Application.SetCompatibleTextRenderingDefault(false);
         try {
 #if DIRECT_PLAY
-            ViRuntime.Play(ViRuntime.Load(), null);
+            Application.Run(new VisionLauncher(true));
 #else
             Application.Run(new VisionLauncher());
 #endif
@@ -126,9 +127,10 @@ internal sealed class VisionLauncher : Form
         }
     }
 
-    private VisionLauncher()
+    private VisionLauncher(bool directPlay = false)
     {
-        Text = "VI Settings";
+        this.directPlay = directPlay;
+        Text = directPlay ? "VI" : "VI Settings";
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 12);
         BackColor = Background;
@@ -206,7 +208,23 @@ internal sealed class VisionLauncher : Form
         dlss.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         UpdateFramegenChoices();
         if (settings.RevalidateGameDirectory) CheckStartupStatus(settings);
-        ActiveControl = settings.FocusPlayOnStart ? (Control)play : game;
+        if (directPlay) {
+            // use the same initialized controls, saved settings and worker as the play button.
+            // only startup status is visible; no settings window or second executable is needed.
+            content.Hide();
+            MinimumSize = Size.Empty;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            ClientSize = new Size(520, 105);
+            status.Text = "Starting the game…";
+            Shown += async (sender, args) => {
+                try { await StartPlay(); }
+                catch (Exception error) { ShowError(error); }
+                finally { if (!IsDisposed) Close(); }
+            };
+        } else {
+            ActiveControl = settings.FocusPlayOnStart ? (Control)play : game;
+        }
     }
 
     private void CheckStartupStatus(ViSettings settings)
@@ -1052,22 +1070,22 @@ internal sealed class VisionLauncher : Form
         footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         // keep space for the progress bar so preparation does not move the settings.
         footer.RowStyles.Add(new RowStyle(SizeType.Absolute, progress.Height + progress.Margin.Vertical));
-        footer.Dock = DockStyle.Bottom;
+        footer.Dock = directPlay ? DockStyle.Fill : DockStyle.Bottom;
         footer.BackColor = Surface;
         footer.Padding = new Padding(22, 13, 22, 13);
         footer.TabIndex = 1;
 
         actions = ButtonRow();
-        play.Click += async (sender, args) => await Run(
-            "Starting the game…", "Game started.", ViRuntime.Play, true);
+        play.Click += async (sender, args) => await StartPlay();
         actions.Controls.Add(play);
         AddAction(actions, "Save settings", SaveSettings);
         footer.Controls.Add(actions, 0, 0);
+        if (directPlay) actions.Hide();
 
         status.AccessibleName = "Status";
         status.Height = Font.Height * 2 + 4;
         status.Dock = DockStyle.Fill;
-        status.Margin = new Padding(12, 0, 0, 0);
+        status.Margin = directPlay ? Padding.Empty : new Padding(12, 0, 0, 0);
         footer.Controls.Add(status, 1, 0);
         progress.AccessibleName = "Shader preparation progress";
         footer.Controls.Add(progress, 0, 1);
@@ -1144,6 +1162,11 @@ internal sealed class VisionLauncher : Form
             MouseAimSensitivity = mouseAimSensitivity,
             RevalidateGameDirectory = revalidateGame.Checked
         };
+    }
+
+    private Task StartPlay()
+    {
+        return Run("Starting the game…", "Game started.", ViRuntime.Play, true);
     }
 
     private void SaveSettings()
