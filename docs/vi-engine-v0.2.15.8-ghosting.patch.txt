@@ -1,0 +1,806 @@
+--- a/crates/victory-gpu/src/descriptor/host.rs
++++ b/crates/victory-gpu/src/descriptor/host.rs
+@@ -2003,24 +2003,82 @@
+ /// table past them is made afresh in these slots like any other.
+ pub(crate) const DYNAMIC: u32 = 1 << 18;
+ 
+-/// [`DYNAMIC`] for a heap of `count` title slots whose null slot is `null`
+-/// (0: none): up to four times as many where the host heap has the room (a
+-/// host that takes more than [`PORTABLE_VIEWS`]; `VICTORY_DYNAMIC_SLOTS`
+-/// sets the most). 2^18 ran out in the title's bigger places (session
+-/// play-1125-0127: 27,000 to 35,000 tables a frame, up to 3,285 of them
+-/// refused, with 2,639 indirect draws and dispatches).
+-fn dynamic_slots(count: u32, null: u32) -> u32 {
+-    static MOST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+-    let most = *MOST.get_or_init(|| {
++// Sizing policy backported from tyr0nsur/Darner, e3dc83a (GPL-3.0).
++/// Maximum dynamic slots permitted on a host view heap capped at
++/// [`PORTABLE_VIEWS`] (`1_000_000`, e.g. NVIDIA where `null == 999_999`):
++/// `524_288`, leaving at least `475_711` title descriptor slots and ensuring
++/// `null - extra` can never underflow.
++const PORTABLE_DYNAMIC_CAP: u32 = DYNAMIC << 1;
++
++/// The dynamic slots of a capped host heap without `VICTORY_DYNAMIC_SLOTS`:
++/// 393,216, leaving the title 606,783. [`DYNAMIC`] ran out as a new area
++/// streamed in (up to 1,900 draws dropped in five seconds: see-through
++/// patches on the character and a ghosted picture); with these no draw was
++/// dropped on the same walk, and no title slot past 475,711 was asked for.
++const PORTABLE_DYNAMIC_DEFAULT: u32 = DYNAMIC + (DYNAMIC >> 1);
++
++fn dynamic_slots_override() -> Option<u32> {
++    static OVERRIDE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
++    *OVERRIDE.get_or_init(|| {
+         std::env::var("VICTORY_DYNAMIC_SLOTS")
+             .ok()
+             .and_then(|v| v.trim().parse().ok())
+-            .unwrap_or(DYNAMIC << 2)
+-    });
++    })
++}
++
++/// Pure dynamic-slot sizing for a heap of `count` title slots whose null
++/// sentinel is `null` (`0`: unprobed) and optional explicit
++/// `VICTORY_DYNAMIC_SLOTS` override (`requested`).
++///
++/// Returns `(extra, clamped_override)` where `clamped_override` is true if an
++/// explicit override exceeded the safe cap within [`PORTABLE_VIEWS`].
++fn dynamic_slots_for(count: u32, null: u32, requested: Option<u32>) -> (u32, bool) {
++    if null == 0 {
++        let extra = requested.map_or(DYNAMIC, |req| req.clamp(DYNAMIC, DYNAMIC << 2));
++        return (extra, false);
++    }
+     if null < PORTABLE_VIEWS {
+-        return DYNAMIC;
+-    }
+-    null.saturating_sub(count).min(most).max(DYNAMIC)
++        // On NVIDIA (`probe_view_limit` -> `PORTABLE_VIEWS = 1_000_000`),
++        // `null == PORTABLE_VIEWS - 1 == 999_999 < PORTABLE_VIEWS`. Honoring
++        // explicit `VICTORY_DYNAMIC_SLOTS` within `PORTABLE_DYNAMIC_CAP`
++        // avoids hard-capping dynamic slots at 262,144.
++        let ceiling = PORTABLE_DYNAMIC_CAP.min(null.saturating_sub(1));
++        let floor = DYNAMIC.min(ceiling);
++        return match requested {
++            Some(req) => (req.clamp(floor, ceiling), req > ceiling),
++            None => {
++                // Without an explicit override, never shrink title slots below
++                // `count`, while still granting unused headroom up to `ceiling`
++                // (even count so dynamic pairs stay aligned).
++                let spare = (null.saturating_sub(count) & !1).min(ceiling);
++                (spare.max(PORTABLE_DYNAMIC_DEFAULT.min(ceiling)).max(floor), false)
++            }
++        };
++    }
++    let most = requested.unwrap_or(DYNAMIC << 2);
++    let ceiling = null.saturating_sub(1);
++    let extra = null.saturating_sub(count).min(most).max(DYNAMIC).min(ceiling);
++    (extra, false)
++}
++
++/// [`DYNAMIC`] for a heap of `count` title slots whose null slot is `null`
++/// (0: none): up to four times as many on uncapped hosts, and up to
++/// [`PORTABLE_DYNAMIC_CAP`] on [`PORTABLE_VIEWS`]-capped hosts when requested
++/// via `VICTORY_DYNAMIC_SLOTS` or when `count` leaves headroom.
++fn dynamic_slots(count: u32, null: u32, requested: Option<u32>) -> u32 {
++    let (extra, clamped) = dynamic_slots_for(count, null, requested);
++    if clamped {
++        static WARNED: std::sync::Once = std::sync::Once::new();
++        WARNED.call_once(|| {
++            tracing::warn!(
++                requested = requested.unwrap_or(0),
++                capped = extra,
++                null,
++                "VICTORY_DYNAMIC_SLOTS capped within PORTABLE_VIEWS to preserve title descriptor slots"
++            );
++        });
++    }
++    extra
+ }
+ 
+ /// VI_DYNAMIC_SLOT_FAST_FIND=1 searches the same dynamic slot memory by
+@@ -2127,7 +2185,7 @@
+             victory_shader::emit::view_heap_limit()
+         };
+         let raw = if sampler { 0 } else { victory_shader::emit::raw_views() };
+-        let extra = if sampler { 0 } else { dynamic_slots(count, null) };
++        let extra = if sampler { 0 } else { dynamic_slots(count, null, dynamic_slots_override()) };
+         let (heap, count, size) = if null == 0 {
+             match make(count + extra) {
+                 Ok(heap) => (heap, count, count + extra),
+@@ -2143,7 +2201,8 @@
+             } else {
+                 // shortcut: descriptors past the host's limit are left out; a title that reaches
+                 // them needs remapping. They read the null slot instead.
+-                tracing::warn!(count, "host view heap capped at {size}; views past it read a null slot");
++                tracing::warn!(count, fitted = null - extra, dynamic = extra,
++                    "host view heap capped at {size}; views past fitted title slots read a null slot");
+                 null - extra
+             };
+             match make(size) {
+@@ -7019,6 +7078,38 @@
+     }
+ 
+     #[test]
++    fn dynamic_slots_for_portable_and_uncapped_hosts() {
++        let nvidia_null = PORTABLE_VIEWS - 1;
++        assert_eq!(dynamic_slots_for(1_000_000, nvidia_null, None), (PORTABLE_DYNAMIC_DEFAULT, false));
++        assert_eq!(dynamic_slots_for(1_048_576, nvidia_null, None), (PORTABLE_DYNAMIC_DEFAULT, false));
++        assert_eq!(dynamic_slots_for(1_000_000, nvidia_null, Some(393_216)), (393_216, false));
++        assert_eq!(dynamic_slots_for(1_000_000, nvidia_null, Some(524_288)), (524_288, false));
++        assert_eq!(
++            dynamic_slots_for(1_000_000, nvidia_null, Some(900_000)),
++            (PORTABLE_DYNAMIC_CAP, true)
++        );
++        assert_eq!(dynamic_slots_for(600_000, nvidia_null, None), (399_998, false));
++        assert_eq!(dynamic_slots_for(4, nvidia_null, None), (PORTABLE_DYNAMIC_CAP, false));
++
++        let amd_null = UNCAPPED_VIEWS - 1;
++        assert_eq!(dynamic_slots_for(1_000_000, amd_null, None), (DYNAMIC << 2, false));
++        assert_eq!(dynamic_slots_for(1_000_000, amd_null, Some(524_288)), (524_288, false));
++
++        assert_eq!(dynamic_slots_for(4, 0, None), (DYNAMIC, false));
++        assert_eq!(dynamic_slots_for(4, 0, Some(393_216)), (393_216, false));
++    }
++
++    /// End-to-end `HostHeap` creation regression test under the NVIDIA
++    /// `PORTABLE_VIEWS` cap (`null == 999_999`).
++    #[test]
++    fn current_vi_title_heap_reserves_darner_slots() {
++        let null = PORTABLE_VIEWS - 1;
++        let (extra, clamped) = dynamic_slots_for(1_245_184, null, None);
++        assert_eq!((extra, clamped), (393_216, false));
++        assert_eq!(null - extra, 606_783);
++    }
++
++    #[test]
+     fn dynamic_slots_are_held_until_released() {
+         let Some(heap) = HostHeap::new(false, 4) else {
+             return; // no host GPU
+--- a/crates/victory-gpu/src/streamline.rs
++++ b/crates/victory-gpu/src/streamline.rs
+@@ -1168,6 +1168,197 @@
+     Ok(())
+ }
+ 
++// Backport of VIctory Bogdy beta.16 (4e1be9a8843495fc0144248983cee5432d373556).
++// From trustno1-coder/VIctory-NVIDIA PR #3690 (2abba8ef, streamline.rs):
++// Original GPL-3.0-or-later implementation; same source preparation,
++// committed-resource description, three-slot ring and shader-read state.
++// depth and motion vectors for FSR 3 frame generation copied at the upscaling.
++/// Whether depth and motion vectors for frame generation are copied right
++/// where the title's upscaling reads them, and the present gives FidelityFX
++/// those copies (on by default; `VICTORY_FG_SNAPSHOT=0`: the title's own
++/// textures at the present, as before). The title draws its minimap after the
++/// upscaling into the same depth and motion targets (it opens by itself in
++/// any vehicle), so frame generation got the minimap's depth and motion for
++/// the whole screen: a fast object (a speedboat) showed twice in the
++/// generated frames. Cost: two render-size copies a frame (about 7 MB at
++/// 1280x720).
++fn snapshot_wanted() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| {
++        let on = snapshot_switch(std::env::var("VICTORY_FG_SNAPSHOT").ok().as_deref());
++        tracing::info!(
++            on,
++            "FSR 3 frame generation reads depth and motion copied at the upscaling (VICTORY_FG_SNAPSHOT=0: the title's own textures at the present)"
++        );
++        on
++    })
++}
++
++/// `VICTORY_FG_SNAPSHOT`: on unless `0`.
++fn snapshot_switch(value: Option<&str>) -> bool {
++    value.is_none_or(|v| v.trim() != "0")
++}
++
++/// How many upscalings' copies are kept round: the present that prepares
++/// frame generation from one runs before the ring comes back to it.
++const SNAPSHOT_RING: usize = 3;
++/// The copies [`snapshot`] makes: depth and motion, [`SNAPSHOT_RING`] round.
++static SNAPSHOTS: Mutex<[[Option<ID3D12Resource>; 2]; SNAPSHOT_RING]> =
++    Mutex::new([const { [None, None] }; SNAPSHOT_RING]);
++/// The state the copies are in between uses: read by shaders.
++const SNAPSHOT_READ: u32 = (D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0
++    | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0) as u32;
++
++/// The ring slot of upscaling `id`.
++fn snapshot_slot(id: u64) -> usize {
++    (id % SNAPSHOT_RING as u64) as usize
++}
++
++/// Whether a copy made like `old` can take a texture like `new`.
++fn snapshot_fits(old: &D3D12_RESOURCE_DESC, new: &D3D12_RESOURCE_DESC) -> bool {
++    (
++        old.Dimension,
++        old.Width,
++        old.Height,
++        old.DepthOrArraySize,
++        old.MipLevels,
++        old.Format,
++        old.SampleDesc.Count,
++        old.SampleDesc.Quality,
++        old.Flags,
++    ) == (
++        new.Dimension,
++        new.Width,
++        new.Height,
++        new.DepthOrArraySize,
++        new.MipLevels,
++        new.Format,
++        new.SampleDesc.Count,
++        new.SampleDesc.Quality,
++        new.Flags,
++    )
++}
++
++/// The copies go (the swap chain's buffers are made again and everything
++/// sent has run; lists and notes still holding one keep it alive).
++pub(crate) fn release_fg_snapshots() {
++    let mut kept = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner());
++    if kept.iter().flatten().any(Option::is_some) {
++        *kept = [const { [None, None] }; SNAPSHOT_RING];
++        tracing::info!("FSR 3 frame generation: the copies of its inputs go (VICTORY_FG_SNAPSHOT)");
++    }
++}
++
++/// Depth and motion of upscaling `id` copied on `host` into the ring (the
++/// copies are in [`SNAPSHOT_READ`] after), or `None` to read the title's
++/// textures as before.
++fn snapshot(
++    host: &crate::host::HostList,
++    up: &Upscale,
++    id: u64,
++) -> Option<(ID3D12Resource, ID3D12Resource)> {
++    let device = &crate::host::host()?.device;
++    let mut kept = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner());
++    let slot = &mut kept[snapshot_slot(id)];
++    let mut out: [Option<ID3D12Resource>; 2] = [None, None];
++    let copy_source = D3D12_RESOURCE_STATE_COPY_SOURCE.0 as u32;
++    for (n, i) in [DEPTH, MOTION].into_iter().enumerate() {
++        let resource = up.resources[i].0;
++        crate::external::prepare_input(host, resource)?;
++        let (source, state) = crate::external::host_texture(host, resource, copy_source)?;
++        if state != copy_source {
++            once!(
++                warn,
++                i,
++                "FSR 3 frame generation: an input cannot be copied (VICTORY_FG_SNAPSHOT); it reads the title's texture"
++            );
++            return None;
++        }
++        // SAFETY: a live texture.
++        let desc = unsafe { source.GetDesc() };
++        let fits = slot[n].as_ref().is_some_and(|t| {
++            // SAFETY: a live texture.
++            snapshot_fits(&unsafe { t.GetDesc() }, &desc)
++        });
++        let before = if fits {
++            D3D12_RESOURCE_STATES(SNAPSHOT_READ as i32)
++        } else {
++            // New, or the render size changed: the old copy goes (lists and
++            // notes still holding it keep it alive).
++            let heap = D3D12_HEAP_PROPERTIES {
++                Type: D3D12_HEAP_TYPE_DEFAULT,
++                ..Default::default()
++            };
++            let want = D3D12_RESOURCE_DESC {
++                Alignment: 0,
++                ..desc
++            };
++            let mut made: Option<ID3D12Resource> = None;
++            // SAFETY: plain creation of a texture like the source.
++            let created = unsafe {
++                device.CreateCommittedResource(
++                    &heap,
++                    D3D12_HEAP_FLAG_NONE,
++                    &want,
++                    D3D12_RESOURCE_STATE_COPY_DEST,
++                    None,
++                    &mut made,
++                )
++            };
++            if let Err(e) = created {
++                once!(
++                    warn,
++                    error = %e,
++                    "FSR 3 frame generation: no copy of its inputs could be made (VICTORY_FG_SNAPSHOT); it reads the title's textures"
++                );
++                return None;
++            }
++            let made = made?;
++            crate::host::name(&made, || format!("frame generation input copy {i}"));
++            if slot[n].is_some() {
++                tracing::info!(
++                    width = desc.Width,
++                    height = desc.Height,
++                    "FSR 3 frame generation: its input copies are made again for another size"
++                );
++            }
++            slot[n] = Some(made);
++            D3D12_RESOURCE_STATE_COPY_DEST
++        };
++        let copy = slot[n].clone()?;
++        let read = D3D12_RESOURCE_STATES(SNAPSHOT_READ as i32);
++        // SAFETY: both live, the source in COPY_SOURCE in this list, the copy
++        // alike in shape and moved to COPY_DEST first.
++        unsafe {
++            if before != D3D12_RESOURCE_STATE_COPY_DEST {
++                host.list.ResourceBarrier(&[crate::host::transition(
++                    &copy,
++                    before,
++                    D3D12_RESOURCE_STATE_COPY_DEST,
++                )]);
++            }
++            host.list.CopyResource(&copy, &source);
++            host.list.ResourceBarrier(&[crate::host::transition(
++                &copy,
++                D3D12_RESOURCE_STATE_COPY_DEST,
++                read,
++            )]);
++        }
++        host.keep(&copy);
++        host.keep(&source);
++        out[n] = Some(copy);
++    }
++    once!(
++        info,
++        id,
++        "FSR 3 frame generation: depth and motion copied at the upscaling (VICTORY_FG_SNAPSHOT)"
++    );
++    let [Some(depth), Some(motion)] = out else {
++        return None;
++    };
++    Some((depth, motion))
++}
++
+ /// Frame generation: what the present after this list's submission tags,
+ /// noted on the host list ([`submitted`] then makes it the latest).
+ fn note(host: &crate::host::HostList, up: &Upscale, id: u64) {
+@@ -1176,9 +1367,28 @@
+     else {
+         return;
+     };
++    // VI has only the DLSS upscaler at present. The donor's note() is
++    // called before evaluate() on this same host list, in title order.
++    // Keep DLSS FG's original path unchanged; FSR requires the ordered
++    // submission line already checked by its presenter.
++    let generating = fsr::noting() && fsr::live_swap_chain()
++        && framegen_wanted() != 0 && crate::queue::line_on();
++    let ours = if generating && snapshot_wanted() {
++        let captured = snapshot(host, up, id);
++        if captured.is_none() {
++            once!(warn, "Bogdy FG snapshot: copy failed; this frame uses the original inputs");
++        }
++        captured
++    } else {
++        None
++    };
++    let (depth, motion) = match ours {
++        Some((d, m)) => (Source::Fixed(d, SNAPSHOT_READ), Source::Fixed(m, SNAPSHOT_READ)),
++        None => (Source::Host(depth), Source::Host(motion)),
++    };
+     let mut pending = pending();
+     pending.retain(|n| id.saturating_sub(n.id) < 16);
+-    pending.push(Noted { id, depth: Source::Host(depth), motion: Source::Host(motion), camera: up.camera, frame_ms: up.frame_ms });
++    pending.push(Noted { id, depth, motion, camera: up.camera, frame_ms: up.frame_ms });
+     drop(pending);
+     host.mark_upscale(id);
+ }
+@@ -1199,6 +1409,7 @@
+     pub(crate) motion: (ID3D12Resource, u32),
+     pub(crate) camera: plan::Camera,
+     pub(crate) frame_ms: f32,
++    pub(crate) bogdy_snapshot: bool,
+ }
+ 
+ impl Source {
+@@ -1216,7 +1427,10 @@
+     let latest = SUBMITTED.lock().unwrap_or_else(|e| e.into_inner());
+     let n = latest.as_ref().filter(|n| n.id > PRESENTED_ID.load(Relaxed))?;
+     PRESENTED_ID.store(n.id, Relaxed);
+-    Some(Inputs { depth: n.depth.current(), motion: n.motion.current(), camera: n.camera, frame_ms: n.frame_ms })
++    let bogdy_snapshot = matches!(&n.depth, Source::Fixed(_, state) if *state == SNAPSHOT_READ)
++        && matches!(&n.motion, Source::Fixed(_, state) if *state == SNAPSHOT_READ);
++    Some(Inputs { depth: n.depth.current(), motion: n.motion.current(), camera: n.camera,
++        frame_ms: n.frame_ms, bogdy_snapshot })
+ }
+ 
+ /// A texture frame generation reads at the present, and the state it is in
+@@ -2448,3 +2662,62 @@
+         assert!(!dlss_failing(500, 600));
+     }
+ }
++
++#[cfg(test)]
++mod snapshot_tests {
++    use super::*;
++
++    #[test]
++    fn snapshot_switch_is_on_unless_zero() {
++        assert!(snapshot_switch(None));
++        assert!(snapshot_switch(Some("1")));
++        assert!(snapshot_switch(Some("")));
++        assert!(!snapshot_switch(Some("0")));
++        assert!(!snapshot_switch(Some(" 0 ")));
++    }
++
++    #[test]
++    fn snapshot_ring_cycles_over_three_slots() {
++        let slots: Vec<usize> = (1..=7).map(snapshot_slot).collect();
++        assert_eq!(slots, [1, 2, 0, 1, 2, 0, 1]);
++    }
++
++    #[test]
++    fn snapshot_copy_is_remade_when_the_render_size_changes() {
++        let a = D3D12_RESOURCE_DESC {
++            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
++            Width: 1280,
++            Height: 720,
++            DepthOrArraySize: 1,
++            MipLevels: 1,
++            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
++                Count: 1,
++                Quality: 0,
++            },
++            ..Default::default()
++        };
++        assert!(snapshot_fits(&a, &a));
++        assert!(snapshot_fits(
++            &a,
++            &D3D12_RESOURCE_DESC {
++                Alignment: 65536,
++                ..a
++            }
++        ));
++        assert!(!snapshot_fits(
++            &a,
++            &D3D12_RESOURCE_DESC { Width: 1706, ..a }
++        ));
++        assert!(!snapshot_fits(
++            &a,
++            &D3D12_RESOURCE_DESC { Height: 960, ..a }
++        ));
++        assert!(!snapshot_fits(
++            &a,
++            &D3D12_RESOURCE_DESC {
++                Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16_FLOAT,
++                ..a
++            }
++        ));
++    }
++}
+--- a/crates/victory-gpu/src/streamline/fsr.rs
++++ b/crates/victory-gpu/src/streamline/fsr.rs
+@@ -39,6 +39,7 @@
+ const CREATE_BACKEND_DX12: u64 = 0x0000_0002;
+ const CREATE_FRAMEGENERATION: u64 = 0x0002_0001;
+ const CONFIGURE_FRAMEGENERATION: u64 = 0x0002_0002;
++const DISPATCH_FRAMEGENERATION: u64 = 0x0002_0003;
+ const DISPATCH_PREPARE_V2: u64 = 0x0002_000c;
+ const CREATE_FRAMEGENERATION_VERSION: u64 = 0x0002_000e;
+ /// `ffxCreateContextDescFrameGenerationHudless` (a header and one format, laid
+@@ -68,6 +69,7 @@
+ const STATE_PIXEL_READ: u32 = 1 << 3;
+ const STATE_COPY_SRC: u32 = 1 << 4;
+ const STATE_COPY_DEST: u32 = 1 << 5;
++const STATE_PRESENT: u32 = 1 << 7;
+ const STATE_RENDER_TARGET: u32 = 1 << 8;
+ const STATE_DEPTH_ATTACHMENT: u32 = 1 << 9;
+ const TYPE_TEXTURE2D: u32 = 2;
+@@ -220,6 +222,23 @@
+     frame_id: u64,
+ }
+ 
++// ffxDispatchDescFrameGeneration, FidelityFX SDK v2.4.0, x64.
++// The installed effect uses the same generation callback ABI. Decode only
++// the matching header and never touch unknown output arrays.
++#[repr(C)]
++struct GenerateDescription {
++    header: Header,
++    command_list: *mut c_void,
++    present_color: Resource,
++    outputs: [Resource; 4],
++    requested_frames: u32,
++    reset: bool,
++    transfer_function: u32,
++    luminance: [f32; 2],
++    generation_rect: Rect,
++    frame_id: u64,
++}
++
+ #[repr(C)]
+ struct PrepareV2 {
+     header: Header,
+@@ -461,6 +480,8 @@
+     if let Some(live) = live.as_mut()
+         && retire(ffx, live)
+     {
++        super::release_fg_snapshots();
++        *SOFT_GUARD.lock().unwrap_or_else(|e| e.into_inner())=None;
+         tracing::info!("FSR 3 frame generation: its context goes with the swap chain's buffers");
+     }
+ }
+@@ -498,11 +519,223 @@
+     true
+ }
+ 
++/// Experimental screen-space vehicle guard. Off by default. It affects
++/// generated frames only, never the real frame, FPS meter, F1, title timing,
++/// DLSS evaluation or frame-generation rectangle. No third-party mod DLL.
++fn vehicle_guard_enabled() -> bool {
++    static GUARD: OnceLock<bool> = OnceLock::new();
++    *GUARD.get_or_init(|| std::env::var("VI_FSR_VEHICLE_GUARD").is_ok_and(|v| v.trim() == "1"))
++}
++
++/// The normalized region from the observed rear-view pickup captures.
++/// This is a fixed screen-space rectangle, not object recognition. Restrict
++/// it to the central lower area, keeping the top-left counter and minimap
++/// outside. The rest of the generated image is unchanged.
++fn vehicle_guard_box(width: u32, height: u32) -> Option<D3D12_BOX> {
++    if width < 640 || height < 360 || width > 16384 || height > 16384 { return None; }
++    Some(D3D12_BOX {
++        left: width * 30 / 100,
++        top: height * 52 / 100,
++        front: 0,
++        right: width * 74 / 100,
++        bottom: height * 96 / 100,
++        back: 1,
++    })
++}
++
++fn guard_compatible(src: &D3D12_RESOURCE_DESC, dst: &D3D12_RESOURCE_DESC) -> bool {
++    // Limit this experiment to the same-sized SDR RGBA8 copy-compatible
++    // textures. No depth, compression, HDR, multisampling or array copies.
++    let rgba = |f| matches!(f, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_TYPELESS | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
++    let valid = |d: &D3D12_RESOURCE_DESC| {
++        d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
++            && d.DepthOrArraySize == 1 && d.MipLevels == 1
++            && d.SampleDesc.Count == 1 && rgba(d.Format)
++    };
++    valid(src) && valid(dst) && src.Width == dst.Width && src.Height == dst.Height
++        && vehicle_guard_box(src.Width as u32, src.Height).is_some()
++}
++
++
++const SOFT_GUARD_SHADER: &str = r#"
++
++#define RS "DescriptorTable(SRV(t0), UAV(u0))"
++Texture2D<float4> realFrame : register(t0);
++RWTexture2D<float4> generatedFrame : register(u0);
++static const float2 edge[12] = {
++ float2(0,0.42),float2(.035,.39),float2(.11,.39),float2(.125,.40),
++ float2(.13,.62),float2(.17,.72),float2(.25,.76),float2(.34,.72),
++ float2(.62,.75),float2(.82,.83),float2(.90,.43),float2(1,.41)
++};
++[RootSignature(RS)]
++[numthreads(8,8,1)]
++void main(uint3 tid:SV_DispatchThreadID) {
++ uint w,h; generatedFrame.GetDimensions(w,h);
++ if(tid.x>=w || tid.y>=h) return;
++ float2 uv=(float2(tid.xy)+.5)/float2(w,h);
++ float y=edge[11].y;
++ [unroll] for(int i=0;i<11;i++) {
++   if(uv.x>=edge[i].x && uv.x<edge[i+1].x) {
++     float t=saturate((uv.x-edge[i].x)/(edge[i+1].x-edge[i].x));
++     y=lerp(edge[i].y,edge[i+1].y,t*t*(3-2*t));
++   }
++ }
++ // Entire marked defective band is real, blending only ABOVE its edge.
++ float a=smoothstep(y-.065,y,uv.y);
++ if(a<=0) return;
++ float4 r=realFrame.Load(int3(tid.xy,0));
++ if(a>=1) generatedFrame[tid.xy]=r;
++ else generatedFrame[tid.xy]=lerp(generatedFrame[tid.xy],r,a);
++}
++
++"#;
++
++struct GuardPair {
++    src: ID3D12Resource,
++    dst: ID3D12Resource,
++    heap: ID3D12DescriptorHeap,
++}
++struct SoftGuard {
++    root: ID3D12RootSignature,
++    pso: ID3D12PipelineState,
++    pairs: Vec<GuardPair>,
++}
++// SAFETY: immutable descriptors and free-threaded D3D12 objects, guarded
++// by the mutex for creation. Never rewrite a pair while GPU work is live.
++unsafe impl Send for SoftGuard {}
++static SOFT_GUARD: Mutex<Option<SoftGuard>> = Mutex::new(None);
++
++fn soft_guard(list: &ID3D12GraphicsCommandList, src: &ID3D12Resource, dst: &ID3D12Resource, size: [u32;2]) -> windows::core::Result<bool> {
++    let Some(host) = crate::host::host() else { return Ok(false); };
++    let device = &host.device;
++    let mut support=D3D12_FEATURE_DATA_FORMAT_SUPPORT{Format:DXGI_FORMAT_R8G8B8A8_UNORM,..Default::default()};
++    unsafe {device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT,(&raw mut support).cast(),size_of::<D3D12_FEATURE_DATA_FORMAT_SUPPORT>() as u32)?;}
++    if !support.Support2.contains(D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD | D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE) {return Ok(false);}
++    if unsafe {src.GetDesc()}.Format != DXGI_FORMAT_R8G8B8A8_UNORM || unsafe {dst.GetDesc()}.Format != DXGI_FORMAT_R8G8B8A8_UNORM {return Ok(false);}
++    let mut lock = SOFT_GUARD.lock().unwrap_or_else(|e| e.into_inner());
++    if lock.is_none() {
++        let code = crate::host::compile(SOFT_GUARD_SHADER, windows::core::s!("main"), windows::core::s!("cs_5_1"))?;
++        let root: ID3D12RootSignature = unsafe { device.CreateRootSignature(0,&code)? };
++        let pso = unsafe { device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
++            pRootSignature: std::mem::transmute_copy(&root),
++            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
++            ..Default::default()
++        })? };
++        *lock = Some(SoftGuard {root,pso,pairs:Vec::new()});
++    }
++    let g=lock.as_mut().unwrap();
++    let index=match g.pairs.iter().position(|p| p.src.as_raw()==src.as_raw() && p.dst.as_raw()==dst.as_raw()) {
++        Some(i)=>i,
++        None=>{
++            if g.pairs.len()>=32 {return Ok(false);}
++            let heap:ID3D12DescriptorHeap=unsafe {device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
++                Type:D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,NumDescriptors:2,
++                Flags:D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,NodeMask:0,
++            })?};
++            unsafe {
++                let cpu=heap.GetCPUDescriptorHandleForHeapStart();
++                let step=device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
++                let srv=D3D12_SHADER_RESOURCE_VIEW_DESC{
++                    Format:DXGI_FORMAT_R8G8B8A8_UNORM,ViewDimension:D3D12_SRV_DIMENSION_TEXTURE2D,
++                    Shader4ComponentMapping:D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
++                    Anonymous:D3D12_SHADER_RESOURCE_VIEW_DESC_0{Texture2D:D3D12_TEX2D_SRV{MipLevels:1,..Default::default()}}
++                };
++                device.CreateShaderResourceView(src,Some(&srv),cpu);
++                let uav=D3D12_UNORDERED_ACCESS_VIEW_DESC{
++                    Format:DXGI_FORMAT_R8G8B8A8_UNORM,ViewDimension:D3D12_UAV_DIMENSION_TEXTURE2D,
++                    Anonymous:D3D12_UNORDERED_ACCESS_VIEW_DESC_0{Texture2D:D3D12_TEX2D_UAV::default()}
++                };
++                device.CreateUnorderedAccessView(dst,None::<&ID3D12Resource>,Some(&uav),D3D12_CPU_DESCRIPTOR_HANDLE{ptr:cpu.ptr+step as usize});
++            }
++            g.pairs.push(GuardPair{src:src.clone(),dst:dst.clone(),heap});
++            g.pairs.len()-1
++        }
++    };
++    let pair=&g.pairs[index];
++    unsafe {
++        // Transition out of UAV and back to force ordering with SDK writes.
++        list.ResourceBarrier(&[
++            crate::host::transition(src,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
++            crate::host::transition(dst,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
++            crate::host::transition(dst,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
++        ]);
++        list.SetDescriptorHeaps(&[Some(pair.heap.clone())]);
++        list.SetComputeRootSignature(&g.root);
++        list.SetPipelineState(&g.pso);
++        list.SetComputeRootDescriptorTable(0,pair.heap.GetGPUDescriptorHandleForHeapStart());
++        list.Dispatch(size[0].div_ceil(8),size[1].div_ceil(8),1);
++        list.ResourceBarrier(&[
++            crate::host::transition(src,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_PRESENT),
++            crate::host::transition(dst,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE),
++            crate::host::transition(dst,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
++        ]);
++    }
++    Ok(true)
++}
++
++static VEHICLE_GUARD_COPIES: AtomicU64 = AtomicU64::new(0);
++
++/// Called only after the SDK successfully recorded interpolation.
++/// SDK v2.4.0 FrameInterpolationSwapchainDX12.cpp supplies presentColor
++/// in PRESENT and interpolationOutput in UAV. The DX12 SDK's
++/// UnregisterResourcesDX12 restores these input states before returning.
++/// Copy only the affected rectangle, then restore both original states.
++/// No extra queue, fence, CPU readback or changes to the SDK's history.
++fn protect_vehicle(desc: &GenerateDescription) -> bool {
++    if desc.requested_frames != 1
++        || desc.present_color.state != STATE_PRESENT
++        || desc.outputs[0].state != STATE_UNORDERED_ACCESS
++        || desc.present_color.resource == desc.outputs[0].resource
++    {
++        once!(warn, frames=desc.requested_frames, source_state=desc.present_color.state,
++            output_state=desc.outputs[0].state, "FSR vehicle guard: unsupported callback state; no copy");
++        return false;
++    }
++    // SAFETY: the SDK owns all three live COM interfaces during its callback.
++    // These are borrowed interfaces, not AddRef/Release or owned wrappers.
++    let (Some(list), Some(src), Some(dst)) = (unsafe {
++        (ID3D12GraphicsCommandList::from_raw_borrowed(&desc.command_list),
++         ID3D12Resource::from_raw_borrowed(&desc.present_color.resource),
++         ID3D12Resource::from_raw_borrowed(&desc.outputs[0].resource))
++    }) else { return false; };
++    // SAFETY: live resources supplied by the SDK.
++    let (s,d) = unsafe { (src.GetDesc(),dst.GetDesc()) };
++    if !guard_compatible(&s,&d) {
++        once!(warn, source_format=s.Format.0, output_format=d.Format.0, width=s.Width,
++            height=s.Height, "FSR vehicle guard: incompatible textures; no copy");
++        return false;
++    }
++    let size = [s.Width as u32,s.Height];
++    let rect = desc.generation_rect;
++    if rect.left != 0 || rect.top != 0 || rect.width != size[0] as i32 || rect.height != size[1] as i32 {
++        // This is a correction for ordinary full-frame driving, not the
++        // special letterbox / cropped generation path.
++        return false;
++    }
++    match soft_guard(list,src,dst,size) {
++        Ok(true) => {},
++        Ok(false) => { once!(warn,"FSR soft guard: unsupported resource or device"); return false; },
++        Err(error) => { once!(warn,%error,"FSR soft guard: setup failed"); return false; },
++    }
++    let copies = VEHICLE_GUARD_COPIES.fetch_add(1,Relaxed)+1;
++    if copies == 1 || copies % 300 == 0 {
++        tracing::info!(copies,frame_id=desc.frame_id,?size,"FSR soft guard: full-width curved feather blend recorded");
++    }
++    true
++}
++
+ unsafe extern "C" fn generate(params: *mut Header, user: *mut c_void) -> u32 {
+     let Some(ffx) = FFX.get() else { return 1 };
+-    // SAFETY: `user` is the boxed frame generation context the configuration
+-    // named; `params` the swap chain's dispatch description.
+-    unsafe { (ffx.dispatch)(user.cast(), params) }
++    // SAFETY: SDK's original context and callback descriptor.
++    let code = unsafe { (ffx.dispatch)(user.cast(), params) };
++    if code == OK && vehicle_guard_enabled() && !params.is_null() {
++        // SAFETY: only decode this known SDK callback type after success.
++        if unsafe { (*params).kind } == DISPATCH_FRAMEGENERATION {
++            let desc = unsafe { &*params.cast::<GenerateDescription>() };
++            let _ = protect_vehicle(desc);
++        }
++    }
++    code
+ }
+ 
+ /// Into `list` (the last list before our Present, on the same queue): with a
+@@ -613,6 +846,10 @@
+     let mut prepared = false;
+     if let Some(inputs) = &fresh {
+         let camera = inputs.camera;
++        if inputs.bogdy_snapshot {
++            once!(info, depth_state=inputs.depth.1, motion_state=inputs.motion.1,
++                "Bogdy FG snapshot: FSR prepare consumes the matching shader-read copies");
++        }
+         let depth = Resource::texture(&inputs.depth.0, inputs.depth.1);
+         let motion = Resource::texture(&inputs.motion.0, inputs.motion.1);
+         let mut prepare = PrepareV2 {
+@@ -875,6 +1112,13 @@
+         assert_eq!(size_of::<ResourceDescription>(), 32);
+         assert_eq!(size_of::<Resource>(), 48);
+         assert_eq!(size_of::<CreateFrameGeneration>(), 40);
++        assert_eq!(size_of::<GenerateDescription>(), 312);
++        assert_eq!(std::mem::offset_of!(GenerateDescription, command_list),16);
++        assert_eq!(std::mem::offset_of!(GenerateDescription, present_color),24);
++        assert_eq!(std::mem::offset_of!(GenerateDescription, outputs),72);
++        assert_eq!(std::mem::offset_of!(GenerateDescription, requested_frames),264);
++        assert_eq!(std::mem::offset_of!(GenerateDescription, generation_rect),288);
++        assert_eq!(std::mem::offset_of!(GenerateDescription, frame_id),304);
+         assert_eq!(size_of::<CreateSwapChainForHwnd>(), 64);
+         assert_eq!(std::mem::offset_of!(ConfigureFrameGeneration, hudless_color), 64);
+         assert_eq!(std::mem::offset_of!(ConfigureFrameGeneration, generation_rect), 120);
+@@ -959,6 +1203,32 @@
+     }
+ 
+     #[test]
++    fn vehicle_guard_region_is_bounded_and_excludes_the_counter() {
++        let r = vehicle_guard_box(1920,1080).unwrap();
++        assert_eq!((r.left,r.top,r.right,r.bottom),(576,561,1420,1036));
++        for (w,h) in [(640,360),(1280,720),(2560,1440),(3840,2160),(16384,16384)] {
++            let r = vehicle_guard_box(w,h).unwrap();
++            assert!(r.left < r.right && r.right <= w && r.top < r.bottom && r.bottom <= h);
++            assert!(r.top >= h/2);
++            assert!((r.right-r.left)*(r.bottom-r.top) < w*h/4);
++        }
++        assert!(vehicle_guard_box(0,0).is_none());
++        assert!(vehicle_guard_box(16385,720).is_none());
++    }
++    #[test]
++    fn vehicle_guard_accepts_only_matching_sdr_textures() {
++        let src = D3D12_RESOURCE_DESC { Dimension:D3D12_RESOURCE_DIMENSION_TEXTURE2D,
++            Width:1920,Height:1080,DepthOrArraySize:1,MipLevels:1,
++            Format:DXGI_FORMAT_R8G8B8A8_UNORM,
++            SampleDesc: DXGI_SAMPLE_DESC { Count:1,Quality:0 }, ..Default::default() };
++        assert!(guard_compatible(&src,&src));
++        assert!(guard_compatible(&src,&D3D12_RESOURCE_DESC { Format:DXGI_FORMAT_R8G8B8A8_TYPELESS,..src }));
++        assert!(!guard_compatible(&src,&D3D12_RESOURCE_DESC { Width:1280,..src }));
++        assert!(!guard_compatible(&src,&D3D12_RESOURCE_DESC { Format:DXGI_FORMAT_R16G16B16A16_FLOAT,..src }));
++        assert!(!guard_compatible(&src,&D3D12_RESOURCE_DESC { MipLevels:2,..src }));
++    }
++
++    #[test]
+     fn states_and_formats() {
+         assert_eq!(ffx_state(0), STATE_COMMON);
+         assert_eq!(ffx_state(0x8), STATE_UNORDERED_ACCESS);

@@ -29,6 +29,10 @@ In Series S, select **720p** for a 1280×720 output. VI scales the scene and int
 
 The default bindings are **WASD** to move, either **Shift** key to sprint (L3), and **Space** to jump. Scroll to open the weapon wheel and scroll again to move between slots. With the wheel open, right click cycles weapons within the current slot (D-pad Right), middle click presses RB, and left click confirms. With the wheel closed, right click aims (L2) and left click fires (R2). While driving, hold Left Alt to make left click send R1 and disable both mouse triggers.
 
+## Ghosting reduction (FSR 3)
+
+In **Graphics**, set **Ghosting** to **On (reduce)** to enable the curved, feathered lower-screen blend verified during the rear-bumper driving test. It is enabled for older saved profiles and for new profiles. **Off** restores normal FSR 3 interpolation. Use **Save settings** or **Play**; this setting takes effect at the next launch, including direct play through GTA-VI.exe. It has no effect on DLSS Frame Generation or when FG is off. The protected region is screen-space, not vehicle recognition; it uses real-frame pixels, which can reduce perceived motion smoothness there. No global FPS cap or HUD/F1 change is made.
+
 ## Low-light interiors
 
 Both launch entries enable the tuned indirect-light fill. It makes the furnishings and surfaces easier to see in the tested house with the bedroom light off. To opt out, close VI Settings and set `NightFill` to `false` in `%APPDATA%\VI\runtime-launcher.json` after saving the initial settings.

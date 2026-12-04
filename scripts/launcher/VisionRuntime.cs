@@ -95,6 +95,7 @@ internal sealed class ViSettings
     public int? MouseSensitivity { get; set; }
     public int? MouseAimSensitivity { get; set; }
     public bool NightFill { get; set; }
+    public bool Ghosting { get; set; }
     public Dictionary<string, string> AdvancedOptions { get; set; }
     public int Fps { get; set; }
     public bool CloseOnLaunch { get; set; }
@@ -110,6 +111,7 @@ internal sealed class ViSettings
         Framegen = 0;
         MouseKeyboard = true;
         NightFill = true;
+        Ghosting = true;
         Fps = 1000;
         CloseOnLaunch = true;
         FocusPlayOnStart = true;
@@ -456,6 +458,11 @@ internal static class ViRuntime
         yield return settings.FramegenType;
         yield return "--set";
         yield return "VI_LAUNCHER_OWNS_GRAPHICS=1";
+        // The FSR callback alone consumes this switch. It is not a shader
+        // translation option, so changing it does not invalidate a warm cache.
+        // Explicit zero also wins over a stale shell environment setting.
+        yield return "--set";
+        yield return settings.Ghosting ? "VI_FSR_VEHICLE_GUARD=1" : "VI_FSR_VEHICLE_GUARD=0";
         yield return "--fps";
         yield return Math.Max(1, Math.Min(settings.Fps, 1000)).ToString(CultureInfo.InvariantCulture);
         // Four helpers reduced the native-frame tail on the measured 20-thread Alder Lake configuration.

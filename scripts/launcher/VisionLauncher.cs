@@ -52,6 +52,7 @@ internal sealed class VisionLauncher : Form
     private readonly TextBox game = new TextBox();
     private readonly string cacheDirectory;
     private readonly CheckBox nightFillToggle = Toggle("Night lighting fill");
+    private readonly ComboBox ghosting = Choice(new Option("On (reduce)", "1"), new Option("Off", "0"));
     private readonly Dictionary<string, ComboBox> advancedChoices = new Dictionary<string, ComboBox>(StringComparer.Ordinal);
     private Dictionary<string, string> startupOptions;
     private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X", "series-x"));
@@ -212,6 +213,7 @@ internal sealed class VisionLauncher : Form
         game.Text = settings.GamePath ?? "";
         cacheDirectory = settings.CacheDirectory;
         nightFillToggle.Checked = settings.NightFill;
+        SelectValue(ghosting, settings.Ghosting ? "1" : "0");
         SelectValue(profile, settings.Profile);
         SetResolutions(settings.Resolution);
         SelectValue(dlss, settings.Dlss);
@@ -295,7 +297,7 @@ internal sealed class VisionLauncher : Form
 
         // the owner-drawn combo height includes its item, border, and row spacing.
         float choiceRowHeight = Font.Height + 26;
-        options.RowCount = 6;
+        options.RowCount = 8;
         for (int row = 0; row < options.RowCount; row++)
             options.RowStyles.Add(row % 2 == 0 ? new RowStyle(SizeType.AutoSize) : new RowStyle(SizeType.Absolute, choiceRowHeight));
 
@@ -314,6 +316,14 @@ internal sealed class VisionLauncher : Form
         adapter.Dock = DockStyle.Fill;
         options.Controls.Add(Caption("Detected GPU"), 2, 4);
         options.Controls.Add(adapter, 2, 5);
+        AddChoice(options, 0, 6, "Ghosting", ghosting);
+        var ghostingNote = Caption("Reduces FSR 3 FG double images using a soft lower-screen mask. Applied on next Play.");
+        ghostingNote.AutoSize = false;
+        ghostingNote.AutoEllipsis = true;
+        ghostingNote.Dock = DockStyle.Fill;
+        options.Controls.Add(ghostingNote, 1, 7);
+        options.SetColumnSpan(ghostingNote, 2);
+        help.SetToolTip(ghosting, "On: reduce double images with the soft lower-screen blend. Off: original FSR interpolation. FSR 3 only; save and start the game to apply.");
 
         graphics.Controls.Add(options, 0, 1);
         help.SetToolTip(profile, "Series S uses a smaller internal render resolution.");
@@ -1143,6 +1153,7 @@ internal sealed class VisionLauncher : Form
         SelectValue(fps,"1000");
         framegenReady.Checked = defaults.FramegenReady;
         nightFillToggle.Checked = defaults.NightFill;
+        SelectValue(ghosting, defaults.Ghosting ? "1" : "0");
         foreach (var spec in ViOptionSpec.All) SelectValue(advancedChoices[spec.Key],spec.Default);
         UpdateFramegenChoices();
         status.Text = "Rendering defaults restored. Save settings to keep them.";
@@ -1346,6 +1357,7 @@ internal sealed class VisionLauncher : Form
             Fps = Number(fps),
             CacheDirectory = cacheDirectory,
             NightFill = nightFillToggle.Checked,
+            Ghosting = Value(ghosting) != "0",
             AdvancedOptions = ReadAdvancedChoices(),
             CloseOnLaunch = closeOnLaunch.Checked,
             FocusPlayOnStart = focusPlay.Checked,
