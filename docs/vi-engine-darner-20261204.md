@@ -16,3 +16,7 @@ The patch was applied to a second extraction and the three source files matched 
 - Filtered victory-gpu Rust tests: 3 passed, 0 failed, including both new descriptor regressions (no hardware skip reported).
 - Direct/Settings launcher fixture: saved and stale settings produce identical preload and play invocations.
 - Real direct launcher smoke with the original v0.2.15.1 engine: engine started, rendered frames, did not open settings, and used a separate copy of the save data. No FPS benchmark claimed.
+
+- Full offline locked release build (Rust 1.98.1, target-cpu=alderlake, no PGO profile): passed.
+- Packaged engine CLI and a real warm-cache game start: passed; rendered frames and used copied save data. This smoke used the launcher's saved PlayArgs and StartInfo with a staged engine, not a new complete preload. No controlled FPS comparison yet.
+- Local installation: backed up original engine and launchers; verified installed hashes.
