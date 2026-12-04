@@ -1,0 +1,997 @@
+--- a/apps/victory/src/play.rs
++++ b/apps/victory/src/play.rs
+@@ -427,9 +427,12 @@
+     }
+     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
+     set("VICTORY_FRAME_INTERVAL_US", &(1_000_000.0 / f64::from(fps)).round().to_string());
+-    // The title's own rate with it (`VICTORY_FRAME_INTERVAL_MS`, 60 in `SETTINGS`): a cap under 60
+-    // is the rate the title is given too, 30 its own.
+-    if (1..60).contains(&fps) {
++    // The millisecond override takes priority over the microsecond clock.
++    // 1000 is the existing "no cap" option; zero disables our frame wait
++    // and gives the title its uncapped rate. Simulation uses real QPC time.
++    if fps == 1000 {
++        set("VICTORY_FRAME_INTERVAL_MS", "0");
++    } else {
+         set("VICTORY_FRAME_INTERVAL_MS", &format!("{:.3}", 1000.0 / f64::from(fps)));
+     }
+     for (k, v) in menu.iter().filter(|(k, _)| !k.starts_with("VICTORY_MENU_")) {
+@@ -1279,7 +1282,8 @@
+         let (s, series_s) = settings(&options(), &[], Some(dir));
+         assert!(!series_s);
+         for (k, v) in SETTINGS {
+-            assert_eq!(s.get(*k).map(String::as_str), Some(*v), "{k}");
++            let expected = if *k == "VICTORY_FRAME_INTERVAL_MS" { "0" } else { *v };
++            assert_eq!(s.get(*k).map(String::as_str), Some(expected), "{k}");
+         }
+         let get = |k: &str| s.get(k).map(String::as_str);
+         assert_eq!(get("VICTORY_NATIVE_1440P"), Some("1"));
+@@ -1298,6 +1302,24 @@
+         assert_eq!(get("VICTORY_FRAME_INTERVAL_US"), Some("1000"));
+         assert_eq!((get("VICTORY_MENU_DLSS"), get("VICTORY_MENU_FRAMEGEN")), (Some("quality"), Some("0")));
+         assert_eq!((get("VICTORY_MENU_CONSOLE"), get("VICTORY_MENU_FPS")), (Some("series-x"), Some("1000")));
++    }
++
++    #[test]
++    fn frame_cap_uses_the_effective_clock_and_title_rate() {
++        let mut o = options();
++        for (fps, ms, us) in [(30, "33.333", "33333"), (60, "16.667", "16667"),
++            (120, "8.333", "8333"), (144, "6.944", "6944"), (1000, "0", "1000")] {
++            o.fps = fps;
++            let (s, _) = settings(&o, &[], None);
++            assert_eq!(s["VICTORY_FRAME_INTERVAL_MS"], ms);
++            assert_eq!(s["VICTORY_FRAME_INTERVAL_US"], us);
++        }
++        let menu = parse_menu("VICTORY_MENU_FPS=120\n");
++        let (s, _) = settings(&o, &menu, None);
++        assert_eq!(s["VICTORY_FRAME_INTERVAL_MS"], "8.333");
++        o.more = vec!["VICTORY_FRAME_INTERVAL_MS=0".to_owned()];
++        let (s, _) = settings(&o, &menu, None);
++        assert_eq!(s["VICTORY_FRAME_INTERVAL_MS"], "0");
+     }
+ 
+     #[test]
+--- a/crates/victory-gpu/Cargo.toml
++++ b/crates/victory-gpu/Cargo.toml
+@@ -35,7 +35,7 @@
+ workspace = true
+ 
+ [target.'cfg(windows)'.dependencies]
+-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_WinTrust", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
++windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_WinTrust", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+ windows = { workspace = true, features = [
+     "Win32_Graphics_Direct3D",
+     "Win32_Graphics_Direct3D_Fxc",
+--- /dev/null
++++ b/crates/victory-gpu/src/host/menu/live_panel.rs
+@@ -0,0 +1,482 @@
++//! Compact, native, owned settings window. Its message loop and file writes
++//! are on a UI thread, not the title's rendering or input threads.
++use std::cell::RefCell;
++use std::ptr::null_mut;
++use std::sync::OnceLock;
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
++use windows_sys::Win32::Graphics::Gdi as gdi;
++use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
++use windows_sys::Win32::UI::Input::KeyboardAndMouse as kb;
++use windows_sys::Win32::UI::WindowsAndMessaging as wm;
++use windows_sys::core::w;
++use super::{FPS_LINE, get, settings_file};
++
++const W: i32 = 568;
++const H: i32 = 412;
++const BG: u32 = rgb(16, 20, 29);
++const SURFACE: u32 = rgb(29, 35, 48);
++const BORDER: u32 = rgb(52, 65, 81);
++const TEXT: u32 = rgb(241, 245, 249);
++const MUTED: u32 = rgb(157, 176, 199);
++const ACCENT: u32 = rgb(68, 208, 192);
++const DARK: u32 = rgb(9, 32, 35);
++const DIM: u32 = rgb(87, 100, 115);
++const TRACK_X: i32 = 273;
++const TRACK_W: i32 = 206;
++const FIRST_Y: i32 = 115;
++const ROW_H: i32 = 56;
++const APPLY_Y: i32 = 355;
++const PANEL_CLASS: windows_sys::core::PCWSTR = w!("VI.LiveSettings.Panel.v1");
++
++const fn rgb(r: u32, g: u32, b: u32) -> u32 { r | g << 8 | b << 16 }
++static ENABLED: OnceLock<bool> = OnceLock::new();
++static ACTIVE: AtomicBool = AtomicBool::new(false);
++static WINDOW: AtomicUsize = AtomicUsize::new(0);
++
++pub(super) fn enabled() -> bool {
++    *ENABLED.get_or_init(|| get("VI_LIVE_PANEL") == "1")
++}
++
++fn read_percent(name: &str, default: u32, lo: u32, hi: u32) -> u32 {
++    get(name).parse::<u32>().ok().filter(|v| (lo..=hi).contains(v)).unwrap_or(default)
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct Values {
++    mouse: u32,
++    aim: u32,
++    fg: u32,
++    hud: bool,
++}
++impl Values {
++    fn current() -> Self {
++        let speed = get("VICTORY_MOUSE_LOOK_SPEED").parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(650.0);
++        let mouse = read_percent("VICTORY_VI_MOUSE_PERCENT", (65000.0 / speed).round().clamp(25.0, 650.0) as u32, 25, 650);
++        let aim = read_percent("VICTORY_VI_AIM_PERCENT", read_percent("VI_MOUSE_AIM_SENSITIVITY", 70, 10, 200), 10, 200);
++        let (live_mouse, live_aim) = crate::live_mouse_sensitivity();
++        Self {
++            mouse: live_mouse.unwrap_or(mouse),
++            aim: live_aim.unwrap_or(aim),
++            fg: crate::streamline::framegen_wanted(),
++            hud: FPS_LINE.load(Ordering::Relaxed),
++        }
++    }
++}
++
++struct Panel {
++    applied: Values,
++    pending: Values,
++    row: usize,
++    mouse_on: bool,
++    fg_kind: Option<&'static str>,
++    note: String,
++    drag: Option<usize>,
++}
++impl Panel {
++    fn new() -> Self {
++        let values = Values::current();
++        Self {
++            applied: values, pending: values, row: 0,
++            mouse_on: get("VI_MOUSE_KEYBOARD") == "1" && get("VICTORY_MOUSE_LOOK") != "0",
++            fg_kind: crate::streamline::framegen_kind(),
++            note: "Choose settings, then Apply. No game restart.".into(),
++            drag: None,
++        }
++    }
++    fn editable(&self, row: usize) -> bool {
++        match row {
++            0 | 1 => self.mouse_on,
++            2 => self.fg_kind.is_some(),
++            3 => true,
++            _ => false,
++        }
++    }
++    fn fg_values(&self) -> &'static [u32] {
++        match self.fg_kind {
++            Some("DLSS") => &[0, 2, 3, 4, 5, 6],
++            Some(_) => &[0, 2],
++            None => &[0],
++        }
++    }
++    fn step(&mut self, step: i32) {
++        if !self.editable(self.row) { return; }
++        match self.row {
++            0 => self.pending.mouse = (self.pending.mouse as i32 + step * 5).clamp(25, 650) as u32,
++            1 => self.pending.aim = (self.pending.aim as i32 + step * 5).clamp(10, 200) as u32,
++            2 => {
++                let v = self.fg_values();
++                let i = v.iter().position(|&n| n == self.pending.fg).unwrap_or(0) as i32;
++                self.pending.fg = v[(i + step).rem_euclid(v.len() as i32) as usize];
++            }
++            3 => self.pending.hud = !self.pending.hud,
++            _ => {}
++        }
++        self.note = "Unsaved changes. Apply to use now.".into();
++    }
++    fn point(&mut self, row: usize, x: i32) {
++        if !self.editable(row) { return; }
++        self.row = row;
++        match row {
++            0 => self.pending.mouse = slider_value(x, 25, 650),
++            1 => self.pending.aim = slider_value(x, 10, 200),
++            2 | 3 => self.step(1),
++            _ => {}
++        }
++        self.note = "Unsaved changes. Apply to use now.".into();
++    }
++    fn apply(&mut self) {
++        if self.pending == self.applied {
++            self.note = "Already applied.".into();
++            return;
++        }
++        if self.pending.fg != self.applied.fg && crate::streamline::framegen_kind() != self.fg_kind {
++            self.note = "Frame generation backend changed. Reopen this panel.".into();
++            return;
++        }
++        let mut updates = Vec::new();
++        if self.mouse_on && self.pending.mouse != self.applied.mouse {
++            updates.push(("VICTORY_VI_MOUSE_PERCENT", self.pending.mouse.to_string()));
++        }
++        if self.mouse_on && self.pending.aim != self.applied.aim {
++            updates.push(("VICTORY_VI_AIM_PERCENT", self.pending.aim.to_string()));
++        }
++        if self.pending.hud != self.applied.hud {
++            updates.push(("VICTORY_VI_FPS_HUD", if self.pending.hud {"1"} else {"0"}.to_owned()));
++        }
++        if self.pending.fg != self.applied.fg {
++            updates.push(("VICTORY_MENU_FRAMEGEN", self.pending.fg.to_string()));
++            updates.push(("VICTORY_VI_PANEL_FG", "1".to_owned()));
++        }
++        if let Err(e) = save_values(&updates) {
++            tracing::warn!(error = %e, "live settings could not be saved");
++            self.note = "Could not save settings. Nothing applied.".into();
++            return;
++        }
++        if self.mouse_on {
++            crate::set_live_mouse_sensitivity(self.pending.mouse, self.pending.aim);
++        }
++        if self.pending.fg != self.applied.fg {
++            crate::streamline::set_framegen(self.pending.fg);
++        }
++        FPS_LINE.store(self.pending.hud, Ordering::Relaxed);
++        self.applied = self.pending;
++        self.note = "Applied and saved. Changes are active now.".into();
++        tracing::info!(mouse = self.pending.mouse, aim = self.pending.aim, fg = self.pending.fg,
++            hud = self.pending.hud, "live settings applied");
++    }
++}
++fn slider_value(x: i32, min: u32, max: u32) -> u32 {
++    let fraction = (x - TRACK_X).clamp(0, TRACK_W) as u32;
++    min + ((max - min) * fraction + TRACK_W as u32 / 2) / TRACK_W as u32
++}
++
++fn merge_settings(old: &str, updates: &[(&str, String)]) -> String {
++    let mut text = String::new();
++    for line in old.lines() {
++        let key = line.split_once('=').map(|(k, _)| k.trim());
++        if !updates.iter().any(|(k, _)| Some(*k) == key) {
++            text.push_str(line);
++            text.push_str("\r\n");
++        }
++    }
++    for (key, value) in updates {
++        text.push_str(&format!("{key}={value}\r\n"));
++    }
++    text
++}
++
++fn save_values(updates: &[(&str, String)]) -> std::io::Result<()> {
++    use std::io::ErrorKind;
++    if updates.is_empty() { return Ok(()); }
++    let path = settings_file().ok_or_else(|| std::io::Error::new(ErrorKind::NotFound, "settings path"))?;
++    let old = match std::fs::read_to_string(&path) {
++        Ok(v) => v,
++        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
++        Err(e) => return Err(e),
++    };
++    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
++    let pending = path.with_extension(format!("vi-live-{}.tmp", std::process::id()));
++    std::fs::write(&pending, merge_settings(old.trim_start_matches('\u{feff}'), updates))?;
++    let result = std::fs::rename(&pending, &path);
++    if result.is_err() { let _ = std::fs::remove_file(pending); }
++    result
++}
++
++thread_local! {
++    static STATE: RefCell<Option<Panel>> = const { RefCell::new(None) };
++    static OWNER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++    static RESTORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
++/// Only the game's foreground window can open the panel. The UI thread owns
++/// the popup and all GDI objects; a closed popup costs no rendering work.
++pub(super) fn toggle(owner: HWND) {
++    if ACTIVE.load(Ordering::Acquire) {
++        let hwnd = WINDOW.load(Ordering::Acquire) as HWND;
++        // SAFETY: posting an ordinary close message, never calling a foreign procedure.
++        if !hwnd.is_null() { unsafe { wm::PostMessageW(hwnd, wm::WM_CLOSE, 0, 0); } }
++        return;
++    }
++    if owner.is_null() || ACTIVE.swap(true, Ordering::AcqRel) { return; }
++    crate::SETTINGS_MENU_OPEN.store(true, Ordering::Release);
++    let owner = owner as usize;
++    if std::thread::Builder::new().name("VI live settings".into()).spawn(move || {
++        run(owner as HWND);
++        WINDOW.store(0, Ordering::Release);
++        crate::SETTINGS_MENU_OPEN.store(false, Ordering::Release);
++        ACTIVE.store(false, Ordering::Release);
++        tracing::info!("live settings closed");
++    }).is_err() {
++        crate::SETTINGS_MENU_OPEN.store(false, Ordering::Release);
++        ACTIVE.store(false, Ordering::Release);
++    }
++}
++
++fn run(owner: HWND) {
++    // SAFETY: this new thread owns the UI window, handles, and message loop.
++    unsafe {
++        let mut pid = 0;
++        if wm::GetWindowThreadProcessId(owner, &mut pid) == 0 || pid != std::process::id() { return; }
++        let instance = GetModuleHandleW(std::ptr::null());
++        static CLASS: OnceLock<bool> = OnceLock::new();
++        if !*CLASS.get_or_init(|| {
++            let class = wm::WNDCLASSW {
++                style: wm::CS_HREDRAW | wm::CS_VREDRAW,
++                lpfnWndProc: Some(proc),
++                hInstance: instance,
++                hCursor: wm::LoadCursorW(null_mut(), wm::IDC_ARROW),
++                lpszClassName: PANEL_CLASS,
++                ..std::mem::zeroed()
++            };
++            wm::RegisterClassW(&class) != 0
++        }) { tracing::warn!("live settings class registration failed"); return; }
++        STATE.with(|s| *s.borrow_mut() = Some(Panel::new()));
++        OWNER.with(|s| s.set(owner as usize));
++        let mut rect = RECT::default();
++        if wm::GetWindowRect(owner, &mut rect) == 0 { return; }
++        let x = rect.left + ((rect.right - rect.left - W) / 2).max(0);
++        let y = rect.top + ((rect.bottom - rect.top - H) / 2).max(0);
++        let hwnd = wm::CreateWindowExW(wm::WS_EX_TOOLWINDOW, PANEL_CLASS, w!("VI - Live settings"),
++            wm::WS_POPUP | wm::WS_BORDER, x, y, W, H, owner, null_mut(), instance, std::ptr::null());
++        if hwnd.is_null() { tracing::warn!("live settings window creation failed"); return; }
++        WINDOW.store(hwnd as usize, Ordering::Release);
++        wm::ShowWindow(hwnd, wm::SW_SHOW);
++        wm::SetForegroundWindow(hwnd);
++        wm::SetTimer(hwnd, 1, 500, None);
++        tracing::info!(window = hwnd as usize, "live settings opened");
++        let mut msg: wm::MSG = std::mem::zeroed();
++        while wm::GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
++            wm::TranslateMessage(&msg);
++            wm::DispatchMessageW(&msg);
++        }
++        if wm::IsWindow(hwnd) != 0 { wm::DestroyWindow(hwnd); }
++        crate::SETTINGS_MENU_OPEN.store(false, Ordering::Release);
++        if RESTORE.with(|r| r.get()) && wm::IsWindow(owner) != 0 {
++            wm::SetForegroundWindow(owner);
++        }
++        STATE.with(|s| *s.borrow_mut() = None);
++    }
++}
++
++fn fill(dc: gdi::HDC, x: i32, y: i32, width: i32, height: i32, colour: u32) {
++    // SAFETY: DC is valid in WM_PAINT; temporary brush is freed after use.
++    unsafe {
++        let brush = gdi::CreateSolidBrush(colour);
++        if !brush.is_null() {
++            gdi::FillRect(dc, &RECT { left: x, top: y, right: x + width, bottom: y + height }, brush);
++            gdi::DeleteObject(brush);
++        }
++    }
++}
++fn text(dc: gdi::HDC, x: i32, y: i32, value: &str, size: i32, bold: bool, colour: u32) {
++    let wide: Vec<u16> = value.encode_utf16().collect();
++    // SAFETY: live DC and UTF-16 buffer; restore the selected font before freeing it.
++    unsafe {
++        let font = gdi::CreateFontW(-size, 0, 0, 0, if bold { 650 } else { 400 }, 0, 0, 0,
++            1, 0, 0, 5, 0, w!("Segoe UI"));
++        let previous = if font.is_null() { null_mut() } else { gdi::SelectObject(dc, font) };
++        gdi::SetBkMode(dc, 1);
++        gdi::SetTextColor(dc, colour);
++        gdi::TextOutW(dc, x, y, wide.as_ptr(), wide.len() as i32);
++        if !previous.is_null() {
++            gdi::SelectObject(dc, previous);
++            gdi::DeleteObject(font);
++        }
++    }
++}
++
++fn draw(dc: gdi::HDC, p: &Panel) {
++    fill(dc, 0, 0, W, H, BG);
++    fill(dc, 0, 0, W, 4, ACCENT);
++    text(dc, 23, 16, "VI / Settings", 27, true, TEXT);
++    text(dc, 24, 50, "LIVE CONTROLS  /  DX12", 13, true, MUTED);
++    fill(dc, 516, 16, 32, 32, SURFACE);
++    text(dc, 525, 21, "X", 17, true, MUTED);
++    fill(dc, 20, 78, 526, 31, SURFACE);
++    let fps = crate::host::METER_FPS_TENTHS.load(Ordering::Relaxed) as f32 / 10.0;
++    let displayed = crate::host::METER_DISPLAYED_FPS_TENTHS.load(Ordering::Relaxed) as f32 / 10.0;
++    text(dc, 30, 83, &format!("Render  {fps:.1} FPS    |    Display  {displayed:.1} FPS"), 15, true, ACCENT);
++    for row in 0..4 {
++        let y = FIRST_Y + row as i32 * ROW_H;
++        fill(dc, 20, y, 526, 50, if p.row == row { BORDER } else { SURFACE });
++        if p.row == row { fill(dc, 20, y, 3, 50, ACCENT); }
++        let active = p.editable(row);
++        let colour = if active { TEXT } else { DIM };
++        let (title, help) = match row {
++            0 => ("Mouse sensitivity", "Camera movement"),
++            1 => ("Aim sensitivity", "Precision while aiming"),
++            2 => ("Frame generation", p.fg_kind.unwrap_or("Set backend in VI-Settings")),
++            _ => ("FPS counter", "Display performance overlay"),
++        };
++        text(dc, 33, y + 6, title, 18, true, colour);
++        text(dc, 33, y + 29, help, 12, false, MUTED);
++        if row < 2 {
++            let (val, min, max) = if row == 0 {(p.pending.mouse,25,650)} else {(p.pending.aim,10,200)};
++            let offset = ((val - min) * TRACK_W as u32 / (max - min)) as i32;
++            fill(dc, TRACK_X, y + 23, TRACK_W, 5, BG);
++            fill(dc, TRACK_X, y + 23, offset, 5, if active {ACCENT} else {DIM});
++            fill(dc, TRACK_X + offset - 5, y + 18, 10, 15, if active {TEXT} else {DIM});
++            text(dc, 489, y + 15, &format!("{val}%"), 15, true, colour);
++        } else {
++            let value = if row == 2 { if p.pending.fg == 0 {"Off".to_owned()} else {format!("{}x", p.pending.fg)} }
++                else if p.pending.hud {"On".to_owned()} else {"Off".to_owned()};
++            fill(dc, 375, y + 10, 150, 30, if active {BG} else {SURFACE});
++            text(dc, 386, y + 15, "<", 16, true, colour);
++            text(dc, 425, y + 15, &value, 16, true, if active {ACCENT} else {DIM});
++            text(dc, 503, y + 15, ">", 16, true, colour);
++        }
++    }
++    text(dc, 24, 338, &p.note, 12, false, MUTED);
++    fill(dc, 337, APPLY_Y, 98, 36, SURFACE);
++    text(dc, 357, APPLY_Y + 7, "Close", 17, true, TEXT);
++    fill(dc, 445, APPLY_Y, 101, 36, ACCENT);
++    text(dc, 469, APPLY_Y + 7, "Apply", 17, true, DARK);
++    text(dc, 24, 372, "TAB / arrows   Enter apply   Esc close", 12, false, MUTED);
++}
++
++fn coord(lparam: LPARAM) -> (i32, i32) {
++    (lparam as u16 as i16 as i32, (lparam >> 16) as u16 as i16 as i32)
++}
++
++extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
++    // SAFETY: all window/GDI calls are for the panel on its own UI thread.
++    unsafe {
++        match msg {
++            wm::WM_PAINT => {
++                let mut paint: gdi::PAINTSTRUCT = std::mem::zeroed();
++                let dc = gdi::BeginPaint(hwnd, &mut paint);
++                if !dc.is_null() {
++                    let memory = gdi::CreateCompatibleDC(dc);
++                    let bitmap = if memory.is_null() { null_mut() } else { gdi::CreateCompatibleBitmap(dc, W, H) };
++                    let prior = if bitmap.is_null() { null_mut() } else { gdi::SelectObject(memory, bitmap) };
++                    let target = if prior.is_null() { dc } else { memory };
++                    STATE.with(|s| if let Some(p) = s.borrow().as_ref() { draw(target, p); });
++                    if !prior.is_null() {
++                        gdi::BitBlt(dc,0,0,W,H,memory,0,0,gdi::SRCCOPY);
++                        gdi::SelectObject(memory, prior);
++                    }
++                    if !bitmap.is_null() { gdi::DeleteObject(bitmap); }
++                    if !memory.is_null() { gdi::DeleteDC(memory); }
++                    gdi::EndPaint(hwnd, &paint);
++                }
++                return 0;
++            }
++            wm::WM_ERASEBKGND => return 1,
++            wm::WM_TIMER => {
++                let owner = OWNER.with(|o| o.get()) as HWND;
++                if wm::IsWindow(owner) == 0 { wm::DestroyWindow(hwnd); }
++                else { gdi::InvalidateRect(hwnd, std::ptr::null(), 0); }
++                return 0;
++            }
++            wm::WM_KEYDOWN => {
++                let key = wparam as u16;
++                if key == kb::VK_ESCAPE { wm::PostMessageW(hwnd, wm::WM_CLOSE, 0, 0); return 0; }
++                STATE.with(|s| {
++                    let mut state = s.borrow_mut();
++                    let Some(p) = state.as_mut() else { return };
++                    match key {
++                        kb::VK_UP => p.row = (p.row + 3) % 4,
++                        kb::VK_DOWN | kb::VK_TAB => p.row = (p.row + 1) % 4,
++                        kb::VK_LEFT => p.step(-1),
++                        kb::VK_RIGHT | kb::VK_SPACE => p.step(1),
++                        kb::VK_RETURN => p.apply(),
++                        _ => {}
++                    }
++                });
++                gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
++                return 0;
++            }
++            wm::WM_LBUTTONDOWN => {
++                let (x,y) = coord(lparam);
++                if (516..548).contains(&x) && (16..48).contains(&y) ||
++                    (337..435).contains(&x) && (APPLY_Y..APPLY_Y+36).contains(&y) {
++                    wm::PostMessageW(hwnd, wm::WM_CLOSE,0,0); return 0;
++                }
++                STATE.with(|s| {
++                    let mut state = s.borrow_mut();
++                    let Some(p) = state.as_mut() else { return };
++                    if (445..546).contains(&x) && (APPLY_Y..APPLY_Y+36).contains(&y) { p.apply(); }
++                    else if (20..546).contains(&x) && (FIRST_Y..FIRST_Y+4*ROW_H).contains(&y) {
++                        let row = ((y-FIRST_Y)/ROW_H) as usize;
++                        p.row = row;
++                        if row < 2 && x >= TRACK_X - 10 && x <= TRACK_X + TRACK_W + 10 && p.editable(row) {
++                            p.point(row,x); p.drag=Some(row); kb::SetCapture(hwnd);
++                        } else if row >= 2 && x >= 375 {
++                            p.step(if x < 410 {-1} else {1});
++                        }
++                    }
++                });
++                gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
++                return 0;
++            }
++            wm::WM_MOUSEMOVE => {
++                let (x,_) = coord(lparam);
++                let changed = STATE.with(|s| {
++                    let mut state = s.borrow_mut();
++                    if let Some(p) = state.as_mut() {
++                        if let Some(row) = p.drag { p.point(row,x); return true; }
++                    }
++                    false
++                });
++                if changed { gdi::InvalidateRect(hwnd, std::ptr::null(), 0); }
++                return 0;
++            }
++            wm::WM_LBUTTONUP | wm::WM_CAPTURECHANGED => {
++                let dragged = STATE.with(|s| s.borrow_mut().as_mut().and_then(|p| p.drag.take()).is_some());
++                if dragged && msg == wm::WM_LBUTTONUP { kb::ReleaseCapture(); }
++                return 0;
++            }
++            wm::WM_CLOSE => {
++                RESTORE.with(|r| r.set(wm::GetForegroundWindow() == hwnd));
++                wm::DestroyWindow(hwnd); return 0;
++            }
++            wm::WM_DESTROY => {
++                wm::KillTimer(hwnd, 1);
++                wm::PostQuitMessage(0); return 0;
++            }
++            _ => {}
++        }
++        wm::DefWindowProcW(hwnd, msg, wparam, lparam)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn sliders_clamp_to_launcher_ranges() {
++        assert_eq!(slider_value(-100,25,650),25);
++        assert_eq!(slider_value(TRACK_X+TRACK_W,25,650),650);
++        assert_eq!(slider_value(TRACK_X+TRACK_W/2,10,200),105);
++    }
++    #[test]
++    fn live_panel_save_preserves_unrelated_settings() {
++        let old="# existing\r\nVICTORY_CARD_BUFFERS_MIN_KB=64\r\nVICTORY_VI_MOUSE_PERCENT=100\r\nVICTORY_MENU_FRAMEGEN=2\r\n";
++        let result=merge_settings(old,&[("VICTORY_VI_MOUSE_PERCENT","250".into())]);
++        assert!(result.contains("VICTORY_CARD_BUFFERS_MIN_KB=64"));
++        assert!(result.contains("VICTORY_MENU_FRAMEGEN=2"));
++        assert!(result.contains("VICTORY_VI_MOUSE_PERCENT=250"));
++        assert!(!result.contains("VICTORY_VI_MOUSE_PERCENT=100"));
++    }
++}
+--- a/crates/victory-gpu/src/host/menu.rs
++++ b/crates/victory-gpu/src/host/menu.rs
+@@ -35,6 +35,7 @@
+ 
+ use super::font::{colours, glyph};
+ use super::{Host, HostList, transition};
++mod live_panel;
+ 
+ const GLYPH: (u32, u32) = (5, 7);
+ const CELL: (u32, u32) = (6, 9);
+@@ -408,7 +409,14 @@
+                     // SAFETY: a plain query.
+                     let down = track && unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+                     if ours && down && !was[i] {
+-                        if vk == VK_F10 {
++                        if live_panel::enabled() && vk == menu_hotkeys().settings {
++                            // SAFETY: this is only a window query. The UI
++                            // thread independently checks the owner process.
++                            live_panel::toggle(unsafe { GetForegroundWindow() });
++                        } else if live_panel::enabled() && crate::SETTINGS_MENU_OPEN.load(Ordering::Acquire) {
++                            // The native window owns arrows, Enter, Escape
++                            // and clicks; do not queue them for the old menu.
++                        } else if vk == VK_F10 {
+                             FPS_LINE.fetch_xor(true, Ordering::Relaxed);
+                         } else {
+                             keys().lock().unwrap_or_else(|e| e.into_inner()).push(vk);
+@@ -539,8 +547,11 @@
+         // start reading hotkeys even while the menu is closed.
+         let _ = keys();
+         // `VICTORY_MENU_OPEN=1`: shown from the start (to look at it in a run nobody presses keys in).
+-        if std::env::var_os("VICTORY_MENU_OPEN").is_some_and(|v| v == "1") {
++        if !live_panel::enabled() && std::env::var_os("VICTORY_MENU_OPEN").is_some_and(|v| v == "1") {
+             crate::SETTINGS_MENU_OPEN.store(true, Ordering::Relaxed);
++        }
++        if live_panel::enabled() && get("VICTORY_VI_FPS_HUD") == "1" {
++            FPS_LINE.store(true, Ordering::Relaxed);
+         }
+         let values: Vec<String> = ITEMS.iter().map(|i| get(i.var)).collect();
+         Menu { started: values.clone(), values, at: 0, note: String::new(), changed: true, painted: None, buffers: None, failed: false, imports: Vec::new(), import_at: 0, picking: false }
+@@ -936,6 +947,12 @@
+             return;
+         }
+         let hotkeys = menu_hotkeys();
++        if live_panel::enabled() {
++            if !Self::open() && pressed.iter().any(|&vk| hotkeys.framegen == Some(vk)) {
++                let _ = crate::streamline::toggle_framegen();
++            }
++            return;
++        }
+         for vk in pressed {
+             let open = Self::open();
+             if hotkeys.framegen == Some(vk) {
+@@ -1053,6 +1070,7 @@
+         }
+         // Closed: the frame-rate line in the top left corner, if it is wanted and there is a rate.
+         let open = Self::open();
++        if live_panel::enabled() && open { return; }
+         let line = if open { None } else { fps_line() };
+         if !open && line.is_none() {
+             return;
+--- a/crates/victory-gpu/src/lib.rs
++++ b/crates/victory-gpu/src/lib.rs
+@@ -55,6 +55,25 @@
+ /// The F1 settings menu is shown (`host/menu.rs`): the title gets no keyboard meanwhile
+ /// (read by the input module).
+ pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// A live input override belongs to the current process. The input thread
++/// reads atomics, not the settings file or an environment lock, every poll.
++static LIVE_MOUSE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++static LIVE_AIM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// Zero in an atomic means keep the starting configuration.
++pub fn live_mouse_sensitivity() -> (Option<u32>, Option<u32>) {
++    use std::sync::atomic::Ordering::Relaxed;
++    let mouse = LIVE_MOUSE.load(Relaxed);
++    let aim = LIVE_AIM.load(Relaxed);
++    ((mouse != 0).then_some(mouse), (aim != 0).then_some(aim))
++}
++
++pub fn set_live_mouse_sensitivity(mouse: u32, aim: u32) {
++    use std::sync::atomic::Ordering::Relaxed;
++    LIVE_MOUSE.store(mouse.clamp(25,650), Relaxed);
++    LIVE_AIM.store(aim.clamp(10,200), Relaxed);
++}
+ #[cfg(windows)]
+ mod indirect;
+ #[cfg(windows)]
+--- a/crates/victory-gpu/src/texture/ahead.rs
++++ b/crates/victory-gpu/src/texture/ahead.rs
+@@ -311,11 +311,22 @@
+ /// The jobs' copies have run.
+ fn finish(jobs: Vec<Arc<Job>>) {
+     for job in &jobs {
+-        job.staging.uploaded.store(true, Relaxed);
+-        job.staging.dirty.store(false, Relaxed);
+-        job.staging.note_held();
++        let staging = &job.staging;
++        {
++            let last = staging.last.lock().unwrap_or_else(|e| e.into_inner());
++            // Only the original one-shot upload may be marked clean. A list
++            // that adopted the staging buffer after listed() timed out sets
++            // once=false before refreshing under this same lock. The late
++            // completion must not erase the newer dirty or held state.
++            if staging.once.load(Relaxed) {
++                staging.uploaded.store(true, Relaxed);
++                staging.dirty.store(false, Relaxed);
++                *staging.holds.lock().unwrap_or_else(|e| e.into_inner()) =
++                    last.hash.map(|hash| (staging.first, hash));
++            }
++        }
+         job.copy.ahead.store(DONE, Relaxed);
+-        BYTES.fetch_sub(job.staging.read as u64, Relaxed);
++        BYTES.fetch_sub(staging.read as u64, Relaxed);
+     }
+     for job in &jobs {
+         let us = job.asked.elapsed().as_micros() as u64;
+@@ -445,6 +456,103 @@
+     }
+ 
+     #[test]
++    fn late_completion_keeps_a_newer_list_refresh() {
++        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
++        use crate::texture::upload_from;
++
++        let host = crate::host::host().expect("a D3D12 device is required");
++        let desc = [3u32, 0, 0, 0, 256, 0, 256, 0x9_0001, 98, 1, 0, 0x105, 0, 0];
++        let size = crate::resource::placed_bytes(&desc).unwrap() as usize;
++        const MEM_WRITE_WATCH: u32 = 0x20_0000;
++        // SAFETY: this test owns the allocation through the end of the readback.
++        let ptr = unsafe {
++            VirtualAlloc(
++                std::ptr::null(), size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE,
++            )
++        }.cast::<u8>();
++        assert!(!ptr.is_null());
++        // SAFETY: VirtualAlloc committed at least size bytes.
++        let tiled = unsafe { std::slice::from_raw_parts_mut(ptr, size) };
++        tiled.fill(0x1b);
++        let resource = crate::resource::texture_at(ptr as u64, &desc).unwrap();
++        crate::resource::want_level(resource, 0);
++
++        let Some(Taken::New(job)) = claim(resource, 0, u64::MAX) else { panic!("not taken") };
++        let worker = Worker::new(&host.device, workers().unwrap().clone()).unwrap();
++        worker.copy(std::slice::from_ref(&job), 1).unwrap();
++
++        let submit = |elapsed: &mut std::time::Duration| {
++            let list = host.new_list().unwrap();
++            let before = std::time::Instant::now();
++            upload_from(&list, resource, 0);
++            *elapsed = before.elapsed();
++            list.close();
++            host.execute(&[&list]);
++        };
++
++        // Keep the worker's completion pending after the real fence has signaled.
++        // The first draw list takes over the staging buffer after listed() times out.
++        let mut waited = std::time::Duration::ZERO;
++        submit(&mut waited);
++        assert!(waited >= std::time::Duration::from_secs(1), "{waited:?}");
++        assert!(!job.staging.once.load(Relaxed));
++        assert!(!job.staging.dirty.load(Relaxed));
++
++        const ROW_PITCH: u32 = 1024;
++        const LEVEL_BYTES: usize = ROW_PITCH as usize * 64;
++        let updated = vec![0xb7; LEVEL_BYTES];
++        job.staging.layout.tile(tiled, 0, 0, &updated, ROW_PITCH as usize, LEVEL_BYTES).unwrap();
++        job.staging.refresh();
++        assert!(job.staging.dirty.load(Relaxed));
++        let copy = job.copy.clone();
++        finish(vec![job]);
++        submit(&mut waited);
++
++        let back = host.read_back_buffer(LEVEL_BYTES as u64).unwrap();
++        let list = host.new_list().unwrap();
++        crate::list::ensure_state(&list, resource, D3D12_RESOURCE_STATE_COPY_SOURCE.0 as u32);
++        let to = D3D12_TEXTURE_COPY_LOCATION {
++            // SAFETY: the readback buffer lives until the copy completes.
++            pResource: unsafe { std::mem::transmute_copy(&back) },
++            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
++            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
++                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
++                    Offset: 0,
++                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
++                        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(98),
++                        Width: 256,
++                        Height: 256,
++                        Depth: 1,
++                        RowPitch: ROW_PITCH,
++                    },
++                },
++            },
++        };
++        let from = D3D12_TEXTURE_COPY_LOCATION {
++            // SAFETY: the host texture lives until the copy completes.
++            pResource: unsafe { std::mem::transmute_copy(&copy.texture) },
++            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
++        };
++        // SAFETY: these are valid locations for one BC7 mip.
++        unsafe { list.list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
++        list.close();
++        host.execute(&[&list]);
++        let mut data = std::ptr::null_mut();
++        // SAFETY: the completed command filled the whole readback buffer.
++        let (first, matched) = unsafe {
++            back.Map(0, None, Some(&mut data)).unwrap();
++            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), LEVEL_BYTES);
++            let result = (bytes[0], bytes == updated);
++            back.Unmap(0, None);
++            result
++        };
++        drop(list);
++        // Test-owned allocation remains alive until the isolated test process exits.
++        assert!(matched, "first BC7 byte was {first:#04x}, expected 0xb7");
++    }
++
++    #[test]
+     fn drain_waits_until_then_callbacks_have_run() {
+         use std::sync::atomic::AtomicBool;
+         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+--- a/crates/victory-hle/src/modules/gameinput.rs
++++ b/crates/victory-hle/src/modules/gameinput.rs
+@@ -495,7 +495,12 @@
+ 
+ fn look() -> Option<Look> {
+     static LOOK: LazyLock<Option<Look>> = LazyLock::new(|| {
+-        let look = Look::from(|name| std::env::var(name).ok());
++        let mut look = Look::from(|name| std::env::var(name).ok());
++        if let Some(l) = &mut look {
++            let percent = |name| std::env::var(name).ok().and_then(|v| v.parse::<u32>().ok());
++            if let Some(v) = percent("VICTORY_VI_MOUSE_PERCENT") { l.speed = 65000.0 / v.clamp(25,650) as f32; }
++            if let Some(v) = percent("VICTORY_VI_AIM_PERCENT") { l.aim_scale = v.clamp(10,200) as f32 / 100.0; }
++        }
+         if let Some(l) = look
+             && super::lifecycle::mouse_capture_enabled()
+         {
+@@ -511,7 +516,12 @@
+         }
+         look
+     });
+-    *LOOK
++    let (mouse, aim) = victory_gpu::live_mouse_sensitivity();
++    LOOK.map(|mut look| {
++        if let Some(percent) = mouse { look.speed = 65000.0 / percent as f32; }
++        if let Some(percent) = aim { look.aim_scale = percent as f32 / 100.0; }
++        look
++    })
+ }
+ 
+ /// What the camera still owes the pointer.
+--- a/crates/victory-hle/src/modules/lifecycle.rs
++++ b/crates/victory-hle/src/modules/lifecycle.rs
+@@ -11,7 +11,7 @@
+ use std::ffi::c_void;
+ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ use std::sync::{Mutex, MutexGuard};
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+ use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+@@ -222,6 +222,9 @@
+     raw: bool,
+     raw_motion: bool,
+     raw_wheel: bool,
++    // a log once per capture, and a bounded retry for a missed focus message.
++    motion_seen: bool,
++    last_recheck: Option<Instant>,
+     motion: (i64, i64),
+     wheel: (i64, i64),
+ }
+@@ -236,6 +239,29 @@
+         std::env::var_os("VICTORY_MOUSE_CAPTURE").is_none_or(|v| v != "0")
+     });
+     *CAPTURE
++}
++
++/// The launcher may choose cursor sampling for mouse look when Windows
++/// accepts a raw-input registration but delivers no relative motion to this
++/// window. Keep raw registration for a no-legacy wheel. The cursor is sampled
++/// and recentered by the input poll; no GPU or title memory is copied.
++fn cursor_motion_enabled() -> bool {
++    static CURSOR: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| enabled("VI_MOUSE_CURSOR_MOTION"));
++    *CURSOR
++}
++
++fn raw_motion_allowed(registered: bool, cursor: bool) -> bool {
++    registered && !cursor
++}
++
++/// the retry is handled by the window's own thread, which owns ShowCursor
++/// and ClipCursor. It also recovers a focus transition missed during launch.
++fn mouse_recheck_message() -> u32 {
++    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *MESSAGE.get_or_init(|| {
++        // SAFETY: the name is static, and this only registers a message ID.
++        unsafe { wm::RegisterWindowMessageW(w!("VI.RecheckMouseCapture.v1")) }
++    })
+ }
+ 
+ /// returns whether raw motion is registered and whether wheel messages must also be raw.
+@@ -270,6 +296,9 @@
+             if state.window == hwnd as usize {
+                 wm::ClipCursor(std::ptr::null());
+                 for _ in 0..state.hidden { wm::ShowCursor(1); }
++                if cursor_motion_enabled() {
++                    tracing::info!("mouse capture released");
++                }
+                 *state = MouseCapture::default();
+             }
+             return;
+@@ -289,7 +318,11 @@
+             if super::gameinput::mouse_keyboard() {
+                 state.generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+                 (state.raw, state.raw_wheel) = register_raw_mouse(hwnd);
+-                state.raw_motion = state.raw;
++                state.raw_motion = raw_motion_allowed(state.raw, cursor_motion_enabled());
++                if cursor_motion_enabled() {
++                    tracing::info!(raw_registered = state.raw, raw_motion = state.raw_motion,
++                        generation = state.generation, "mouse capture acquired; cursor motion fallback");
++                }
+             }
+         }
+         if state.center != center { state.reference = None; }
+@@ -310,9 +343,32 @@
+     let mut state = MOUSE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+     // SAFETY: sampling and warping serialize with capture/focus messages.
+     unsafe {
+-        if state.window == 0 || wm::GetForegroundWindow() as usize != state.window { return None; }
++        let foreground = wm::GetForegroundWindow();
++        if state.window == 0 || foreground as usize != state.window {
++            if cursor_motion_enabled() && state.last_recheck.is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
++                state.last_recheck = Some(Instant::now());
++                let message = mouse_recheck_message();
++                if message != 0 {
++                    // if focus moved, let the old owner restore its cursor
++                    // before a new owner takes it. Never capture another app.
++                    let target = if state.window != 0 { state.window as HWND } else { foreground };
++                    let mut process = 0;
++                    if !target.is_null() && wm::GetWindowThreadProcessId(target, &mut process) != 0
++                        && process == std::process::id() && !wm::GetPropW(target, TITLE_PROC).is_null()
++                    {
++                        wm::PostMessageW(target, message, 0, 0);
++                    }
++                }
++            }
++            return None;
++        }
+         let wheel = std::mem::take(&mut state.wheel);
+         let generation = state.generation;
++        if cursor_motion_enabled() && victory_gpu::SETTINGS_MENU_OPEN.load(Ordering::Relaxed) {
++            state.reference = None;
++            state.motion = (0, 0);
++            return Some(CapturedMouse { motion: (0, 0), wheel: (0, 0), generation });
++        }
+         if state.raw_motion {
+             return Some(CapturedMouse { motion: std::mem::take(&mut state.motion), wheel, generation });
+         }
+@@ -327,6 +383,10 @@
+         let warped = (warp && wm::SetCursorPos(state.center.0, state.center.1) != 0)
+             .then_some(state.center);
+         let motion = mouse_motion(&mut state.reference, point, warped);
++        if cursor_motion_enabled() && motion != (0, 0) && !state.motion_seen {
++            state.motion_seen = true;
++            tracing::info!(?motion, generation, "mouse cursor motion received");
++        }
+         Some(CapturedMouse { motion, wheel, generation })
+     }
+ }
+@@ -366,16 +426,20 @@
+         let flags = u32::from(buttons.usButtonFlags);
+         let mut state = MOUSE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+         if state.window != hwnd as usize || !state.raw { return; }
+-        if mouse.usFlags & raw::MOUSE_MOVE_ABSOLUTE != 0 {
+-            if state.raw_motion {
+-                state.raw_motion = false;
+-                state.reference = None;
+-                state.motion = (0, 0);
++        // A cursor-sampling capture must not switch back to raw motion on
++        // a packet or count the same motion twice. Wheel handling is unchanged.
++        if raw_motion_allowed(state.raw, cursor_motion_enabled()) {
++            if mouse.usFlags & raw::MOUSE_MOVE_ABSOLUTE != 0 {
++                if state.raw_motion {
++                    state.raw_motion = false;
++                    state.reference = None;
++                    state.motion = (0, 0);
++                }
++            } else if mouse.lLastX != 0 || mouse.lLastY != 0 {
++                state.raw_motion = true;
++                state.motion.0 += i64::from(mouse.lLastX);
++                state.motion.1 += i64::from(mouse.lLastY);
+             }
+-        } else if mouse.lLastX != 0 || mouse.lLastY != 0 {
+-            state.raw_motion = true;
+-            state.motion.0 += i64::from(mouse.lLastX);
+-            state.motion.1 += i64::from(mouse.lLastY);
+         }
+         if state.raw_wheel {
+             if flags & wm::RI_MOUSE_WHEEL != 0 { state.wheel.1 += delta; }
+@@ -553,6 +617,10 @@
+     wparam: WPARAM,
+     lparam: LPARAM,
+ ) -> LRESULT {
++    if cursor_motion_enabled() && message >= 0xc000 && message == mouse_recheck_message() {
++        capture_mouse(hwnd, true);
++        return 0;
++    }
+     if message >= 0xc000 && message == window_brand_message() {
+         // SAFETY: this procedure runs on the window's owning thread. the
+         // property and nested WM_SETTEXT point to a static caption.
+@@ -561,6 +629,7 @@
+                 wm::SetWindowTextW(hwnd, BRAND_CAPTION);
+             }
+         }
++        if cursor_motion_enabled() { capture_mouse(hwnd, true); }
+         return 0;
+     }
+     capture_mouse_message(hwnd, message, wparam, lparam);
+@@ -617,6 +686,8 @@
+         wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
+     };
+     if !deactivating && matches!(message, wm::WM_ACTIVATE | wm::WM_SETFOCUS | wm::WM_MOVE | wm::WM_SIZE) {
++        // the title may change activation while handling the message.
++        if cursor_motion_enabled() { capture_mouse(hwnd, true); }
+         fullscreen_cursor(hwnd, None);
+     }
+     result
+@@ -780,6 +851,19 @@
+         assert_eq!(mouse_motion(&mut reference, (970, 535), Some((960, 540))), (10, -5));
+         assert_eq!(mouse_motion(&mut reference, (960, 540), None), (0, 0));
+         assert_eq!(reference, Some((960, 540))); // Failed/disabled warp uses the sample.
++    }
++
++    #[test]
++    fn cursor_motion_never_reenters_raw_motion_after_registration() {
++        assert!(raw_motion_allowed(true, false));
++        assert!(!raw_motion_allowed(false, false));
++        assert!(!raw_motion_allowed(true, true));
++        assert!(!raw_motion_allowed(false, true));
++        // Cursor sampling produces deltas after the initial refocus sample.
++        let mut reference = None;
++        assert_eq!(mouse_motion(&mut reference, (100, 100), Some((320, 240))), (0, 0));
++        assert_eq!(mouse_motion(&mut reference, (360, 230), Some((320, 240))), (40, -10));
++        assert_eq!(mouse_motion(&mut reference, (320, 240), Some((320, 240))), (0, 0));
+     }
+ 
+     extern "system" fn noop(_: u8, _: *mut c_void) {}

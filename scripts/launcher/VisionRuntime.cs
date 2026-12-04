@@ -124,12 +124,56 @@ internal static class ViRuntime
             string pathFile = Path.Combine(Root, "game-path.txt");
             if (File.Exists(pathFile)) settings.GamePath = File.ReadAllText(pathFile).Trim();
         }
+        var live = ReadLiveMenuSettings();
+        int n;
+        if (live.TryGetValue("VICTORY_VI_MOUSE_PERCENT", out n)) settings.MouseSensitivity = Math.Max(25, Math.Min(n, 650));
+        if (live.TryGetValue("VICTORY_VI_AIM_PERCENT", out n)) settings.MouseAimSensitivity = Math.Max(10, Math.Min(n, 200));
+        if (live.ContainsKey("VICTORY_VI_PANEL_FG") && live.TryGetValue("VICTORY_MENU_FRAMEGEN", out n))
+            settings.Framegen = n >= 2 && n <= 6 ? n : 0;
         return settings;
+    }
+
+    private static Dictionary<string, int> ReadLiveMenuSettings()
+    {
+        var result = new Dictionary<string, int>(StringComparer.Ordinal);
+        try {
+            string path = Path.Combine(RuntimeHome, "victory-settings.txt");
+            foreach (string line in File.ReadAllLines(path, Encoding.UTF8)) {
+                int i = line.IndexOf('='), value;
+                if (i > 0 && Int32.TryParse(line.Substring(i + 1).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+                    result[line.Substring(0, i).Trim()] = value;
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return result;
+    }
+
+    private static void SyncLiveMenuSettings(ViSettings settings)
+    {
+        string path = Path.Combine(RuntimeHome, "victory-settings.txt");
+        var old = ReadLiveMenuSettings();
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (old.ContainsKey("VICTORY_VI_MOUSE_PERCENT") && settings.MouseSensitivity.HasValue)
+            values["VICTORY_VI_MOUSE_PERCENT"] = Math.Max(25, Math.Min(settings.MouseSensitivity.Value, 650)).ToString(CultureInfo.InvariantCulture);
+        if (old.ContainsKey("VICTORY_VI_AIM_PERCENT") && settings.MouseAimSensitivity.HasValue)
+            values["VICTORY_VI_AIM_PERCENT"] = Math.Max(10, Math.Min(settings.MouseAimSensitivity.Value, 200)).ToString(CultureInfo.InvariantCulture);
+        if (old.ContainsKey("VICTORY_VI_PANEL_FG"))
+            values["VICTORY_MENU_FRAMEGEN"] = settings.Framegen.ToString(CultureInfo.InvariantCulture);
+        foreach (string key in values.Keys.ToList()) { int n; if (old.TryGetValue(key, out n) && n.ToString(CultureInfo.InvariantCulture) == values[key]) values.Remove(key); }
+        if (values.Count == 0) return;
+        var lines = File.ReadAllLines(path, Encoding.UTF8).Where(line => {
+            int i = line.IndexOf('=');
+            return i <= 0 || !values.ContainsKey(line.Substring(0, i).Trim());
+        }).ToList();
+        lines.AddRange(values.Select(kv => kv.Key + "=" + kv.Value));
+        WriteAtomic(path, String.Join("\r\n", lines) + "\r\n");
     }
 
     public static void Save(ViSettings settings)
     {
         WriteAtomic(ConfigPath, new JavaScriptSerializer().Serialize(settings));
+        SyncLiveMenuSettings(settings);
     }
 
     private static void WriteAtomic(string path, string value)
@@ -348,6 +392,8 @@ internal static class ViRuntime
         }
         yield return "--set";
         yield return "VI_FRAMEGEN_HOTKEY=F2";
+        yield return "--set";
+        yield return "VI_LIVE_PANEL=1";
         if (output720)
         {
             yield return "--set";
@@ -357,6 +403,16 @@ internal static class ViRuntime
         {
             yield return "--set";
             yield return "VI_MOUSE_KEYBOARD=1";
+            // Cursor sampling keeps mouse look working if raw input never
+            // reaches the focused presentation window. Preserve key bindings.
+            foreach (string value in new[] {
+                "VI_MOUSE_CURSOR_MOTION=1", "VICTORY_MOUSE_CAPTURE=1",
+                "VICTORY_MOUSE_LOOK=1", "VICTORY_MOUSE_WARP=1"
+            })
+            {
+                yield return "--set";
+                yield return value;
+            }
             if (settings.MouseBindings != null)
             {
                 yield return "--set";
