@@ -1,0 +1,193 @@
+--- a/crates/victory-gpu/src/resource.rs
++++ b/crates/victory-gpu/src/resource.rs
+@@ -1873,13 +1873,51 @@
+ /// Otherwise a fragmented pool can keep old textures for ten minutes while
+ /// the admission path has already stopped new ones.
+ #[cfg(windows)]
++pub(crate) fn texture_room_recovery() -> bool {
++    static RECOVER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *RECOVER.get_or_init(|| std::env::var_os("VI_TEXTURE_ROOM_RECOVERY").is_some_and(|v| v == "1"))
++}
++
++#[cfg(windows)]
+ fn sweep_pool_credit(free: u64) -> u64 {
+-    static RECOVER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+-    if *RECOVER.get_or_init(|| std::env::var_os("VI_TEXTURE_ROOM_RECOVERY").is_some_and(|v| v == "1")) {
++    if texture_room_recovery() {
+         texture_pool_credit(free)
+     } else {
+         free
+     }
++}
++
++// Soft idle target from tyr0nsur/Darner e3dc83a (GPL-3.0-or-later).
++// Only eligible idle copies are reclaimed. No hard cap on new uploads.
++#[cfg(windows)]
++fn soft_budget() -> Option<u64> {
++    static SOFT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
++    *SOFT.get_or_init(|| {
++        let mb = std::env::var("VICTORY_TEXTURE_SOFT_MB").ok()?.trim().parse::<u64>().ok()?;
++        (mb > 0).then_some(mb << 20)
++    })
++}
++
++/// Idle time of a copy that may go past the soft budget.
++#[cfg(any(windows, test))]
++const SOFT_IDLE_MS: u64 = 5_000;
++
++/// Sweeps that went past the soft budget ([`soft_budget`]), since the start.
++#[cfg(windows)]
++pub(crate) static SOFT_SWEEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
++/// The sweep's idle time and bytes at most (`kept`) with `filled` bytes of
++/// copies against a soft budget of `soft`: under it as they are; over it,
++/// the copies idle [`SOFT_IDLE_MS`] go down to it at least, and what the
++/// card's own rule lets go as well.
++#[cfg(any(windows, test))]
++fn soft_keep(filled: u64, soft: u64, kept: (u64, u64)) -> (u64, u64) {
++    let (idle_ms, most) = kept;
++    if filled <= soft {
++        return kept;
++    }
++    let over = filled - soft;
++    if idle_ms > SOFT_IDLE_MS { (SOFT_IDLE_MS, over) } else { (idle_ms, most.max(over)) }
+ }
+ 
+ /// Whether more host copies of textures the title fills may be made for
+@@ -2398,6 +2436,18 @@
+     // that was "no room, new textures wait" in 169 of 243 five-second
+     // lines of a session, from its ninth minute to its end: black walls,
+     // and trees that came and went. KyleS98/VIctory-Neo issue 7.)
++    let card = if let Some(soft) = soft_budget() {
++        let filled = HOST_TEXTURES[1].load(Relaxed);
++        let adjusted = soft_keep(filled, soft, card);
++        if adjusted != card {
++            let count = SOFT_SWEEPS.fetch_add(1, Relaxed) + 1;
++            if count == 1 || count % 60 == 0 {
++                tracing::info!(count, filled_mb=filled >> 20, target_mb=soft >> 20,
++                    idle_ms=adjusted.0, reclaim_mb=adjusted.1 >> 20, "texture soft idle target: reclaim eligible old copies");
++            }
++        }
++        adjusted
++    } else { card };
+     let host_idle = crate::residency::host_texture_idle_ms();
+     // For the trail (`crate::host::trail`): how many went, their bytes,
+     // and the first one.
+@@ -2712,6 +2762,46 @@
+     }
+ }
+ 
++// Queue-aligned byte thresholds from tyr0nsur/Darner e3dc83a.
++// Retains the six-percentage-point hysteresis; equality is already full.
++#[cfg(any(windows, test))]
++fn slot_plan_bytes(evicting: bool, used: u64, high: u64, low: u64, cap: u64) -> (bool, u64) {
++    if !evicting && used <= high {
++        return (false, 0);
++    }
++    match used.saturating_sub(low) {
++        0 => (false, 0),
++        need => (true, need.min(cap)),
++    }
++}
++
++/// In the automatic budget's counted path, the queue's byte line can be
++/// lower than the rounded, clamped percentage. It refuses at equality.
++/// Keep the six-point gap below that line even when it falls below the
++/// usual range, so the pass does not evict and refill at the same line.
++#[cfg(any(windows, test))]
++fn slot_plan_for_queue(
++    evicting: bool,
++    budget: u64,
++    counted: u64,
++    (high, low, cap): (u64, u64, u64),
++    line: u64,
++    align: bool,
++) -> (bool, u64) {
++    let percent = budget / 100;
++    let (high, low) = if align && line > 0 {
++        let high = (percent * high).min(line - 1);
++        let low = (percent * low).min(high.saturating_sub(percent * 6));
++        (high, low)
++    } else {
++        let line_pct = (line * 100 / budget.max(1)).clamp(50, 97);
++        let high = high.min(line_pct);
++        let low = low.min(high.saturating_sub(6).max(40));
++        (percent * high, percent * low)
++    };
++    slot_plan_bytes(evicting, counted, high, low, cap)
++}
++
+ /// The latest frame of `ring` (frame, milliseconds, oldest first) at or
+ /// before `at_ms`; `None` if the ring does not reach back that far.
+ #[cfg_attr(not(windows), allow(dead_code))]
+@@ -2773,6 +2863,11 @@
+         std::sync::Mutex::new(std::collections::VecDeque::new());
+     let now_ms = crate::host::now_ms();
+     let frame = crate::frame::current();
++    // Darner's conservative slot ages avoid immediately reclaiming a
++    // recently drawn material. Keep VI's existing ownership/fence checks.
++    let idle_ms = if texture_room_recovery() {
++        if used >= budget { 3_000 } else { idle_ms.clamp(4_000, 15_000) }
++    } else { idle_ms };
+     let cutoff = {
+         let mut ring = RING.lock().unwrap_or_else(|e| e.into_inner());
+         // (At most a point a second: the sweep runs at every submission.)
+@@ -2785,7 +2880,14 @@
+         frame_at(&ring, now_ms.saturating_sub(idle_ms))
+     };
+     static EVICTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+-    let (on, need) = slot_plan(EVICTING.load(Relaxed), budget, used, high, low, cap);
++    let (on, need) = if texture_room_recovery() && std::env::var_os("VICTORY_TEXTURE_BUDGET_MB").is_none() {
++        let counted = used.saturating_sub(texture_pool_credit(crate::pool::texture_room()))
++            .saturating_add(crate::shadow::card_room_kept()).saturating_add(targets_room_kept());
++        let align = KINDS[1].load(Relaxed) + crate::tiles::given_total() >= texture_floor_bytes(Some(budget));
++        slot_plan_for_queue(EVICTING.load(Relaxed), budget, counted, (high, low, cap), room_line(budget), align)
++    } else {
++        slot_plan(EVICTING.load(Relaxed), budget, used, high, low, cap)
++    };
+     EVICTING.store(on, Relaxed);
+     SLOT_STATE[0].store(u64::from(on), Relaxed);
+     if need == 0 {
+@@ -5577,6 +5679,30 @@
+     }
+ 
+     #[test]
++    fn recovery_soft_budget_releases_idle_not_active() {
++        let mb=1u64<<20;
++        assert_eq!(soft_keep(2900*mb,3000*mb,(600_000,u64::MAX)),(600_000,u64::MAX));
++        assert_eq!(soft_keep(4500*mb,3000*mb,(600_000,u64::MAX)),(5_000,1500*mb));
++        assert_eq!(soft_keep(4500*mb,3000*mb,(1_500,2000*mb)),(1_500,2000*mb));
++        assert_eq!(soft_keep(4500*mb,3000*mb,(5_000,1000*mb)),(5_000,1500*mb));
++    }
++
++    #[test]
++    fn recovery_slot_eviction_starts_at_the_queue_line() {
++        let mb=1u64<<20;
++        let budget=9200*mb;
++        let line=7360*mb;
++        let cap=256*mb;
++        let settings=(85,75,cap);
++        assert_eq!(slot_plan_for_queue(false,budget,line-1,settings,line,true),(false,0));
++        assert_eq!(slot_plan_for_queue(false,budget,line,settings,line,true),(true,cap));
++        assert_eq!(slot_plan_for_queue(false,budget,8000*mb,settings,line,true),(true,cap));
++        assert_eq!(slot_plan_for_queue(true,budget,6800*mb,settings,line,true),(false,0));
++        // No reduction in the actual DXGI budget or hard refusal threshold.
++        assert_eq!(slot_plan_for_queue(false,budget,7000*mb,settings,line,true),(false,0));
++    }
++
++    #[test]
+     fn room_line_follows_the_budget() {
+         const MIB: u64 = 1 << 20;
+         // 10,600 MB: 768 MiB free (92.8 %), not 1,060 MB.
+--- a/crates/victory-gpu/src/pool.rs
++++ b/crates/victory-gpu/src/pool.rs
+@@ -44,7 +44,8 @@
+ pub(crate) fn room(memory: Option<[u64; 4]>) {
+     let pressure = crate::residency::pressured();
+     let host_low = crate::residency::host_room_low();
+-    let limit = if host_low { SPARE } else { spares(memory, crate::host::keep_freed() && !pressure) };
++    let queue_blocked = crate::resource::texture_room_recovery() && !crate::resource::room(memory);
++    let limit = if host_low || queue_blocked { SPARE } else { spares(memory, crate::host::keep_freed() && !pressure) };
+     SPARES.store(limit, Ordering::Relaxed);
+     let tick = now();
+     // A full pool can become idle while another subsystem needs the VRAM.

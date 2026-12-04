@@ -526,7 +526,11 @@ internal static class ViRuntime
         yield return "VI_TEXTURE_SPAN_EXACT_HEAD=1";
         yield return "--set";
         yield return "VI_TEXTURE_POOL_FAST_COUNT=1";
-        foreach (string optimization in new[] { "VI_TABLE_SAME=1", "VI_TEXTURE_CATCHUP_HEADROOM=1", "VI_HEAP_SLOT_MASK=1" })
+        // Use the same capped free-pool credit for admission and idle eviction.
+        // Otherwise new textures wait while the sweep keeps old copies for ten minutes.
+        foreach (string optimization in new[] { "VI_TABLE_SAME=1", "VI_TEXTURE_CATCHUP_HEADROOM=1", "VI_HEAP_SLOT_MASK=1",
+            "VI_TEXTURE_ROOM_RECOVERY=1", "VICTORY_TEXTURE_SOFT_MB=3000", "VICTORY_SLOT_EVICT=1",
+            "VICTORY_ALLOCATOR_TRIM=1", "VICTORY_TEXTURE_STAGE_MS=24", "VICTORY_TEXTURE_CATCHUP=1" })
         {
             yield return "--set";
             yield return optimization;
