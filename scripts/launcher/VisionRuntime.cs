@@ -240,6 +240,12 @@ internal static class ViRuntime
         if (SupportsFramegen(settings.Resolution, settings.Dlss) && (settings.Framegen >= 2 || settings.FramegenReady)
             && values["VICTORY_THIN"] == "0")
             values["VICTORY_ASYNC_SUBMIT"] = "1";
+        // Only enable the new optimizer/Opus path by default on the measured profile.
+        bool measuredPerf = settings.Profile == "series-s" && settings.Resolution == "1080" &&
+            settings.Dlss == "quality" && settings.Framegen == 0 && !settings.FramegenReady &&
+            Regex.IsMatch(GpuName, @"\bRTX\s+3080\b", RegexOptions.IgnoreCase);
+        values["VICTORY_SHADER_OPT"] = measuredPerf ? "831" : "63";
+        values["VICTORY_APU_ASYNC"] = measuredPerf ? "1" : "0";
         return values;
     }
 
