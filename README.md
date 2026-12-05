@@ -1,3 +1,7 @@
+# VI 0.2.16.2 preview
+
+See [release notes](docs/release-0.2.16.2.md) and [corresponding source](docs/release-0.2.16.2-source.md) for the new runtime. The historical documentation follows.
+
 # VI
 
 VI is an experimental Windows x64 compatibility layer for Xbox Series titles. It runs a user-supplied title executable and translates its console graphics calls to Direct3D 12.

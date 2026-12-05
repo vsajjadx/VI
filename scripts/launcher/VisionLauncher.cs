@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -51,11 +51,11 @@ internal sealed class VisionLauncher : Form
 
     private readonly TextBox game = new TextBox();
     private readonly string cacheDirectory;
-    private readonly CheckBox nightFillToggle = Toggle("Night lighting fill");
-    private readonly ComboBox ghosting = Choice(new Option("On (reduce)", "1"), new Option("Off", "0"));
+    private readonly CheckBox nightFillToggle = Toggle("Legacy night fill (unavailable)");
+    private readonly ComboBox ghosting = Choice(new Option("VI native", "0"));
     private readonly Dictionary<string, ComboBox> advancedChoices = new Dictionary<string, ComboBox>(StringComparer.Ordinal);
     private Dictionary<string, string> startupOptions;
-    private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X", "series-x"));
+    private readonly ComboBox profile = Choice(new Option("Series S", "series-s"));
     private readonly ComboBox resolution = Choice();
     private readonly ComboBox dlss = Choice(
         new Option("FSR (game)", "off"), new Option("DLSS DLAA", "dlaa"), new Option("DLSS Quality", "quality"),
@@ -69,7 +69,7 @@ internal sealed class VisionLauncher : Form
     private readonly CheckBox closeOnLaunch = Toggle("Close launcher when the game starts");
     private readonly CheckBox focusPlay = Toggle("Select Play on startup");
     private readonly CheckBox revalidateGame = Toggle("Check game path on startup");
-    private readonly CheckBox framegenReady = Toggle("Prepare frame generation for F2");
+    private readonly CheckBox framegenReady = Toggle("Enable F2 frame generation toggle");
     private readonly CheckBox mouseKeyboard = Toggle("Enable mouse and keyboard");
     private readonly Button graphicsTab = ActionButton("Graphics");
     private readonly Button mouseTab = ActionButton("Mouse and keyboard");
@@ -212,7 +212,7 @@ internal sealed class VisionLauncher : Form
 
         game.Text = settings.GamePath ?? "";
         cacheDirectory = settings.CacheDirectory;
-        nightFillToggle.Checked = settings.NightFill;
+        nightFillToggle.Checked = false; nightFillToggle.Enabled = false; ghosting.Enabled=false;
         SelectValue(ghosting, settings.Ghosting ? "1" : "0");
         SelectValue(profile, settings.Profile);
         SetResolutions(settings.Resolution);
@@ -232,7 +232,7 @@ internal sealed class VisionLauncher : Form
         dlss.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         framegenReady.CheckedChanged += (sender,args) => UpdateAdvancedDependencies();
         mouseKeyboard.CheckedChanged += (sender,args) => UpdateAdvancedDependencies();
-        advancedChoices["VICTORY_THIN"].SelectedIndexChanged += (sender,args) => UpdateAdvancedDependencies();
+
         advancedChoices["VICTORY_MOUSE_CAPTURE"].SelectedIndexChanged += (sender,args) => UpdateAdvancedDependencies();
         UpdateFramegenChoices();
         if (settings.RevalidateGameDirectory) CheckStartupStatus(settings);
@@ -244,7 +244,7 @@ internal sealed class VisionLauncher : Form
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             ClientSize = new Size(520, 105);
-            status.Text = "Starting the game…";
+            status.Text = "Starting VI with existing cache.";
             Shown += async (sender, args) => {
                 try { await StartPlay(); }
                 catch (Exception error) { ShowError(error); }
@@ -263,7 +263,7 @@ internal sealed class VisionLauncher : Form
             return;
         }
         try {
-            if (ViRuntime.IsPrepared(settings)) status.Text = "Shader preparation is up to date.";
+            if (ViRuntime.IsPrepared(settings)) status.Text = "Existing VI cache found (completeness checked at launch).";
         } catch (System.Security.SecurityException) {
             status.Text = "Shader preparation status is unavailable.";
         } catch (UnauthorizedAccessException) {
@@ -317,13 +317,13 @@ internal sealed class VisionLauncher : Form
         options.Controls.Add(Caption("Detected GPU"), 2, 4);
         options.Controls.Add(adapter, 2, 5);
         AddChoice(options, 0, 6, "Ghosting", ghosting);
-        var ghostingNote = Caption("Reduces FSR 3 FG double images using a soft lower-screen mask. Applied on next Play.");
+        var ghostingNote = Caption("VI uses native frame generation. The old VI ghosting mask is not applied.");
         ghostingNote.AutoSize = false;
         ghostingNote.AutoEllipsis = true;
         ghostingNote.Dock = DockStyle.Fill;
         options.Controls.Add(ghostingNote, 1, 7);
         options.SetColumnSpan(ghostingNote, 2);
-        help.SetToolTip(ghosting, "On: reduce double images with the soft lower-screen blend. Off: original FSR interpolation. FSR 3 only; save and start the game to apply.");
+        help.SetToolTip(ghosting, "VI native frame generation; the legacy interpolation mask is not compatible.");
 
         graphics.Controls.Add(options, 0, 1);
         help.SetToolTip(profile, "Series S uses a smaller internal render resolution.");
@@ -701,7 +701,7 @@ internal sealed class VisionLauncher : Form
             status.Text = "Left Alt is reserved for driving controls.";
             return;
         }
-        if (key == (int)Keys.F1 || key == (int)Keys.F2 || key == (int)Keys.F10 || key == (int)Keys.F12) {
+        if (key == (int)Keys.F1 || key == (int)Keys.F2 || key == (int)Keys.F9 || key == (int)Keys.F10 || key == (int)Keys.F11 || key == (int)Keys.F12) {
             status.Text = BindingName(key) + " is reserved by VI.";
             return;
         }
@@ -1050,7 +1050,7 @@ internal sealed class VisionLauncher : Form
         toggles.Controls.Add(focusPlay, 0, 1);
         toggles.Controls.Add(revalidateGame, 0, 2);
         toggles.Controls.Add(framegenReady, 0, 3);
-        help.SetToolTip(framegenReady, "With DLSS upscaling, keeps the selected backend ready so F2 can toggle it during play.");
+        help.SetToolTip(framegenReady, "Enable F2 to toggle the supported native FG backend during play.");
         startup.Controls.Add(toggles, 0, 1);
         outer.Controls.Add(startup, 0, 0);
     }
@@ -1063,23 +1063,49 @@ internal sealed class VisionLauncher : Form
         var tools = Grid(2);
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        var compile = AddAction(tools, "Compile shaders", async () => await Run(
-            "Compiling shaders…", "Shader compilation finished.", ViRuntime.CompileShaders));
-        var warm = AddAction(tools, "Deep warm-up", async () => await Run(
-            "Preparing shaders…", "Shader preparation finished.", (settings, report) => ViRuntime.Prepare(settings, report, false)));
-        var refresh = AddAction(tools, "Refresh preparation", async () => await Run(
-            "Refreshing shader preparation…", "Shader preparation refreshed.", (settings, report) => ViRuntime.Prepare(settings, report, true)));
-        help.SetToolTip(refresh, "Run preparation again using the existing shader cache.");
+        var compile = AddAction(tools, "Compile all pipelines", async () => await Run(
+            "Preparing recorded pipelines without starting the game.", "Separate preparation finished. See log for any unsupported pipelines.", ViRuntime.CompileShaders));
+        var warm = AddAction(tools, "Check cache", async () => await Run(
+            "Checking existing VI cache.", "Existing cache located; no files cleared.", (settings, report) => ViRuntime.Prepare(settings, report, false)));
+        var refresh = AddAction(tools, "Recheck cache", async () => await Run(
+            "Checking saved cache.", "Cache checked; no reset performed.", (settings, report) => ViRuntime.Prepare(settings, report, true)));
+        help.SetToolTip(refresh, "Verify the existing VI cache without deletion or Deep Warm.");
         tools.SetCellPosition(compile, new TableLayoutPanelCellPosition(0, 0));
         tools.SetCellPosition(warm, new TableLayoutPanelCellPosition(1, 0));
         tools.SetCellPosition(refresh, new TableLayoutPanelCellPosition(0, 1));
-        tools.SetColumnSpan(refresh, 2);
+        var deps = ActionButton("Runtime dependencies");
+        deps.Click += (sender,args)=>ShowRuntimeDependencies();
+        tools.Controls.Add(deps,1,1);
+        deps.Dock=DockStyle.Fill;
+        deps.Margin=Padding.Empty;
+        help.SetToolTip(deps,"Verify, restore offline or explicitly download/import missing runtime files.");
         compile.Dock = warm.Dock = refresh.Dock = DockStyle.Fill;
         compile.Margin = new Padding(0, 0, 8, 6);
         warm.Margin = new Padding(0, 0, 0, 6);
         refresh.Margin = Padding.Empty;
         maintenance.Controls.Add(tools, 0, 1);
         outer.Controls.Add(maintenance, 1, 0);
+    }
+
+    private void ShowRuntimeDependencies()
+    {
+        try {
+            using(var f=new Form{Text="VI / Runtime dependencies",Size=new Size(810,350),StartPosition=FormStartPosition.CenterParent,BackColor=Background,ForeColor=Foreground,MinimizeBox=false,MaximizeBox=false}) {
+                var table=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=7,Padding=new Padding(12),AutoScroll=true};
+                table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,37));table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,30));for(int i=0;i<3;i++)table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,11));
+                var hint=Caption("Play and Compile all pipelines work offline. Missing files are restored from the bundled runtime; vendor downloads only open when requested.");hint.Dock=DockStyle.Fill;table.Controls.Add(hint,0,0);table.SetColumnSpan(hint,5);
+                int row=1;foreach(string item in ViRuntime.DependencyGroups()){
+                    string group=item;var title=Caption(ViRuntime.DependencyLabel(group));title.Dock=DockStyle.Fill;var statusLabel=Caption(ViRuntime.DependencyStatus(group));statusLabel.Dock=DockStyle.Fill;
+                    var repair=ActionButton("Restore");var download=ActionButton("Download");var import=ActionButton("Import");repair.Dock=download.Dock=import.Dock=DockStyle.Fill;
+                    Action refresh=()=>statusLabel.Text=ViRuntime.DependencyStatus(group);
+                    repair.Click+=(o,a)=>{try{ViRuntime.RepairDependencyGroup(group);refresh();}catch(Exception ex){ShowError(ex);}};
+                    download.Click+=(o,a)=>{try{Process.Start(new ProcessStartInfo(ViRuntime.DependencyDownloadPage(group)){UseShellExecute=true});}catch(Exception ex){ShowError(ex);}};
+                    import.Click+=(o,a)=>{using(var dialog=new FolderBrowserDialog{Description="Select the extracted matching vendor runtime folder"}){if(dialog.ShowDialog(f)!=DialogResult.OK)return;try{ViRuntime.ImportDependencyGroup(group,dialog.SelectedPath);refresh();}catch(Exception ex){ShowError(ex);}}};
+                    table.Controls.Add(title,0,row);table.Controls.Add(statusLabel,1,row);table.Controls.Add(repair,2,row);table.Controls.Add(download,3,row);table.Controls.Add(import,4,row);row++;
+                }
+                f.Controls.Add(table);f.ShowDialog(this);
+            }
+        }catch(Exception ex){ShowError(ex);}
     }
 
     private void AddExtraChoice(TableLayoutPanel grid, int column, int row, string key)
@@ -1136,7 +1162,7 @@ internal sealed class VisionLauncher : Form
         var buttons = ButtonRow();
         AddAction(buttons,"Restore rendering defaults",ResetRenderingDefaults);
         outer.Controls.Add(buttons,0,row++);
-        var limits = Caption("Native DLSS/FSR only. Unverified MFG unlockers and incomplete ray tracing are not offered.");
+        var limits = Caption("VI native rendering and FG. Local executable validated in Series S only. Legacy renderer-only options are unavailable.");
         limits.MaximumSize = new Size(825,0);
         outer.Controls.Add(limits,0,row);
         advancedPage.Controls.Add(outer);
@@ -1200,8 +1226,8 @@ internal sealed class VisionLauncher : Form
         for (int column = 0; column < tools.ColumnCount; column++)
             tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / tools.ColumnCount));
 
-        tools.Controls.Add(DebugCard("Render diagnostics", "F12 saves an image and render notes.", async () => await Run(
-            "Starting render diagnostics…", "Press F12 to save render diagnostics in Documents > VI Captures.",
+        tools.Controls.Add(DebugCard("Runtime log", "VI writes detailed runtime logs; F1 opens VI live settings; F2 toggles FG; F10 toggles FPS.", async () => await Run(
+            "Starting VI with runtime logging.", "VI started; logs are in the VI log folder.",
             ViRuntime.PlayDiagnostics, true)), 0, 0);
         tools.Controls.Add(DebugCard("RenderDoc capture", "F12 captures a full frame. This may need several GB of free memory.",
             async () => await Run("Starting with RenderDoc…", "Game started. Press F12 to capture a frame.",
@@ -1305,10 +1331,10 @@ internal sealed class VisionLauncher : Form
         bool supported = ViRuntime.SupportsFramegen(Value(resolution), Value(dlss));
         framegen.Enabled = framegenType.Enabled = framegenReady.Enabled = supported;
         help.SetToolTip(dlss, supported ? null : "Frame generation requires supported DLSS upscaling in this engine.");
-        int max = ViRuntime.MultiFrameGpu && Value(framegenType) != "fsr" ? 6 : 2;
+        int max = ViRuntime.MultiFrameGpu && Value(framegenType) != "fsr" ? 4 : 2;
         // Rebuild only when the allowed values change, avoiding a recursive event.
         int wanted = framegen.SelectedItem == null ? 0 : Number(framegen);
-        if (framegen.Items.Count != max || (max > 2 && framegen.Items.Count != 6))
+        if (framegen.Items.Count != max)
         {
             if (updatingFramegen) return;
             updatingFramegen = true;
@@ -1355,6 +1381,8 @@ internal sealed class VisionLauncher : Form
             FramegenType = Value(framegenType),
             Framegen = ViRuntime.SupportsFramegen(Value(resolution),Value(dlss)) ? Number(framegen) : 0,
             Fps = Number(fps),
+            PrestartVersion = 1,
+            FpsHud = Value(advancedChoices["LARP_VI_FPS_HUD"]) == "1",
             CacheDirectory = cacheDirectory,
             NightFill = nightFillToggle.Checked,
             Ghosting = Value(ghosting) != "0",
@@ -1372,7 +1400,7 @@ internal sealed class VisionLauncher : Form
 
     private Task StartPlay()
     {
-        return Run("Starting the game…", "Game started.", ViRuntime.Play, true);
+        return Run("Starting VI with existing cache.", "Game started.", ViRuntime.Play, true);
     }
 
     private void SaveSettings()
