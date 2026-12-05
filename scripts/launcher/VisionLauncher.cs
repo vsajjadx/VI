@@ -244,7 +244,8 @@ internal sealed class VisionLauncher : Form
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             ClientSize = new Size(520, 105);
-            status.Text = "Starting VI with existing cache.";
+            TopMost = true;
+            status.Text = "Preparing cached pipelines before Play.";
             Shown += async (sender, args) => {
                 try { await StartPlay(); }
                 catch (Exception error) { ShowError(error); }
@@ -263,7 +264,7 @@ internal sealed class VisionLauncher : Form
             return;
         }
         try {
-            if (ViRuntime.IsPrepared(settings)) status.Text = "Existing VI cache found (completeness checked at launch).";
+            if (ViRuntime.IsPrepared(settings)) status.Text = "Existing VI cache found; preparation runs before Play.";
         } catch (System.Security.SecurityException) {
             status.Text = "Shader preparation status is unavailable.";
         } catch (UnauthorizedAccessException) {
@@ -1400,7 +1401,7 @@ internal sealed class VisionLauncher : Form
 
     private Task StartPlay()
     {
-        return Run("Starting VI with existing cache.", "Game started.", ViRuntime.Play, true);
+        return Run("Preparing cached pipelines before Play.", "Game started.", ViRuntime.Play, true);
     }
 
     private void SaveSettings()

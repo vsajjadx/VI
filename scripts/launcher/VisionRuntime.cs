@@ -225,7 +225,7 @@ internal static class ViRuntime {
         var info=new ProcessStartInfo(EnginePath){Arguments=String.Join(" ",args.Select(Quote)),WorkingDirectory=Path.GetDirectoryName(EnginePath),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=capture,RedirectStandardError=capture};
         var env=info.EnvironmentVariables;foreach(string k in env.Keys.Cast<string>().Where(k=>k.StartsWith("LARP_",StringComparison.OrdinalIgnoreCase)||k.StartsWith("DARNER_",StringComparison.OrdinalIgnoreCase)).ToArray())env.Remove(k);
         env["LARP_GAME_DIR"]=Path.GetDirectoryName(Game(s));env["LARP_CACHE_DIR"]=EffectiveCache(s);env["LARP_DATA_DIR"]=Runtime.Data;env["LARP_SHADER_REPLACE"]=Runtime.ShaderDirectory;env["LARP_DLSS_PATH"]=Runtime.DlssDirectory;env["LARP_FSR_PATH"]=Runtime.FsrDirectory;env["LARP_SDL_PATH"]=Runtime.SdlDirectory;
-        env["LARP_VI_PRESTART"]="0";env["LARP_VI_LIVE_FILE"]=ViLiveFile;env["LARP_VI_FPS_HUD"]=s.FpsHud?"1":"0";env["LARP_NO_MODS"]="1";env["LARP_MFG_UNLOCKER"]="0";env["LARP_TRAINER"]="0";env["LARP_LOG"]="info";env["LARP_RESOLUTION"]=ResolutionOf(s.Resolution);env["LARP_UPSCALER"]=s.Dlss=="off"?"off":"dlss";env["LARP_UPSCALER_SCALE"]=ScaleOf(s.Dlss);env["LARP_FRAME_RATE"]=Math.Max(1,Math.Min(1000,s.Fps)).ToString(CultureInfo.InvariantCulture);
+        env["LARP_VI_PRESTART"]="0";env["LARP_VI_LAUNCHER_PROGRESS"]="1";env["LARP_VI_LIVE_FILE"]=ViLiveFile;env["LARP_VI_FPS_HUD"]=s.FpsHud?"1":"0";env["LARP_NO_MODS"]="1";env["LARP_MFG_UNLOCKER"]="0";env["LARP_TRAINER"]="0";env["LARP_LOG"]="info";env["LARP_RESOLUTION"]=ResolutionOf(s.Resolution);env["LARP_UPSCALER"]=s.Dlss=="off"?"off":"dlss";env["LARP_UPSCALER_SCALE"]=ScaleOf(s.Dlss);env["LARP_FRAME_RATE"]=Math.Max(1,Math.Min(1000,s.Fps)).ToString(CultureInfo.InvariantCulture);
         int fg=SupportsFramegen(s.Resolution,s.Dlss)&&s.Framegen>=2?Math.Min(s.Framegen,MultiFrameGpu&&s.FramegenType!="fsr"?4:2):0;
         env["LARP_FRAME_GENERATION"]=fg==0?"off":fg.ToString(CultureInfo.InvariantCulture)+"x";
         if(s.FramegenType=="fsr"||!NativeDlssFg)env["LARP_FRAME_GENERATOR"]="fsr";else if(s.FramegenType=="dlss")env["LARP_FRAME_GENERATOR"]="dlss";
@@ -275,20 +275,31 @@ internal static class ViRuntime {
     private static void WriteControls(ViSettings s){var a=EffectiveAdvanced(s);string text="sensitivity = "+(Math.Max(25,Math.Min(s.MouseSensitivity??100,650))/100.0).ToString(CultureInfo.InvariantCulture)+"\ninvert_y = "+a["LARP_MOUSE_INVERT_Y"]+"\nwheel_invert = "+a["LARP_WHEEL_SCROLL_INVERT"]+"\n";WriteAtomic(Path.Combine(Runtime.Data,"vi-controls.ini"),text);}
     private static string NewLog(string label){Directory.CreateDirectory(LogsDirectory);return Path.Combine(LogsDirectory,label+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff",CultureInfo.InvariantCulture)+".log");}
     private static void WaitForPreparation(Process p,string log,Action<string> progress,bool only){
-        string tail="",failure="";bool released=false,started=false,onlyDone=false;
+        string tail="",failure="";bool released=false,started=false,onlyDone=false,ready=false;
         FileStream fs=null;StreamReader reader=null;
+        Action<string> accept=line=>{
+            line=line.TrimEnd('\r');
+            if(line=="VI_PRESTART_RELEASE")released=true;
+            if(line=="VI_TITLE_STARTED")started=true;
+            if(line=="VI_PRESTART_ONLY_DONE")onlyDone=true;
+            if(line.StartsWith("VI_STARTUP_READY ",StringComparison.Ordinal)&&line.Contains("pending=0"))ready=true;
+            if(line.StartsWith("VI_PRESTART_RESULT")||line.StartsWith("VI_PRESTART_WARNING")||line.StartsWith("Error:")||line.StartsWith("VI exit:"))failure=line;
+            if(progress!=null){
+                if(line.StartsWith("VI_STARTUP_PROGRESS ",StringComparison.Ordinal))progress(line.Substring("VI_STARTUP_PROGRESS ".Length));
+                else if(PreparationProgress.IsMatch(line)||line.StartsWith("VI_PRESTART_")||line.StartsWith("VI_STARTUP_READY"))progress(line);
+            }
+        };
+        Action drain=()=>{
+            if(reader==null&&File.Exists(log)){try{fs=new FileStream(log,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);reader=new StreamReader(fs,Encoding.UTF8,true);}catch(IOException){if(fs!=null)fs.Dispose();fs=null;}}
+            if(reader==null)return;
+            tail+=reader.ReadToEnd();int at;
+            while((at=tail.IndexOf('\n'))>=0){accept(tail.Substring(0,at));tail=tail.Substring(at+1);}
+        };
         try{
             for(;;){
-                if(reader==null&&File.Exists(log)){try{fs=new FileStream(log,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);reader=new StreamReader(fs,Encoding.UTF8,true);}catch(IOException){if(fs!=null)fs.Dispose();fs=null;}}
-                if(reader!=null){tail+=reader.ReadToEnd();int at;while((at=tail.IndexOf('\n'))>=0){string line=tail.Substring(0,at).TrimEnd('\r');tail=tail.Substring(at+1);
-                    if(line=="VI_PRESTART_RELEASE")released=true;
-                    if(line=="VI_TITLE_STARTED")started=true;
-                    if(line=="VI_PRESTART_ONLY_DONE")onlyDone=true;
-                    if(line.StartsWith("VI_PRESTART_RESULT")||line.StartsWith("VI_PRESTART_WARNING")||line.StartsWith("Error:"))failure=line;
-                    if(progress!=null&&(PreparationProgress.IsMatch(line)||line.StartsWith("VI_PRESTART_")))progress(line);
-                }}
-                if(!only&&started)return;
-                if(p.HasExited){if(reader!=null){tail+=reader.ReadToEnd();if(tail.Contains("VI_PRESTART_ONLY_DONE"))onlyDone=true;if(tail.Contains("VI_PRESTART_RELEASE"))released=true;}if(only&&released&&onlyDone&&p.ExitCode==0)return;throw new InvalidOperationException("VI startup/preparation did not complete successfully. "+failure+"\nLog: "+log);}
+                drain();
+                if(!only&&started&&ready&&!p.HasExited)return;
+                if(p.HasExited){drain();if(tail.Length!=0)accept(tail);if(only&&released&&onlyDone&&p.ExitCode==0)return;throw new InvalidOperationException("VI startup/preparation did not complete successfully. "+failure+"\nLog: "+log);}
                 Thread.Sleep(150);
             }
         }finally{if(reader!=null)reader.Dispose();else if(fs!=null)fs.Dispose();}
@@ -298,11 +309,17 @@ internal static class ViRuntime {
         var args=PlayArgs(s).ToList();if(only){args.Remove("--execute");args.Add("--prepare-only");}
         var start=StartInfo(s,args,false);if(only)start.EnvironmentVariables["LARP_VI_PRESTART"]="1";if(!only){SyncIni(s,start);SyncViPanel(s);}string log=NewLog(only?"vi-precompile":"vi-play");start.FileName=runner;start.Arguments=String.Join(" ",new[]{EnginePath,log}.Concat(args).Select(Quote));if(progress!=null)progress(only?"Validating recorded pipelines in a separate process.":"Starting VI using the existing cache and normal startup preparation.");using(var p=Process.Start(start)){if(p==null)throw new InvalidOperationException("VI runner failed to start");WaitForPreparation(p,log,progress,only);}
     }
-    public static void Play(ViSettings s,Action<string> progress){WithEngine(()=>Launch(s,progress));}
-    public static void PlayDiagnostics(ViSettings s,Action<string> progress){WithEngine(()=>Launch(s,progress));}
+    public static void Play(ViSettings s,Action<string> progress){WithEngine(()=>{
+        if(!IsPrepared(s))throw new InvalidOperationException("Recorded pipeline cache is missing. Restore your existing compatible VI cache before using Play. No cold preparation was started.");
+        Launch(s,progress,true);
+        // WaitForPreparation returns only after successful process exit.
+        if(AnyEngine())throw new InvalidOperationException("Preparation process is still active; game was not started.");
+        Launch(s,progress);
+    });}
+    public static void PlayDiagnostics(ViSettings s,Action<string> progress){Play(s,progress);}
     public static void PlayCapture(ViSettings s,Action<string> progress){WithEngine(()=>{
         CheckEngine();RepairDependencies(null,progress);WriteControls(s);string rd=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"RenderDoc","renderdoccmd.exe");if(!File.Exists(rd))throw new InvalidOperationException("Install 64-bit RenderDoc first.");string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"VI Captures",DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff"));Directory.CreateDirectory(dir);
-        var args=new[]{"capture","--working-dir",Path.GetDirectoryName(EnginePath),"--capture-file",Path.Combine(dir,"VI"),"--opt-hook-children",EnginePath}.Concat(PlayArgs(s));var info=StartInfo(s,args,true);SyncIni(s,info);SyncViPanel(s);info.FileName=rd;
+        var args=new[]{"capture","--working-dir",Path.GetDirectoryName(EnginePath),"--capture-file",Path.Combine(dir,"VI"),"--opt-hook-children",EnginePath}.Concat(PlayArgs(s));var info=StartInfo(s,args,true);SyncIni(s,info);SyncViPanel(s);info.EnvironmentVariables["LARP_VI_LAUNCHER_PROGRESS"]="0";info.FileName=rd;
         using(var p=Process.Start(info)){var stdout=p.StandardOutput.ReadToEndAsync();var stderr=p.StandardError.ReadToEndAsync();p.WaitForExit();var a=stdout.GetAwaiter().GetResult();var b=stderr.GetAwaiter().GetResult();if(p.ExitCode<=0||!b.Split('\n').Any(x=>x.Trim()=="Launched as ID "+p.ExitCode.ToString(CultureInfo.InvariantCulture)))throw new InvalidOperationException("RenderDoc launch failed: "+b+a);}
         if(progress!=null)progress("RenderDoc active. F12 captures a frame to "+dir);
     });}
