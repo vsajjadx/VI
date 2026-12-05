@@ -509,12 +509,17 @@ internal static class ViRuntime
         yield return "VICTORY_POOL_SMALL=1";
         yield return "--set";
         yield return "VI_POOL_SMALL=1";
-        if (measuredNative)
+        // The 1080p Series S render targets settle below 2 GiB even with FSR FG.
+        // FG already retains its separate 80-percent VRAM admission limit.
+        if (measuredNative || (settings.Profile == "series-s" && settings.Resolution == "1080" && settings.Dlss == "quality" && OlderRtx))
         {
             yield return "--set";
             yield return "VICTORY_CARD_ROOM_FOR_TARGETS_MB=2048";
             yield return "--set";
             yield return "VI_CARD_ROOM_FOR_TARGETS_MB=2048";
+        }
+        if (measuredNative)
+        {
             yield return "--set";
             yield return "VICTORY_PLACED_READS=0";
             yield return "--set";
