@@ -246,6 +246,8 @@ internal static class ViRuntime
             Regex.IsMatch(GpuName, @"\bRTX\s+3080\b", RegexOptions.IgnoreCase);
         values["VICTORY_SHADER_OPT"] = measuredPerf ? "831" : "63";
         values["VICTORY_APU_ASYNC"] = measuredPerf ? "1" : "0";
+        values["VICTORY_DSTORAGE_ORDER"] = measuredPerf ? "oldest" : "fair";
+        values["VICTORY_DSP_ASYNC"] = "0";
         return values;
     }
 
