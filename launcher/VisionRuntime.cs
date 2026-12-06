@@ -343,7 +343,14 @@ internal static class ViRuntime {
     }
     private static void SyncCatalog(ViSettings s,Action<string> progress){
         RequireOfflineSeed();
-        string originalBase=CacheBase(s),originalEffective=EffectiveCache(s),game=Game(s);
+        string game=Game(s),originalBase=CacheBase(s);
+        if(!ViCatalog.MatchesSeedTitle(Root,game)||ViCatalog.ForeignScopedCache(originalBase,ViCatalog.TitleId(game))){
+            // Never migrate an unscoped legacy driver cache into a different title.
+            // Reuse verified portable recipes, not another installation's PSO blobs.
+            originalBase=ViCatalog.IsolateCache(originalBase,ViCatalog.TitleId(game));
+            s.CacheDirectory=originalBase;
+        }
+        string originalEffective=EffectiveCache(s);
         long bytes=Directory.Exists(originalEffective)?CacheBytes(originalEffective):0;
         string selected=ViAutoCache.Select(game,Root,originalBase,bytes,progress);
         s.CacheDirectory=selected;

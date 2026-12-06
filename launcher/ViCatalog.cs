@@ -13,9 +13,41 @@ internal static class ViCatalog
     internal const string Recipes="created-pipelines.bin", Shaders="created-shaders.bin", Quads="quad-pipelines.txt";
     private const int MaxRecord=64*1024*1024;
     private static readonly UTF8Encoding Utf8=new UTF8Encoding(false);
-    private static readonly Dictionary<string,string> Ids=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string,Tuple<long,long,string>> Ids=new Dictionary<string,Tuple<long,long,string>>(StringComparer.OrdinalIgnoreCase);
     internal static string HashFile(string path){using(var h=SHA256.Create())using(var f=File.OpenRead(path))return BitConverter.ToString(h.ComputeHash(f)).Replace("-","");}
-    internal static string TitleId(string game){game=Path.GetFullPath(game);string id;if(!Ids.TryGetValue(game,out id)){id=HashFile(game);Ids[game]=id;}return id;}
+    internal static string TitleId(string game){
+        game=Path.GetFullPath(game);var f=new FileInfo(game);
+        lock(Ids){
+            Tuple<long,long,string> entry;
+            if(!Ids.TryGetValue(game,out entry)||entry.Item1!=f.Length||entry.Item2!=f.LastWriteTimeUtc.Ticks){
+                entry=Tuple.Create(f.Length,f.LastWriteTimeUtc.Ticks,HashFile(game));Ids[game]=entry;
+            }
+            return entry.Item3;
+        }
+    }
+    internal static bool MatchesSeedTitle(string root,string game){
+        string title=Path.Combine(root,"VI-Runtime","VI-CatalogSeed","game-sha256.txt");
+        return File.Exists(title)&&String.Equals(File.ReadAllText(title).Trim(),TitleId(game),StringComparison.OrdinalIgnoreCase);
+    }
+    private static string CacheScope(string root){
+        string leaf=Path.GetFileName(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar));
+        foreach(string variant in new[]{"-series-x-dxc19","-series-x","-dxc19"})
+            if(leaf.EndsWith(variant,StringComparison.OrdinalIgnoreCase)){leaf=leaf.Substring(0,leaf.Length-variant.Length);break;}
+        int at=leaf.LastIndexOf('-');string scope=at<0?"":leaf.Substring(at+1);
+        return scope.Length==16&&scope.All(Uri.IsHexDigit)?scope:null;
+    }
+    internal static bool ScopedCache(string root,string id){
+        return String.Equals(CacheScope(root),id.Substring(0,16),StringComparison.OrdinalIgnoreCase);
+    }
+    internal static bool ForeignScopedCache(string root,string id){
+        string scope=CacheScope(root);return scope!=null&&!String.Equals(scope,id.Substring(0,16),StringComparison.OrdinalIgnoreCase);
+    }
+    internal static string IsolateCache(string root,string id){
+        if(ScopedCache(root,id))return root;
+        string leaf=Path.GetFileName(root),old=CacheScope(root);
+        if(old!=null)leaf=leaf.Substring(0,leaf.LastIndexOf("-"+old,StringComparison.OrdinalIgnoreCase));
+        return Path.Combine(Path.GetDirectoryName(root),leaf+"-"+id.Substring(0,16));
+    }
     internal static string Master(string data,string game){return Path.Combine(data,"pipeline-catalog",TitleId(game));}
     internal static bool HasBooks(string dir){return File.Exists(Path.Combine(dir,Recipes))&&File.Exists(Path.Combine(dir,Shaders));}
     private static void CheckLocal(string path){if((File.Exists(path)||Directory.Exists(path))&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new IOException("Redirected catalog path: "+path);}
@@ -83,51 +115,109 @@ internal static class ViCatalog
         }
     }
     private static string Quote(string s){return "\""+s.Replace("\"","\\\"")+"\"";}
+    private static void Scanner(string root,Action<string> progress,params string[] args){
+        var info=new ProcessStartInfo(Path.Combine(root,"VI-Runtime","VI-CatalogScan.exe")){
+            Arguments=String.Join(" ",args.Select(Quote)),UseShellExecute=false,CreateNoWindow=true,
+            RedirectStandardOutput=true,RedirectStandardError=true};
+        using(var p=Process.Start(info)){
+            var stdout=p.StandardOutput.ReadToEndAsync();var stderr=p.StandardError.ReadToEndAsync();
+            p.WaitForExit();string output=stdout.GetAwaiter().GetResult(),error=stderr.GetAwaiter().GetResult();
+            if(p.ExitCode!=0)throw new IOException("Local shader catalog verification failed: "+error.Trim());
+            if(progress!=null)progress(output.Trim());
+        }
+    }
+    private static void RestoreBooks(string root,string gameDir,string seed,string stage,string liveIndex,string staticIndex,Action<string> progress){
+        Scanner(root,progress,"restore",gameDir,liveIndex,Path.Combine(seed,"required-live-hashes.txt"),Path.Combine(stage,Shaders));
+        string hashes=Path.Combine(seed,"static-required-hashes.txt");
+        if(File.Exists(staticIndex)&&File.Exists(hashes)){
+            Scanner(root,progress,"restore",gameDir,staticIndex,hashes,Path.Combine(stage,"static-discovered-shaders.bin"));
+        }
+    }
+    // The portable file offsets are hints, not an executable build whitelist.
+    // Reindex only the local title files referenced by the two portable indexes.
+    // The scanner verifies every required full BLAKE3 hash before writing a book.
+    private static string Reindex(string root,string gameDir,string seed,string stage,Action<string> progress){
+        var files=new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(string name in new[]{"full-title-index.tsv","static-discovered-index.tsv"}){
+            string index=Path.Combine(seed,name);if(!File.Exists(index))continue;
+            foreach(string line in File.ReadLines(index).Skip(1)){
+                string[] x=line.Split('\t');if(x.Length!=6)throw new IOException("Invalid portable shader index.");
+                string rel=x[4];if(Path.IsPathRooted(rel)||rel.Contains(":")||rel.Split('\\','/').Any(y=>y==".."||y=="."||y.Length==0))throw new IOException("Unsafe local shader index path.");
+                string candidate=Path.Combine(gameDir,rel);if(!File.Exists(candidate))continue;
+                CheckLocal(gameDir);string part=gameDir;
+                foreach(string component in rel.Split('\\','/')){part=Path.Combine(part,component);CheckLocal(part);}
+                files.Add(rel);
+            }
+        }
+        if(files.Count==0)throw new IOException("No local shader source files found for this installation.");
+        string list=Path.Combine(stage,"local-files.txt"),output=Path.Combine(stage,"local-index.tsv");
+        File.WriteAllLines(list,files,Utf8);
+        if(progress!=null)progress("Portable offsets did not match; indexing local shader files offline.");
+        Scanner(root,progress,gameDir,output,list);
+        return output;
+    }
     internal static string Ensure(string root,string data,string game,IEnumerable<string> cacheRoots,Action<string> progress){
         string id=TitleId(game),master=Master(data,game),seed=Path.Combine(root,"VI-Runtime","VI-CatalogSeed");
         Directory.CreateDirectory(master);CheckLocal(master);
-        var books=cacheRoots.Where(x=>!String.IsNullOrWhiteSpace(x)).Select(x=>Path.Combine(x,"pipelines")).Where(HasBooks).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        string stage=null,stamp=null,seedId=null;
-        if(Directory.Exists(seed)){
-            string title=Path.Combine(seed,"game-sha256.txt");if(!File.Exists(title))throw new IOException("Portable catalog title identity missing.");
-            if(!String.Equals(File.ReadAllText(title).Trim(),id,StringComparison.OrdinalIgnoreCase))throw new IOException("Portable catalog is for a different title build; no cache was replaced.");
-            string recipes=Path.Combine(seed,Recipes),required=Path.Combine(seed,"required-live-hashes.txt"),index=Path.Combine(seed,"full-title-index.tsv");
-            if(!File.Exists(recipes)||!File.Exists(required)||!File.Exists(index))throw new IOException("Incomplete portable catalog.");
-            seedId=String.Join("-",new[]{Recipes,"required-live-hashes.txt","full-title-index.tsv",Quads,"static-required-hashes.txt","static-discovered-index.tsv","game-sha256.txt"}.Where(name=>File.Exists(Path.Combine(seed,name))).Select(name=>HashFile(Path.Combine(seed,name))));stamp=Path.Combine(master,"seed-id.txt");
-            if(!HasBooks(master)||!File.Exists(stamp)||File.ReadAllText(stamp).Trim()!=seedId){
-                stage=Path.Combine(master,"seed-stage-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(stage);
-                var info=new ProcessStartInfo(Path.Combine(root,"VI-Runtime","VI-CatalogScan.exe")){
-                    Arguments=String.Join(" ",new[]{"restore",Path.GetDirectoryName(game),index,required,Path.Combine(stage,Shaders)}.Select(Quote)),
-                    UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
-                if(progress!=null)progress("Reconstructing portable shader catalog from local game files.");
-                using(var p=Process.Start(info)){var stdout=p.StandardOutput.ReadToEndAsync();var stderr=p.StandardError.ReadToEndAsync();p.WaitForExit();if(p.ExitCode!=0)throw new IOException("Portable shader reconstruction failed: "+stderr.GetAwaiter().GetResult());if(progress!=null)progress(stdout.GetAwaiter().GetResult().Trim());}
-                string staticIndex=Path.Combine(seed,"static-discovered-index.tsv"), staticHashes=Path.Combine(seed,"static-required-hashes.txt");
-                if(File.Exists(staticIndex)&&File.Exists(staticHashes)){
-                    var extra=new ProcessStartInfo(Path.Combine(root,"VI-Runtime","VI-CatalogScan.exe")){
-                        Arguments=String.Join(" ",new[]{"restore",Path.GetDirectoryName(game),staticIndex,staticHashes,Path.Combine(stage,"static-discovered-shaders.bin")}.Select(Quote)),
-                        UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
-                    using(var p=Process.Start(extra)){var stdout=p.StandardOutput.ReadToEndAsync();var stderr=p.StandardError.ReadToEndAsync();p.WaitForExit();if(p.ExitCode!=0)throw new IOException("Static shader reconstruction failed: "+stderr.GetAwaiter().GetResult());if(progress!=null)progress(stdout.GetAwaiter().GetResult().Trim());}
-                    MergeBook(Path.Combine(master,"static-discovered-shaders.bin"),"VICPSHD1",new[]{Path.Combine(stage,"static-discovered-shaders.bin")});
+        bool hasSeed=Directory.Exists(seed),sameTitle=!hasSeed||MatchesSeedTitle(root,game);
+        var caches=cacheRoots.Where(x=>!String.IsNullOrWhiteSpace(x)&&(sameTitle?!ForeignScopedCache(x,id):ScopedCache(x,id))).Select(x=>Path.Combine(x,"pipelines")).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var books=caches.Where(HasBooks).ToList();
+        string stage=null,stamp=null,seedId=null,verifiedSeed=null;
+        try{
+            if(hasSeed){
+                string title=Path.Combine(seed,"game-sha256.txt");if(!File.Exists(title))throw new IOException("Portable catalog title identity missing.");
+                string recipes=Path.Combine(seed,Recipes),required=Path.Combine(seed,"required-live-hashes.txt"),index=Path.Combine(seed,"full-title-index.tsv");
+                if(!File.Exists(recipes)||!File.Exists(required)||!File.Exists(index))throw new IOException("Incomplete portable catalog.");
+                seedId=String.Join("-",new[]{Recipes,"required-live-hashes.txt","full-title-index.tsv",Quads,"static-required-hashes.txt","static-discovered-index.tsv","game-sha256.txt"}.Where(name=>File.Exists(Path.Combine(seed,name))).Select(name=>HashFile(Path.Combine(seed,name))));stamp=Path.Combine(master,"seed-id.txt");
+                if(!HasBooks(master)||!File.Exists(stamp)||File.ReadAllText(stamp).Trim()!=seedId){
+                    if(!sameTitle&&progress!=null)progress("Executable build differs; verifying actual local shader content instead.");
+                    stage=Path.Combine(master,"seed-stage-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(stage);
+                    string gameDir=Path.GetDirectoryName(game),staticIndex=Path.Combine(seed,"static-discovered-index.tsv");
+                    try{
+                        if(progress!=null)progress("Reconstructing portable shader catalog from local game files.");
+                        RestoreBooks(root,gameDir,seed,stage,index,staticIndex,progress);
+                    }catch(IOException first){
+                        if(progress!=null)progress(first.Message);
+                        Directory.Delete(stage,true);Directory.CreateDirectory(stage);
+                        try{
+                            string localIndex=Reindex(root,gameDir,seed,stage,progress);
+                            RestoreBooks(root,gameDir,seed,stage,localIndex,File.Exists(staticIndex)?localIndex:staticIndex,progress);
+                        }catch(IOException second){
+                            string message="The local shader content does not reproduce the complete portable recipe set. No incompatible portable cache was imported. "+second.Message;
+                            if(!sameTitle&&(HasBooks(master)||books.Count!=0)){
+                                // A catalog independently recorded for this title can still
+                                // be prepared. Do not mix in any seed data or claim coverage
+                                // of recipes that were never recorded for this title.
+                                if(progress!=null)progress(message+" Using only the existing title-scoped local catalog.");
+                                Directory.Delete(stage,true);stage=null;
+                            }else throw new IOException(message,second);
+                        }
+                    }
+                    if(stage!=null){
+                        File.Copy(recipes,Path.Combine(stage,Recipes));if(File.Exists(Path.Combine(seed,Quads)))File.Copy(Path.Combine(seed,Quads),Path.Combine(stage,Quads));
+                        books.Add(stage);verifiedSeed=seed;
+                    }
+                }else verifiedSeed=seed;
+            }
+            if(books.Count==0){
+                if(HasBooks(master)){
+                    MergeRetentionHints(master,verifiedSeed??"",caches);
+                    if(progress!=null)progress("Existing permanent catalog retained; no redundant merge.");
                 }
-                File.Copy(recipes,Path.Combine(stage,Recipes));if(File.Exists(Path.Combine(seed,Quads)))File.Copy(Path.Combine(seed,Quads),Path.Combine(stage,Quads));books.Add(stage);
+                return master;
             }
-        }
-        if(books.Count==0){
-            if(HasBooks(master)){
-                MergeRetentionHints(master,seed,cacheRoots.Where(x=>!String.IsNullOrWhiteSpace(x)).Select(x=>Path.Combine(x,"pipelines")));
-                if(progress!=null)progress("Existing permanent catalog retained; no redundant merge.");
-            }
+            if(progress!=null)progress("Merging permanent catalog without removing any known recipes.");
+            // Publish shader bytes before recipes referring to them, only after both restores succeeded.
+            if(stage!=null&&File.Exists(Path.Combine(stage,"static-discovered-shaders.bin")))
+                MergeBook(Path.Combine(master,"static-discovered-shaders.bin"),"VICPSHD1",new[]{Path.Combine(stage,"static-discovered-shaders.bin")});
+            int shaders=MergeBook(Path.Combine(master,Shaders),Magic(Shaders),books.Select(x=>Path.Combine(x,Shaders)));
+            int recipesCount=MergeBook(Path.Combine(master,Recipes),Magic(Recipes),books.Select(x=>Path.Combine(x,Recipes)));
+            int variants=MergeQuads(Path.Combine(master,Quads),books.Select(x=>Path.Combine(x,Quads)));
+            if(shaders==0||recipesCount==0)throw new IOException("Empty permanent catalog.");
+            MergeRetentionHints(master,verifiedSeed??"",caches);
+            if(stage!=null)File.WriteAllText(stamp,seedId,Utf8);
+            if(progress!=null)progress("Permanent catalog: "+recipesCount+" recipes, "+shaders+" shader containers, "+variants+" variant keys.");
             return master;
-        }
-        if(progress!=null)progress("Merging permanent catalog without removing any known recipes.");
-        // Shader bytes are published before recipes that reference them.
-        int shaders=MergeBook(Path.Combine(master,Shaders),Magic(Shaders),books.Select(x=>Path.Combine(x,Shaders)));
-        int recipesCount=MergeBook(Path.Combine(master,Recipes),Magic(Recipes),books.Select(x=>Path.Combine(x,Recipes)));
-        int variants=MergeQuads(Path.Combine(master,Quads),books.Select(x=>Path.Combine(x,Quads)));
-        if(shaders==0||recipesCount==0)throw new IOException("Empty permanent catalog.");
-        MergeRetentionHints(master,seed,cacheRoots.Where(x=>!String.IsNullOrWhiteSpace(x)).Select(x=>Path.Combine(x,"pipelines")));
-        if(stage!=null){File.WriteAllText(stamp,seedId,Utf8);Directory.Delete(stage,true);}
-        if(progress!=null)progress("Permanent catalog: "+recipesCount+" recipes, "+shaders+" shader containers, "+variants+" variant keys.");
-        return master;
+        }finally{if(stage!=null&&Directory.Exists(stage))Directory.Delete(stage,true);}
     }
 }

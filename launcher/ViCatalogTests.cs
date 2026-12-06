@@ -19,6 +19,14 @@ internal static class ViCatalogTests {
   File.WriteAllText(q,new string('1',32)+"\n"+new string('2',32)+"\n");File.WriteAllText(q2,new string('2',32)+"\n"+new string('3',32)+"\n");
   Check(ViCatalog.MergeQuads(q,new[]{q2})==3,"quad variants monotonic union");
   Check(ViCatalog.MergeQuads(q,new[]{q2})==3,"repeat is idempotent");
-  Console.WriteLine("TOTAL PASS: 5");
+  string executable=Path.Combine(r,"game.exe");File.WriteAllBytes(executable,x);
+  string id=ViCatalog.TitleId(executable);File.AppendAllText(executable,"changed");
+  string changed=ViCatalog.TitleId(executable);
+  Check(id!=changed,"title identity refreshed when same path changes");
+  string scoped=ViCatalog.IsolateCache(Path.Combine(r,"cache"),changed);
+  Check(ViCatalog.ScopedCache(scoped,changed)&&ViCatalog.IsolateCache(scoped,changed)==scoped,"alternative title cache path is isolated and idempotent");
+  Check(!ViCatalog.ScopedCache(scoped,id)&&!ViCatalog.ScopedCache(Path.Combine(r,"cache"),changed),"foreign and unscoped caches are excluded");
+  Check(ViCatalog.ForeignScopedCache(scoped,id)&&ViCatalog.IsolateCache(scoped,id)==ViCatalog.IsolateCache(Path.Combine(r,"cache"),id),"switching titles cannot nest or reuse foreign cache paths");
+  Console.WriteLine("TOTAL PASS: 9");
  }
 }
