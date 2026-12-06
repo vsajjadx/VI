@@ -27,6 +27,10 @@ internal static class ViCatalogTests {
   Check(ViCatalog.ScopedCache(scoped,changed)&&ViCatalog.IsolateCache(scoped,changed)==scoped,"alternative title cache path is isolated and idempotent");
   Check(!ViCatalog.ScopedCache(scoped,id)&&!ViCatalog.ScopedCache(Path.Combine(r,"cache"),changed),"foreign and unscoped caches are excluded");
   Check(ViCatalog.ForeignScopedCache(scoped,id)&&ViCatalog.IsolateCache(scoped,id)==ViCatalog.IsolateCache(Path.Combine(r,"cache"),id),"switching titles cannot nest or reuse foreign cache paths");
-  Console.WriteLine("TOTAL PASS: 9");
+  string empty=Path.Combine(r,"empty-catalog");Directory.CreateDirectory(empty);
+  Book(Path.Combine(empty,ViCatalog.Recipes),"VICPSOS1");
+  Book(Path.Combine(empty,ViCatalog.Shaders),"VICPSHD1");
+  Check(!ViCatalog.HasBooks(empty)&&ViCatalog.NeedsDiscovery(empty),"empty books require real title discovery");
+  Console.WriteLine("TOTAL PASS: 10");
  }
 }

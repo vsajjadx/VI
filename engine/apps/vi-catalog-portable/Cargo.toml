@@ -1,0 +1,21 @@
+[package]
+name = "vi-catalog-portable"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "vi-catalog-scan"
+path = "../larp/src/bin/vi-catalog-scan.rs"
+
+[dependencies]
+larp-shader.workspace = true
+larp-game.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+memchr.workspace = true
+
+[lints]
+workspace = true

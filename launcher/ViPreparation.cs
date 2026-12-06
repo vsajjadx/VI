@@ -102,17 +102,21 @@ internal sealed class ViCompileView : UserControl
     internal void Observe(string line)
     {
         if(String.IsNullOrWhiteSpace(line))return;
-        if(line.StartsWith("VI_PRESTART_BEGIN ",StringComparison.Ordinal)){
-            Stage="Checking local PSO index";Discovery=false;Done=0;Total=ViPreparationGate.Number(line,"unique");Loaded=Compiled=Cached=Written=-1;
-            Detail="Reusing verified disk entries; only missing or needed resident objects are made.";
+        if(line.StartsWith("VI_ADAPTIVE_STARTUP ",StringComparison.Ordinal)){
+            Discovery=true;Done=0;Total=-1;Stage="Discovering local pipelines";
+            Detail="The complete startup count is not known until the title finishes creating pipelines.";
+        }else if(line.StartsWith("VI_PRESTART_BEGIN ",StringComparison.Ordinal)){
+            Stage=Discovery?"Discovering local pipelines":"Checking local PSO index";Done=0;Total=Discovery?-1:ViPreparationGate.Number(line,"unique");Loaded=Compiled=Cached=Written=-1;
+            Detail=Discovery?"Learning the real local title's pipeline set.":"Reusing verified disk entries; only missing or needed resident objects are made.";
         }else if(line.StartsWith("VI_PRESTART_CACHE ",StringComparison.Ordinal)){
             Stage="Saving persistent cache";Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");Written=ViPreparationGate.Number(line,"written");
             Detail="Checking disk writes before game launch.";
         }else if(line.StartsWith("VI_PRESTART_RESULT ",StringComparison.Ordinal)){
             Total=ViPreparationGate.Number(line,"total");Done=ViPreparationGate.Number(line,"ready");
             long a=ViPreparationGate.Number(line,"existing_failures"),b=ViPreparationGate.Number(line,"unexpected_failures");
-            Failed=a!=0||b!=0||Done!=Total;Stage=Failed?"Preparation incomplete":"Recorded pipelines verified";
-            Detail=Failed?"Pipeline failures: "+N(a+b)+". The game will not start.":"All recorded pipelines are ready; releasing the game window.";
+            Failed=a!=0||b!=0||Done!=Total;Stage=Failed?"Preparation incomplete":Discovery?"Observed startup pipelines verified":"Recorded pipelines verified";
+            Detail=Failed?"Pipeline failures: "+N(a+b)+". The game will not start.":Discovery?"All observed startup pipelines are ready; later scenes may add more.":"All recorded pipelines are ready; completing preparation.";
+            Discovery=false;
         }else if(line=="VI_PRESTART_RELEASE"||line=="VI_PRESTART_ONLY_DONE"){
             if(!Failed){Stage="Finishing local preparation";Detail="Completing the validated local handoff.";}
         }else if(line.StartsWith("VI_STARTUP_READY ",StringComparison.Ordinal)){
@@ -124,10 +128,10 @@ internal sealed class ViCompileView : UserControl
             Match m=Regex.Match(measure,@"^\s*(\d+)\s+of\s+(\d+)");
             long n,t;
             if(m.Success&&long.TryParse(m.Groups[1].Value,out n)&&long.TryParse(m.Groups[2].Value,out t)&&t>0){
-                Done=n;Total=t;
+                Done=n;Total=startup&&Discovery?-1:t;
                 if(startup){
-                    Discovery=false;Stage="Restoring local cache";Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");Cached=ViPreparationGate.Number(line,"cached");
-                    Detail="Cached entries are not recompilations. New recipes are stored locally.";
+                    Stage=Discovery?"Discovering local pipelines":"Restoring local cache";Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");Cached=ViPreparationGate.Number(line,"cached");
+                    Detail=Discovery?"Observed count is growing; real startup must finish before completion.":"Cached entries are not recompilations. New recipes are stored locally.";
                 }else{Discovery=false;Stage="Preparing recorded pipelines";Detail="Verifying the known set before starting the game.";}
             }else if(line.StartsWith("Creating a new local pipeline cache",StringComparison.Ordinal)){
                 Discovery=true;Done=Total=-1;Stage="First-run cache discovery";Detail="A fresh cache learns the title's pipelines during initialization.";

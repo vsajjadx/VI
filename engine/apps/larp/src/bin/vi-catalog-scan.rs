@@ -161,8 +161,130 @@ fn restore(root:&Path,index:&Path,required:&Path,out:&Path)->Result<()>{
  println!("VI_RESTORE_RESULT verified={count}");
  Ok(())
 }
+// Adaptive reconstruction is deliberately content-based. A portable recipe
+// is reusable only when every referenced short hash resolves to its exact
+// full BLAKE3 hash from the seed and to verified bytes in the local title.
+fn read_hash_set(path:&Path)->Result<std::collections::BTreeSet<String>>{
+ let mut out=std::collections::BTreeSet::new();
+ for line in std::fs::read_to_string(path)?.lines(){
+  let h=line.trim().to_ascii_lowercase();
+  if h.is_empty(){continue}
+  if h.len()!=64||!h.bytes().all(|c|c.is_ascii_hexdigit())||!out.insert(h){bail!("invalid or duplicate hash in {}",path.display())}
+ }
+ Ok(out)
+}
+fn safe_rel(path:&Path)->bool{
+ !path.as_os_str().is_empty()&&path.components().all(|c|matches!(c,std::path::Component::Normal(_)))
+}
+fn recipe_hashes(body:&[u8])->Result<Vec<String>>{
+ let count=*body.first().context("missing recipe shader count")? as usize;
+ if count==0||count>8{bail!("invalid recipe shader count {count}")}
+ let mut at=1usize;let mut out=Vec::with_capacity(count);let mut stages=0u16;
+ for _ in 0..count{
+  let stage=*body.get(at).context("truncated stage")?;
+  if stage>=8||stages&(1u16<<stage)!=0{bail!("invalid or repeated recipe stage")}
+  stages|=1u16<<stage;at+=1;
+  let hash=u64::from_le_bytes(body.get(at..at+8).context("truncated recipe shader hash")?.try_into()?);
+  out.push(format!("{hash:016x}"));at+=8;
+ }
+ match *body.get(at).context("truncated recipe state")?{
+  0=>{if body.len()!=at+1{bail!("unexpected non-stream recipe data")}},
+  1=>{at+=1;while at<body.len(){let n=num(body,at+4).context("truncated subobject")?;at=at.checked_add(8).and_then(|v|v.checked_add(n)).context("subobject overflow")?;if at>body.len(){bail!("truncated subobject payload")}}},
+  _=>bail!("invalid recipe state marker"),
+ }
+ Ok(out)
+}
+fn write_record(w:&mut impl Write,body:&[u8])->Result<()>{
+ w.write_all(&u32::try_from(body.len())?.to_le_bytes())?;w.write_all(body)?;Ok(())
+}
+fn select_recipes(input:&Path,out:&Path,seed:&std::collections::BTreeMap<String,String>,verified:&std::collections::BTreeSet<String>)->Result<(usize,usize)>{
+ let mut r=std::io::BufReader::new(File::open(input)?);
+ let mut tag=[0u8;8];r.read_exact(&mut tag)?;if &tag!=b"VICPSOS1"{bail!("invalid portable recipe book")}
+ let mut w=BufWriter::new(OpenOptions::new().create_new(true).write(true).open(out)?);w.write_all(&tag)?;
+ let(mut total,mut kept)=(0usize,0usize);
+ loop{
+  let mut head=[0u8;4];match r.read(&mut head[..1])?{0=>break,1=>{},_=>unreachable!()};
+  r.read_exact(&mut head[1..])?;let n=u32::from_le_bytes(head)as usize;if n==0||n>LIMIT{bail!("invalid recipe record length {n}")}
+  let mut body=vec![0;n];r.read_exact(&mut body)?;total+=1;
+  let hashes=recipe_hashes(&body)?;
+  if hashes.iter().all(|h|seed.get(h).is_some_and(|full|verified.contains(full))){
+   write_record(&mut w,&body)?;kept+=1;
+  }
+ }
+ w.flush()?;w.get_ref().sync_all()?;Ok((total,kept))
+}
+fn adapt(root:&Path,paths:&Path,seed:&Path,out:&Path)->Result<()>{
+ let required=read_hash_set(&seed.join("required-live-hashes.txt"))?;
+ let extra=read_hash_set(&seed.join("static-required-hashes.txt"))?;
+ let mut seed_short=std::collections::BTreeMap::new();
+ for h in &required{
+  if seed_short.insert(h[..16].to_owned(),h.clone()).is_some(){bail!("ambiguous portable shader hash prefix")}
+ }
+ let mut map=BTreeMap::new();let(mut files_ok,mut files_failed,mut bytes)=(0usize,0usize,0u64);
+ for line in std::fs::read_to_string(paths)?.lines().filter(|l|!l.trim().is_empty()){
+  let rel=Path::new(line);if !safe_rel(rel){bail!("unsafe scan path {line}")}
+  match scan(&root.join(rel),line,&mut map){
+   Ok((n,c))=>{files_ok+=1;bytes+=n;println!("SCAN_FILE {line} bytes={n} raw={} packed={} unique={}",c.raw,c.packed,map.len())},
+   Err(err)=>{files_failed+=1;eprintln!("SCAN_ERROR {line}: {err:#}")},
+  }
+ }
+ let mut prefixes=std::collections::HashMap::<String,usize>::new();
+ for h in map.keys(){*prefixes.entry(h[..16].to_owned()).or_default()+=1;}
+ let mut entries:Vec<_>=map.values().collect();
+ entries.sort_by(|a,b|a.file.cmp(&b.file).then(a.offset.cmp(&b.offset)));
+ let mut live=BufWriter::new(OpenOptions::new().create_new(true).write(true).open(out.join("created-shaders.bin"))?);
+ let mut static_book=BufWriter::new(OpenOptions::new().create_new(true).write(true).open(out.join("static-discovered-shaders.bin"))?);
+ live.write_all(b"VICPSHD1")?;static_book.write_all(b"VICPSHD1")?;
+ let mut current=String::new();let mut opened:Option<File>=None;let mut size=0u64;
+ let mut verified=std::collections::BTreeSet::new();let mut verified_extra=std::collections::BTreeSet::new();let mut materialize_failed=0usize;
+ let mut ambiguous=0usize;
+ for e in entries{
+  if prefixes[&e.hash[..16]]!=1{ambiguous+=1;continue}
+  if current!=e.file{
+   current=e.file.clone();opened=None;
+   match File::open(root.join(&e.file)).and_then(|f|Ok((f.metadata()?.len(),f))){
+    Ok((len,f))=>{size=len;opened=Some(f)},
+    Err(err)=>eprintln!("MATERIALIZE_OPEN_ERROR {}: {err}",e.file),
+   }
+  }
+  let Some(f)=opened.as_mut() else{materialize_failed+=1;continue};
+  let shader=match source_bytes(f,size,e){
+   Ok(b)=>b,Err(err)=>{materialize_failed+=1;eprintln!("MATERIALIZE_ERROR {} {}: {err:#}",e.file,e.offset);continue}
+  };
+  if required.contains(&e.hash){write_record(&mut live,&shader)?;verified.insert(e.hash.clone());}
+  else{write_record(&mut static_book,&shader)?;verified_extra.insert(e.hash.clone());}
+ }
+ live.flush()?;live.get_ref().sync_all()?;drop(live);
+ static_book.flush()?;static_book.get_ref().sync_all()?;drop(static_book);
+ let (total,kept)=select_recipes(&seed.join("created-pipelines.bin"),&out.join("created-pipelines.bin"),&seed_short,&verified)?;
+ let missing=required.difference(&verified).count();let missing_static=extra.difference(&verified_extra).count();
+ let receipt=format!("VI_ADAPT_RESULT seed_recipes={total} recipes={kept} matched={} missing={missing} static={} missing_static={missing_static} files_ok={files_ok} files_failed={files_failed} materialize_failed={materialize_failed} ambiguous={ambiguous} bytes={bytes}",verified.len(),verified_extra.len());
+ std::fs::write(out.join("adaptive-result.txt"),format!("{receipt}\n"))?;
+ println!("{receipt}");Ok(())
+}
+#[cfg(test)]
+mod adaptive_tests{
+ use super::*;
+ #[test]fn recipe_references_are_exact(){
+  let hash=0x0123456789abcdefu64;
+  let mut body=vec![1,5];body.extend(hash.to_le_bytes());body.push(0);
+  assert_eq!(recipe_hashes(&body).unwrap(),vec!["0123456789abcdef".to_owned()]);
+  assert!(recipe_hashes(&body[..body.len()-1]).is_err());
+  body[1]=9;assert!(recipe_hashes(&body).is_err());
+ }
+ #[test]fn local_scan_paths_are_relative(){
+  assert!(safe_rel(Path::new("pack/shaders.rpf")));assert!(!safe_rel(Path::new("../shaders.rpf")));
+ }
+}
 fn main()->Result<()>{
  let mut a=std::env::args_os().skip(1);let first=a.next().context("game root or command")?;
+ if first=="adapt"{
+  let root=PathBuf::from(a.next().context("game root")?);
+  let paths=PathBuf::from(a.next().context("local files list")?);
+  let seed=PathBuf::from(a.next().context("portable seed")?);
+  let out=PathBuf::from(a.next().context("fresh staging directory")?);
+  return adapt(&root,&paths,&seed,&out);
+ }
  if first=="hydrate"||first=="restore"{
   let root=PathBuf::from(a.next().context("game root")?);let index=PathBuf::from(a.next().context("index")?);
   let input=PathBuf::from(a.next().context("live book or required hashes")?);let out=PathBuf::from(a.next().context("output")?);

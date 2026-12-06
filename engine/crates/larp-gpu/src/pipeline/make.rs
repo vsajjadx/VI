@@ -1547,14 +1547,20 @@ pub fn arm_play_startup(){
     crate::vi_window::arm_gate();
 }
 fn gated_play()->bool{std::env::var_os("LARP_VI_START_ACK").is_some()}
+fn adaptive_catalog()->bool{std::env::var_os("LARP_VI_ADAPTIVE_CATALOG").is_some_and(|v|v=="1")}
+fn discovery_only()->bool{std::env::var_os("LARP_VI_DISCOVERY_ONLY").is_some_and(|v|v=="1")}
+
 fn listed() {
     HOLD.store(true, Ordering::Relaxed);
     let spawned=std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(||{
         let result=(||->Result<(),String>{
             if crate::host::host().is_none(){return Err("startup D3D12 device unavailable".into())}
             crate::descriptor::host::probe_view_limit();
-            warm_static_catalog()?;
-            let (list,bytes)=super::created::checked_books()?;
+            let adaptive=adaptive_catalog();
+            if adaptive {
+                if let Err(e)=warm_static_catalog(){println!("VI_ADAPTIVE_WARNING static shader warmup: {e}");}
+            }else{warm_static_catalog()?;}
+            let (list,bytes)=if adaptive{super::created::checked_books_adaptive()?}else{super::created::checked_books()?};
             let mut stored=super::created::ListedShaders::new(&bytes);
             let with_variant=super::created::quads();
             let target_sets:HashSet<String>=list.iter().filter(|l|with_variant.contains(&l.key())).filter_map(|l|Some(l.graphics()?.target_set())).collect();
@@ -1567,7 +1573,8 @@ fn listed() {
                 if seen.insert(p.key.clone()){jobs.push(p.clone());}
                 if variant{let q=shared(Pending::quad_of(&p));if seen.insert(q.key.clone()){jobs.push(q);variants+=1;}}
             }
-            if jobs.is_empty(){return Err("no recorded pipelines".into())}
+            if jobs.is_empty()&&!adaptive{return Err("no recorded pipelines".into())}
+            if adaptive{println!("VI_ADAPTIVE_STARTUP seed_recipes={} compatible_jobs={}",list.len(),jobs.len());}
             println!("VI_PRESTART_BEGIN recipes={} variants={variants} unique={}",list.len(),jobs.len());
             for p in &jobs{queue(p);}
             PLAY_LIST.set(jobs).map_err(|_|"startup catalog already published")?;
@@ -1646,8 +1653,22 @@ fn finished() {
 /// Reports initial preparation to the launcher and ends the input hold.
 /// The game image never receives a pipeline compilation overlay.
 fn finish_gated_play()->Result<(),String>{
-    let jobs=PLAY_LIST.get().ok_or("startup catalog missing")?;
+    let listed=PLAY_LIST.get().ok_or("startup catalog missing")?;
+    // The portable subset is only a head start. In adaptive mode the actual
+    // title-created startup PSOs are the readiness contract; an unused
+    // speculative seed recipe cannot prevent a compatible title from booting.
+    let actual;
+    let jobs=if adaptive_catalog(){
+        let shared=SHARED.lock().unwrap_or_else(|e|e.into_inner());
+        actual=shared.as_ref().map(|map|map.values().filter(|p|
+            p.title_created.load(Ordering::Acquire)&&!p.shaders.is_empty()&&super::skipped_shader(&p.shaders).is_none()
+        ).cloned().collect::<Vec<_>>()).unwrap_or_default();
+        let seed_failed=listed.iter().filter(|p|!p.title_created.load(Ordering::Acquire)&&p.made.get().is_some_and(|v|v.is_none())).count();
+        println!("VI_ADAPTIVE_OBSERVED startup_jobs={} unused_seed_failures={seed_failed}",actual.len());
+        &actual
+    }else{listed};
     let total=jobs.len();
+    if total==0{return Err("title did not create any usable startup pipelines".into())}
     let ready=jobs.iter().filter(|p|match p.made.get(){Some(m)=>m.is_some(),None=>p.warmed.load(Ordering::Acquire)}).count();
     let failed=total-ready;
     super::blobs::prestart_flush()?;
@@ -1659,6 +1680,14 @@ fn finish_gated_play()->Result<(),String>{
     let (loaded,compiled,cached,absent,damaged)=super::blobs::vi_startup_counts();
     println!("VI_STARTUP_READY completed={total} pending=0 loaded={loaded} compiled={compiled} cached={cached} absent={absent} damaged={damaged}");
     println!("VI_PRESTART_RELEASE");
+    if discovery_only(){
+        // The title ran only in a cloaked window and isolated data directory.
+        // All recorded books and driver blobs have already been flushed.
+        println!("VI_PRESTART_ONLY_DONE");
+        use std::io::Write as _;
+        std::io::stdout().flush().map_err(|e|e.to_string())?;
+        std::process::exit(0);
+    }
     crate::vi_window::wait_for_gate_ack()?;
     HOLD.store(false,Ordering::Release);
     crate::vi_window::release_gate();
@@ -1683,7 +1712,7 @@ fn progress() {
             let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
             let of = made + waiting;
             let hold = HOLD.load(Ordering::Relaxed);
-            if waiting == 0 {
+            if waiting == 0 && BUSY.load(Ordering::Acquire)==0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && TITLE_FIRST_CREATED.load(Ordering::Acquire) && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     if gated_play(){

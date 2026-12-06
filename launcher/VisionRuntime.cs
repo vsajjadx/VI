@@ -338,11 +338,10 @@ internal static class ViRuntime {
             string file=LocalPath(Path.Combine(seed,name));
             if(!HasFile(file))throw new IOException("Incomplete offline catalog: "+name+". Restore the full local VI package.");
         }
-        if(!HasFile(LocalPath(Path.Combine(Root,"VI-Runtime","VI-CatalogScan.exe"))))
-            throw new IOException("Offline catalog scanner missing. Restore the full local VI package.");
+        // Scanner is optional: actual title initialization can record local PSOs.
     }
     private static void SyncCatalog(ViSettings s,Action<string> progress){
-        RequireOfflineSeed();
+        try{RequireOfflineSeed();}catch(IOException ex){if(progress!=null)progress(ex.Message+" Local catalog discovery remains available.");}
         string game=Game(s),originalBase=CacheBase(s);
         if(!ViCatalog.MatchesSeedTitle(Root,game)||ViCatalog.ForeignScopedCache(originalBase,ViCatalog.TitleId(game))){
             // Never migrate an unscoped legacy driver cache into a different title.
@@ -352,11 +351,17 @@ internal static class ViRuntime {
         }
         string originalEffective=EffectiveCache(s);
         long bytes=Directory.Exists(originalEffective)?CacheBytes(originalEffective):0;
-        string selected=ViAutoCache.Select(game,Root,originalBase,bytes,progress);
+        string selected;
+        try{selected=ViAutoCache.Select(game,Root,originalBase,bytes,progress);}
+        catch(Exception ex){
+            if(!(ex is ManagementException)&&!(ex is IOException)&&!(ex is UnauthorizedAccessException)&&!(ex is System.ComponentModel.Win32Exception))throw;
+            selected=LocalPath(originalBase);
+            Directory.CreateDirectory(selected);
+            if(progress!=null)progress("Automatic disk ranking unavailable; keeping local cache: "+selected+" ("+ex.Message+")");
+        }
         s.CacheDirectory=selected;
         string selectedEffective=EffectiveCache(s);
         ViCatalog.Ensure(Root,Runtime.Data,game,new[]{originalBase,originalEffective,selected,selectedEffective,Path.GetFullPath(Runtime.Cache)},progress);
-        if(!ViCatalog.HasBooks(CatalogPath(s)))throw new IOException("Permanent pipeline catalog missing.");
         ViAutoCache.CopyVerified(originalEffective,selectedEffective,progress);
         Directory.CreateDirectory(selectedEffective);
         WriteAtomic(ConfigPath,new JavaScriptSerializer().Serialize(s));
@@ -424,7 +429,14 @@ internal static class ViRuntime {
             "LARP_VI_DISABLE_KEYBOARD","LARP_VI_IME_ENGLISH","LARP_VI_FPS_HUD","LARP_PRELOAD_THREADS","LARP_VI_KEEP_USED_PSOS","LARP_VI_PLAY_COMPILE_WORKERS",
             "LARP_PIPELINE_WAIT_MS","LARP_FRAME_RATE","LARP_DISPLAY_MODE","LARP_FRAME_GENERATION","LARP_FRAME_GENERATOR","LARP_VI_F2_FG"
         },StringComparer.OrdinalIgnoreCase);
-        var scope=new List<string>{"VI_READY_SCOPE_V1",Runtime.EngineSHA256,ViCatalog.HashFile(Path.Combine(OfflineBundle,"manifest.json")),ViCatalog.TitleId(Game(s)),s.Profile,Environment.OSVersion.Version.ToString()};
+        // This exact distributed hotfix changes catalog discovery and startup
+        // gating only; shader translation, PSO keys, blob layout, renderer
+        // dependencies and compiler target are unchanged from 0.2.16.25.
+        // Preserve the previous readiness scope only for this known engine
+        // hash. CheckEngine still verifies the actual executable independently.
+        string rendererId=String.Equals(Runtime.EngineSHA256,"B3E03CD314AC55D643527B033AB48407E0373EBBDD8664F9C5BF5A966B088235",StringComparison.OrdinalIgnoreCase)
+            ?"6D478B7FF087D0F1ABF4A24CCAE6C4C47E1F5D63E69405D6FC924B59A07ECCAE":Runtime.EngineSHA256;
+        var scope=new List<string>{"VI_READY_SCOPE_V1",rendererId,ViCatalog.HashFile(Path.Combine(OfflineBundle,"manifest.json")),ViCatalog.TitleId(Game(s)),s.Profile,Environment.OSVersion.Version.ToString()};
         scope.AddRange(gpu.OrderBy(x=>x,StringComparer.Ordinal));
         scope.AddRange(env.Keys.Cast<string>().Where(k=>k.StartsWith("LARP_",StringComparison.OrdinalIgnoreCase)&&!ignored.Contains(k)).OrderBy(k=>k,StringComparer.OrdinalIgnoreCase).Select(k=>k.ToUpperInvariant()+"="+env[k]));
         using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(String.Join("\n",scope)))).Replace("-","");
@@ -561,7 +573,7 @@ internal static class ViRuntime {
             if(line.StartsWith("VI_PRESTART_RESULT")||line.StartsWith("VI_PRESTART_WARNING")||line.StartsWith("Error:")||line.StartsWith("VI exit:"))failure=line;
             if(progress!=null){
                 if(line.StartsWith("VI_STARTUP_PROGRESS ",StringComparison.Ordinal)||line=="VI_TITLE_STARTED")progress(line);
-                else if(PreparationProgress.IsMatch(line)||line.StartsWith("VI_PRESTART_")||line.StartsWith("VI_STATIC_WARM_")||line.StartsWith("VI_STARTUP_READY"))progress(line);
+                else if(PreparationProgress.IsMatch(line)||line.StartsWith("VI_PRESTART_")||line.StartsWith("VI_STATIC_WARM_")||line.StartsWith("VI_STARTUP_READY")||line.StartsWith("VI_ADAPTIVE_"))progress(line);
             }
         };
         Action drain=()=>{
@@ -581,19 +593,36 @@ internal static class ViRuntime {
     }
     private static void Launch(ViSettings s,Action<string> progress,bool only=false,bool cold=false){
         CheckEngine();RepairDependencies(progress);if(!only)WriteControls(s);string runner=Path.Combine(Root,"VI-Runtime","VI-Runner.exe");if(!File.Exists(runner))throw new FileNotFoundException("VI log runner missing",runner);
-        var args=PlayArgs(s).ToList();if(only){args.Remove("--execute");args.Add("--prepare-only");}
+        bool adaptive=ViCatalog.NeedsDiscovery(CatalogPath(s)),discovery=only&&adaptive;
+        var args=PlayArgs(s).ToList();if(only&&!discovery){args.Remove("--execute");args.Add("--prepare-only");}
         var start=StartInfo(s,args,false);start.EnvironmentVariables["LARP_VI_PRESTART"]="1";
+        if(adaptive)start.EnvironmentVariables["LARP_VI_ADAPTIVE_CATALOG"]="1";
         if(!only){SyncIni(s,start);SyncViPanel(s);}
-        string log=NewLog(only?"vi-precompile":"vi-play");
-        string ack=only?null:log+"."+Guid.NewGuid().ToString("N")+".ack";
-        if(!only)start.EnvironmentVariables["LARP_VI_START_ACK"]=ack;
+        string log=NewLog(discovery?"vi-discover":only?"vi-precompile":"vi-play");
+        string ack=only&&!discovery?null:log+"."+Guid.NewGuid().ToString("N")+".ack";
+        if(ack!=null)start.EnvironmentVariables["LARP_VI_START_ACK"]=ack;
+        string isolated=null;
+        if(discovery){
+            isolated=Path.Combine(Runtime.Data,"vi-discovery-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(isolated);
+            start.EnvironmentVariables["LARP_VI_DISCOVERY_ONLY"]="1";
+            start.EnvironmentVariables["LARP_DATA_DIR"]=isolated;
+            start.EnvironmentVariables["LARP_VI_LIVE_FILE"]=Path.Combine(isolated,"vi-live-settings.txt");
+            start.EnvironmentVariables["LARP_CONTROLS_INI"]=Path.Combine(isolated,"vi-controls.ini");
+            if(File.Exists(LiveIni)){
+                string to=Path.Combine(isolated,"7952987A","settings.ini");Directory.CreateDirectory(Path.GetDirectoryName(to));File.Copy(LiveIni,to);
+            }
+        }
         start.FileName=runner;start.Arguments=String.Join(" ",new[]{EnginePath,log}.Concat(args).Select(Quote));
-        if(progress!=null)progress("Preparing all recorded pipelines before opening the game.");
+        if(progress!=null)progress(discovery?"Creating a new local pipeline cache using isolated title startup. Personal saves are not loaded.":adaptive?"Creating a new local pipeline cache from actual title startup.":"Preparing all recorded pipelines before opening the game.");
         try{using(var p=Process.Start(start)){if(p==null)throw new InvalidOperationException("VI runner failed to start");WaitForPreparation(p,log,progress,only,ack);}}
-        finally{if(ack!=null&&File.Exists(ack))File.Delete(ack);}
+        finally{
+            if(ack!=null&&File.Exists(ack))File.Delete(ack);
+            if(isolated!=null&&Directory.Exists(isolated))Directory.Delete(isolated,true);
+        }
     }
     public static void Play(ViSettings s,Action<string> progress){WithEngine(()=>{
-        SyncCatalog(s,progress);bool cold=!IsPrepared(s);if(cold)throw new InvalidOperationException("The permanent offline catalog is not ready. Existing files were not changed; restore the complete local package.");
+        SyncCatalog(s,progress);
         Game(s); // Launch performs the single local verification pass.
         if(s.BoosterEnabled) ViGameBooster.Run(s.BoosterBrowsers,s.BoosterMedia,s.BoosterLaunchers,LogsDirectory,progress);
         Launch(s,progress);
@@ -609,7 +638,7 @@ internal static class ViRuntime {
     }
     public static bool IsPrepared(ViSettings s){try{return ViCatalog.HasBooks(CatalogPath(s))||HasRecordedCache(EffectiveCache(s))||HasRecordedCache(CacheBase(s));}catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}}
     public static void Prepare(ViSettings s,Action<string> progress,bool refresh){WithEngine(()=>{CheckEngine();RepairDependencies(progress);if(!IsPrepared(s))throw new InvalidOperationException("No existing VI pipeline cache. Play performs normal startup preparation; a separate compile pass requires recorded recipes. Nothing deleted.");if(progress!=null)progress("Existing VI cache located. Actual completeness is checked by the engine at launch; nothing cleared.");});}
-    public static void CompileShaders(ViSettings s,Action<string> progress){WithEngine(()=>{SyncCatalog(s,progress);if(!ViCatalog.HasBooks(CatalogPath(s)))throw new InvalidOperationException("No recorded catalog.");Launch(s,progress,true);});}
+    public static void CompileShaders(ViSettings s,Action<string> progress){WithEngine(()=>{SyncCatalog(s,progress);Launch(s,progress,true);});}
     public static string SavesFolder(ViSettings s){return Path.Combine(Path.GetDirectoryName(Game(s)),"Saves");}
     private static void SaveCommand(ViSettings s,string[] args,Action<string> progress){CheckEngine();var info=StartInfo(s,args,true);string log=NewLog(args[0]);using(var p=Process.Start(info)){var output=p.StandardOutput.ReadToEndAsync();var errors=p.StandardError.ReadToEndAsync();p.WaitForExit();string text=output.GetAwaiter().GetResult()+"\n"+errors.GetAwaiter().GetResult();File.WriteAllText(log,text);if(p.ExitCode!=0)throw new InvalidOperationException("VI "+args[0]+" failed: "+text+"\n"+log);if(progress!=null)progress(text.Trim());}}
     public static void ExportSave(ViSettings s,Action<string> progress){WithEngine(()=>SaveCommand(s,new[]{"save-export",Game(s)},progress));}

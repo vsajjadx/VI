@@ -618,6 +618,27 @@ pub(crate) fn list() -> Vec<Listed> {
     parse(&std::fs::read(dir.join(FILE)).unwrap_or_default()).0
 }
 
+/// An adaptive launch may legitimately have no recorded PSO yet. Do not
+/// accept a torn existing book as empty; only missing/header-only books are
+/// a cold catalog. The normal exact path is unchanged.
+pub(crate) fn checked_books_adaptive() -> Result<(Vec<Listed>, Vec<u8>), String> {
+    let dir = catalog_dir().ok_or("pipeline cache not configured")?;
+    let read = |file: &str, tag: &[u8;8]| -> Result<Vec<u8>,String> {
+        match std::fs::read(dir.join(file)) {
+            Ok(b) => Ok(b),
+            Err(e) if e.kind()==io::ErrorKind::NotFound => Ok(tag.to_vec()),
+            Err(e) => Err(format!("{file}: {e}")),
+        }
+    };
+    let recipes=read(FILE,TAG)?;
+    if recipes.as_slice()==TAG {
+        let shaders=read(SHADERS_FILE,SHADERS_TAG)?;
+        if visit_shaders(&shaders,|_,_|{})!=shaders.len() as u64{return Err("adaptive shader book is incomplete".into())}
+        return Ok((Vec::new(),shaders));
+    }
+    checked_books()
+}
+
 /// A pre-start verification must not silently accept a truncated book.
 pub(crate) fn checked_books() -> Result<(Vec<Listed>, Vec<u8>), String> {
     let _disk=DISK.lock().unwrap_or_else(|e|e.into_inner());

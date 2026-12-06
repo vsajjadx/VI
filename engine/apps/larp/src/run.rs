@@ -76,7 +76,7 @@ pub fn run(
         std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     let title = larp_hle::runtime::Title::from_manifest(&manifest);
     #[cfg(windows)]
-    if execute && title.id!=0 {
+    if execute && title.id!=0 && !std::env::var_os("LARP_VI_DISCOVERY_ONLY").is_some_and(|v|v=="1") {
         let data=cfg.data_dir.join(format!("{:08X}",title.id));
         larp_core::ensure_outside_repo(&data)?;
         if let Some(message)=crate::save_share::start(&data,title_dir){println!("save           {message}");}
