@@ -1,24 +1,18 @@
-# Corresponding source for VI v0.2.16.34
+# VI — full Larp / Community Enhanced Fork v1.2.0
 
-The engine directory contains the corresponding source for the distributed engine and catalog scanner. The engine retains the upstream GPL-3.0 license and notices from https://github.com/gamingwithhomie/larp (base v1.0.11 with selective v1.1.12 integration and subsequent PR adaptations). No build output directory is included.
+This candidate preserves the **complete unmodified upstream engine**, not a selected set of VI patches.
 
-Build tools: Windows, Rust 1.98.1, MSVC x64 and Windows SDK resource compiler. Use DXC from Windows SDK 10.0.26100.0 x64. From an x64 Visual Studio developer command prompt:
+- Upstream: https://github.com/gamingwithhomie/larp
+- Release: https://github.com/gamingwithhomie/larp/releases/tag/v1.2.0
+- Exact source commit: `05e5f00aa226cfe34a59321f898fce24e9fbbc67`
+- Exact source tree: `c5ec5774e924a6b626b48b951087e17d743120cf`
+- License: upstream GPL-3.0-or-later; all original files and notices are retained under `engine/`.
+- Full Windows NVIDIA ZIP: https://github.com/gamingwithhomie/larp/releases/download/v1.2.0/larp-v1.2.0-windows-FULL.zip
+- Published ZIP SHA-256: `07b2714965ba22cd8380d6c37f1d84743de2919976a6185d3be79d4a0a95bfd2`
+- Published engine SHA-256: `8750a433b0a6b7b1a24f8a7018af4ca3f3584f69a8a2834fe90326324d1951de`
 
-    set RUSTFLAGS=-C target-cpu=x86-64
-    set VI_PUBLIC_BUILD=1
-    set DXC=<Windows SDK dxc.exe path>
-    cd engine
-    cargo +1.98.1 build --release --locked --target x86_64-pc-windows-msvc -p larp --bin larp
-    set RUSTFLAGS=-C target-cpu=x86-64 -C target-feature=+crt-static
-    cargo +1.98.1 build --release --locked --target x86_64-pc-windows-msvc -p vi-catalog-portable --bin vi-catalog-scan
+The workflow imports the exact source tree, checks its Git identity, downloads and verifies the unchanged official FULL archive, and performs a separate source build on Windows. The official archive and source-build package are separately labelled artifacts. The source-build package preserves all official files and replaces only the engine and its matching compiled replacement shaders. No game files, personal saves, or caches are included.
 
-For offline source builds the toolchain and Cargo dependencies must already be cached; use --offline. Rename larp.exe to VI-Engine.exe and vi-catalog-scan.exe to VI-CatalogScan.exe. Build launcher executables with launcher/Build-VI-Launchers.ps1.
+For an actual run: extract into a new directory, run the original `configure.cmd`, select your own game directory, and use the original `series-s.cmd` or `series-x.cmd`. Series S is the documented recommendation for 8–12 GB VRAM. Keep existing VI saves and cache backed up; do not overwrite the old installation. Upstream's full shader cache rebuild may be required.
 
-The portable catalog is an optional seed. Import only recipes whose required shader hashes match local content. If the scanner cannot run or no matching recipes are available, the title discovers its own pipelines locally; preparation-only discovery isolates title data from personal saves. The engine uses strict readiness checks for actual startup pipelines and records diagnostic logs.
-
-The separate binary package includes stable compiled replacement shaders and an alternate DXC19 set. The fourteen updated replacement programs use SDK DXC 1.9 in both sets; untouched binaries are retained. No vendor proprietary DLLs are relicensed under GPL.
-
-Engine SHA-256: 45915BBDE471F47A8FCF88878F1948646DDC5E3FC19752AE8FFB9FF386DAF2B3
-Scanner SHA-256: 110B1977B73E87BA8D5BD155A7DF431BF7F310970FB68622C7C63345883CAA9D
-
-See RELEASE-NOTES.md and the integration notes for changes, provenance, tests and remaining visual issues.
+The old VI release and main branch are intentionally unchanged. This branch is a clean upstream candidate; no former VI renderer, custom launcher, patch, or diagnostic is silently mixed into it. Build status must be checked in Actions; neither compiling nor ZIP verification establishes in-game correctness.
