@@ -32,7 +32,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[derive(Parser)]
 #[command(
     name = "VI",
-    version = "0.2.16.31",
+    version = "0.2.16.34",
     about = "Run an Xbox Series title natively on Windows"
 )]
 struct Cli {
@@ -181,7 +181,7 @@ fn main() -> Result<()> {
     #[cfg(target_arch = "x86_64")]
     {
         eprintln!(
-            "VI_CPU_CHECK version=0.2.16.31 host_sse42={} host_avx={} host_avx2={} host_fma={} host_bmi2={} build_avx2={}",
+            "VI_CPU_CHECK version=0.2.16.34 host_sse42={} host_avx={} host_avx2={} host_fma={} host_bmi2={} build_avx2={}",
             std::is_x86_feature_detected!("sse4.2"),
             std::is_x86_feature_detected!("avx"),
             std::is_x86_feature_detected!("avx2"),

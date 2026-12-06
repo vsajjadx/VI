@@ -483,6 +483,74 @@ pub(crate) fn in_taken(at: usize, len: usize) -> bool {
     owned_map().range(..=at).next_back().is_some_and(|(_, v)| end <= v.0 && v.1 == Owner::Taken)
 }
 
+/// Taken-buffer sub-ranges intersecting `[from, to)`, clipped to `[from, to)`, sorted ascending.
+pub(crate) fn taken_in(from: usize, to: usize) -> Vec<(usize, usize)> {
+    if !ANY_TAKEN.load(Relaxed) || from >= to {
+        return Vec::new();
+    }
+    let owned = owned_map();
+    let mut out: Vec<(usize, usize)> = meeting(&owned, from, to)
+        .filter(|r| r.2 == Owner::Taken)
+        .map(|(s, e, _)| (s.max(from), e.min(to)))
+        .collect();
+    out.reverse();
+    out
+}
+
+/// Clamps candidate loose window `[start, start + len)` to the maximal gap
+/// inside it containing `[address, end)` that overlaps no `Owner::Taken` range.
+/// Returns `None` if `[address, end)` itself touches a taken buffer.
+fn clamp_in_map(
+    owned: &BTreeMap<usize, (usize, Owner)>,
+    address: usize,
+    end: usize,
+    start: usize,
+    len: usize,
+) -> Option<(usize, usize)> {
+    if address >= end {
+        return None;
+    }
+    let win_end = start.saturating_add(len);
+    if meeting(owned, address, end).any(|r| r.2 == Owner::Taken) {
+        return None;
+    }
+    let mut gap_lo = start;
+    for (_, &(e, o)) in owned.range(..address) {
+        if o == Owner::Taken && e > gap_lo && e <= address {
+            gap_lo = e;
+        }
+    }
+    let mut gap_hi = win_end;
+    for (&s, &(_, o)) in owned.range(end..win_end) {
+        if o == Owner::Taken {
+            gap_hi = s;
+            break;
+        }
+    }
+    if gap_lo > address || gap_hi < end {
+        return None;
+    }
+    for align in [64usize << 10, 4usize << 10] {
+        // A gap that starts within `align` of the top of the address space
+        // has no aligned start: that alignment is passed over.
+        let Some(a_lo) = gap_lo.checked_add(align - 1).map(|a| a & !(align - 1)) else {
+            continue;
+        };
+        let a_hi = gap_hi & !(align - 1);
+        if a_lo <= address && a_hi >= end && a_hi > a_lo {
+            return Some((a_lo, a_hi - a_lo));
+        }
+    }
+    Some((gap_lo, gap_hi - gap_lo))
+}
+
+pub(crate) fn clamp_outside_taken(address: usize, end: usize, start: usize, len: usize) -> Option<(usize, usize)> {
+    if !ANY_TAKEN.load(Relaxed) || address >= end {
+        return None;
+    }
+    clamp_in_map(&owned_map(), address, end, start, len)
+}
+
 /// The starts of the taken buffers sharing a byte with `[at, at + len)`.
 pub(crate) fn taken_meeting(at: usize, len: usize) -> Vec<usize> {
     if !ANY_TAKEN.load(Acquire) {
@@ -1605,4 +1673,144 @@ mod tests {
             old_dt.as_secs_f64() / new_dt.as_secs_f64(),
         );
     }
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::*;
+
+    #[test]
+    fn clamp_excludes_neighboring_taken_and_prefers_64k_then_4k() {
+        let mut map = BTreeMap::new();
+        map.insert(0x1000_1000, (0x1002_0000, Owner::Taken));
+        map.insert(0x1010_0000, (0x1010_4000, Owner::Taken));
+        // Ask inside [0x1002_0000, 0x1010_0000) gets 64 KiB-aligned gap [0x1002_0000, 0x1010_0000).
+        assert_eq!(
+            clamp_in_map(&map, 0x1005_0100, 0x1005_0200, 0x1000_0000, 0x40_0000),
+            Some((0x1002_0000, 0x000e_0000))
+        );
+
+        // Tighter gap where 64 KiB cannot cover [address, end), falls back to 4 KiB alignment.
+        let mut tight = BTreeMap::new();
+        tight.insert(0x2000_0000, (0x2000_2000, Owner::Taken));
+        tight.insert(0x2000_5000, (0x2000_6000, Owner::Taken));
+        assert_eq!(
+            clamp_in_map(&tight, 0x2000_2200, 0x2000_2400, 0x2000_0000, 0x40_0000),
+            Some((0x2000_2000, 0x3000))
+        );
+    }
+
+    #[test]
+    fn clamp_returns_none_when_ask_itself_intersects_taken() {
+        let mut map = BTreeMap::new();
+        map.insert(0x3000_4000, (0x3000_8000, Owner::Taken));
+        // Ask overlaps [0x3000_4000, 0x3000_8000) -> None (caller falls back to window_over_taken).
+        assert_eq!(
+            clamp_in_map(&map, 0x3000_3000, 0x3000_5000, 0x3000_0000, 0x40_0000),
+            None
+        );
+        assert_eq!(
+            clamp_in_map(&map, 0x3000_5000, 0x3000_6000, 0x3000_0000, 0x40_0000),
+            None
+        );
+    }
+
+    #[test]
+    fn clamp_near_the_top_of_the_address_space_does_not_overflow() {
+        let mut map = BTreeMap::new();
+        map.insert(0x1000, (0x2000, Owner::Taken));
+        let start = usize::MAX - 0xFFF;
+        // The window's end saturates at usize::MAX; neither alignment fits, so
+        // the whole gap is kept.
+        assert_eq!(
+            clamp_in_map(&map, usize::MAX - 0x100, usize::MAX - 0x80, start, 0x40_0000),
+            Some((start, usize::MAX - start))
+        );
+        // A taken buffer right below the window: the gap starts at its end.
+        map.insert(start - 0x1000, (start + 0x10, Owner::Taken));
+        assert_eq!(
+            clamp_in_map(&map, usize::MAX - 0x100, usize::MAX - 0x80, start, 0x40_0000),
+            Some((start + 0x10, usize::MAX - start - 0x10))
+        );
+    }
+
+    #[test]
+    fn vi_loose_window_with_adjacent_small_gpu_buffers() {
+        let start = 0x1000_0000usize;
+        let mut map = BTreeMap::new();
+        map.insert(start + 0xa5a90, (start + 0xa5d04, Owner::Taken));
+        map.insert(start + 0xa5d10, (start + 0xa5d78, Owner::Taken));
+        map.insert(start + 0xc3d80, (start + 0xc3f40, Owner::Taken));
+        map.insert(start + 0xc4290, (start + 0xc43b8, Owner::Taken));
+        map.insert(start + 0xc6bc0, (start + 0xc7004, Owner::Taken));
+        map.insert(start + 0xc7060, (start + 0xc7168, Owner::Taken));
+        map.insert(start + 0xc9020, (start + 0xc9364, Owner::Taken));
+        map.insert(start + 0x12b580, (start + 0x12b7d8, Owner::Taken));
+        map.insert(start + 0x12c570, (start + 0x132de8, Owner::Taken));
+        map.insert(start + 0x184170, (start + 0x184214, Owner::Taken));
+        map.insert(start + 0x1a0a90, (start + 0x1a0c70, Owner::Taken));
+        map.insert(start + 0x1a0c70, (start + 0x1a0e04, Owner::Taken));
+        map.insert(start + 0x1a1a70, (start + 0x1a1b24, Owner::Taken));
+        map.insert(start + 0x1a1b40, (start + 0x1a1be4, Owner::Taken));
+        map.insert(start + 0x1a1bf0, (start + 0x1a1d20, Owner::Taken));
+        map.insert(start + 0x1a1d30, (start + 0x1a1da8, Owner::Taken));
+        map.insert(start + 0x1a1de0, (start + 0x1a1eb4, Owner::Taken));
+        map.insert(start + 0x1a1ec0, (start + 0x1a1fb4, Owner::Taken));
+        map.insert(start + 0x1a1fc0, (start + 0x1a21e8, Owner::Taken));
+        map.insert(start + 0x1a21f0, (start + 0x1a24c4, Owner::Taken));
+        map.insert(start + 0x1a32b0, (start + 0x1a3348, Owner::Taken));
+        map.insert(start + 0x1a3350, (start + 0x1a3444, Owner::Taken));
+        map.insert(start + 0x1a3450, (start + 0x1a35c8, Owner::Taken));
+        map.insert(start + 0x1a45c0, (start + 0x1a4704, Owner::Taken));
+        map.insert(start + 0x1a4a30, (start + 0x1a4a98, Owner::Taken));
+        map.insert(start + 0x1a7930, (start + 0x1a7ab4, Owner::Taken));
+        map.insert(start + 0x1a7b50, (start + 0x1a95fc, Owner::Taken));
+        map.insert(start + 0x1a9600, (start + 0x1ab0ac, Owner::Taken));
+        map.insert(start + 0x1bc3b0, (start + 0x1bc514, Owner::Taken));
+        map.insert(start + 0x1bc970, (start + 0x1bcba8, Owner::Taken));
+        map.insert(start + 0x1be4e0, (start + 0x1be678, Owner::Taken));
+        map.insert(start + 0x1bf680, (start + 0x1bf7d8, Owner::Taken));
+        map.insert(start + 0x1bf7e0, (start + 0x1bf9c8, Owner::Taken));
+        map.insert(start + 0x1bfb80, (start + 0x1bfd64, Owner::Taken));
+        map.insert(start + 0x1bfd70, (start + 0x1bffa8, Owner::Taken));
+        map.insert(start + 0x1bffb0, (start + 0x1c0164, Owner::Taken));
+        map.insert(start + 0x1c1e40, (start + 0x1c2020, Owner::Taken));
+        map.insert(start + 0x1c2020, (start + 0x1c2294, Owner::Taken));
+        map.insert(start + 0x1c25b0, (start + 0x1c26b8, Owner::Taken));
+        map.insert(start + 0x1c26c0, (start + 0x1c2954, Owner::Taken));
+        map.insert(start + 0x1c2960, (start + 0x1c2ab8, Owner::Taken));
+        map.insert(start + 0x1c2bb0, (start + 0x1c2df4, Owner::Taken));
+        map.insert(start + 0x1d1230, (start + 0x1d1494, Owner::Taken));
+        map.insert(start + 0x1d1c50, (start + 0x1d1de8, Owner::Taken));
+        map.insert(start + 0x1d1df0, (start + 0x1d1f88, Owner::Taken));
+        map.insert(start + 0x1d1f90, (start + 0x1d2108, Owner::Taken));
+        map.insert(start + 0x1d2110, (start + 0x1d2240, Owner::Taken));
+        map.insert(start + 0x1d2240, (start + 0x1d2288, Owner::Taken));
+        map.insert(start + 0x1d6270, (start + 0x1d6378, Owner::Taken));
+        map.insert(start + 0x1d63c0, (start + 0x1d6604, Owner::Taken));
+        map.insert(start + 0x1d67b0, (start + 0x1d6934, Owner::Taken));
+        map.insert(start + 0x1d6b80, (start + 0x236b80, Owner::Taken));
+        map.insert(start + 0x236b80, (start + 0x296b80, Owner::Taken));
+        map.insert(start + 0x296b80, (start + 0x2f6b80, Owner::Taken));
+        map.insert(start + 0x2f6b80, (start + 0x356b80, Owner::Taken));
+        map.insert(start + 0x356b80, (start + 0x35ab80, Owner::Taken));
+        map.insert(start + 0x35af80, (start + 0x35bf80, Owner::Taken));
+        map.insert(start + 0x35bf80, (start + 0x35cf80, Owner::Taken));
+        map.insert(start + 0x35d000, (start + 0x35d0b4, Owner::Taken));
+        map.insert(start + 0x35d0c0, (start + 0x35d138, Owner::Taken));
+        map.insert(start + 0x35d150, (start + 0x35d508, Owner::Taken));
+        map.insert(start + 0x35f9c0, (start + 0x35fed8, Owner::Taken));
+        map.insert(start + 0x35fee0, (start + 0x35ffe8, Owner::Taken));
+        map.insert(start + 0x3f0000, (start + 0x3f0208, Owner::Taken));
+        map.insert(start + 0x3f0210, (start + 0x3f0454, Owner::Taken));
+        map.insert(start + 0x3f0460, (start + 0x3f06c8, Owner::Taken));
+        let address = start + 0x1a2da0;
+        let end = address + 48;
+        let (clamped, len) = clamp_in_map(&map, address, end, start, 4194304).expect("valid CPU gap");
+        assert!(clamped <= address && clamped + len >= end);
+        assert!(len < 4194304);
+        assert!(!meeting(&map, clamped, clamped + len).any(|r| r.2 == Owner::Taken));
+        println!("original window={} bytes; clamped={len} bytes", 4194304);
+    }
+
 }

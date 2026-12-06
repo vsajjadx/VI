@@ -479,11 +479,16 @@ struct Inputs {
     camera: Option<Camera>,
 }
 
-static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
+// Reserve each input pair until both the title's recording and FG GPU
+// evaluation retire. A full ring declines this generation, never waits.
+const INPUT_RING:usize=6;
+static COPIES: Mutex<Vec<Arc<InputCopies>>> = Mutex::new(Vec::new());
+static INPUT_BUSY:AtomicU64=AtomicU64::new(0);
+static INPUT_INVALID:AtomicU64=AtomicU64::new(0);
 
 /// Inputs by the title list their dispatch was recorded into, until that
 /// list is submitted; and whether there are any.
-static PENDING: Mutex<Vec<(usize, Inputs)>> = Mutex::new(Vec::new());
+static PENDING: Mutex<Vec<(usize, Option<Inputs>)>> = Mutex::new(Vec::new());
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
 /// The inputs of the dispatch last submitted, until a present takes them.
@@ -515,7 +520,7 @@ fn describe(texture: &ID3D12Resource) -> (D3D12_RESOURCE_DESC, (u64, u32, i32)) 
 }
 
 /// A texture of ours like `desc`, in `state`.
-fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Option<ID3D12Resource> {
+pub(crate) fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Option<ID3D12Resource> {
     let host = crate::host::host()?;
     let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
     let mut made: Option<ID3D12Resource> = None;
@@ -544,8 +549,14 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
     let (depth_desc, depth_key) = describe(depth);
     let (vectors_desc, vectors_key) = describe(vectors);
     let mut slot = held(&COPIES);
-    if let Some(copies) = slot.as_ref().filter(|c| c.made_for == [depth_key, vectors_key]) {
+    if let Some(copies)=slot.iter().find(|c|c.made_for==[depth_key,vectors_key]&&Arc::strong_count(c)==1){
         return Some(copies.clone());
+    }
+    // Free old shapes only when no GPU work still holds them.
+    slot.retain(|c|c.made_for==[depth_key,vectors_key]||Arc::strong_count(c)>1);
+    if slot.len()>=INPUT_RING{
+        INPUT_BUSY.fetch_add(1,Relaxed);
+        return None
     }
     // As the title's, less what only its own use needs: a copy is written
     // by copies and read by the feature.
@@ -565,7 +576,7 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
         motion_vectors = format_args!("{}x{} format {}", vectors_key.0, vectors_key.1, vectors_key.2),
         "frame generation: copies of the frame's depth and motion vectors made"
     );
-    *slot = Some(made.clone());
+    slot.push(made.clone());
     Some(made)
 }
 
@@ -577,9 +588,22 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
+    // Publish a miss for this dispatch even if acquisition fails. Do not
+    // accidentally evaluate FG with an earlier dispatch's depth/vectors.
+    record_inputs(title_list as usize,None);
     let (Some(depth), Some(vectors)) = (crate::resource::host_resource(d.depth), crate::resource::host_resource(d.vectors)) else {
         return;
     };
+    let vectors_size=if d.vectors_at_output{d.upscale}else{d.render};
+    let (depth_desc,_) = describe(depth);
+    let (vectors_desc,_) = describe(vectors);
+    if !input_extent_fits(d.render,[depth_desc.Width, u64::from(depth_desc.Height)])
+        ||!input_extent_fits(vectors_size,[vectors_desc.Width,u64::from(vectors_desc.Height)])
+        ||!d.jitter.iter().all(|v|v.is_finite())
+        ||!d.vectors_scale.iter().all(|v|v.is_finite()){
+        INPUT_INVALID.fetch_add(1,Relaxed);
+        return
+    }
     let Some(copies) = input_copies(depth, vectors) else { return };
     const COPY_SOURCE: u32 = 0x800;
     crate::list::uses(list, d.depth, COPY_SOURCE);
@@ -616,7 +640,12 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_at_output: d.vectors_at_output,
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
     };
-    let key = title_list as usize;
+    record_inputs(title_list as usize,Some(inputs));
+}
+fn input_extent_fits(used:[u32;2],allocated:[u64;2])->bool{
+    used.into_iter().zip(allocated).all(|(u,a)|u!=0&&u64::from(u)<=a)
+}
+fn record_inputs(key:usize,inputs:Option<Inputs>){
     let mut pending = held(&PENDING);
     // A list may record another upscaler dispatch before it is submitted.
     pending.retain(|(k, _)| *k != key);
@@ -653,11 +682,10 @@ pub(crate) fn submitted(lists: &[This]) {
     }
     let mut pending = held(&PENDING);
     for &list in lists {
-        if let Some(mut inputs) = take_pending(&mut pending, list as usize) {
-            let mut submitted = held(&SUBMITTED);
-            // A dispatch no present took: its reset still counts.
-            inputs.reset |= submitted.as_ref().is_some_and(|earlier| earlier.reset);
-            *submitted = Some(inputs);
+        if let Some(next)=take_pending(&mut pending,list as usize){
+            let mut submitted=held(&SUBMITTED);
+            let reset=(*submitted).as_ref().is_some_and(|earlier|earlier.reset);
+            *submitted=next.map(|mut inputs|{inputs.reset|=reset;inputs});
         }
     }
     PENDING_ANY.store(!pending.is_empty(), Relaxed);
@@ -1229,6 +1257,9 @@ struct Evaluation<'a> {
     earlier_to_clip: [[f32; 4]; 4],
     reset: bool,
     count: u32,
+    /// The colour without the interface (`crate::hudless`), read as
+    /// `DLSSG.HUDLess`; none: the input stays empty.
+    hudless: Option<&'a ID3D12Resource>,
 }
 
 /// Evaluates NGX's generated frame `index` (from 1) on `list`; the result
@@ -1247,7 +1278,10 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     map.set_resource(c"DLSSG.Backbuffer", e.pictures.kept.as_raw());
     map.set_resource(c"DLSSG.MVecs", inputs.copies.vectors.as_raw());
     map.set_resource(c"DLSSG.Depth", inputs.copies.depth.as_raw());
-    map.set_resource(c"DLSSG.HUDLess", std::ptr::null_mut());
+    map.set_resource(
+        c"DLSSG.HUDLess",
+        e.hudless.map_or(std::ptr::null_mut(), |t| t.as_raw() as *mut c_void),
+    );
     map.set_resource(c"DLSSG.UI", std::ptr::null_mut());
     map.set_resource(c"DLSSG.UIAlpha", std::ptr::null_mut());
     map.set_resource(c"DLSSG.BidirectionalDistortionField", std::ptr::null_mut());
@@ -1292,10 +1326,15 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     map.set_u32(c"DLSSG.MvecDilated", 0);
     map.set_u32(c"DLSSG.MvecJittered", u32::from(inputs.vectors_jittered));
     map.set_u32(c"DLSSG.MenuDetectionEnabled", 0);
+    map.set_u32(c"DLSSG.UserInterfaceRecompositionEnabled",u32::from(e.hudless.is_some()));
+    let pic_size=[e.pictures.made_for.0,e.pictures.made_for.1];
     // The title's textures may be larger than the part a frame uses.
     for (base, size, used) in [
         ([c"DLSSG.MVecsSubrectBaseX", c"DLSSG.MVecsSubrectBaseY"], [c"DLSSG.MVecsSubrectWidth", c"DLSSG.MVecsSubrectHeight"], inputs.vectors_size),
         ([c"DLSSG.DepthSubrectBaseX", c"DLSSG.DepthSubrectBaseY"], [c"DLSSG.DepthSubrectWidth", c"DLSSG.DepthSubrectHeight"], inputs.render),
+        ([c"DLSSG.BackbufferSubrectBaseX",c"DLSSG.BackbufferSubrectBaseY"],[c"DLSSG.BackbufferSubrectWidth",c"DLSSG.BackbufferSubrectHeight"],pic_size),
+        ([c"DLSSG.OutputInterpolatedSubrectBaseX",c"DLSSG.OutputInterpolatedSubrectBaseY"],[c"DLSSG.OutputInterpolatedSubrectWidth",c"DLSSG.OutputInterpolatedSubrectHeight"],pic_size),
+        ([c"DLSSG.HUDLessSubrectBaseX",c"DLSSG.HUDLessSubrectBaseY"],[c"DLSSG.HUDLessSubrectWidth",c"DLSSG.HUDLessSubrectHeight"],if e.hudless.is_some(){pic_size}else{[0,0]}),
     ] {
         map.set_u32(base[0], 0);
         map.set_u32(base[1], 0);
@@ -1332,7 +1371,7 @@ fn forget_inputs() {
         PENDING_ANY.store(false, Relaxed);
     }
     *held(&SUBMITTED) = None;
-    *held(&COPIES) = None;
+    held(&COPIES).clear();
 }
 
 /// Takes up `wanted`, the generator and count asked for, at this present
@@ -1357,6 +1396,7 @@ fn switch(
             p.wait();
         }
         forget_inputs();
+        crate::hudless::reset();
         GENERATED_EACH.store(0, Relaxed);
         RUNNING.store(0, Relaxed);
         tracing::info!("frame generation: off; the title's frames are presented as they are");
@@ -1409,6 +1449,13 @@ pub(crate) fn present(
     format: DXGI_FORMAT,
     plain: bool,
 ) -> bool {
+    // The frame's colour without the interface: this present's texture joins the
+    // ring of textures the title presents, and the first copy submitted for it
+    // since its last present, if any, is it (`crate::hudless`). Consumed
+    // here whether or not this frame is generated: a copy of an earlier
+    // frame's composite is never taken for a later one's.
+    let (hudless_expected,hudless)=crate::hudless::presented(&shown.texture);
+    let bars=crate::hudless::take_bars(&shown.texture,size);
     let target = wanted();
     if target.1 == 0 && generated_each() == 0 {
         // Off, and nothing of ours is left.
@@ -1479,6 +1526,17 @@ pub(crate) fn present(
             );
         }
     }
+    let hudless=if over.is_empty(){
+        hudless.filter(|h|{let d=unsafe{h.texture.GetDesc()};d.Width==u64::from(size[0])&&d.Height==size[1]&&d.Format==format})
+    }else{None};
+    if over.is_empty()&&hudless_expected&&hudless.is_none(){
+        // This frame did draw a known interface composite, but the
+        // corresponding bare capture failed. Don't interpolate it.
+        static HUDLESS_MISS:AtomicU64=AtomicU64::new(0);
+        let n=HUDLESS_MISS.fetch_add(1,Relaxed)+1;
+        if n==1||n.is_power_of_two(){tracing::info!(n,"VI FG: native frame on unavailable matching HUDless capture");}
+        return aside(p,&STEPPED_ASIDE)
+    }
     let failed = &FAILED[generator.index()];
     let picture = (size[0], size[1], format.0);
     let wanted = Made {
@@ -1499,7 +1557,9 @@ pub(crate) fn present(
         give_up(generator, format_args!("no textures for the generated frames"));
         return aside(p, failed);
     };
-    let reset = p.anew || inputs.reset || p.earlier.is_none();
+    // A changed capture shape/feature must start new temporal history.
+    let reset = p.anew || inputs.reset || p.earlier.is_none()
+        ||p.feature.as_ref().is_none_or(|f|f.made_for!=wanted);
     let earlier = p.earlier.unwrap_or(view);
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
     let mut made = None;
@@ -1507,6 +1567,21 @@ pub(crate) fn present(
     let mut failure: Option<String> = None;
     let swap_chain = p.swap_chain.as_raw();
     let frame_ms = p.step.as_secs_f32() * 1000.0;
+    // The colour without the interface is only wanted where the interface is no
+    // plane of the present ([`crate::hudless`]).
+    let hudless_tex=hudless.as_ref().map(|h|&h.texture);
+    // Keep diagnostic counts low-frequency even during a busy ring.
+    static INPUT_REPORT:Mutex<Option<Instant>>=Mutex::new(None);
+    {
+        let mut report=held(&INPUT_REPORT);
+        if report.is_none_or(|last|last.elapsed()>=Duration::from_secs(10)){
+            *report=Some(Instant::now());
+            tracing::info!(render=?inputs.render,vectors=?inputs.vectors_size,output=?size,
+                planes=over.len(),hudless=hudless_tex.is_some(),bars=bars.len(),
+                busy=INPUT_BUSY.swap(0,Relaxed),invalid=INPUT_INVALID.swap(0,Relaxed),
+                "VI FG input and border validation");
+        }
+    }
     let ran = p.run(host, |list| {
         if feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
@@ -1544,6 +1619,15 @@ pub(crate) fn present(
                     .map(|g| transition(g, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
                     .collect();
                 list.ResourceBarrier(&to_write);
+                // The colour without the interface, read by the evaluation
+                // (ours, a copy's destination at rest).
+                if let Some(hudless) = hudless_tex {
+                    list.ResourceBarrier(&[transition(
+                        hudless,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    )]);
+                }
                 match &feature.of {
                     Of::Ngx(ngx) => {
                         let evaluation = Evaluation {
@@ -1555,6 +1639,7 @@ pub(crate) fn present(
                             earlier_to_clip: single(&earlier.clip_to_clip_of(&view)),
                             reset,
                             count: each,
+                            hudless: hudless_tex,
                         };
                         for index in 1..=each {
                             let result = evaluate(list, &evaluation, index);
@@ -1585,9 +1670,15 @@ pub(crate) fn present(
                             up,
                             right,
                             forward,
+                            hudless: hudless_tex,
                         };
                         failure = context.generate(list, &frame).err();
                     }
+                }
+                if failure.is_none()&&!bars.is_empty(){
+                    // Copy exact pixels from the real frame, not black
+                    // bars or a guessed crop. Subtitles remain intact.
+                    restore_scene_borders(list,&pictures.kept,&pictures.generated,&bars);
                 }
                 let to_show: Vec<_> = pictures
                     .generated
@@ -1595,12 +1686,19 @@ pub(crate) fn present(
                     .map(|g| transition(g, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, PICTURE_REST))
                     .collect();
                 list.ResourceBarrier(&to_show);
+                if let Some(hudless) = hudless_tex {
+                    list.ResourceBarrier(&[transition(
+                        hudless,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                    )]);
+                }
             }
             list.ResourceBarrier(&[transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, PICTURE_REST)]);
         }
     });
     // What the list names, until it has run.
-    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone())));
+    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone())));
     match made {
         Some(Some(new)) => {
             if let Some(old) = p.feature.replace(new) {
@@ -1660,6 +1758,8 @@ pub(crate) fn present(
 /// waits to be shown, and no list of ours that names a buffer still runs.
 pub(crate) fn before_resize() {
     let mut presenting = held(&PRESENTING);
+    forget_inputs();
+    crate::hudless::reset();
     let Some(p) = presenting.as_mut() else { return };
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     p.waiting.clear();
@@ -1773,4 +1873,42 @@ pub(crate) fn report(frames: f64) {
         FEATURES[fsr].load(Relaxed),
         COPIES_MADE.load(Relaxed),
     );
+}
+
+/// The kept picture is compute-readable; each output is in UAV state.
+/// Transition and copy only the uncovered regions of the hero composite.
+/// Both textures are the same size, format, single-sample and subresource.
+fn restore_scene_borders(list:&ID3D12GraphicsCommandList,kept:&ID3D12Resource,
+    outputs:&[ID3D12Resource],rects:&[windows::Win32::Foundation::RECT]){
+    use windows::Win32::Graphics::Direct3D12::*;
+    let location=|texture:&ID3D12Resource|D3D12_TEXTURE_COPY_LOCATION{
+        // SAFETY: borrowed pointer, the D3D12 location never releases it.
+        pResource:unsafe{std::mem::transmute_copy(texture)},
+        Type:D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        Anonymous:D3D12_TEXTURE_COPY_LOCATION_0{SubresourceIndex:0},
+    };
+    let src=location(kept);
+    // SAFETY: the title's own picture and generated outputs are live in
+    // the described states; all rects are clipped to their common bounds.
+    unsafe{
+        list.ResourceBarrier(&[transition(kept,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+        for g in outputs{
+            list.ResourceBarrier(&[transition(g,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_DEST)]);
+            let dst=location(g);
+            for r in rects{
+                let b=D3D12_BOX{left:r.left as u32,top:r.top as u32,front:0,right:r.right as u32,bottom:r.bottom as u32,back:1};
+                list.CopyTextureRegion(&dst,b.left,b.top,0,&src,Some(&b));
+            }
+            list.ResourceBarrier(&[transition(g,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+        }
+        list.ResourceBarrier(&[transition(kept,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+    }
+}
+#[cfg(test)]
+#[test]
+fn vi_fg_input_dimensions_are_checked(){
+    assert!(input_extent_fits([1280,720],[1280,736]));
+    assert!(input_extent_fits([1920,1080],[1920,1080]));
+    assert!(!input_extent_fits([1920,1080],[1280,720]));
+    assert!(!input_extent_fits([1280,0],[1280,720]));
 }

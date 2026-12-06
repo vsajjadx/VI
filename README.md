@@ -1,4 +1,4 @@
-# Corresponding source for VI v0.2.16.31
+# Corresponding source for VI v0.2.16.34
 
 The engine directory contains the corresponding source for the distributed engine and catalog scanner. The engine retains the upstream GPL-3.0 license and notices from https://github.com/gamingwithhomie/larp (base v1.0.11 with selective v1.1.12 integration and subsequent PR adaptations). No build output directory is included.
 
@@ -18,7 +18,7 @@ The portable catalog is an optional seed. Import only recipes whose required sha
 
 The separate binary package includes stable compiled replacement shaders and an alternate DXC19 set. The fourteen updated replacement programs use SDK DXC 1.9 in both sets; untouched binaries are retained. No vendor proprietary DLLs are relicensed under GPL.
 
-Engine SHA-256: 12B307699733E1300C56EA30653F1F830D7B10CF13C9158B3A385E0C7934D128
+Engine SHA-256: 45915BBDE471F47A8FCF88878F1948646DDC5E3FC19752AE8FFB9FF386DAF2B3
 Scanner SHA-256: 110B1977B73E87BA8D5BD155A7DF431BF7F310970FB68622C7C63345883CAA9D
 
 See RELEASE-NOTES.md and the integration notes for changes, provenance, tests and remaining visual issues.

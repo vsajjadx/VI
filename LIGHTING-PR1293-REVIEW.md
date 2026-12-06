@@ -1,0 +1,3 @@
+# VI 0.2.16.33 isolated lighting experiment
+
+Adapt merged upstream PR #1293, head 8f45a5cdbc71a181582417a2b20ebe615a8aa0ca (merge 68da316cb791939478f3694102d76ef6d5b66a70). Integer texture loads with unambiguous integer consumers now use U32 annotations and integer DXIL load; float and mixed uses retain the existing form. This is a separate experiment on .32, not a released or installed engine. Upstream reported a fix on Linux/Proton but conflicting reports on another driver. The specific Windows edge-flicker issue #1174 is still not causally verified. Translator fingerprints must change if this candidate is built; keep existing caches and do not alias the old readiness scope. No bloom, lens-flare, or lighting effects disabled.

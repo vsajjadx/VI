@@ -2284,7 +2284,7 @@ impl State {
         if self.quad_mask.is_none() {
             return false;
         }
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = crate::pipeline::peek_host_pipeline(self.pipeline as This) else {
             return false;
         };
         let out = matches!(self.quad_class(p), Quad::Pixels(0, _))
@@ -6078,6 +6078,29 @@ impl State {
         out
     }
 
+    /// With frame generation (`crate::hudless`), before a draw into one
+    /// colour target without depth: if the target is one the title
+    /// presents, the draw is told there, where the colour without the
+    /// interface is copied in front of the title's interface composite.
+    /// `triangle`: one triangle, one instance (the composite's shape).
+    /// Only copies and barriers are recorded; the target is moved back to
+    /// a render target by the draw's own preparation.
+    fn before_shown_target(&self, list: &HostList, triangle: bool) {
+        if self.depth != 0 {
+            return;
+        }
+        let &[target] = self.targets.as_slice() else {
+            return;
+        };
+        let Some(p) = crate::pipeline::peek_host_pipeline(self.pipeline as This) else {
+            return;
+        };
+        if p.compute || p.mesh {
+            return;
+        }
+        crate::hudless::before_target_draw(list, target as This, p, triangle,&self.scissors);
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -6101,6 +6124,7 @@ impl State {
             self.input_vertex = None;
         }
         if ran {
+            if crate::hudless::wanted(){self.before_shown_target(list, vertices==3&&instances==1&&!rects);}
             // Rectangles were expanded into their own vertex buffers.
             let (count, from) = if rects {
                 (vertices / 3 * 6, 0)
@@ -6277,6 +6301,7 @@ impl State {
         }
         let ran = !lost && self.prepare(list, true);
         if ran {
+            if crate::hudless::wanted(){self.before_shown_target(list,false);}
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
             #[cfg(not(feature = "diagnostics"))]

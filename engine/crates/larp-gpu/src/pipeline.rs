@@ -577,6 +577,10 @@ pub(crate) fn bound(this: This) {
 /// The host pipeline of a title pipeline; `None` if one of its shaders does
 /// not translate, the host refuses it, or it is still being made (its first
 /// use starts that, see [`make`]).
+pub(crate) fn peek_host_pipeline<'a>(this: This)->Option<&'a host::HostPipeline>{
+    if this.is_null(){return None}
+    make::peek(&pipeline(this).host)
+}
 pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;

@@ -46,6 +46,51 @@ fn used_limit() -> usize {
     static LIMIT: OnceLock<usize> = OnceLock::new();
     *LIMIT.get_or_init(|| std::env::var("LARP_VI_KEEP_USED_PSOS").ok().and_then(|v|v.parse().ok()).unwrap_or(4096usize).min(8192))
 }
+const RESIDENT_PHYSICAL_FLOOR: u64 = 4 << 30;
+const RESIDENT_COMMIT_FLOOR: u64 = 4 << 30;
+fn resident_headroom_ok(physical:Option<u64>,commit:Option<u64>)->bool{
+    physical.is_some_and(|n|n>=RESIDENT_PHYSICAL_FLOOR)
+        && commit.is_some_and(|n|n>=RESIDENT_COMMIT_FLOOR)
+}
+fn resident_commit_headroom()->Option<u64>{
+    use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo,PERFORMANCE_INFORMATION};
+    let size=std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
+    let mut info=PERFORMANCE_INFORMATION{cb:size,..Default::default()};
+    // SAFETY: this is a writable, correctly sized system-information structure.
+    if unsafe{K32GetPerformanceInfo(&mut info,size)}==0||info.PageSize==0||info.CommitLimit==0{
+        return None
+    }
+    Some((info.CommitLimit.saturating_sub(info.CommitTotal) as u64).saturating_mul(info.PageSize as u64))
+}
+/// Optional retention only. Never withhold a pipeline already requested by a
+/// title draw/dispatch. Stop new speculative retention for this process when
+/// pressure is detected; already drawn PSOs are not evicted to avoid thrashing.
+fn resident_memory_ok()->bool{
+    static CHECKS:AtomicU64=AtomicU64::new(0);
+    static LOW:AtomicBool=AtomicBool::new(false);
+    static INIT:OnceLock<()>=OnceLock::new();
+    let sample=||{
+        let physical=crate::host::available_physical_ram();
+        let commit=resident_commit_headroom();
+        if !resident_headroom_ok(physical,commit)&&!LOW.swap(true,Ordering::AcqRel){
+            tracing::warn!(physical_mib=?physical.map(|n|n>>20),commit_mib=?commit.map(|n|n>>20),
+                "VI optional PSO retention stopped: memory reserve");
+        }
+    };
+    INIT.get_or_init(||sample());
+    if LOW.load(Ordering::Acquire){return false}
+    if CHECKS.fetch_add(1,Ordering::Relaxed)%64==63{sample();}
+    !LOW.load(Ordering::Acquire)
+}
+#[cfg(test)]
+#[test]
+fn vi_resident_headroom_requires_both_reserves(){
+    assert!(resident_headroom_ok(Some(8<<30),Some(8<<30)));
+    assert!(resident_headroom_ok(Some(4<<30),Some(4<<30)));
+    assert!(!resident_headroom_ok(Some((4<<30)-1),Some(8<<30)));
+    assert!(!resident_headroom_ok(Some(8<<30),Some((4<<30)-1)));
+    assert!(!resident_headroom_ok(None,Some(8<<30)));
+}
 fn valid_used_key(k: &str) -> bool { k.len()==32 && k.bytes().all(|b|b.is_ascii_hexdigit()) }
 #[derive(Default)]
 struct UsedGraphics { order: VecDeque<String>, dirty: bool }
@@ -517,8 +562,17 @@ impl Pending {
         // and released again, 102,687 in 43 to 47 s of the menu's hold
         // (two runs: 17 GB of blobs read). A draw asking for it
         // since makes it now; one asking later finds it released.
-        let retain = !PREPARE_DISK_ONLY.load(Ordering::Acquire) && (self.resident_prefetch.load(Ordering::Acquire)||(if HOLD.load(Ordering::Acquire){warm_start_keys().contains(&self.key)}else{observed_prefetch_keys().contains(&self.key)}));
-        let native_warm = (HOLD.load(Ordering::Acquire)||PRESTART_ACTIVE.load(Ordering::Acquire))
+        let optional_resident = !PREPARE_DISK_ONLY.load(Ordering::Acquire)
+            && (self.resident_prefetch.load(Ordering::Acquire)
+                || (if HOLD.load(Ordering::Acquire){warm_start_keys().contains(&self.key)}
+                    else{observed_prefetch_keys().contains(&self.key)}));
+        let retain=optional_resident&&resident_memory_ok();
+        if optional_resident&&!retain{
+            // A real request still sets asked and follows the ordinary live path.
+            self.resident_prefetch.store(false,Ordering::Release);
+        }
+        let native_warm = (HOLD.load(Ordering::Acquire)||PRESTART_ACTIVE.load(Ordering::Acquire)
+            ||(self.warmed.load(Ordering::Acquire)&&!retain))
             && (!self.computes()||PREPARE_DISK_ONLY.load(Ordering::Acquire))
             && super::blobs::native_reuse_available();
         let warming = !retain && self.asked.load(Ordering::Relaxed) == u64::MAX
@@ -545,7 +599,11 @@ impl Pending {
         }
         let elapsed=began.elapsed();
         if PRESTART_ACTIVE.load(Ordering::Acquire)&&made.is_some()&&!self.computes()&&super::blobs::loaded_from_blob(){remember_rehydrate(&self.key,elapsed);}
-        if !PRESTART_ACTIVE.load(Ordering::Acquire)&&made.is_some()&&!self.computes()&&self.dropped_once.load(Ordering::Acquire){
+        // #1049 idea: a real first use that has already returned from its
+        // wait budget must still contribute the measured creation cost.
+        if !PRESTART_ACTIVE.load(Ordering::Acquire)&&!HOLD.load(Ordering::Acquire)
+            &&!AT_PHASES.load(Ordering::Acquire)&&made.is_some()&&!self.computes()
+            &&self.asked.load(Ordering::Acquire)!=u64::MAX{
             remember_slow(&self.key,elapsed);
         }
         if made.is_some(){super::blobs::note_ready(&self.key);}prestart_result(self,made.is_some(),false);
@@ -722,6 +780,78 @@ pub(crate) fn waiting() -> u64 {
 
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
+
+// Unlike LARP_PIPELINE_WAIT_MS=0 (legacy strict mode), Max never waits
+// on an optional late graphics PSO. Full is an explicit experimental
+// escape hatch, including passes whose output could be persistent.
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+enum ViLateSkip { Conservative, Protected, Maximum, Full }
+fn parse_late_skip(raw:Option<&str>)->ViLateSkip{
+    match raw.map(str::trim){
+        Some("conservative")=>ViLateSkip::Conservative,
+        Some("protected")=>ViLateSkip::Protected,
+        Some("full")=>ViLateSkip::Full,
+        _=>ViLateSkip::Maximum,
+    }
+}
+fn late_skip_mode()->ViLateSkip{
+    static MODE:OnceLock<ViLateSkip>=OnceLock::new();
+    *MODE.get_or_init(||{
+        let mode=parse_late_skip(std::env::var("LARP_VI_LATE_SKIP").ok().as_deref());
+        tracing::info!(?mode,"VI late PSO skip mode; startup preparation remains strict");
+        mode
+    })
+}
+// An explicit full-skip experiment is not a claim that one-shot compute
+// or baking operations can be recovered. The protected modes keep them.
+fn vi_skip_without_wait(mode:ViLateSkip,preparing:bool,lasting:bool,cull:bool,
+    graphics:bool,known_writes:bool,transient:bool)->bool{
+    if preparing{return false}
+    match mode{
+        ViLateSkip::Conservative=>false,
+        ViLateSkip::Protected=>!lasting&&!cull&&transient,
+        ViLateSkip::Maximum=>!lasting&&!cull&&graphics&&!known_writes,
+        ViLateSkip::Full=>true,
+    }
+}
+// The maker holds the same queue lock when deciding to release an
+// unrequested live object. Always enqueue/upgrade under that lock.
+// Do not use start()'s synchronous fallback on a title thread.
+fn request_without_inline(p:&Arc<Pending>)->bool{
+    if !workers(){return false}
+    if p.queue_state.load(Ordering::Acquire)>=REQUESTED{return true}
+    let mut queue=QUEUE.lock().unwrap_or_else(|e|e.into_inner());
+    if let Some(new)=queue.push(p,REQUESTED){
+        if new{PEAK.fetch_max(WAITING.fetch_add(1,Ordering::Relaxed)+1,Ordering::Relaxed);}
+        AVAILABLE.notify_one();
+    }
+    true
+}
+#[cfg(test)]
+#[test]
+fn vi_late_skip_protects_startup_and_distinguishes_full(){
+    use ViLateSkip::*;
+    assert_eq!(parse_late_skip(None),Maximum);
+    assert_eq!(parse_late_skip(Some("full")),Full);
+    assert_eq!(parse_late_skip(Some("conservative")),Conservative);
+    assert_eq!(parse_late_skip(Some("protected")),Protected);
+    for mode in [Conservative,Protected,Maximum,Full]{
+        assert!(!vi_skip_without_wait(mode,true,false,false,true,false,true));
+    }
+    // A genuinely new graphics pipeline without a completed translation
+    // may be deferred in Maximum, not merely a cache rehydration.
+    assert!(vi_skip_without_wait(Maximum,false,false,false,true,false,false));
+    assert!(!vi_skip_without_wait(Protected,false,false,false,true,false,false));
+    assert!(vi_skip_without_wait(Protected,false,false,false,true,false,true));
+    assert!(!vi_skip_without_wait(Maximum,false,true,false,false,false,false));
+    assert!(!vi_skip_without_wait(Maximum,false,false,true,true,false,true));
+    assert!(!vi_skip_without_wait(Maximum,false,false,false,true,true,true));
+    assert!(vi_skip_without_wait(Full,false,true,true,false,true,false));
+    assert!(!vi_skip_without_wait(Conservative,false,false,false,true,false,true));
+}
+
+pub(crate) fn peek(p:&Pending)->Option<&HostPipeline>{p.made.get()?.as_ref()}
+
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     let frame = crate::frame::current();
     if p.asked.load(Ordering::Relaxed) == u64::MAX
@@ -737,6 +867,39 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         // #764: depth-pyramid and culling passes must never be deferred;
         // the title's subsequent indirect draws consume these frame-local results.
         let cull_first = p.shaders.iter().any(|s| s.cull) && crate::cullfirst::on();
+        let preparing=HOLD.load(Ordering::Acquire)||AT_PHASES.load(Ordering::Acquire)
+            ||PRESTART_ACTIVE.load(Ordering::Acquire)||PREPARE_DISK_ONLY.load(Ordering::Acquire)
+            ||!LISTED_QUEUED.load(Ordering::Acquire);
+        let mode=late_skip_mode();
+        let graphics=p.graphics.is_some()||p.base.as_ref().is_some_and(|b|b.graphics.is_some());
+        // Known UAV/raw writes and bake/cull work are not optional.
+        // Maximum deliberately allows unknown *graphics* metadata, so a
+        // new shader is not forced into the old synchronous path.
+        let known_writes=p.shaders.iter().any(|s|s.translated.get().and_then(|v|v.as_ref())
+            .is_some_and(|t|t.stores||t.stores_images||t.stores_by_address));
+        if vi_skip_without_wait(mode,preparing,p.lasting(),cull_first,graphics,known_writes,p.vi_transient_graphics()){
+            // Same policy for a disk-cache hit, a new PSO and repeated
+            // misses. A worker completes the real PSO; no fake readiness.
+            if request_without_inline(p){
+                if p.made.get().is_none(){
+                    if !p.dropped_once.swap(true,Ordering::AcqRel){
+                        if !p.computes(){note_used(&p.key);}
+                        tracing::info!(frame,key=%p.key,?mode,rehydrate,lasting=p.lasting(),cull_first,
+                            "VI zero-wait late PSO deferred; asynchronous worker continues");
+                    }
+                    return None;
+                }
+            }else{
+                // No worker exists; use the previous correctness path
+                // instead of permanently losing an unscheduled pipeline.
+                tracing::warn!("VI late-skip fallback: no pipeline worker available");
+            }
+        }
+        if p.made.get().is_some(){
+            let ready=p.made.get()?.as_ref();
+            if ready.is_some() && !p.used_noted.swap(true,Ordering::AcqRel){note_used(&p.key);}
+            return ready;
+        }
         let fast=if !cull_first && scene_deferral_allowed(SCENE_GUARD.load(Ordering::Acquire),HOLD.load(Ordering::Acquire),AT_PHASES.load(Ordering::Acquire),p.vi_transient_graphics()){
             pipeline_wait_budget()
         }else{None};
@@ -1307,6 +1470,7 @@ fn queue(p: &Arc<Pending>) {
 /// the workers. The first creation starts the listed ones ([`listed`]).
 fn prefetch_resident(p:&Arc<Pending>)->bool{
     if p.made.get().is_some()||super::skipped_shader(&p.shaders).is_some()||p.shaders.is_empty(){return false}
+    if PREPARE_DISK_ONLY.load(Ordering::Acquire)||!resident_memory_ok(){return false}
     if p.resident_prefetch.swap(true,Ordering::AcqRel){return false}
     start(p,QUEUED);
     true
@@ -1321,7 +1485,12 @@ fn prefetch_slow_scene()->usize{
     };
     candidates.iter().filter(|p|prefetch_resident(p)).count()
 }
-const SCENE_HISTORY_MAX:usize=4096;
+// Respect the configured history limit (up to 8192), rather than silently
+// discarding half of it at world entry. Keep the small boot prewarm unchanged.
+const SCENE_HISTORY_MAX:usize=8192;
+const SCENE_COSTLY_MAX:usize=128;
+// Aggregate *historical* creation-cost budget, not a wall-clock promise.
+const SCENE_COSTLY_BUDGET_MS:u64=30_000;
 const SCENE_EARLY_MAX:usize=512;
 fn scene_history_order(slow:&SlowGraphics,used:&UsedGraphics,limit:usize)->Vec<String>{
     let mut keys=Vec::new();
@@ -1341,16 +1510,41 @@ fn vi_scene_history_keeps_measured_and_recent_keys(){
     assert_eq!(scene_history_order(&slow,&used,2),vec![a.clone(),b.clone()]);
     assert_eq!(scene_history_order(&slow,&used,3),vec![a,b,c]);
 }
-fn prefetch_world_scene()->(usize,usize,usize){
+/// Reserve only a small bounded set of expensive, previously measured
+/// rehydrations that were not yet drawn. No random speculative PSOs.
+fn costly_scene_order(learned:&SlowGraphics,known:&HashSet<&str>,limit:usize,budget_ms:u64)->Vec<String>{
+    let mut out=Vec::new();
+    let mut spent=0u64;
+    for (key,ms) in learned.ranked(){
+        if out.len()>=limit{break}
+        if known.contains(key.as_str())||ms<100||ms>budget_ms.saturating_sub(spent){continue}
+        spent+=ms;out.push(key);
+    }
+    out
+}
+#[cfg(test)]
+#[test]
+fn vi_costly_scene_has_a_count_and_cost_budget(){
+    let a="a".repeat(32);let b="b".repeat(32);let c="c".repeat(32);let d="d".repeat(32);let e="e".repeat(32);
+    let mut h=SlowGraphics::default();
+    for (k,ms) in [(&a,6000),(&b,2000),(&c,1800),(&d,500),(&e,80)]{h.remember(k,ms);}
+    let known=HashSet::from([b.as_str()]);
+    assert_eq!(costly_scene_order(&h,&known,2,2500),vec![c.clone(),d.clone()]);
+    assert_eq!(costly_scene_order(&h,&known,1,2500),vec![c]);
+    assert!(costly_scene_order(&h,&known,5,99).is_empty());
+}
+fn prefetch_world_scene()->(usize,usize,usize,usize){
     let limit=used_limit().min(SCENE_HISTORY_MAX);
     let keys={
         let used=used_history().lock().unwrap_or_else(|e|e.into_inner());
         let slow=slow_history().lock().unwrap_or_else(|e|e.into_inner());
         scene_history_order(&slow,&used,limit)
     };
-    let (observed,early)={
+    // Take history snapshots before the pipeline map lock.
+    let learned=rehydrate_history().lock().unwrap_or_else(|e|e.into_inner()).ranked();
+    let (observed,early,costly)={
         let shared=SHARED.lock().unwrap_or_else(|e|e.into_inner());
-        let Some(map)=shared.as_ref()else{return(0,0,0)};
+        let Some(map)=shared.as_ref()else{return(0,0,0,0)};
         let observed:Vec<_>=keys.iter().filter_map(|k|map.get(k).cloned()).collect();
         let known:HashSet<_>=keys.iter().map(String::as_str).collect();
         let mut early:Vec<_>=map.values().filter(|p|
@@ -1359,11 +1553,25 @@ fn prefetch_world_scene()->(usize,usize,usize){
         ).cloned().collect();
         early.sort_unstable_by(|a,b|a.key.cmp(&b.key));
         early.truncate(SCENE_EARLY_MAX.min(limit.saturating_sub(observed.len())));
-        (observed,early)
+        let mut known=known;
+        known.extend(early.iter().map(|p|p.key.as_str()));
+        let mut costly_history=SlowGraphics::default();
+        for (key,ms) in learned{
+            if map.get(&key).is_some_and(|p|p.made.get().is_none()
+                &&!p.resident_prefetch.load(Ordering::Acquire)&&!p.computes()
+                &&!p.shaders.is_empty()&&super::skipped_shader(&p.shaders).is_none()){
+                costly_history.remember(&key,ms);
+            }
+        }
+        let extra=SCENE_COSTLY_MAX.min(limit.saturating_sub(observed.len()+early.len()));
+        let costly:Vec<_>=costly_scene_order(&costly_history,&known,extra,SCENE_COSTLY_BUDGET_MS)
+            .iter().filter_map(|k|map.get(k).cloned()).collect();
+        (observed,early,costly)
     };
     let scheduled=observed.iter().filter(|p|prefetch_resident(p)).count();
     let early_scheduled=early.iter().filter(|p|prefetch_resident(p)).count();
-    (observed.len(),scheduled,early_scheduled)
+    let costly_scheduled=costly.iter().filter(|p|prefetch_resident(p)).count();
+    (observed.len(),scheduled,early_scheduled,costly_scheduled)
 }
 pub fn begin_render_phases(){
     // Full workers during the title's existing loading phase, rather than
@@ -1371,8 +1579,9 @@ pub fn begin_render_phases(){
     AT_PHASES.store(true,Ordering::Release);
     AVAILABLE.notify_all();
     arm_scene_guard();
-    let (observed,queued,early)=prefetch_world_scene();
-    tracing::info!(observed,queued,early,limit=used_limit().min(SCENE_HISTORY_MAX),"VI render phase resident prefetch: exact observed world and early persistent PSOs");
+    let (observed,queued,early,costly)=prefetch_world_scene();
+    tracing::info!(observed,queued,early,costly,limit=used_limit().min(SCENE_HISTORY_MAX),
+        "VI render phase resident prefetch: observed, persistent and measured costly PSOs");
 }
 pub(crate) fn created(p: Pending) -> Arc<Pending> {
     TITLE_FIRST_CREATED.store(true,Ordering::Release);

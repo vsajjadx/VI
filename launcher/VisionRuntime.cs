@@ -53,6 +53,7 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("LARP_MOUSE_CAMERA","Mouse camera","Performance","direct","direct","Direct 1:1 camera for the verified title build; stick mode remains available for compatibility.","direct","Direct 1:1","stick","Right-stick emulation"),
         new ViOptionSpec("LARP_VI_KEEP_USED_PSOS","Retain used PSOs","Performance","4096","4096","Retain only a bounded set of previously requested and ready graphics PSOs during startup. More may use more RAM.","0","Off","1024","1024","2048","2048","4096","4096 (default)","8192","8192 (32 GB RAM recommended)"),
         new ViOptionSpec("LARP_VI_PLAY_COMPILE_WORKERS","Gameplay compile workers","Performance","4","4","Limits concurrent driver compilation during gameplay; full preload workers remain available during startup and phase loading.","2","2","4","4 (default)","6","6","8","8","32","Unrestricted"),
+        new ViOptionSpec("LARP_VI_LATE_SKIP","Late PSO skip mode","Performance","maximum","conservative","Maximum: zero waits for late graphics including new PSOs; protects compute, bake, culling and known UAV writes. Full: experimental zero waits for ALL late passes; may cause missing lighting, geometry or persistent visual errors. Startup preparation stays strict.","maximum","Maximum (default)","protected","Protected G-buffer only","full","Full skip (experimental)","conservative","Conservative"),
         new ViOptionSpec("LARP_PIPELINE_WAIT_MS","Late graphics wait budget","Performance","2","2","Worker-only per-frame wait for transient G-buffer graphics; compute, bake and persistent passes stay strict.","0","Conservative","1","1 ms","2","2 ms (default)","4","4 ms","8","8 ms"),
         new ViOptionSpec("LARP_PRELOAD_THREADS","Startup compile workers","Performance","max","max","Maximum uses all available logical CPUs (up to 32) during initial preparation.","medium","Medium","high","High","max","Maximum"),
         Toggle("LARP_VI_FPS_HUD","FPS counter","Performance",false,false,"Same compact FPS / FG counter as F10 and the in-game VI panel."),
@@ -430,17 +431,23 @@ internal static class ViRuntime {
             "LARP_VI_LIVE_FILE","LARP_CONTROLS_INI","LARP_VI_PRESTART","LARP_VI_LAUNCHER_PROGRESS","LARP_VI_START_ACK","LARP_LOG",
             "LARP_MOUSE_SENS","LARP_MOUSE_INVERT_Y","LARP_WHEEL_SCROLL_INVERT","LARP_MOUSE_CAMERA","LARP_VI_AIM_SCALE","LARP_VI_BINDINGS","LARP_CONTROLS",
             "LARP_VI_DISABLE_KEYBOARD","LARP_VI_IME_ENGLISH","LARP_VI_FPS_HUD","LARP_PRELOAD_THREADS","LARP_VI_KEEP_USED_PSOS","LARP_VI_PLAY_COMPILE_WORKERS",
-            "LARP_PIPELINE_WAIT_MS","LARP_FRAME_RATE","LARP_DISPLAY_MODE","LARP_FRAME_GENERATION","LARP_FRAME_GENERATOR","LARP_VI_F2_FG","LARP_VI_NATIVE_SCOPE","LARP_VI_PRIOR_SCOPE"
+            "LARP_PIPELINE_WAIT_MS","LARP_VI_LATE_SKIP","LARP_FRAME_RATE","LARP_DISPLAY_MODE","LARP_FRAME_GENERATION","LARP_FRAME_GENERATOR","LARP_VI_F2_FG","LARP_VI_NATIVE_SCOPE","LARP_VI_PRIOR_SCOPE"
         },StringComparer.OrdinalIgnoreCase);
         var scope=new List<string>{"VI_READY_SCOPE_V1",Runtime.EngineSHA256,ViCatalog.HashFile(Path.Combine(OfflineBundle,"manifest.json")),ViCatalog.TitleId(Game(s)),s.Profile,Environment.OSVersion.Version.ToString()};
         scope.AddRange(gpu.OrderBy(x=>x,StringComparer.Ordinal));
         scope.AddRange(env.Keys.Cast<string>().Where(k=>k.StartsWith("LARP_",StringComparison.OrdinalIgnoreCase)&&!ignored.Contains(k)).OrderBy(k=>k,StringComparer.OrdinalIgnoreCase).Select(k=>k.ToUpperInvariant()+"="+env[k]));
         // Exact per-engine readiness remains separate from cross-release blob reuse.
-        // Audited input-only hotfix: exact engine and manifest pair; no shader,
-        // render state, translator, driver or title scope is relaxed.
-        if(String.Equals(scope[1],"12B307699733E1300C56EA30653F1F830D7B10CF13C9158B3A385E0C7934D128",StringComparison.OrdinalIgnoreCase)
+        // Audited input, region-copy and residency changes preserve the
+        // exact translated PSO descriptions and replacement binaries.
+        if((String.Equals(scope[1],"12B307699733E1300C56EA30653F1F830D7B10CF13C9158B3A385E0C7934D128",StringComparison.OrdinalIgnoreCase)
+            || String.Equals(scope[1],"603658574012234B1B0DE51BD4D12612CD88A48EFD81367C1B668DE4BDC91B9C",StringComparison.OrdinalIgnoreCase))
             && String.Equals(scope[2],"73A5BB99C59E75EF549552CCE513C7E92585C2063417DEB5B50C0A587FE2D5E6",StringComparison.OrdinalIgnoreCase))
             scope[1]="E5A5D033EF9737BE81A983525E58B3DD686A4FB3B046B3B8B2EC1A8EEEB3B7AD";
+        // Audited FG-only update: exact engine and manifest pair.
+        // No shader translator, title PSO descriptor or blob ABI change.
+        if(String.Equals(scope[1],"45915BBDE471F47A8FCF88878F1948646DDC5E3FC19752AE8FFB9FF386DAF2B3",StringComparison.OrdinalIgnoreCase)
+            && String.Equals(scope[2],"73A5BB99C59E75EF549552CCE513C7E92585C2063417DEB5B50C0A587FE2D5E6",StringComparison.OrdinalIgnoreCase))
+            scope[1]="FCC640B90698F6D391A0D166496DA867F3ED92386946533D56BA86C9D7D1A6A0";
         string exact=ScopeHash(scope);
         var deps=ReadDependencies().Where(f=>!f.Group.StartsWith("shader-replace",StringComparison.Ordinal)).Select(f=>f.Group+"|"+f.Path+"|"+f.Bytes.ToString(CultureInfo.InvariantCulture)+"|"+f.SHA256.ToUpperInvariant()).OrderBy(x=>x,StringComparer.Ordinal);
         string runtimeIdentity=ScopeHash(deps);

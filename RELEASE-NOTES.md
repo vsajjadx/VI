@@ -1,26 +1,28 @@
-## VI v0.2.16.31 - Input hotfix, rendering updates and faster warm startup
+## VI v0.2.16.34 - Frame generation, late PSO deferral and rendering integration
 
-This is the official Windows x64 portable/offline release, incorporating the locally tested v0.2.16.28 through v0.2.16.31 engine and launcher changes. It supersedes v0.2.16.27. The game itself is not included.
+Windows x64 portable/offline release. This is the exact locally installed .34 build, including the .32 and .33 changes. It supersedes v0.2.16.31. This release does not include the game or personal save data.
 
 ### Changes
-- Selective integration of Larp v1.1.12 performance, resource lifetime, memory, descriptor, DirectStorage, ray-tracing and runtime-dispatched CPU optimizations; preserve generic x86-64 compatibility.
-- Texture publication / filled-mip-level and culling-chain correctness changes adapted from PRs #403 and #764.
-- Wave32 shader translation, tiled shadow, descriptor and copyback changes adapted from PRs #432, #1249, #1347, #521, #519, #1033 and #710. Fourteen replacement compute shaders updated; original contributors credited in the integration notes.
-- Reduce CPU memory-directory and recipe-catalog allocations. Reuse scoped, compatible native PSO receipts, without bypassing the translator fingerprint or invalidating the cache for the audited input-only hotfix.
-- Fix Auto input ownership when mouse capture is On; deliberate physical gamepad input can reclaim ownership from keyboard mode; mouse camera motion cannot compete with the active controller. Preserve explicit keyboard-only and controller-only modes.
-- Correct the build-script source-directory lookup and executable version resource.
+- Adapt Larp PR #392: limit CPU-side loose memory windows to gaps outside GPU-owned ranges; preserve the diagnostic for genuine overlap.
+- Improve measured graphics PSO residency, prioritize observed costly creation, respect the configured history limit (up to 8192), and stop optional retention when physical or commit headroom is low.
+- Add Late PSO skip mode under Performance. Maximum (default) defers late non-lasting graphics without known UAV/raw-memory writes or culling, including new PSOs. Full is an explicit experimental mode which also defers late compute, bake and culling. Full can lose persistent outputs and cause visual corruption. Protected and Conservative remain selectable. Startup preparation stays strict; deferred PSOs are queued for real creation rather than declared ready.
+- Adapt merged Larp PR #1293: integer image loads use integer DXIL lowering when their consumers establish an unambiguous integer type. Fix an obsolete Wave32 test without relaxing the production guard.
+- Integrate Larp PR #84: copy scene colour before the known interface composite and pass HUDless input to FSR and NGX. Separate UI planes continue to bypass interpolation.
+- Adapt scoped changes from #1584 and #719: bounded capture and motion-vector/depth rings, lifetime leases, matching submitted captures, exact active-rectangle complement, copy of native pixels outside the active scene, explicit output subrects, and native-frame fallback on a known missing HUDless capture. No arbitrary border crop or new effect disable.
+- Use read-only pipeline probes for FG capture. Keep DualSense input ownership and previous offline and generic x86-64 compatibility fixes.
 
-### Verified on the local Windows test system (RTX 3080)
-- Release-mode engine/launcher build and version smoke test passed; baseline CPU target retained.
-- Package integrity: 673 files, 322 offline dependencies; 83,654 portable catalog recipes retained.
-- Five input ownership regression tests passed. DualSense connection, Auto routing and adaptive-trigger report acceptance observed in the actual game log.
-- The exact v0.2.16.31 installed build reached gameplay: 95,356 startup pipelines ready; 95,100 cached, 260 loaded, zero newly compiled, zero pending, zero startup failures. Existing saves were unchanged during installation.
-- No new hardware matrix, cold-cache or isolated network-blocked gameplay certification. Physical controller button response and same-scene FPS improvement have not yet been confirmed.
+### Verified
+- Exact engine/launcher release build passed; executable version 0.2.16.34.
+- Package integrity: 673 files, 322 offline dependencies, unchanged portable catalog of 83,654 recipes.
+- Previous .33 checks: 22 non-hardware shader tests, 4 region tests, 4 residency-selection tests, and 1 late-skip policy test passed.
+- .34 checks: 4 FG regression tests (including 20,000 rectangle sets), 10 catalog tests. A synthetic D3D12 equivalent border-copy and barrier probe on an RTX 3080 returned 621 correct border pixels, 2451 unchanged interior pixels, and zero mismatches.
+- Exact readiness/native scope compatibility with the audited .33 build confirmed. The .33/.34 shader translator differs from .31: the first launch can require substantial additional preparation.
+- Locally installed .34 verified by SHA-256. Startup observed in the real log; the local manual save and all 12 save files were preserved during installation.
 
-### Known issues
-- Persistent black ground/material patches remain in some scenes. The integrated rendering PRs are not a verified fix for that symptom; several are experimental upstream changes.
-- A first run after changing the shader translator or driver may still require translation/compilation. Cache reuse does not mean all native D3D12 objects are already resident in RAM.
-- Some gameplay hitches remain. Do not delete the user's saves or existing compatible cache when updating.
+### Validation limits / known issues
+- The exact .34 build has not yet completed its first full startup in the recorded local verification. In-game FG doubling, yellow edge flicker, black surfaces, stability and same-scene frame-time improvements remain unverified. Synthetic tests validate their specified operations, not the whole game.
+- Newly encountered graphics and compute states can still need creation; optional deferral trades missing draws for less waiting. Full Skip may cause persistent visual corruption. No claim of complete pipeline discovery or zero gameplay stutters.
+- Keep existing saves and cache when updating. No game assets or personal data are bundled.
 
 ### Downloads
-Extract the portable ZIP over the existing VI runtime only when the game is closed, retaining the game files, personal save data and compatible cache. Use the included launcher; no game executable is distributed. Verify archives using SHA256SUMS.txt. The separate source ZIP contains the corresponding engine, launcher and build scripts.
+Extract the portable ZIP over the VI runtime only with the game closed. Retain the existing game files, personal save data and compatible cache. Verify both archives with SHA256SUMS.txt. The source archive includes corresponding source and build scripts.
