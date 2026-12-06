@@ -1,0 +1,29 @@
+
+#include <windows.h>
+32512 ICON "VI.ico"
+1 VERSIONINFO
+FILEVERSION 0,2,16,24
+PRODUCTVERSION 0,2,16,24
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "FileDescription", "VI\0"
+   VALUE "ProductName", "VI\0"
+   VALUE "InternalName", "VI\0"
+   VALUE "OriginalFilename", "VI-Engine.exe\0"
+   VALUE "FileVersion", "0.2.16.24\0"
+   VALUE "ProductVersion", "0.2.16.24\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END

@@ -1,0 +1,24 @@
+using System;using System.IO;using System.Text;using System.Linq;using System.Collections.Generic;
+internal static class ViCatalogTests {
+ static void Book(string file,string tag,params byte[][] records){
+  using(var f=File.Create(file))using(var w=new BinaryWriter(f)){w.Write(Encoding.ASCII.GetBytes(tag));foreach(var b in records){w.Write((uint)b.Length);w.Write(b);}}
+ }
+ static void Check(bool ok,string s){if(!ok)throw new Exception("FAIL "+s);Console.WriteLine("PASS "+s);}
+ static void Main(string[] args){
+  string r=args[0];Directory.CreateDirectory(r);
+  string a=Path.Combine(r,"a.bin"),b=Path.Combine(r,"b.bin"),c=Path.Combine(r,"c.bin");
+  var x=new byte[]{1,2,3};var y=new byte[]{4,5,6};var z=new byte[]{7,8,9};
+  Book(a,"VICPSOS1",x,y);Book(b,"VICPSOS1",y,z);Book(c,"VICPSOS1",x);
+  Check(ViCatalog.MergeBook(a,"VICPSOS1",new[]{b})==3,"union preserves old and new exact records");
+  string h=ViCatalog.HashFile(a);
+  Check(ViCatalog.MergeBook(a,"VICPSOS1",new[]{c})==3&&ViCatalog.HashFile(a)==h,"smaller seed cannot reduce catalog");
+  File.AppendAllText(b,"torn");
+  bool refused=false;try{ViCatalog.MergeBook(a,"VICPSOS1",new[]{b});}catch(IOException){refused=true;}
+  Check(refused&&ViCatalog.HashFile(a)==h,"torn input rejected without replacing master");
+  string q=Path.Combine(r,"q.txt"),q2=Path.Combine(r,"q2.txt");
+  File.WriteAllText(q,new string('1',32)+"\n"+new string('2',32)+"\n");File.WriteAllText(q2,new string('2',32)+"\n"+new string('3',32)+"\n");
+  Check(ViCatalog.MergeQuads(q,new[]{q2})==3,"quad variants monotonic union");
+  Check(ViCatalog.MergeQuads(q,new[]{q2})==3,"repeat is idempotent");
+  Console.WriteLine("TOTAL PASS: 5");
+ }
+}
