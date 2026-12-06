@@ -2,8 +2,8 @@
 #include <windows.h>
 32512 ICON "VI.ico"
 1 VERSIONINFO
-FILEVERSION 0,2,16,27
-PRODUCTVERSION 0,2,16,27
+FILEVERSION 0,2,16,31
+PRODUCTVERSION 0,2,16,31
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0
 FILEOS VOS_NT_WINDOWS32
@@ -18,8 +18,8 @@ BEGIN
    VALUE "ProductName", "VI\0"
    VALUE "InternalName", "VI\0"
    VALUE "OriginalFilename", "VI-Engine.exe\0"
-   VALUE "FileVersion", "0.2.16.27\0"
-   VALUE "ProductVersion", "0.2.16.27\0"
+   VALUE "FileVersion", "0.2.16.31\0"
+   VALUE "ProductVersion", "0.2.16.31\0"
   END
  END
  BLOCK "VarFileInfo"

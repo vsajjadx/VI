@@ -110,7 +110,7 @@ fn wheel_update(mb:u32,keys:&[KeyState])->(u32,Option<PadState>){
     let now=CLOCK.get_or_init(Instant::now).elapsed().as_micros().min(u128::from(u64::MAX))as u64;
     let cancel=key_held(keys,0x1b)||key_held(keys,0x09)||!INPUT_ALLOWED.load(Ordering::Acquire);
     let allowed=CAPTURED.load(Ordering::Relaxed)&&!larp_gpu::vi_window::cursor_released()&&
-        !(controls_mode()==ControlsMode::Auto&&super::HOST_PAD_USED.load(Ordering::Relaxed));
+        !(super::controller_owns_input());
     let before=w.state.is_open();
     let result=w.state.pad(allowed.then_some(w.total),mb,cancel,now);
     let open=w.state.is_open();WHEEL_OPEN.store(open,Ordering::Release);
@@ -582,7 +582,7 @@ pub fn handle_window_message(
         wm::WM_INPUT => {
             if !CAPTURED.load(Ordering::Relaxed)||!INPUT_ALLOWED.load(Ordering::Acquire)||
                 larp_gpu::vi_window::cursor_released()||
-                (controls_mode()==ControlsMode::Auto&&super::HOST_PAD_USED.load(Ordering::Relaxed)){
+                (super::controller_owns_input()){
                 return false;
             }
             let mut raw = std::mem::MaybeUninit::<RAWINPUT>::zeroed();
@@ -632,7 +632,7 @@ pub(super) fn clear_pending(){
 fn take_mouse_delta()->(f32,f32){
     if !CAPTURED.load(Ordering::Relaxed)||!super::host::focused()||
        !INPUT_ALLOWED.load(Ordering::Acquire)||larp_gpu::vi_window::cursor_released()||
-       (controls_mode()==ControlsMode::Auto&&super::HOST_PAD_USED.load(Ordering::Relaxed)){
+       (super::controller_owns_input()){
         clear_pending();
         return(0.,0.);
     }
@@ -751,7 +751,7 @@ fn vi_exact_keyboard_map_does_not_add_defaults(){
 pub fn look_allowed()->bool{
     CAPTURED.load(Ordering::Acquire)&&INPUT_ALLOWED.load(Ordering::Acquire)
     && super::host::focused()&&!larp_gpu::vi_window::cursor_released()
-    && !(controls_mode()==ControlsMode::Auto&&super::HOST_PAD_USED.load(Ordering::Relaxed))
+    && !(super::controller_owns_input())
 }
 #[cfg(windows)]
 pub fn right_stick_mouse_active()->bool{

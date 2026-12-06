@@ -106,6 +106,8 @@ mod nullviews;
 mod skinstat;
 pub mod signature;
 pub mod texevents;
+/// The title's culling chain waits for its pipelines (`LARP_CULL_FIRST`, DILIH's port).
+mod cullfirst;
 #[cfg(feature = "diagnostics")]
 mod pickwatch;
 #[cfg(feature = "diagnostics")]
@@ -194,3 +196,8 @@ pub use watch::{
 };
 
 mod perf_flags;
+
+/// The texture/culling correctness switches are enabled unless explicitly disabled.
+pub(crate) fn switch_on(name: &str) -> bool {
+    std::env::var(name).map_or(true, |v| v.trim() != "0")
+}

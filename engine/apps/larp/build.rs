@@ -43,7 +43,7 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=larp=/EXPORT:D3D12SDKPath,DATA");
     }
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref()==Ok("msvc"){
-        let root=PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let root=PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
         let out=PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("VI.res");
         println!("cargo:rerun-if-changed=VI.rc");
         println!("cargo:rerun-if-changed=VI.ico");
@@ -125,7 +125,7 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), Stri
 }
 
 fn replacements() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let repo = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("..").join("..");
     let shaders = repo.join("shaders");
     let sources = shaders.join("replace");
     let out = repo.join("target").join("shader-replace");

@@ -259,14 +259,28 @@ fn fallback(keys: &[KeyState]) -> PadState {
 // a controller. Explicit keyboard/controller modes are independent of mouse capture.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum InputMode{Auto,Controller,Keyboard}
+fn parse_input_mode(requested:Option<&str>, legacy_mnk:bool)->InputMode{
+    match requested.map(|v|v.trim().to_ascii_lowercase()).as_deref(){
+        Some("auto")=>InputMode::Auto,
+        Some("controller")=>InputMode::Controller,
+        Some("keyboard")=>InputMode::Keyboard,
+        _ if legacy_mnk=>InputMode::Keyboard,
+        _=>InputMode::Auto,
+    }
+}
 fn input_mode()->InputMode{
     static MODE:std::sync::OnceLock<InputMode>=std::sync::OnceLock::new();
-    *MODE.get_or_init(||match std::env::var("LARP_VI_INPUT_SOURCE").as_deref(){
-        Ok("controller")=>InputMode::Controller,
-        Ok("keyboard")=>InputMode::Keyboard,
-        _ if mouse::controls_mode()==mouse::ControlsMode::Mnk=>InputMode::Keyboard,
-        _=>InputMode::Auto,
+    *MODE.get_or_init(||{
+        let mode=parse_input_mode(std::env::var("LARP_VI_INPUT_SOURCE").ok().as_deref(),
+            mouse::controls_mode()==mouse::ControlsMode::Mnk);
+        tracing::info!(?mode,"VI input ownership mode (independent of mouse capture)");
+        mode
     })
+}
+/// Direct mouse camera motion must not fight the active physical pad,
+/// even when the launcher has mouse capture set to On.
+fn controller_owns_input()->bool{
+    input_mode()==InputMode::Controller||HOST_PAD_USED.load(Ordering::Acquire)
 }
 fn filter_us()->u64{
     static US:std::sync::OnceLock<u64>=std::sync::OnceLock::new();
@@ -347,10 +361,13 @@ fn route_sources(mut pads:[Option<PadState>;PADS],typed:PadState,mode:InputMode,
     route.last_pad=pads;route.last_keys=typed;
     let first=pads.iter().position(Option::is_some);
     let mut active=route.active_slot.filter(|&i|pads[i].is_some()).or(first);
-    // A different device takes ownership only after the current one is idle.
-    let physical_can_take=mode==InputMode::Controller||
-        (mode==InputMode::Auto&&(!route.keyboard_active||!intent));
-    if physical_can_take&&active.is_none_or(|i|!pads[i].is_some_and(|p|p.pressed())){
+    // A fresh deliberate pad event can reclaim input from keyboard mode.
+    // Do not block a controller forever on a held/stale keyboard action.
+    // When a controller already owns input, retain it until it is idle.
+    if mode==InputMode::Auto && route.keyboard_active {
+        active=candidate.or(active);
+    }else if mode!=InputMode::Keyboard
+        && active.is_none_or(|i|!pads[i].is_some_and(|p|p.pressed())){
         active=candidate.or(active);
     }
     route.active_slot=active;
@@ -361,7 +378,7 @@ fn route_sources(mut pads:[Option<PadState>;PADS],typed:PadState,mode:InputMode,
         InputMode::Auto=>{
             if active.is_none(){route.keyboard_active=true;}
             else if route.keyboard_active{
-                if !intent&&candidate.is_some(){route.keyboard_active=false;}
+                if candidate.is_some(){route.keyboard_active=false;}
             }else if key_changed&&!controller_busy{
                 route.keyboard_active=true;
             }
@@ -894,11 +911,12 @@ impl State {
         let typed=if focused{mouse::vehicle_pad(fallback(&keys))}else{PadState::default()};
         let was_keyboard=self.input_route.keyboard_active;
         let previous_slot=self.input_route.active_slot;
-        let(pads,virtual_pad)=route_sources(pads,typed,input_mode(),focused,!keys.is_empty(),&mut self.input_route,now,filter_us());
-        HOST_PAD_USED.store(any_pad&&!self.input_route.keyboard_active,Ordering::Relaxed);
+        let mode=input_mode();
+        let(pads,virtual_pad)=route_sources(pads,typed,mode,focused,!keys.is_empty(),&mut self.input_route,now,filter_us());
+        HOST_PAD_USED.store(any_pad&&!self.input_route.keyboard_active,Ordering::Release);
         if was_keyboard!=self.input_route.keyboard_active||previous_slot!=self.input_route.active_slot{
             mouse::clear_pending();
-            tracing::info!(keyboard=self.input_route.keyboard_active,slot=?self.input_route.active_slot,"VI input source switched");
+            tracing::info!(?mode,keyboard=self.input_route.keyboard_active,slot=?self.input_route.active_slot,"VI input source switched");
         }
         trace_lateral(&mut self.input_route,&pads,virtual_pad,now);
         for(slot,pad)in pads.into_iter().enumerate(){
@@ -1847,5 +1865,79 @@ mod menu_share {
             return 0;
         }
         MENU_BUTTONS
+    }
+}
+
+#[cfg(test)]
+mod vi_ownership_tests {
+    use super::*;
+    fn pads(a:Option<PadState>)->[Option<PadState>;PADS]{
+        let mut p=[None;PADS];p[0]=a;p
+    }
+    fn route(p:[Option<PadState>;PADS],k:PadState,mode:InputMode,focused:bool,r:&mut InputRoute,t:u64)->([Option<PadState>;PADS],PadState){
+        route_sources(p,k,mode,focused,true,r,t,0)
+    }
+    #[test]
+    fn auto_is_not_keyboard_only_when_capture_is_on(){
+        assert_eq!(parse_input_mode(Some("auto"),true),InputMode::Auto);
+        assert_eq!(parse_input_mode(Some("controller"),true),InputMode::Controller);
+        assert_eq!(parse_input_mode(Some("keyboard"),false),InputMode::Keyboard);
+        assert_eq!(parse_input_mode(None,true),InputMode::Keyboard);
+    }
+    #[test]
+    fn physical_button_reclaims_keyboard_even_with_old_key_held(){
+        let mut r=InputRoute::default();
+        let k=PadState{left_y:1.,..Default::default()};
+        let neutral=PadState::default();
+        let press=PadState{buttons:1,..Default::default()};
+        route(pads(Some(neutral)),k,InputMode::Auto,true,&mut r,1);
+        assert!(r.keyboard_active);
+        let (p,v)=route(pads(Some(press)),k,InputMode::Auto,true,&mut r,2);
+        assert!(!r.keyboard_active);assert_eq!(p[0],Some(press));assert_eq!(v,neutral);
+        route(pads(Some(neutral)),k,InputMode::Auto,true,&mut r,3);
+        assert!(!r.keyboard_active);
+        route(pads(Some(neutral)),neutral,InputMode::Auto,true,&mut r,4);
+        route(pads(Some(neutral)),k,InputMode::Auto,true,&mut r,5);
+        assert!(r.keyboard_active);
+    }
+    #[test]
+    fn reconnect_and_stick_input_reclaim_route(){
+        let mut r=InputRoute::default();
+        let neutral=PadState::default();
+        route(pads(None),neutral,InputMode::Auto,true,&mut r,1);
+        assert!(r.keyboard_active);
+        route(pads(Some(neutral)),neutral,InputMode::Auto,true,&mut r,2);
+        let moved=PadState{left_x:0.7,..Default::default()};
+        let(p,_)=route(pads(Some(moved)),neutral,InputMode::Auto,true,&mut r,3);
+        assert_eq!(p[0],Some(moved));assert!(!r.keyboard_active);
+    }
+    #[test]
+    fn explicit_modes_and_focus_remain_exclusive(){
+        let mut r=InputRoute::default();
+        let k=PadState{left_y:1.,..Default::default()};
+        let p=PadState{buttons:1,..Default::default()};
+        let neutral=PadState::default();
+        let(out,_)=route(pads(Some(p)),k,InputMode::Keyboard,true,&mut r,1);
+        assert_eq!(out[0],Some(k));assert!(r.keyboard_active);
+        let(out,v)=route(pads(Some(p)),k,InputMode::Controller,true,&mut r,2);
+        assert_eq!(out[0],Some(p));assert_eq!(v,neutral);
+        let(out,v)=route(pads(Some(p)),k,InputMode::Controller,false,&mut r,3);
+        assert_eq!(out[0],Some(neutral));assert_eq!(v,neutral);
+    }
+    #[test]
+    fn idle_noise_cannot_steal_keyboard_or_active_controller(){
+        let mut r=InputRoute::default();
+        let neutral=PadState::default();
+        let k=PadState{left_y:1.,..Default::default()};
+        route(pads(Some(neutral)),k,InputMode::Auto,true,&mut r,1);
+        let noise=PadState{left_x:0.1,..Default::default()};
+        route(pads(Some(noise)),neutral,InputMode::Auto,true,&mut r,2);
+        assert!(r.keyboard_active);
+        let p=PadState{buttons:1,..Default::default()};
+        let mut both=pads(Some(p));both[1]=Some(neutral);
+        route(both,neutral,InputMode::Auto,true,&mut r,3);
+        both[1]=Some(PadState{buttons:2,..Default::default()});
+        let(out,_)=route(both,neutral,InputMode::Auto,true,&mut r,4);
+        assert_eq!(r.active_slot,Some(0));assert_eq!(out[1],Some(neutral));
     }
 }

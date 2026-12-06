@@ -230,10 +230,12 @@ impl Disk {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(error),
         };
-        let (records, whole) = parse(&bytes);
+        let mut keys = HashSet::new();
+        let whole = visit_listed(&bytes, |record| { keys.insert(record.key()); });
+        drop(bytes);
         let (shaders, shaders_whole) = shader_index(&dir.join(SHADERS_FILE))?;
         Ok(Self {
-            keys: records.iter().map(Listed::key).collect(),
+            keys,
             whole,
             shaders,
             shaders_whole,
@@ -593,35 +595,47 @@ fn listed(body: &[u8]) -> Option<Listed> {
     Some(Listed { shaders, state })
 }
 
-/// The records of a file's bytes, and the length up to the last whole one
-/// (0 for a file of another tag, or none).
-fn parse(bytes: &[u8]) -> (Vec<Listed>, u64) {
-    let mut records = Vec::new();
-    if !bytes.starts_with(TAG) {
-        return (records, 0);
-    }
+/// Decode one recipe at a time, retaining the exact valid append boundary.
+fn visit_listed(bytes: &[u8], mut visit: impl FnMut(Listed)) -> u64 {
+    if !bytes.starts_with(TAG) { return 0; }
     let mut at = Reader(&bytes[TAG.len()..]);
     let mut whole = TAG.len();
     while let Some(record) = at.u32().and_then(|len| Some((len, at.bytes(len as usize)?))).and_then(|(len, body)| {
         listed(body).map(|l| (len, l))
     }) {
         whole += 4 + record.0 as usize;
-        records.push(record.1);
+        visit(record.1);
     }
-    (records, whole as u64)
+    whole as u64
 }
-
-/// Every creation the file holds; empty with no cache
-/// folder or no file.
-pub(crate) fn list() -> Vec<Listed> {
-    let Some(dir) = catalog_dir() else { return Vec::new() };
-    parse(&std::fs::read(dir.join(FILE)).unwrap_or_default()).0
+#[cfg(test)]
+fn parse(bytes: &[u8]) -> (Vec<Listed>, u64) {
+    let mut records = Vec::new();
+    let whole = visit_listed(bytes, |record| records.push(record));
+    (records, whole)
+}
+/// Immutable validated snapshot. Do not reread mutable disk books.
+pub(crate) struct RecipeBook { raw: Vec<u8>, count: usize }
+impl RecipeBook {
+    pub(crate) fn len(&self) -> usize { self.count }
+    pub(crate) fn iter(&self) -> impl Iterator<Item=Listed> + '_ {
+        let mut at = Reader(&self.raw[TAG.len()..]);
+        std::iter::from_fn(move || {
+            let len = at.u32()?;
+            listed(at.bytes(len as usize)?)
+        }).take(self.count)
+    }
+}
+pub(crate) fn visit_list(visit: impl FnMut(Listed)) {
+    if let Some(raw) = catalog_dir().and_then(|dir| std::fs::read(dir.join(FILE)).ok()) {
+        visit_listed(&raw, visit);
+    }
 }
 
 /// An adaptive launch may legitimately have no recorded PSO yet. Do not
 /// accept a torn existing book as empty; only missing/header-only books are
 /// a cold catalog. The normal exact path is unchanged.
-pub(crate) fn checked_books_adaptive() -> Result<(Vec<Listed>, Vec<u8>), String> {
+pub(crate) fn checked_books_adaptive() -> Result<(RecipeBook, Vec<u8>), String> {
     let dir = catalog_dir().ok_or("pipeline cache not configured")?;
     let read = |file: &str, tag: &[u8;8]| -> Result<Vec<u8>,String> {
         match std::fs::read(dir.join(file)) {
@@ -634,22 +648,23 @@ pub(crate) fn checked_books_adaptive() -> Result<(Vec<Listed>, Vec<u8>), String>
     if recipes.as_slice()==TAG {
         let shaders=read(SHADERS_FILE,SHADERS_TAG)?;
         if visit_shaders(&shaders,|_,_|{})!=shaders.len() as u64{return Err("adaptive shader book is incomplete".into())}
-        return Ok((Vec::new(),shaders));
+        return Ok((RecipeBook { raw: recipes, count: 0 },shaders));
     }
     checked_books()
 }
 
 /// A pre-start verification must not silently accept a truncated book.
-pub(crate) fn checked_books() -> Result<(Vec<Listed>, Vec<u8>), String> {
+pub(crate) fn checked_books() -> Result<(RecipeBook, Vec<u8>), String> {
     let _disk=DISK.lock().unwrap_or_else(|e|e.into_inner());
     let dir = catalog_dir().ok_or("pipeline cache not configured")?;
     let raw = std::fs::read(dir.join(FILE)).map_err(|e|format!("pipeline book: {e}"))?;
-    let (list, whole)=parse(&raw);
-    if list.is_empty() || whole != raw.len() as u64 {return Err(format!("pipeline book incomplete: {} entries, {whole}/{} bytes",list.len(),raw.len()));}
+    let mut count=0usize;
+    let whole=visit_listed(&raw, |_| count+=1);
+    if count==0 || whole != raw.len() as u64 {return Err(format!("pipeline book incomplete: {count} entries, {whole}/{} bytes",raw.len()));}
     let bytes=std::fs::read(dir.join(SHADERS_FILE)).map_err(|e|format!("shader book: {e}"))?;
     let whole=visit_shaders(&bytes,|_,_|{});
     if whole!=bytes.len() as u64 || whole<=SHADERS_TAG.len() as u64 {return Err(format!("shader book incomplete: {whole}/{} bytes",bytes.len()));}
-    Ok((list,bytes))
+    Ok((RecipeBook { raw, count },bytes))
 }
 
 
@@ -709,5 +724,31 @@ mod tests {
             assert_eq!(expected.get_or_insert(digest), &digest);
             println!("listed resolver cached={fast} records={} references={used} containers={} ms={:.2}", recipes.len(), stored.0.len(), began.elapsed().as_secs_f64() * 1000.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod vi_recipe_stream_tests {
+    use super::*;
+    #[test]
+    fn exact_order_and_torn_tail() {
+        let mut raw = TAG.to_vec();
+        let body = [0u8, 0];
+        for _ in 0..3 {
+            raw.extend_from_slice(&2u32.to_le_bytes());
+            raw.extend_from_slice(&body);
+        }
+        let whole = raw.len() as u64;
+        let mut n = 0;
+        assert_eq!(visit_listed(&raw, |_| n += 1), whole);
+        assert_eq!(n, 3);
+        let book = RecipeBook { raw: raw.clone(), count: n };
+        assert_eq!(book.iter().count(), 3);
+        raw.extend_from_slice(&10u32.to_le_bytes());
+        raw.push(0);
+        n = 0;
+        assert_eq!(visit_listed(&raw, |_| n += 1), whole);
+        assert_eq!(n, 3);
+        assert_eq!(visit_listed(b"invalid!", |_| panic!()), 0);
     }
 }

@@ -79,7 +79,7 @@ fn check_ram_below_rated() -> Option<(u16, u16)> {
                 && rated >= 2400
                 && rated < 20000
                 && configured >= 1600
-                && configured + 200 < rated
+                && configured.saturating_add(200) < rated
             {
                 worst = Some(match worst {
                     Some((c, r)) if c <= configured => (c, r),

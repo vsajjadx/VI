@@ -51,6 +51,8 @@ use crate::shadow::Shadow;
 /// Copies that can be numbered (the run of heap slots is one longer). A
 /// listed frame of the opening cutscene names about 50 windows.
 const COPIES: u32 = 1023;
+type CopyNumber = u16;
+const _: () = assert!(COPIES <= CopyNumber::MAX as u32);
 /// A window of memory outside buffers (`shadow.rs`).
 const CELL: u64 = 4 << 20;
 /// A directory page.
@@ -63,19 +65,18 @@ const SECTION: u64 = crate::pieces::LARGE;
 struct Memory {
     /// Buffer, its mapping, its GPU address.
     directory: (ID3D12Resource, *mut u32, u64),
-    /// What the CPU wrote to the directory, two dwords a page: read here,
-    /// not through the mapping (shaders never write the directory, and a
-    /// directory in the card's memory is slow to read from the CPU).
-    entries: Vec<u32>,
+    /// CPU mirror of copy numbers only. The GPU-facing layout and
+    /// publication order are unchanged.
+    copy_numbers: Vec<CopyNumber>,
     faults: (ID3D12Resource, *mut u32, u64),
     /// Copy `n` is `copies[n - 1]`; None: a number given back
     /// ([`Memory::give_back`]), free for the next copy.
     copies: Vec<Option<Numbered>>,
     /// Numbered copies by their `Arc` (its address while numbered) and
     /// section ([`Numbered::section`]; `u64::MAX` for a whole copy).
-    by_shadow: HashMap<(usize, u64), u32>,
+    by_shadow: HashMap<(usize, u64), CopyNumber>,
     /// Numbers given back, free.
-    free: Vec<u32>,
+    free: Vec<CopyNumber>,
     /// Numbers handed out so far: each hand-out's id (`Numbered::id`).
     handed: u64,
     /// Per host view heap (by address): the first slot of its run, the
@@ -205,7 +206,7 @@ impl Memory {
         let faults = make(fault_dwords, "faults")?;
         Some(Memory {
             directory,
-            entries: vec![0; dwords as usize],
+            copy_numbers: vec![0; MEMORY_PAGES as usize],
             faults,
             copies: Vec::new(),
             by_shadow: HashMap::new(),
@@ -227,7 +228,7 @@ impl Memory {
         if page >= u64::from(MEMORY_PAGES) - 1 {
             return Err("past the directory");
         }
-        let n = self.entry(page).0;
+        let n = self.copy_number(page);
         if n != 0 {
             if let Some(Some(c)) = self.copies.get(n as usize - 1) {
                 c_used(c, self.now);
@@ -282,7 +283,7 @@ impl Memory {
                     return Err("no number left for another copy");
                 };
                 self.handed += 1;
-                self.by_shadow.insert(key, n as u32);
+                self.by_shadow.insert(key, CopyNumber::try_from(n).expect("bounded by COPIES"));
                 // Every page the copy holds whole, not only the one asked
                 // for: a structure is more than 64 KiB.
                 // shortcut: a page of a title buffer inside this one that
@@ -294,8 +295,8 @@ impl Memory {
                 };
                 let mut at = first.next_multiple_of(PAGE);
                 while at + PAGE <= first + len && at / PAGE < u64::from(MEMORY_PAGES) - 1 {
-                    if self.entry(at / PAGE).0 == 0 {
-                        self.fill(at / PAGE, n as u32 + 1, (at - first) as u32);
+                    if self.copy_number(at / PAGE) == 0 {
+                        self.fill(at / PAGE, CopyNumber::try_from(n + 1).expect("bounded by COPIES"), (at - first) as u32);
                         pages.push((at / PAGE) as u32);
                     }
                     at += PAGE;
@@ -311,8 +312,8 @@ impl Memory {
             }
         };
         let offset = shadow.offset_in(start).unwrap_or(0) - section.map_or(0, |s| s.0);
-        if self.entry(page).0 == 0 {
-            self.fill(page, n as u32 + 1, offset as u32);
+        if self.copy_number(page) == 0 {
+            self.fill(page, CopyNumber::try_from(n + 1).expect("bounded by COPIES"), offset as u32);
             if let Some(Some(c)) = self.copies.get_mut(n) {
                 c.pages.push(page as u32);
             }
@@ -323,27 +324,24 @@ impl Memory {
         Ok(())
     }
 
-    /// Directory entry `page` as the CPU wrote it: the copy's number (0:
-    /// none), the page's byte offset in it.
-    fn entry(&self, page: u64) -> (u32, u32) {
-        let at = page as usize * 2;
-        (self.entries[at], self.entries[at + 1])
+    /// CPU mirror of a directory page's copy number.
+    fn copy_number(&self, page: u64) -> CopyNumber {
+        self.copy_numbers[page as usize]
     }
 
     /// Fills directory entry `page`: the offset first, then the number, so
     /// that a shader that sees the number sees the offset too (the fence
     /// keeps the order for a directory in the card's memory, whose mapping
     /// combines writes).
-    fn fill(&mut self, page: u64, n: u32, offset: u32) {
+    fn fill(&mut self, page: u64, n: CopyNumber, offset: u32) {
         let at = page as usize * 2;
-        self.entries[at + 1] = offset;
-        self.entries[at] = n;
+        self.copy_numbers[page as usize] = n;
         // SAFETY: inside the directory's mapping.
         unsafe {
             let entry = self.directory.1.add(at);
             entry.add(1).write_volatile(offset);
             std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-            entry.write_volatile(n);
+            entry.write_volatile(u32::from(n));
         }
     }
 
@@ -351,8 +349,7 @@ impl Memory {
     /// that sees no number reads no offset.
     fn empty(&mut self, page: u64) {
         let at = page as usize * 2;
-        self.entries[at] = 0;
-        self.entries[at + 1] = 0;
+        self.copy_numbers[page as usize] = 0;
         // SAFETY: inside the directory's mapping.
         unsafe {
             let entry = self.directory.1.add(at);
@@ -395,12 +392,12 @@ impl Memory {
             return;
         };
         for &page in &c.pages {
-            if self.entry(u64::from(page)).0 == n as u32 + 1 {
+            if self.copy_number(u64::from(page)) == CopyNumber::try_from(n + 1).expect("bounded by COPIES") {
                 self.empty(u64::from(page));
             }
         }
         self.by_shadow.remove(&c.key());
-        self.free.push(n as u32);
+        self.free.push(CopyNumber::try_from(n).expect("bounded by COPIES"));
         GIVEN_BACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 

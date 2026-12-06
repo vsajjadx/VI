@@ -518,7 +518,11 @@ impl Pending {
         // (two runs: 17 GB of blobs read). A draw asking for it
         // since makes it now; one asking later finds it released.
         let retain = !PREPARE_DISK_ONLY.load(Ordering::Acquire) && (self.resident_prefetch.load(Ordering::Acquire)||(if HOLD.load(Ordering::Acquire){warm_start_keys().contains(&self.key)}else{observed_prefetch_keys().contains(&self.key)}));
-        let warming = !retain && self.asked.load(Ordering::Relaxed) == u64::MAX && super::blobs::legacy_ready();
+        let native_warm = (HOLD.load(Ordering::Acquire)||PRESTART_ACTIVE.load(Ordering::Acquire))
+            && (!self.computes()||PREPARE_DISK_ONLY.load(Ordering::Acquire))
+            && super::blobs::native_reuse_available();
+        let warming = !retain && self.asked.load(Ordering::Relaxed) == u64::MAX
+            && (native_warm || super::blobs::legacy_ready());
         let began=Instant::now();let (mut made, passed) = super::blobs::unless_on_disk(warming, host);
         if passed {
             let released = {
@@ -730,7 +734,10 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     if p.made.get().is_none() {
         let vi_wait_began = Instant::now(); let rehydrate=p.warmed.load(Ordering::Acquire); let selected=warm_start_keys().contains(&p.key);
         scene_miss();
-        let fast=if scene_deferral_allowed(SCENE_GUARD.load(Ordering::Acquire),HOLD.load(Ordering::Acquire),AT_PHASES.load(Ordering::Acquire),p.vi_transient_graphics()){
+        // #764: depth-pyramid and culling passes must never be deferred;
+        // the title's subsequent indirect draws consume these frame-local results.
+        let cull_first = p.shaders.iter().any(|s| s.cull) && crate::cullfirst::on();
+        let fast=if !cull_first && scene_deferral_allowed(SCENE_GUARD.load(Ordering::Acquire),HOLD.load(Ordering::Acquire),AT_PHASES.load(Ordering::Acquire),p.vi_transient_graphics()){
             pipeline_wait_budget()
         }else{None};
         // The budgeted path never makes a PSO on this draw thread. Even
@@ -745,7 +752,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                     tracing::info!(frame,key=%p.key,budget_ms=budget.as_millis() as u64,rehydrate,"VI deferred transient graphics PSO; worker continues");
                 }
             }
-        } else if p.dropped_once.load(Ordering::Acquire) || waits_for_all() {
+        } else if cull_first || p.dropped_once.load(Ordering::Acquire) || waits_for_all() {
             wait_for(p, frame);
         } else {
             wait(p, frame);
@@ -1403,7 +1410,8 @@ fn warm_static_catalog()->Result<(),String>{
     }
     let bytes=std::fs::read(path).map_err(|e|format!("static shader book: {e}"))?;
     if !bytes.starts_with(b"VICPSHD1"){return Err("invalid static shader book".into())}
-    let known:HashSet<String>=super::created::list().iter().flat_map(|l|l.shaders.iter().map(|(_,h)|h.clone())).collect();
+    let mut known:HashSet<String>=HashSet::new();
+    super::created::visit_list(|l| known.extend(l.shaders.into_iter().map(|(_,h)|h)));
     let mut at=8usize;let mut unique=HashSet::new();let mut containers=Vec::new();
     while at<bytes.len(){
         let n=u32::from_le_bytes(bytes.get(at..at+4).ok_or("torn static length")?.try_into().map_err(|_|"static length")?) as usize;
@@ -1484,7 +1492,7 @@ pub fn prepare_before_title(only:bool) -> Result<(),String> {
     // Resolve the complete set before starting a worker. Missing shader
     // containers fail the gate, rather than disappear from the total.
     let mut unique=HashSet::new();let mut jobs=Vec::new();let mut variants=0usize;
-    for l in &list {
+    for l in list.iter() {
         let shaders:Vec<_>=l.shaders.iter().map(|(stage,hash)|stored.resolve(stage,hash).ok_or_else(||format!("missing recorded shader {stage} {hash}"))).collect::<Result<_,_>>()?;
         if shaders.is_empty() || super::skipped_shader(&shaders).is_some(){return Err("empty or explicitly skipped recorded pipeline".into())}
         let graphics=l.graphics();let variant=graphics.as_ref().is_some_and(|g|target_sets.contains(&g.target_set()));
@@ -1565,7 +1573,7 @@ fn listed() {
             let with_variant=super::created::quads();
             let target_sets:HashSet<String>=list.iter().filter(|l|with_variant.contains(&l.key())).filter_map(|l|Some(l.graphics()?.target_set())).collect();
             let mut seen=HashSet::new();let mut jobs=Vec::new();let mut variants=0usize;
-            for l in &list{
+            for l in list.iter(){
                 let shaders:Vec<_>=l.shaders.iter().map(|(stage,hash)|stored.resolve(stage,hash).ok_or_else(||format!("missing recorded shader {stage} {hash}"))).collect::<Result<_,_>>()?;
                 if shaders.is_empty()||super::skipped_shader(&shaders).is_some(){return Err("empty or explicitly skipped recorded pipeline".into())}
                 let graphics=l.graphics();let variant=graphics.as_ref().is_some_and(|g|target_sets.contains(&g.target_set()));

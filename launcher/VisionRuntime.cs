@@ -411,6 +411,9 @@ internal static class ViRuntime {
     // Exact local compatibility scope. A driver, rendering configuration or
     // engine/runtime change invalidates only the readiness index, never the
     // catalog or driver blob files themselves.
+    private static string ScopeHash(IEnumerable<string> lines){
+        using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(String.Join("\n",lines)))).Replace("-","");
+    }
     private static string CacheScope(ViSettings s,System.Collections.Specialized.StringDictionary env){
         var gpu=new List<string>();
         using(var query=new ManagementObjectSearcher("root\\CIMV2","SELECT PNPDeviceID,DriverVersion FROM Win32_VideoController")){
@@ -427,12 +430,30 @@ internal static class ViRuntime {
             "LARP_VI_LIVE_FILE","LARP_CONTROLS_INI","LARP_VI_PRESTART","LARP_VI_LAUNCHER_PROGRESS","LARP_VI_START_ACK","LARP_LOG",
             "LARP_MOUSE_SENS","LARP_MOUSE_INVERT_Y","LARP_WHEEL_SCROLL_INVERT","LARP_MOUSE_CAMERA","LARP_VI_AIM_SCALE","LARP_VI_BINDINGS","LARP_CONTROLS",
             "LARP_VI_DISABLE_KEYBOARD","LARP_VI_IME_ENGLISH","LARP_VI_FPS_HUD","LARP_PRELOAD_THREADS","LARP_VI_KEEP_USED_PSOS","LARP_VI_PLAY_COMPILE_WORKERS",
-            "LARP_PIPELINE_WAIT_MS","LARP_FRAME_RATE","LARP_DISPLAY_MODE","LARP_FRAME_GENERATION","LARP_FRAME_GENERATOR","LARP_VI_F2_FG"
+            "LARP_PIPELINE_WAIT_MS","LARP_FRAME_RATE","LARP_DISPLAY_MODE","LARP_FRAME_GENERATION","LARP_FRAME_GENERATOR","LARP_VI_F2_FG","LARP_VI_NATIVE_SCOPE","LARP_VI_PRIOR_SCOPE"
         },StringComparer.OrdinalIgnoreCase);
         var scope=new List<string>{"VI_READY_SCOPE_V1",Runtime.EngineSHA256,ViCatalog.HashFile(Path.Combine(OfflineBundle,"manifest.json")),ViCatalog.TitleId(Game(s)),s.Profile,Environment.OSVersion.Version.ToString()};
         scope.AddRange(gpu.OrderBy(x=>x,StringComparer.Ordinal));
         scope.AddRange(env.Keys.Cast<string>().Where(k=>k.StartsWith("LARP_",StringComparison.OrdinalIgnoreCase)&&!ignored.Contains(k)).OrderBy(k=>k,StringComparer.OrdinalIgnoreCase).Select(k=>k.ToUpperInvariant()+"="+env[k]));
-        using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(String.Join("\n",scope)))).Replace("-","");
+        // Exact per-engine readiness remains separate from cross-release blob reuse.
+        // Audited input-only hotfix: exact engine and manifest pair; no shader,
+        // render state, translator, driver or title scope is relaxed.
+        if(String.Equals(scope[1],"12B307699733E1300C56EA30653F1F830D7B10CF13C9158B3A385E0C7934D128",StringComparison.OrdinalIgnoreCase)
+            && String.Equals(scope[2],"73A5BB99C59E75EF549552CCE513C7E92585C2063417DEB5B50C0A587FE2D5E6",StringComparison.OrdinalIgnoreCase))
+            scope[1]="E5A5D033EF9737BE81A983525E58B3DD686A4FB3B046B3B8B2EC1A8EEEB3B7AD";
+        string exact=ScopeHash(scope);
+        var deps=ReadDependencies().Where(f=>!f.Group.StartsWith("shader-replace",StringComparison.Ordinal)).Select(f=>f.Group+"|"+f.Path+"|"+f.Bytes.ToString(CultureInfo.InvariantCulture)+"|"+f.SHA256.ToUpperInvariant()).OrderBy(x=>x,StringComparer.Ordinal);
+        string runtimeIdentity=ScopeHash(deps);
+        var native=new List<string>(scope);
+        native[0]="VI_NATIVE_BLOB_V1";native[1]="EXACT_D3D12_DESCRIPTION_V1";native[2]=runtimeIdentity;
+        env["LARP_VI_NATIVE_SCOPE"]=ScopeHash(native);
+        // Only migrate the verified predecessor on the same driver/config/runtime.
+        if(runtimeIdentity=="AE2329AD97BFB2209AA3C4FB5E6A8F0C548BCCA81280013E3E86DFC11E7DE198"){
+            var prior=new List<string>(scope);
+            prior[1]="4C644B06FB10AEC3307CADA6E0E887A5F48DB5B28113B73346EEC9A8A73BFF5E";prior[2]="7AA18B684D12426D4211D9420FCABD136D6C68E2110CB21694C0A851DA0FBBCC";
+            env["LARP_VI_PRIOR_SCOPE"]=ScopeHash(prior);
+        }
+        return exact;
     }
     private static ProcessStartInfo StartInfo(ViSettings s,IEnumerable<string> args,bool capture,bool water=false){
         if(!File.Exists(EnginePath))throw new FileNotFoundException("VI engine missing",EnginePath);

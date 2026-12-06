@@ -64,6 +64,8 @@ pub(crate) struct Shader {
     translated: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
+    /// Part of the title's culling chain, by its program's name (`crate::cullfirst`).
+    pub(crate) cull: bool,
 }
 
 impl std::fmt::Debug for Shader {
@@ -112,6 +114,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 container: bytes.to_vec(),
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
+                cull: crate::cullfirst::of_container(stage, bytes),
             })
         })
         .clone()
@@ -380,6 +383,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         container: Vec::new(),
         translated,
         quad: OnceLock::new(),
+        cull: first.cull,
     }))
 }
 
@@ -640,6 +644,10 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
     if hashes.is_empty() {
         return None;
     }
+    // (`LARP_CULL_FIRST`) The culling chain is never skipped: draws would read another frame's counts.
+    if crate::cullfirst::on() && shaders.iter().any(|shader| shader.cull) {
+        return None;
+    }
     shaders
         .iter()
         .find(|shader| hashes.contains(&shader.hash))
@@ -844,6 +852,19 @@ fn subobject(kind: u32) -> Option<(usize, Option<&'static str>)> {
     }
 }
 
+// Blend and sample descriptors can omit only the final alignment tail.
+fn vi_subobject_end(kind: u32, at: usize, padded: usize, total: usize) -> Option<usize> {
+    let used = match kind {
+        8 => 4 + std::mem::size_of::<windows::Win32::Graphics::Direct3D12::D3D12_BLEND_DESC>(),
+        17 => 4 + std::mem::size_of::<windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC>(),
+        _ => padded,
+    };
+    if used > padded { return None; }
+    let data_end = at.checked_add(used)?;
+    let padded_end = at.checked_add(padded)?;
+    if padded_end <= total { Some(padded_end) } else { (data_end == total).then_some(data_end) }
+}
+
 /// Device method: a pipeline from a stream; the shaders are kept, and the
 /// graphics state for the host pipeline.
 pub(crate) extern "system" fn create_stream(
@@ -863,7 +884,8 @@ pub(crate) extern "system" fn create_stream(
     let mut graphics = host::GraphicsState::default();
     let mut record = created::Record::new(true);
     let mut at = 0;
-    while at + 8 <= desc.size {
+    while at < desc.size {
+        if desc.size - at < 4 { return E_INVALIDARG; }
         // SAFETY: inside the stream the title passes.
         let kind = unsafe { desc.stream.add(at).cast::<u32>().read_unaligned() };
         let Some((size, stage)) = subobject(kind) else {
@@ -874,18 +896,22 @@ pub(crate) extern "system" fn create_stream(
             );
             break;
         };
+        let Some(end) = vi_subobject_end(kind, at, size, desc.size) else {
+            tracing::warn!(kind, at, size, total=desc.size, "pipeline subobject: truncated, description rejected");
+            return E_INVALIDARG;
+        };
         if let Some(stage) = stage {
-            // SAFETY: a shader subobject has its bytecode at +8.
+            // SAFETY: the complete shader subobject was bounds-checked above.
             let code = unsafe { &*desc.stream.add(at + 8).cast::<Bytecode>() };
             shaders.extend(copy(stage, code));
         }
         // SAFETY: a whole subobject of this kind, `size` bytes, lies at `at`.
         unsafe {
             if graphics.read(kind, desc.stream.add(at)) {
-                record.subobject(kind, desc.stream.add(at), size);
+                record.subobject(kind, desc.stream.add(at), end - at);
             }
         }
-        at += size;
+        at = end;
     }
     hand_out(shaders, Some(Box::new(graphics)), record, iid, out)
 }
@@ -1041,4 +1067,19 @@ pub(crate) fn live_quads_report() {
         LIVE_QUADS[0].load(Relaxed),
         LIVE_QUADS[1].load(Relaxed)
     );
+}
+
+#[cfg(test)]
+mod vi_stream_bounds_tests {
+    use super::*;
+    #[test]
+    fn padded_or_exact_final_data_only() {
+        assert_eq!(vi_subobject_end(8,0,336,336),Some(336));
+        assert_eq!(vi_subobject_end(8,0,336,332),Some(332));
+        assert_eq!(vi_subobject_end(17,0,16,12),Some(12));
+        assert_eq!(vi_subobject_end(17,0,16,13),None);
+        assert_eq!(vi_subobject_end(10,0,48,47),None);
+        assert_eq!(vi_subobject_end(1,8,24,31),None);
+        assert_eq!(vi_subobject_end(1,usize::MAX-7,24,usize::MAX),None);
+    }
 }

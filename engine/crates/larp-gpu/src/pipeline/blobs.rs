@@ -302,14 +302,9 @@ struct ReadyIndex{
 static READY_INDEX:OnceLock<Mutex<ReadyIndex>>=OnceLock::new();
 static INDEX_WRITE:Mutex<()>=Mutex::new(());
 fn hex32(s:&str)->bool{s.len()==32&&s.bytes().all(|b|b.is_ascii_hexdigit())}
-fn scope()->Option<&'static str>{
-    static SCOPE:OnceLock<Option<String>>=OnceLock::new();
-    SCOPE.get_or_init(||{
-        let provided=std::env::var("LARP_VI_CACHE_SCOPE").ok()?;
-        if provided.len()!=64||!provided.bytes().all(|b|b.is_ascii_hexdigit()){return None}
-        // Bind to the adapter actually used, not a GPU guessed from a
-        // launcher display name. The supplied scope includes driver/OS,
-        // exact runtime identity, title and graphics-affecting settings.
+fn adapter_scope_salt()->Option<&'static str>{
+    static SALT:OnceLock<Option<String>>=OnceLock::new();
+    SALT.get_or_init(||{
         use windows::Win32::Graphics::Dxgi::*;
         let h=crate::host::host()?;
         let adapter=unsafe{
@@ -317,10 +312,24 @@ fn scope()->Option<&'static str>{
                 .and_then(|f|f.EnumAdapterByLuid::<IDXGIAdapter1>(h.device.GetAdapterLuid()))
                 .and_then(|a|a.GetDesc1())
         }.ok()?;
-        let text=format!("{provided}:{}:{}:{}:{}:{}",adapter.VendorId,adapter.DeviceId,adapter.SubSysId,adapter.Revision,adapter.DedicatedVideoMemory);
-        Some(blake3::hash(text.as_bytes()).to_hex().to_string())
+        Some(format!("{}:{}:{}:{}:{}",adapter.VendorId,adapter.DeviceId,adapter.SubSysId,adapter.Revision,adapter.DedicatedVideoMemory))
     }).as_deref()
 }
+fn scope_from_env(var:&str)->Option<String>{
+    let provided=std::env::var(var).ok()?;
+    if provided.len()!=64||!provided.bytes().all(|b|b.is_ascii_hexdigit()){return None}
+    let salt=adapter_scope_salt()?;
+    Some(blake3::hash(format!("{provided}:{salt}").as_bytes()).to_hex().to_string())
+}
+fn scope()->Option<&'static str>{
+    static SCOPE:OnceLock<Option<String>>=OnceLock::new();
+    SCOPE.get_or_init(||scope_from_env("LARP_VI_CACHE_SCOPE")).as_deref()
+}
+fn native_scope()->Option<&'static str>{
+    static SCOPE:OnceLock<Option<String>>=OnceLock::new();
+    SCOPE.get_or_init(||scope_from_env("LARP_VI_NATIVE_SCOPE")).as_deref()
+}
+fn native_index_path()->Option<PathBuf>{Some(dir()?.join(format!("vi-pso-native-compat-v1-{}.tsv",native_scope()?)))}
 fn index_path()->Option<PathBuf>{Some(dir()?.join(format!("vi-pso-ready-v1-{}.tsv",scope()?)))}
 fn file_entry(name:&str)->Option<ReadyEntry>{
     if !hex32(name){return None}
@@ -351,6 +360,51 @@ fn ready_index()->&'static Mutex<ReadyIndex>{
         tracing::info!(entries=index.records.len(),"VI persistent PSO readiness index loaded");
         Mutex::new(index)
     })
+}
+/// Reuse receipts keyed by exact native description, never an old recipe key.
+fn native_receipts()->&'static HashMap<String,ReadyEntry>{
+    static NATIVE:OnceLock<HashMap<String,ReadyEntry>>=OnceLock::new();
+    NATIVE.get_or_init(||{
+        let mut records=HashMap::new();
+        if let (Some(dir),Some(prior))=(dir(),scope_from_env("LARP_VI_PRIOR_SCOPE")){
+            if let Ok(text)=std::fs::read_to_string(dir.join(format!("vi-pso-ready-v1-{prior}.tsv"))){
+                for (_,e) in parse_index(&text,&format!("VI_PSO_READY_V1\t{prior}")).records{
+                    records.insert(e.name.clone(),e);
+                }
+            }
+        }
+        if let (Some(path),Some(native))=(native_index_path(),native_scope()){
+            if let Ok(text)=std::fs::read_to_string(path){
+                for (name,e) in parse_index(&text,&format!("VI_PSO_READY_V1\t{native}")).records{
+                    if name==e.name{records.insert(name,e);}
+                }
+            }
+        }
+        tracing::info!(entries=records.len(),"VI exact native PSO compatibility receipts loaded");
+        records
+    })
+}
+pub(crate) fn native_reuse_available()->bool{
+    native_scope().is_some() && !native_receipts().is_empty()
+}
+fn native_blob_ready(name:&str)->bool{
+    native_receipts().get(name).is_some_and(|e|file_entry(name).as_ref()==Some(e))
+}
+fn write_native_receipts(records:&HashMap<String,ReadyEntry>)->std::io::Result<()>{
+    let (Some(path),Some(native))=(native_index_path(),native_scope())else{return Ok(())};
+    let mut all=native_receipts().clone();
+    for e in records.values(){all.insert(e.name.clone(),e.clone());}
+    let tmp=path.with_extension(format!("part-{}",std::process::id()));
+    let result=(||{
+        use std::io::Write;
+        let mut w=std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+        writeln!(w,"VI_PSO_READY_V1\t{native}")?;
+        for (name,e) in &all{writeln!(w,"{name}\t{}\t{}\t{}",e.name,e.len,e.changed)?;}
+        w.flush()?;w.get_ref().sync_data()?;drop(w);
+        std::fs::rename(&tmp,&path)
+    })();
+    if result.is_err(){let _=std::fs::remove_file(tmp);}
+    result
 }
 pub(crate) fn indexed_ready(key:&str)->bool{
     if scope().is_none(){return false}
@@ -422,6 +476,8 @@ fn flush_ready_index()->std::io::Result<()>{
     if result.is_err(){
         let _=std::fs::remove_file(tmp);
         ready_index().lock().unwrap_or_else(|e|e.into_inner()).dirty=true;
+    }else if let Err(e)=write_native_receipts(&records){
+        tracing::warn!(error=%e,"VI optional native compatibility receipts not saved");
     }
     result
 }
@@ -488,9 +544,17 @@ fn on_disk(name: &str) -> bool {
 }
 
 /// What [`read`] found for a pipeline.
+enum BlobBytes {
+    Shared(Arc<[u8]>),
+    Owned(Vec<u8>),
+}
+impl std::ops::Deref for BlobBytes {
+    type Target=[u8];
+    fn deref(&self)->&[u8]{match self{Self::Shared(b)=>b,Self::Owned(b)=>&b[HEADER..]}}
+}
 enum Found {
     /// The host's blob.
-    Blob(Arc<[u8]>),
+    Blob(BlobBytes),
     /// No entry.
     Absent,
     /// An entry that is short, of another tag or whose hash does not match.
@@ -500,7 +564,7 @@ enum Found {
 /// The entry named `name`: still in the writer's queue, or on disk.
 fn read(name: &str) -> Found {
     if let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name)) {
-        return Found::Blob(blob.clone());
+        return Found::Blob(BlobBytes::Shared(blob.clone()));
     }
     let Some(dir) = entries() else { return Found::Absent };
     let _zone = larp_tracy::zone!("pipeline blob: read");
@@ -514,7 +578,7 @@ fn read(name: &str) -> Found {
                 && &bytes[..8] == TAG
                 && u64::from_le_bytes(bytes[8..16].try_into().unwrap_or_default()) == (bytes.len() - HEADER) as u64
                 && bytes[16..HEADER] == blake3::hash(&bytes[HEADER..]).as_bytes()[..16];
-            if whole { Found::Blob(Arc::from(&bytes[HEADER..])) } else { Found::Damaged }
+            if whole { Found::Blob(BlobBytes::Owned(bytes)) } else { Found::Damaged }
         }
     };
     COUNTS.read.add(began.elapsed());
@@ -611,7 +675,9 @@ pub(crate) fn pipeline(
     kind: &str,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
-    BLOB_HIT.set(false); if WARMING.get().0 && legacy_ready() && matches!(read(name),Found::Blob(_)) && file_entry(name).is_some() {
+    BLOB_HIT.set(false);
+    if WARMING.get().0 && ((native_reuse_available() && native_blob_ready(name)) ||
+        (legacy_ready() && matches!(read(name),Found::Blob(_)) && file_entry(name).is_some())) {
         WARMING.set((true, true));set_ready_name(name,true);
         PASSED_OVER.fetch_add(1, Relaxed);
         return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
