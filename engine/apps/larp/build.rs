@@ -27,6 +27,16 @@ use std::process::Command;
 use std::time::SystemTime;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=VI_PUBLIC_BUILD");
+    if std::env::var("VI_PUBLIC_BUILD").as_deref() == Ok("1") {
+        assert_eq!(std::env::var("TARGET").as_deref(), Ok("x86_64-pc-windows-msvc"),
+            "VI public release requires the Windows x64 MSVC target");
+        let features = std::env::var("CARGO_CFG_TARGET_FEATURE").expect("target features");
+        let allowed = ["cmpxchg16b", "fxsr", "sse", "sse2", "sse3"];
+        let extra: Vec<_> = features.split(',').filter(|f| !f.is_empty() && !allowed.contains(f)).collect();
+        assert!(extra.is_empty(), "VI public release has unconditional CPU features {:?}; use -C target-cpu=x86-64", extra);
+        println!("cargo:warning=VI portable release target features: {features}");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bin=larp=/EXPORT:D3D12SDKVersion,DATA");

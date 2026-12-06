@@ -429,14 +429,7 @@ internal static class ViRuntime {
             "LARP_VI_DISABLE_KEYBOARD","LARP_VI_IME_ENGLISH","LARP_VI_FPS_HUD","LARP_PRELOAD_THREADS","LARP_VI_KEEP_USED_PSOS","LARP_VI_PLAY_COMPILE_WORKERS",
             "LARP_PIPELINE_WAIT_MS","LARP_FRAME_RATE","LARP_DISPLAY_MODE","LARP_FRAME_GENERATION","LARP_FRAME_GENERATOR","LARP_VI_F2_FG"
         },StringComparer.OrdinalIgnoreCase);
-        // This exact distributed hotfix changes catalog discovery and startup
-        // gating only; shader translation, PSO keys, blob layout, renderer
-        // dependencies and compiler target are unchanged from 0.2.16.25.
-        // Preserve the previous readiness scope only for this known engine
-        // hash. CheckEngine still verifies the actual executable independently.
-        string rendererId=String.Equals(Runtime.EngineSHA256,"B3E03CD314AC55D643527B033AB48407E0373EBBDD8664F9C5BF5A966B088235",StringComparison.OrdinalIgnoreCase)
-            ?"6D478B7FF087D0F1ABF4A24CCAE6C4C47E1F5D63E69405D6FC924B59A07ECCAE":Runtime.EngineSHA256;
-        var scope=new List<string>{"VI_READY_SCOPE_V1",rendererId,ViCatalog.HashFile(Path.Combine(OfflineBundle,"manifest.json")),ViCatalog.TitleId(Game(s)),s.Profile,Environment.OSVersion.Version.ToString()};
+        var scope=new List<string>{"VI_READY_SCOPE_V1",Runtime.EngineSHA256,ViCatalog.HashFile(Path.Combine(OfflineBundle,"manifest.json")),ViCatalog.TitleId(Game(s)),s.Profile,Environment.OSVersion.Version.ToString()};
         scope.AddRange(gpu.OrderBy(x=>x,StringComparer.Ordinal));
         scope.AddRange(env.Keys.Cast<string>().Where(k=>k.StartsWith("LARP_",StringComparison.OrdinalIgnoreCase)&&!ignored.Contains(k)).OrderBy(k=>k,StringComparer.OrdinalIgnoreCase).Select(k=>k.ToUpperInvariant()+"="+env[k]));
         using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(String.Join("\n",scope)))).Replace("-","");
