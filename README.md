@@ -1,4 +1,4 @@
-# Corresponding source for VI v0.2.16.24
+# Corresponding source for VI v0.2.16.25
 
 The engine directory is the source tree used to build the VI engine and catalog scanner. The engine retains the original upstream GPL-3.0 license and notices from https://github.com/gamingwithhomie/larp (base v1.0.11, with later selected compatibility changes). No build output directory is included.
 
@@ -14,6 +14,6 @@ For local/offline source builds, the toolchain and Cargo dependencies must alrea
 
 Build launcher executables with launcher/Build-VI-Launchers.ps1. The source archive includes C# launchers, runner, icons, source shaders and original license notices. The separate binary package includes the stable compiled replacement shaders and the inactive experimental DXC19 set. Experimental DXC19 is not selected by the current launcher.
 
-This archive is the corresponding source for the distributed engine, rather than the automatic repository snapshot attached to the GitHub tag. No vendor proprietary DLLs are relicensed under GPL.
+This archive is the corresponding source for the distributed engine and launchers. The engine is unchanged from v0.2.16.24. No vendor proprietary DLLs are relicensed under GPL.
 
 Engine SHA-256: 6D478B7FF087D0F1ABF4A24CCAE6C4C47E1F5D63E69405D6FC924B59A07ECCAE

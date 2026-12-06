@@ -1,13 +1,13 @@
-## VI v0.2.16.24 - Offline Preview
+## VI v0.2.16.25 - Offline Catalog Compatibility
 
-Latest offline build. Includes all 322 runtime manifest entries and 83,654 recorded pipeline recipes.
+- Removed the executable-build hash as a mandatory portable-catalog compatibility gate.
+- Reconstruct shader containers from local title files and verify their content hashes. If offsets differ, reindex the referenced local files offline and retry.
+- Keep unrelated caches isolated and retain an existing title-scoped catalog when the bundled recipe set cannot be reproduced. A genuinely incompatible title without a compatible recorded catalog is reported, not silently accepted.
+- All 83,654 existing recorded recipes, 19,108 required shader containers, 6,848 additional shader containers and 358 variant keys are retained in the portable catalog.
+- Engine and runtime dependencies are unchanged from v0.2.16.24. No internet access is required for catalog reconstruction or dependency repair.
 
-- Selected upstream LARP 1.1.8 descriptor synchronization, view lifetime and GPU resource retirement changes.
-- Water/volumetric and LDS compatibility changes, with the D3D12 global-barrier 1331 crash fix.
-- Existing offline dependency verification, persistent cache, automatic SSD/NVMe selection and startup presentation gate retained.
+Validation: nine launcher catalog unit tests passed; two local integration cases with changed executable hashes (including relocated shader offsets) recovered the complete portable recipe set; seven safety assertions passed. Both launchers built successfully. These tests are not proof that every genuinely different game build is playable or that every graphics PSO can be derived statically. Existing engine visual/performance limitations remain. No FPS improvement is claimed.
 
-Validation: 27 engine tests passed, one optional test ignored. On the existing RTX 3080 test installation, 95,344 known pipelines were ready, with 15 startup compiles and no preparation or cache-write errors. Gameplay was observed, but water/shadow artifacts and intermittent stalls remain. FPS improvement is not certified by a matched benchmark. This is a preview, not a stable release. No additional testing was performed for publication.
-
-Extract the complete offline ZIP, open VI-Settings.exe and select your own compatible title files. Windows/.NET Framework 4.8 and compatible installed GPU drivers are required; the CPU build target is alderlake. Preserve your existing saves and cache. No game files or personal data are included. Corresponding source and independent vendor license notices accompany the package.
+Extract the full offline package over the existing installation after closing VI. Preserve local saves and caches. No title files, personal save files or generated caches are included in this release.
 
 Engine SHA-256: 6D478B7FF087D0F1ABF4A24CCAE6C4C47E1F5D63E69405D6FC924B59A07ECCAE
