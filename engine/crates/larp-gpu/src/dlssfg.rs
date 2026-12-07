@@ -1294,9 +1294,9 @@ struct Presenting {
     /// ready long before its time, would otherwise follow it by that much
     /// less than a step (short and long steps in turn).
     anchor: Option<(u64, Instant)>,
-    /// Exact fence and context for the pending shadPS4 signature. The
-    /// context's readback is read before another generation can reuse it.
-    shad_guard: Option<(u64,Arc<Feature>)>,
+    /// Optional previous non-reset signature. Its fence is sampled only
+    /// before recording the next generation, never on a Present deadline.
+    shad_signature: Option<(u64,Arc<Feature>)>,
 }
 
 // SAFETY: host objects that are free-threaded (a swap chain, a fence, lists
@@ -1334,7 +1334,7 @@ impl Presenting {
             step: Duration::from_micros(33_333),
             failures: 0,
             anchor: None,
-            shad_guard: None,
+            shad_signature: None,
         })
     }
 
@@ -1433,30 +1433,8 @@ impl Presenting {
 
     /// Shows one of our pictures: put into the swap chain's buffer on a
     /// list of ours, with the planes over it, then presented.
-    fn show(&mut self, host: &Host, shown: Shown) {
-        if let Some((sent,feature))=self.shad_guard.take() {
-            if matches!(shown,Shown::Generated(_)) {
-                let completed=unsafe{self.fence.GetCompletedValue()};
-                let accepted=completed!=u64::MAX && completed>=sent &&
-                    matches!(&feature.of,Of::ShadFsr(c) if c.scene_cut()==Some(false));
-                if !accepted {
-                    // A scene cut, an invalid signature or a late GPU result
-                    // must not reach the display. Show the real picture once.
-                    DROPPED.fetch_add(1,Relaxed);
-                    self.anew=true;
-                    self.anchor=None;
-                    self.waiting.clear();
-                    self.show(host,Shown::Kept);
-                    return;
-                }
-                GENERATED[Generator::Fsr.index()].fetch_add(1,Relaxed);
-            } else {
-                // Pacer superseded the generated image. Do not retain its
-                // readback ticket or interpolate across the missed sequence.
-                self.anew=true;
-            }
-        }
-        let Some(pictures) = self.pictures.clone() else { return };
+    fn show(&mut self, host: &Host, shown: Shown) -> bool {
+        let Some(pictures) = self.pictures.clone() else { return false };
         let source = match shown {
             Shown::Kept => &pictures.kept,
             Shown::Generated(i) => &pictures.generated[i],
@@ -1466,7 +1444,7 @@ impl Presenting {
             let index = self.swap_chain.GetCurrentBackBufferIndex();
             self.swap_chain.GetBuffer::<ID3D12Resource>(index)
         };
-        let Ok(back) = back else { return };
+        let Ok(back) = back else { return false };
         let (size, format) = self.window;
         // Copied where it has the window's size, drawn stretched where not.
         let whole = [pictures.made_for.0, pictures.made_for.1] == size
@@ -1511,23 +1489,26 @@ impl Presenting {
             // Until that list has run (or at once, if it did not).
             self.retire(Box::new(panel));
         }
-        if ran {
-            self.present();
-        }
+        ran && self.present()
     }
 
-    fn present(&self) {
+    fn present(&self) -> bool {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
         // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-        crate::host::presented(unsafe { self.swap_chain.Present(0, crate::host::present_flags()) });
-        PRESENTED.fetch_add(1, Relaxed);
+        let result=unsafe { self.swap_chain.Present(0, crate::host::present_flags()) };
+        crate::host::presented(result);
+        if result.0==0 {
+            PRESENTED.fetch_add(1, Relaxed);
+            true
+        } else {
+            false
+        }
     }
 
     /// The title's next frame is here: of what still waits, the generated
     /// pictures are let go and the title's own picture is shown now.
     fn catch_up(&mut self, host: &Host) {
         self.anchor = None;
-        if self.shad_guard.take().is_some(){self.anew=true;}
         let waiting = std::mem::take(&mut self.waiting);
         for (_, shown) in waiting {
             match shown {
@@ -2048,6 +2029,7 @@ fn switch(
         Some(p) => {
             p.anew = true;
             p.earlier = None;
+            p.shad_signature = None;
             p.failures = 0;
         }
         None => {
@@ -2428,6 +2410,48 @@ pub(crate) fn present(
     true
 }
 
+// These are release-build counters, not a theoretical multiplication of
+// the game's FPS. Extra presents count plain successful DXGI calls; a cut
+// fallback is an extra real image, not evidence of a distinct generated one.
+static SHAD_TITLE:AtomicU64=AtomicU64::new(0);
+static SHAD_EXTRA_PRESENT:AtomicU64=AtomicU64::new(0);
+static SHAD_SIGNATURE_READ:AtomicU64=AtomicU64::new(0);
+static SHAD_SIGNATURE_LATE:AtomicU64=AtomicU64::new(0);
+static SHAD_CUT:AtomicU64=AtomicU64::new(0);
+static SHAD_RESET:AtomicU64=AtomicU64::new(0);
+static SHAD_FAILED:AtomicU64=AtomicU64::new(0);
+fn shad_report(){
+    static LAST:Mutex<Option<Instant>>=Mutex::new(None);
+    let mut last=held(&LAST);
+    let now=Instant::now();
+    let Some(at)=*last else{*last=Some(now);return;};
+    let elapsed=now.duration_since(at);
+    if elapsed<Duration::from_secs(5){return;}
+    *last=Some(now);
+    let n=|v:&AtomicU64|v.swap(0,Relaxed);
+    tracing::info!(seconds=elapsed.as_secs_f32(),title=n(&SHAD_TITLE),
+        extra_present_ok=n(&SHAD_EXTRA_PRESENT),signatures_read=n(&SHAD_SIGNATURE_READ),
+        signatures_not_ready=n(&SHAD_SIGNATURE_LATE),scene_cuts=n(&SHAD_CUT),
+        resets=n(&SHAD_RESET),failed=n(&SHAD_FAILED),
+        "shadPS4 FG: actual submission/presentation counts (cut fallback may repeat real color)");
+}
+fn shad_reset_needed(discontinuous:bool,has_feature:bool,frame_ms:f32,previous_cut:bool)->bool{
+    discontinuous||!has_feature||!crate::shadfg::interval_valid(frame_ms)||previous_cut
+}
+#[cfg(test)]
+#[test]
+fn shad_fg_late_signature_does_not_reset_consecutive_history(){
+    for _ in 0..10000{
+        assert!(!shad_reset_needed(false,true,46.3,false));
+        assert!(!shad_reset_needed(false,true,52.3,false));
+    }
+    assert!(shad_reset_needed(false,true,46.3,true));
+    assert!(shad_reset_needed(true,true,46.3,false));
+    assert!(shad_reset_needed(false,false,46.3,false));
+    assert!(shad_reset_needed(false,true,100.0,false));
+    assert!(shad_reset_needed(false,true,f32::NAN,false));
+}
+
 /// Independent shadPS4 FSR presentation. This is the only FSR path;
 /// the title camera/motion/depth dispatch and legacy FSR generation cannot
 /// enter it. All GPU references live until their submission fence.
@@ -2437,6 +2461,8 @@ fn present_shad(
 )->bool{
     let generator=Generator::Fsr;
     let failed=&FAILED[generator.index()];
+    SHAD_TITLE.fetch_add(1,Relaxed);
+    shad_report();
     if !crate::shadfg::supported_format(format)||size.contains(&0){
         p.anew=true;
         return false;
@@ -2448,7 +2474,30 @@ fn present_shad(
     };
     let mut feature=p.feature.clone().filter(|f|f.made_for==wanted);
     let frame_ms=p.step.as_secs_f32()*1000.0;
-    let reset=p.anew||feature.is_none()||!crate::shadfg::interval_valid(frame_ms);
+    // GPU output already rejects every scene cut. A completed previous
+    // signature may additionally reset history. A late signature is not
+    // a history discontinuity, so it must not suppress all subsequent FG.
+    let mut previous_cut=false;
+    if let Some((sent,old))=p.shad_signature.take() {
+        let finished=unsafe {p.fence.GetCompletedValue()};
+        if feature.as_ref().is_some_and(|new|Arc::ptr_eq(new,&old)) {
+            if finished!=u64::MAX && finished>=sent {
+                match &old.of {
+                    Of::ShadFsr(context)=>match context.scene_cut() {
+                        Some(cut)=>{
+                            SHAD_SIGNATURE_READ.fetch_add(1,Relaxed);
+                            if cut {SHAD_CUT.fetch_add(1,Relaxed);previous_cut=true;}
+                        }
+                        None=>{SHAD_SIGNATURE_LATE.fetch_add(1,Relaxed);}
+                    },
+                    _=>{}
+                }
+            } else {
+                SHAD_SIGNATURE_LATE.fetch_add(1,Relaxed);
+            }
+        }
+    }
+    let reset=shad_reset_needed(p.anew,feature.is_some(),frame_ms,previous_cut);
     let mut made=None;
     let mut failure=None;
     let swap_chain=p.swap_chain.as_raw();
@@ -2501,8 +2550,13 @@ fn present_shad(
         Some(None)=>p.refused=Some(wanted),
         None=>{}
     }
-    if !ran{p.anew=true;return false;}
+    if !ran{
+        SHAD_FAILED.fetch_add(1,Relaxed);
+        p.anew=true;
+        return false;
+    }
     if feature.is_none()||failure.is_some(){
+        SHAD_FAILED.fetch_add(1,Relaxed);
         failed.fetch_add(1,Relaxed);
         p.failures+=1;
         if let Some(why)=failure{
@@ -2519,14 +2573,26 @@ fn present_shad(
     // Source's first/reset frame and interval guard: record history but
     // do not display a generated copy of the real frame.
     if reset{
+        SHAD_RESET.fetch_add(1,Relaxed);
         p.show(host,Shown::Kept);
         return true;
     }
-    p.shad_guard=Some((p.sent,feature.expect("recorded shadFG feature")));
-    p.anchor=Some((p.sent,now));
-    p.waiting.push_back((now,Shown::Generated(0)));
-    p.waiting.push_back((now+p.interval/2,Shown::Kept));
-    WAITING.notify_one();
+    // Generation and Show both use the same direct queue (Host::run_own),
+    // and both command lists transition their resources in queue order.
+    // Do not wait on the CPU for this generation's readback. A scene-cut
+    // output is already safely replaced by real color on the GPU.
+    p.shad_signature=Some((p.sent,feature.expect("recorded shadFG feature")));
+    if p.show(host,Shown::Generated(0)){
+        GENERATED[generator.index()].fetch_add(1,Relaxed);
+        SHAD_EXTRA_PRESENT.fetch_add(1,Relaxed);
+        // Same presentation anchor as the proven queue-ordered path.
+        p.anchor=pace_from_made().then_some((p.sent,now));
+        p.waiting.push_back((now+p.interval/2,Shown::Kept));
+        WAITING.notify_one();
+    }else{
+        SHAD_FAILED.fetch_add(1,Relaxed);
+        p.show(host,Shown::Kept);
+    }
     true
 }
 
@@ -2538,7 +2604,7 @@ pub(crate) fn before_resize() {
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     p.waiting.clear();
     p.anchor = None;
-    p.shad_guard=None;
+    p.shad_signature=None;
     p.anew = true;
     p.earlier = None;
     p.wait();
@@ -2591,7 +2657,7 @@ fn pacer() {
             // SAFETY: our fence.
             let made = unsafe { p.fence.GetCompletedValue() } >= value;
             let took = since.elapsed();
-            let each = if p.shad_guard.is_some(){1}else{(p.waiting.len() as u32).max(generated_each()).max(1)};
+            let each = (p.waiting.len() as u32).max(generated_each()).max(1);
             let most = anchor_wait_cap(p.interval, each);
             if made || took >= most {
                 p.anchor = None;

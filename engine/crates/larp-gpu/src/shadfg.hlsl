@@ -60,6 +60,16 @@ void scene_cut(uint3 id : SV_GroupThreadID) {
 [numthreads(8,8,1)]
 void opaque(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= size)) return;
-    // FSR's alpha is an inpainting weight, not presentation opacity.
-    opaqueGenerated[id.xy] = float4(rawGenerated.Load(int3(id.xy,0)).rgb,1);
+    // Scene-cut rejection belongs on the GPU, not on a CPU fence deadline.
+    // The flag was written by scene_cut on this same command list and is
+    // ordered by the COPY_SOURCE transition in shadfg.rs. For an abrupt
+    // cut, choose a real image, never cross-blend two unrelated scenes.
+    // Alpha in the FSR output is an inpainting weight, not opacity.
+    float3 rgb;
+    if (cutResult[0] != 0) {
+        rgb = currentColor.Load(int3(id.xy,0)).rgb;
+    } else {
+        rgb = rawGenerated.Load(int3(id.xy,0)).rgb;
+    }
+    opaqueGenerated[id.xy] = float4(rgb,1);
 }

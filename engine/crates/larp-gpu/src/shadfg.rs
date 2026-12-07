@@ -9,8 +9,9 @@
 //! the original. The shared FidelityFX ABI in fsrfg is just the DX12 SDK
 //! binding. The legacy title-depth/motion FSR generator is not used.
 //! A small GPU scene-cut signature is read only after the presentation fence
-//! completes. Reset, scene cuts, invalid intervals and late results suppress
-//! the interpolated present rather than displaying a duplicate frame.
+//! completes, for optional next-frame reset and telemetry only. The same
+//! list performs the scene-cut output selection on GPU. Queue-ordered
+//! presentation cannot starve on a CPU readback deadline.
 
 use std::sync::OnceLock;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -254,8 +255,9 @@ impl Context {
         }
         Ok(())
     }
-    /// Caller verifies the exact submission fence before mapping. Never
-    /// blocks on the GPU and never reads a newer generation's signature.
+    /// Caller checks the exact submission fence before mapping and before
+    /// another generation is recorded. This is optional telemetry/history
+    /// reset; not a prerequisite to display the queue-ordered output.
     pub(crate) fn scene_cut(&self)->Option<bool>{
         let mut data=std::ptr::null_mut();
         let read=D3D12_RANGE{Begin:0,End:4};
