@@ -506,6 +506,12 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
+        // Depth-pyramid and culling outputs feed later draws; a skipped
+        // pass can leave stale instance counts. Never drop these recipes.
+        if crate::cullfirst::on() && p.shaders.iter().any(|s| s.cull) {
+            wait_for(p, frame);
+            return p.made.get()?.as_ref();
+        }
         match budgeted_wait(
             p.lasting(),
             p.base.is_some(),
@@ -2007,6 +2013,7 @@ mod tests {
 
     fn pending(stage: &'static str, name: &str) -> Arc<Pending> {
         let shader = Arc::new(Shader {
+            cull: false,
             stage,
             hash: name.to_owned(),
             container: Default::default(),

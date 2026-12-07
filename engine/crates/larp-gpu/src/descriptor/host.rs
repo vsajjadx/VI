@@ -1688,6 +1688,7 @@ impl HostHeap {
             }
             return None;
         }
+        let _drawing = if for_draw { crate::bufahead::drawing() } else { None };
         let stripe = &self.made_locks[self.stripes.at(index)].0;
         #[cfg(not(feature = "diagnostics"))]
         let _made_guard = stripe.lock().unwrap_or_else(|e| e.into_inner());
@@ -1900,6 +1901,15 @@ impl HostHeap {
                 }
             }
             let later = !for_draw && (view.is_buffer() || waiting.is_some());
+            // `LARP_BUFFER_AHEAD`: a buffer view written and left for the
+            // draw: its range noted (`1`: its copy made by the worker).
+            if later
+                && view.is_buffer()
+                && crate::bufahead::on()
+                && let Some((address, len)) = ahead_range(&view)
+            {
+                crate::bufahead::written(address, len);
+            }
             self.made[index as usize].store(if later { 0 } else { key }, std::sync::atomic::Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             let _making = for_draw.then(|| {
@@ -2839,11 +2849,14 @@ fn buffer_srv(
     desc: D3D12_SHADER_RESOURCE_VIEW_DESC,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) -> Option<(Kept, u32)> {
-    let Some(shadow) = (if copy_memo() {
+    let ahead = crate::bufahead::fetch_begin();
+    let shadow = if copy_memo() {
         find_in_list(address, len).map(crate::shadow::Found::Shared)
     } else {
         crate::shadow::found(address, len)
-    }) else {
+    };
+    crate::bufahead::fetch_end(ahead, address, len, shadow.as_ref().map_or(0, |s| std::sync::Arc::as_ptr(&**s) as usize));
+    let Some(shadow) = shadow else {
         null_buffer(buffer_null::NO_COPY);
         return None;
     };
@@ -3054,11 +3067,14 @@ fn buffer_uav(
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) -> Option<(Kept, u32)> {
     use buffer_null as w;
-    let Some(shadow) = (if copy_memo() {
+    let ahead = crate::bufahead::fetch_begin();
+    let shadow = if copy_memo() {
         find_in_list(address, len).map(crate::shadow::Found::Shared)
     } else {
         crate::shadow::found(address, len)
-    }) else {
+    };
+    crate::bufahead::fetch_end(ahead, address, len, shadow.as_ref().map_or(0, |s| std::sync::Arc::as_ptr(&**s) as usize));
+    let Some(shadow) = shadow else {
         null_buffer(w::NO_COPY);
         return None;
     };
@@ -3406,6 +3422,15 @@ fn constant_bytes(size: u32) -> u32 {
     size.min(LARGEST).next_multiple_of(256)
 }
 
+/// The range the normal descriptor-making path will need. Use VI's
+/// buffer_extent(), including its typed/placed extent normalization.
+fn ahead_range(view: &View) -> Option<(u64, u64)> {
+    match view {
+        &View::Constant(address, size) => Some((address, u64::from(size))),
+        _ => buffer_extent(view),
+    }
+}
+
 /// Makes the host descriptor for `view` at `at`: the host resource it
 /// views, and for a raw buffer view the bytes by which it begins before
 /// the title's view (`raw_window`; 0 for any other view), which the slot's
@@ -3416,7 +3441,11 @@ pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept
     let device = &host.device;
     match view {
         &View::Constant(address, size) => {
-            let shadow = find_in_list(address, u64::from(size))?;
+            let ahead = crate::bufahead::fetch_begin();
+            let shadow = find_in_list(address, u64::from(size));
+            crate::bufahead::fetch_end(ahead, address, u64::from(size),
+                shadow.as_ref().map_or(0, |s| std::sync::Arc::as_ptr(s) as usize));
+            let shadow = shadow?;
             let gpu = shadow.gpu(address);
             if gpu % 256 != 0 {
                 once!(

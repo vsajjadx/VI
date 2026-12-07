@@ -66,6 +66,7 @@ thread_local! {
 }
 
 pub(crate) struct Host {
+    pub(crate) dynamic_depth_bias: bool,
     pub(crate) device: ID3D12Device,
     /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
     queues: [ID3D12CommandQueue; 2],
@@ -2191,8 +2192,11 @@ fn create() -> windows::core::Result<Host> {
         if native {
             set_windows_identity(adapter.as_ref().and_then(|adapter| windows_pipeline_identity(adapter, pix)));
         }
+        let dynamic_depth_bias = dynamic_depth_bias_supported(&device);
+        tracing::info!(dynamic_depth_bias, "host shadow pipelines");
         tracing::info!("host device: D3D12 device made");
         Ok(Host {
+            dynamic_depth_bias,
             device,
             queues: [queue, compute],
             fences: [fence, compute_fence],
@@ -2339,6 +2343,22 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
         })
 }
 
+/// Only use dynamic depth bias when the adapter and command list both
+/// support it. Otherwise every PSO is created exactly as before.
+fn dynamic_depth_bias_supported(device: &ID3D12Device) -> bool {
+    if std::env::var("LARP_DYNAMIC_DEPTH_BIAS").as_deref() != Ok("1") {
+        return false;
+    }
+    let mut bias = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+    let supported = unsafe {
+        device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16,
+            (&raw mut bias).cast(), size_of_val(&bias) as u32)
+    };
+    supported.is_ok() && bias.DynamicDepthBiasSupported.as_bool()
+        && crate::allocators::closed_list(crate::allocators::DIRECT, device)
+            .ok().and_then(|list| list.cast::<ID3D12GraphicsCommandList9>().ok()).is_some()
+}
+
 /// Places of a list's `held_lately`.
 const HELD_LATELY: usize = 8;
 
@@ -2349,6 +2369,7 @@ pub(crate) struct HostList {
     /// The same list as `ID3D12GraphicsCommandList7`, for its `Barrier`
     /// (`crate::barriers`): cast once when the list is made.
     pub(crate) list7: ID3D12GraphicsCommandList7,
+    pub(crate) list9: Option<ID3D12GraphicsCommandList9>,
     /// Work for submission time, in recorded order.
     deferred: Mutex<Deferred>,
     /// Copies the list holds (`Deferred::copies_held`), each at the place
@@ -6794,9 +6815,14 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::passes::watch(&list);
             let list7 = list.cast::<ID3D12GraphicsCommandList7>()?;
+            let list9 = if self.dynamic_depth_bias { list.cast::<ID3D12GraphicsCommandList9>().ok() } else { None };
+            if self.dynamic_depth_bias && list9.is_none() {
+                return Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "dynamic depth bias command list unavailable"));
+            }
             Ok(HostList {
                 list,
                 list7,
+                list9,
                 deferred: Mutex::default(),
                 held_lately: Default::default(),
                 scratch: Mutex::default(),
@@ -13280,6 +13306,7 @@ impl Meter {
         self.plots.frame();
         crate::overlay::perf::frame();
         crate::cardzones::frame();
+        crate::copyslab::frame();
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {
             return;
@@ -13574,6 +13601,11 @@ impl Meter {
             crate::reflex::line();
             crate::cardzones::report();
             crate::shadow::memory_line();
+            if !crate::pipeline::holding_input() {
+                crate::drivercache::second();
+            }
+            crate::copyslab::report();
+            crate::heaps::ahead_report();
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
             }

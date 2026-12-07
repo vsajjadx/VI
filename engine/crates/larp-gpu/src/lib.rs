@@ -61,6 +61,12 @@ mod mvfg;
 pub mod capture;
 pub mod console;
 pub mod copyback;
+mod bufahead;
+mod copyslab;
+mod cullfirst;
+mod drivercache;
+mod gbuffer;
+mod rrdecode;
 #[cfg(feature = "diagnostics")]
 mod constcheck;
 #[cfg(feature = "diagnostics")]
