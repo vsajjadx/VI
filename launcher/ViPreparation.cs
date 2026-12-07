@@ -84,11 +84,11 @@ internal static class ViLaunchHandoff
 }
 internal sealed class ViCompileView : UserControl
 {
-    private static readonly Color Bg=Color.FromArgb(15,19,26), Surface=Color.FromArgb(25,32,43),
-        Track=Color.FromArgb(46,57,72), Accent=Color.FromArgb(139,232,198),
-        Fore=Color.FromArgb(247,250,253), Muted=Color.FromArgb(164,179,196);
-    private readonly Font brand=new Font("Segoe UI Semibold",24), heading=new Font("Segoe UI Semibold",17),
-        countFont=new Font("Segoe UI Semibold",29), normal=new Font("Segoe UI",11), small=new Font("Segoe UI",9);
+    private static readonly Color Bg=Color.FromArgb(69,36,86), Surface=Color.FromArgb(90,46,99),
+        Track=Color.FromArgb(105,60,117), Accent=Color.FromArgb(253,116,175),
+        Fore=Color.FromArgb(255,255,255), Muted=Color.FromArgb(220,192,226);
+    private readonly Font brand=new Font("Bahnschrift SemiBold Condensed",24), heading=new Font("Bahnschrift SemiBold Condensed",17),
+        countFont=new Font("Bahnschrift SemiBold Condensed",29), normal=new Font("Verdana",11), small=new Font("Verdana",9);
     private Stopwatch elapsed=new Stopwatch();
     internal long Done=-1, Total=-1, Loaded=-1, Compiled=-1, Cached=-1, Written=-1;
     internal string Stage="Checking local runtime", Detail="All processing takes place on this PC.";
@@ -130,8 +130,9 @@ internal sealed class ViCompileView : UserControl
             if(m.Success&&long.TryParse(m.Groups[1].Value,out n)&&long.TryParse(m.Groups[2].Value,out t)&&t>0){
                 Done=n;Total=startup&&Discovery?-1:t;
                 if(startup){
-                    Stage=Discovery?"Discovering local pipelines":"Restoring local cache";Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");Cached=ViPreparationGate.Number(line,"cached");
-                    Detail=Discovery?"Observed count is growing; real startup must finish before completion.":"Cached entries are not recompilations. New recipes are stored locally.";
+                    Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");Cached=ViPreparationGate.Number(line,"cached");
+                    Stage=Discovery?"Discovering local pipelines":Compiled>0?"Compiling and restoring pipelines":"Restoring local cache";
+                    Detail=Discovery?"Observed count is growing; real startup must finish before completion.":Compiled>0?"Missing or changed pipelines are being compiled and saved to the local cache.":"Recreating cached pipeline objects; no new compiles reported.";
                 }else{Discovery=false;Stage="Preparing recorded pipelines";Detail="Verifying the known set before starting the game.";}
             }else if(line.StartsWith("Creating a new local pipeline cache",StringComparison.Ordinal)){
                 Discovery=true;Done=Total=-1;Stage="First-run cache discovery";Detail="A fresh cache learns the title's pipelines during initialization.";

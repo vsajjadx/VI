@@ -48,12 +48,38 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_DLSS_PRESET","DLSS model","Display","default","default","Native NGX preset.","default","Default","k","K","j","J","m","M","l","L"),
         new ViOptionSpec("VI_MOUSE_CAPTURE","Input source","Input","auto","auto","Select native automatic input, mouse and keyboard, or controller.","auto","Auto","1","Mouse + keyboard","0","Controller"),
         new ViOptionSpec("VI_WHEEL_MODE","Mouse wheel","Input","weapon","weapon","VI scroll opens the weapon wheel; Native uses original cycling.","weapon","VI weapon wheel","native","Native cycling"),
-        new ViOptionSpec("LARP_EXPOSURE","Exposure","Lighting","0.0","0.0","Native exposure; no extra lighting effect.","-1.0","-1 EV","-0.5","-0.5 EV","0.0","Default","+0.5","+0.5 EV","+1.0","+1 EV"),
+        new ViOptionSpec("LARP_EXPOSURE","Exposure","Lighting","0.0","0.0","Native exposure; no extra lighting effect.","-2.0","-2 EV","-1.5","-1.5 EV","-1.0","-1 EV","-0.75","-0.75 EV","-0.5","-0.5 EV","-0.25","-0.25 EV","0.0","Default","+0.25","+0.25 EV","+0.5","+0.5 EV","+0.75","+0.75 EV","+1.0","+1 EV","+1.5","+1.5 EV","+2.0","+2 EV"),
         new ViOptionSpec("LARP_TEXTURE_DETAIL","Texture detail","Lighting","full","full","Native streamed texture detail.","full","Full","1 level down","One level down","2 levels down","Two levels down"),
         new ViOptionSpec("LARP_REFLEX","NVIDIA Reflex","Performance","boost","on","Native NVIDIA latency mode.","off","Off","on","On","boost","Boost"),
         new ViOptionSpec("LARP_MOUSE_CAMERA","Mouse camera","Compatibility","direct","direct","Native direct camera or right stick.","direct","Direct 1:1","stick","Right stick"),
         new ViOptionSpec("LARP_MAP_MOUSE","World map mouse","Compatibility","default","default","Native map wheel zoom or normal pointer.","default","Pointer","wheel","Wheel zoom"),
-        new ViOptionSpec("VI_CONTROL_LAYOUT","Key bindings","Compatibility","vi","vi","VI uses the controller diagram; Native uses controls.ini and F11 rebinding.","vi","VI custom mapping","native","Native controls"),
+        new ViOptionSpec("VI_CONTROL_LAYOUT","Key bindings","Compatibility","vi","vi","VI uses the controller diagram; F1 can edit both the active VI and native layouts.","vi","VI custom mapping","native","Native controls"),
+        new ViOptionSpec("VI_NATIVE_hud_placement","HUD placement","Restart rendering","default","default","Experimental radar placement on native ultrawide output. Applied on next launch; no in-game frame reset.","default","Game default","centered","centered","screen edges","screen edges"),
+        new ViOptionSpec("VI_NATIVE_hud_scale","HUD scale","Restart rendering","default","default","Experimental radar size, anchored at the bottom left. Applied on next launch; no in-game frame reset.","default","Game default","50%","50%","75%","75%","100%","100%","125%","125%","150%","150%"),
+        new ViOptionSpec("VI_NATIVE_nvapi_cvv","NVAPI CPU-Visible VRAM (CVV)","Restart rendering","default","default","Opt-in NVIDIA NVAPI CPU-visible VRAM for NVIDIA GPUs with Resizable BAR / expanded BAR1 (> 256 MiB) when D3D12 GPU_UPLOAD is unavailable (e.g. RTX 20 Turing or Windows 10 / pre-24H2 RTX 30/40/50). Off by default; takes effect on next start. Applied on next launch; no in-game frame reset.","default","Game default","off","off","on","on"),
+        new ViOptionSpec("VI_NATIVE_scaling_mode","Render scale (title's)","Restart rendering","default","default","The title's own render size as a part of the output size; while DLSS or FSR upscales its size is used instead. Applied on next launch; no in-game frame reset.","default","Game default","1/1","1/1","1/2","1/2","2/3","2/3","3/4","3/4","4/5","4/5","5/6","5/6","7/8","7/8","9/10","9/10","11/12","11/12","14/15","14/15","29/30","29/30"),
+        new ViOptionSpec("VI_NATIVE_taa","Temporal anti-aliasing","Restart rendering","2","default","The title's temporal anti-aliasing: 0 turns it off, above 0 on. Under DLSS, FSR and DittoSR the title already runs its FidelityFX path instead of its own TAA2 pass, so leave it at default (the title's own value). Applied on next launch; no in-game frame reset.","default","Game default","0","0","1","1","2","2"),
+        new ViOptionSpec("VI_NATIVE_motion_blur","Motion blur","Restart rendering","on","default","The title's motion blur. Applied on next launch; no in-game frame reset.","default","Game default","off","off","on","on"),
+        new ViOptionSpec("VI_NATIVE_sync_interval","Sync interval","Restart rendering","1","default","Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0. Applied on next launch; no in-game frame reset.","default","Game default","1","1","2","2","3","3","4","4"),
+        new ViOptionSpec("VI_NATIVE_directional_shadow_quality","Sun shadow quality","Restart rendering","low","default","Quality of the sun's shadows. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_global_illumination_quality","Global illumination quality","Restart rendering","low","default","Quality of the global illumination. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_local_shadow_quality","Local shadow quality","Restart rendering","low","default","Quality of the shadows of local lights. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_mirror_quality","Mirror quality","Restart rendering","low","default","Quality of mirror reflections. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_reflection_quality","Reflection quality","Restart rendering","low","default","Quality of reflections. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_subsurface_scatter_quality","Subsurface scattering","Restart rendering","low","default","Quality of subsurface scattering (skin and the like). Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_decoration_resolution_shift","Decoration texture shift","Restart rendering","default","default","Resolution of decoration textures, as a power-of-two shift down. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","0","0","1","1","2","2","3","3"),
+        new ViOptionSpec("VI_NATIVE_deepsurface_quality","Deep surface quality","Restart rendering","low","default","Quality of deep surfaces (snow, mud, sand that deforms). Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_shadow_soft_shadows","Soft shadows","Restart rendering","low","default","Soft shadows. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_volumetrics_lighting_quality","Volumetric lighting quality","Restart rendering","low","default","Quality of the lighting of volumetric effects. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_volumetrics_raymarch_resolution_unclamped","Volumetric full resolution","Restart rendering","off","default","Ray marching of volumetric effects at an unclamped resolution. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","off","off","on","on"),
+        new ViOptionSpec("VI_NATIVE_water_lighting_quality","Water lighting quality","Restart rendering","low","default","Quality of the lighting of water. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_water_simulation_quality","Water simulation quality","Restart rendering","low","default","Quality of the water simulation. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_CONTROL_vehicle_auto_center","Vehicle auto-center","Controller","1","1","Camera preference on launch; F1 can change it when the live hook exists.","1","On","auto","Auto","0","Off"),
+        Toggle("VI_NATIVE_CONTROL_keyboard_driving","Keyboard driving hook","Controller",false,false,"Requires a new game process."),
+        new ViOptionSpec("LARP_FG_BACKEND","DLSS FG integration","Performance","ngx","ngx","Select NGX or Streamline before starting.","ngx","NGX","streamline","Streamline"),
+        Toggle("LARP_MFG_UNLOCKER","Optional MFG integration","Compatibility",false,false,"Existing optional engine integration. Does not install third-party files."),
+        Toggle("LARP_NO_ADVISOR","Disable advisor","Compatibility",false,false,"Controls startup advisor."),
+        Toggle("LARP_STRETCH","Stretch output","Compatibility",false,false,"Apply display stretching at startup."),
         Toggle("LARP_HEAP_AHEAD","Heap ahead","Performance",false,false,"Preallocate GPU heaps ahead of demand. Experimental."),
         Toggle("LARP_COPY_SLABS","Copy slabs","Performance",false,false,"Reuse small buffer allocations. Experimental."),
         Toggle("LARP_ONE_MAKER","Single copy maker","Performance",false,false,"Avoid duplicate concurrent copy creation."),
@@ -67,10 +93,10 @@ internal sealed class ViOptionSpec
         Toggle("LARP_CULL_FIRST","Protect culling pipelines","Performance",true,true,"Do not skip required visibility or depth pyramid work."),
         new ViOptionSpec("LARP_PIPELINE_WAIT_MS","Late graphics wait budget","Performance","8","0","Original engine wait policy; 0 uses native default.","0","Native default","2","2 ms","4","4 ms","8","8 ms","16","16 ms"),
         new ViOptionSpec("LARP_PRELOAD_THREADS","Startup compile workers","Performance","max","max","Native prewarm workers.","medium","Medium","high","High","max","Maximum"),
-        Toggle("LARP_VI_FPS_HUD","FPS counter","Performance",true,false,"F10 or F1 controls the native small FPS panel."),
+        new ViOptionSpec("VI_PERF_SIZE","Startup performance panel","Performance","1","1","Change it live using F1, F9 or F10.","0","Off","1","Compact FPS","2","Detailed"),
         Toggle("LARP_KEEP_DRAWN_PIPELINES","Keep drawn pipelines","Performance",true,true,"Original hot drawn PSO residency."),
         new ViOptionSpec("LARP_SUBRENDER_WORKERS","Recording threads","Performance","default","default","Original engine option.","default","Default","5","5","6","6","7","7","8","8"),
-        new ViOptionSpec("VI_STREAM_BUDGET_MB","Streamed texture/geometry budget","Memory","5000","2500","Native streaming budget, MB.","default","Game default","2000","2000 MB","2500","2500 MB","3000","3000 MB","4000","4000 MB","5000","5000 MB"),
+        new ViOptionSpec("VI_STREAM_BUDGET_MB","Streamed texture/geometry budget","Memory","5000","2500","Native streaming budget, MB.","default","Game default","2000","2000 MB","2500","2500 MB","3000","3000 MB","4000","4000 MB","5000","5000 MB","6000","6000 MB"),
         new ViOptionSpec("VI_CARD_BUDGET_MB","VRAM budget","Memory","default","default","Native host budget, MB.","default","System budget","6144","6 GiB","8192","8 GiB","9216","9 GiB","10240","10 GiB","12288","12 GiB"),
         Toggle("LARP_HDR","HDR10","Compatibility",false,false,"Enable only on compatible displays."),
         Toggle("LARP_DS_TRIGGERS","Adaptive triggers (DualSense)","Controller",true,false,"Native HID adaptive trigger effects."),
@@ -241,13 +267,16 @@ internal static class ViRuntime {
         if(s.Resolution=="1440"||s.Resolution=="1080to1440")s.Resolution="s-1440";
         if(!new[]{"s-720","1080","s-1440","4k"}.Contains(s.Resolution))s.Resolution="1080";
         if(s.Profile=="series-s"&&s.Resolution=="4k")s.Resolution="s-1440";
-        if(!new[]{"off","dlaa","quality","balanced","performance","fsr-native","fsr-quality","fsr-balanced","fsr-performance","ditto-quality"}.Contains(s.Dlss))s.Dlss="quality";
+        if(!new[]{"off","dlaa","ultra quality","quality","balanced","performance","ultra performance","fsr-native","fsr-ultra quality","fsr-quality","fsr-balanced","fsr-performance","fsr-ultra performance","ditto-native","ditto-ultra quality","ditto-quality","ditto-balanced","ditto-performance","ditto-ultra performance"}.Contains(s.Dlss))s.Dlss="quality";
         if(!new[]{"auto","dlss","fsr","mvfg","ditto"}.Contains(s.FramegenType)||OlderRtx&&s.FramegenType=="dlss")s.FramegenType="auto";
         s.Framegen=s.Framegen<2||s.Dlss=="off"?0:Math.Min(s.Framegen,MaxFg(s.FramegenType));
         s.Fps=Math.Max(1,Math.Min(1000,s.Fps));
         s.MouseSensitivity=Math.Max(25,Math.Min(650,s.MouseSensitivity??100));
         s.MouseAimSensitivity=Math.Max(10,Math.Min(200,s.MouseAimSensitivity??100));
+        if(s.AdvancedOptions==null)s.AdvancedOptions=new Dictionary<string,string>();
+        if(!s.AdvancedOptions.ContainsKey("VI_PERF_SIZE"))s.AdvancedOptions["VI_PERF_SIZE"]=s.FpsHud?"1":"0";
         s.AdvancedOptions=NormalizeAdvanced(s.AdvancedOptions);
+        s.FpsHud=s.AdvancedOptions["VI_PERF_SIZE"]!="0";
         s.AdvancedOptions["LARP_VI_FPS_HUD"]=s.FpsHud?"1":"0";
         s.CacheDirectory=Cache(s);s.NightFill=false;
         if(s.MouseBindings==null)s.MouseBindings=DefaultMouseBindings();
@@ -264,17 +293,31 @@ internal static class ViRuntime {
         if(String.IsNullOrWhiteSpace(s.GamePath)&&File.Exists(Path.Combine(Root,"game-dir.txt")))s.GamePath=File.ReadAllText(Path.Combine(Root,"game-dir.txt")).Trim();
         if(String.IsNullOrWhiteSpace(s.GamePath)&&File.Exists(Path.Combine(Root,TitleExe)))s.GamePath=Path.Combine(Root,TitleExe);
         Normalize(s);
+        // Native restart keys are owned by settings.ini. Import existing
+        // values when upgrading, including values selected before this UI.
+        var native=ReadIni(LiveIni);
+        var controlValues=ReadIni(Controls);
+        foreach(var spec in ViOptionSpec.All){
+            string current;
+            if(spec.Key.StartsWith("VI_NATIVE_CONTROL_",StringComparison.Ordinal)){
+                if(controlValues.TryGetValue(spec.Key.Substring(18),out current))s.AdvancedOptions[spec.Key]=spec.Normalize(current,false);
+            }else if(spec.Key.StartsWith("VI_NATIVE_",StringComparison.Ordinal)&&native.TryGetValue(spec.Key.Substring(10),out current))
+                s.AdvancedOptions[spec.Key]=spec.Normalize(current,false);
+        }
         DateTime stamp=existing?File.GetLastWriteTimeUtc(Config):DateTime.MaxValue;
         string x;int n;double z;
         if(File.Exists(LiveIni)&&File.GetLastWriteTimeUtc(LiveIni)>stamp){
             var ini=ReadIni(LiveIni);
             if(ini.TryGetValue("frame_generation",out x)){if(x=="off")s.Framegen=0;else if(Int32.TryParse(x.TrimEnd('x'),out n))s.Framegen=n;}
-            if(ini.TryGetValue("frame_rate",out x)&&Int32.TryParse(x,out n)&&(new[]{30,40,60}.Contains(s.Fps)||n!=60))s.Fps=n;
+            if(ini.TryGetValue("frame_rate",out x)&&Int32.TryParse(x,out n)){
+                string schema;bool unified=ReadIni(PanelFile).TryGetValue("VI_MENU_SCHEMA",out schema)&&schema=="2";
+                if(unified||new[]{30,40,60}.Contains(s.Fps)||n!=60)s.Fps=n;
+            }
             if(ini.TryGetValue("frame_generator",out x))s.FramegenType=x=="default"?"auto":x;
             if(ini.TryGetValue("resolution",out x))s.Resolution=x=="1280x720"?"s-720":x=="2560x1440"?"s-1440":x=="3840x2160"?"4k":"1080";
             string backend,mode;
             if(ini.TryGetValue("upscaler",out backend)&&ini.TryGetValue("upscaler_mode",out mode))
-                s.Dlss=backend=="off"?"off":backend=="fsr"?"fsr-"+mode:backend=="dittosr"?"ditto-quality":mode=="native"?"dlaa":mode;
+                s.Dlss=backend=="off"?"off":backend=="fsr"?"fsr-"+mode:backend=="dittosr"?"ditto-"+mode:mode=="native"?"dlaa":mode;
             foreach(var pair in new[]{new[]{"exposure","LARP_EXPOSURE"},new[]{"texture_detail","LARP_TEXTURE_DETAIL"},new[]{"reflex","LARP_REFLEX"}})
                 if(ini.TryGetValue(pair[0],out x))s.AdvancedOptions[pair[1]]=x;
         }
@@ -282,18 +325,22 @@ internal static class ViRuntime {
             var c=ReadIni(Controls);
             if(c.TryGetValue("sensitivity",out x)&&Double.TryParse(x,NumberStyles.Float,CultureInfo.InvariantCulture,out z))s.MouseSensitivity=(int)Math.Round(z*100);
             if(c.TryGetValue("ads_sensitivity",out x)&&Double.TryParse(x,NumberStyles.Float,CultureInfo.InvariantCulture,out z))s.MouseAimSensitivity=(int)Math.Round(z*100);
+            if(c.TryGetValue("enabled",out x))s.MouseKeyboard=x!="0";
             if(c.TryGetValue("invert_y",out x))s.AdvancedOptions["LARP_MOUSE_INVERT_Y"]=x;
             if(c.TryGetValue("wheel_invert",out x))s.AdvancedOptions["LARP_WHEEL_SCROLL_INVERT"]=x;
         }
         if(File.Exists(PanelFile)&&File.GetLastWriteTimeUtc(PanelFile)>stamp){
             var c=ReadIni(PanelFile);
-            if(c.TryGetValue("VI_FPS_HUD",out x))s.FpsHud=x=="1";
+            if(c.TryGetValue("VI_FPS_HUD",out x))s.AdvancedOptions["VI_PERF_SIZE"]=x=="1"?"1":"0";
+            if(c.TryGetValue("VI_PERF_SIZE",out x)&&new[]{"0","1","2"}.Contains(x))s.AdvancedOptions["VI_PERF_SIZE"]=x;
+            if(c.TryGetValue("VI_FULLSCREEN",out x)&&new[]{"0","1"}.Contains(x))s.AdvancedOptions["VI_FULLSCREEN"]=x;
+            if(c.TryGetValue("VI_BINDINGS",out x)){var bindings=DecodeMouseBindings(x);if(bindings!=null)s.MouseBindings=bindings;}
         }
         Normalize(s);if(ProfileOverride!=null)s.Profile=ProfileOverride;return s;
     }
     private static string Resolution(string r){return r=="s-720"?"1280x720":r=="s-1440"?"2560x1440":r=="4k"?"3840x2160":"1920x1080";}
     private static string Backend(ViSettings s){return s.Dlss=="off"?"off":s.Dlss.StartsWith("fsr-")?"fsr":s.Dlss.StartsWith("ditto-")?"dittosr":"dlss";}
-    private static string UpscaleMode(ViSettings s){return s.Dlss=="dlaa"?"native":s.Dlss.StartsWith("fsr-")?s.Dlss.Substring(4):s.Dlss.StartsWith("ditto-")?"quality":s.Dlss=="off"?"quality":s.Dlss;}
+    private static string UpscaleMode(ViSettings s){return s.Dlss=="dlaa"?"native":s.Dlss.StartsWith("fsr-")?s.Dlss.Substring(4):s.Dlss.StartsWith("ditto-")?s.Dlss.Substring(6):s.Dlss=="off"?"quality":s.Dlss;}
     private static string FgBackend(ViSettings s){return s.FramegenType=="auto"?(OlderRtx?"fsr":"default"):s.FramegenType;}
     private static string FgValue(ViSettings s){return s.Framegen==0?"off":s.Framegen+"x";}
     private static bool AnyEngine(){
@@ -313,9 +360,15 @@ internal static class ViRuntime {
             string selected=Path.Combine(Root,"VI-Selected-Profile.ini");
             if(File.Exists(selected))WriteAtomic(LiveIni,File.ReadAllText(selected));
         }
-        WriteIni(LiveIni,new Dictionary<string,string>{{"resolution",Resolution(s.Resolution)},{"frame_rate",new[]{30,40,60}.Contains(s.Fps)?s.Fps.ToString(CultureInfo.InvariantCulture):"60"},{"upscaler",Backend(s)},{"upscaler_mode",UpscaleMode(s)},{"frame_generation",FgValue(s)},{"frame_generator",FgBackend(s)},{"exposure",a["LARP_EXPOSURE"]},{"texture_detail",a["LARP_TEXTURE_DETAIL"]},{"reflex",a["LARP_REFLEX"]}});
-        WriteIni(Controls,new Dictionary<string,string>{{"sensitivity",(s.MouseSensitivity.Value/100.0).ToString(CultureInfo.InvariantCulture)},{"ads_sensitivity",(s.MouseAimSensitivity.Value/100.0).ToString(CultureInfo.InvariantCulture)},{"invert_y",a["LARP_MOUSE_INVERT_Y"]},{"wheel_invert",a["LARP_WHEEL_SCROLL_INVERT"]},{"enabled",s.MouseKeyboard?"1":"0"}});
-        WriteIni(PanelFile,new Dictionary<string,string>{{"VI_MOUSE_PERCENT",s.MouseSensitivity.Value.ToString()},{"VI_AIM_PERCENT",s.MouseAimSensitivity.Value.ToString()},{"VI_FRAMEGEN",s.Framegen.ToString()},{"VI_FPS_HUD",s.FpsHud?"1":"0"}});
+        var native=new Dictionary<string,string>{{"resolution",Resolution(s.Resolution)},{"frame_rate",s.Fps.ToString(CultureInfo.InvariantCulture)},{"upscaler",Backend(s)},{"upscaler_mode",UpscaleMode(s)},{"frame_generation",FgValue(s)},{"frame_generator",FgBackend(s)},{"exposure",a["LARP_EXPOSURE"]},{"texture_detail",a["LARP_TEXTURE_DETAIL"]},{"reflex",a["LARP_REFLEX"]}};
+        var controls=new Dictionary<string,string>{{"sensitivity",(s.MouseSensitivity.Value/100.0).ToString(CultureInfo.InvariantCulture)},{"ads_sensitivity",(s.MouseAimSensitivity.Value/100.0).ToString(CultureInfo.InvariantCulture)},{"invert_y",a["LARP_MOUSE_INVERT_Y"]},{"wheel_invert",a["LARP_WHEEL_SCROLL_INVERT"]},{"enabled",s.MouseKeyboard?"1":"0"}};
+        foreach(var kv in a){
+            if(kv.Key.StartsWith("VI_NATIVE_CONTROL_",StringComparison.Ordinal))controls[kv.Key.Substring(18)]=kv.Value;
+            else if(kv.Key.StartsWith("VI_NATIVE_",StringComparison.Ordinal))native[kv.Key.Substring(10)]=kv.Value;
+        }
+        WriteIni(LiveIni,native);
+        WriteIni(Controls,controls);
+        WriteIni(PanelFile,new Dictionary<string,string>{{"VI_MOUSE_PERCENT",s.MouseSensitivity.Value.ToString()},{"VI_AIM_PERCENT",s.MouseAimSensitivity.Value.ToString()},{"VI_FRAMEGEN",s.Framegen.ToString()},{"VI_FPS_HUD",s.FpsHud?"1":"0"},{"VI_PERF_SIZE",a["VI_PERF_SIZE"]},{"VI_MENU_SCHEMA","2"},{"VI_FULLSCREEN",a["VI_FULLSCREEN"]},{"VI_BINDINGS",EncodeMouseBindings(s.MouseBindings)}});
         if(!String.IsNullOrWhiteSpace(s.GamePath))WriteAtomic(Path.Combine(Root,"game-dir.txt"),Path.GetDirectoryName(Game(s))+"\r\n");
         WriteIni(Path.Combine(Root,"options.ini"),new Dictionary<string,string>{{"frame_rate",s.Fps.ToString()},{"stream_budget",a["VI_STREAM_BUDGET_MB"]=="default"?"2500":a["VI_STREAM_BUDGET_MB"]}});
     }
@@ -329,10 +382,23 @@ internal static class ViRuntime {
         if(arg.IndexOfAny(new[]{'\0','\r','\n'})>=0)throw new ArgumentException("Invalid argument.");
         return "\""+Regex.Replace(arg,"(\\\\*)(\"|$)",m=>m.Groups[1].Value+m.Groups[1].Value+(m.Groups[2].Length==0?"":"\\\""))+"\"";
     }
+    internal static Dictionary<string,int[]> DecodeMouseBindings(string raw){
+        var result=DefaultMouseBindings().ToDictionary(p=>p.Key,p=>new int[0],StringComparer.Ordinal);
+        if(raw=="none")return result;
+        var seen=new HashSet<int>();
+        foreach(string item in raw.Split(',')){
+            var parts=item.Split(':');int k;int[] keys;
+            if(parts.Length!=2||!Int32.TryParse(parts[0],NumberStyles.None,CultureInfo.InvariantCulture,out k)||k<=0||k>255||
+               new[]{0x70,0x71,0x72,0x74,0x75,0x76,0x77,0x78,0x79,0x7a}.Contains(k)||!seen.Add(k)||
+               !result.TryGetValue(parts[1],out keys)||keys.Length>=3)return null;
+            result[parts[1]]=keys.Concat(new[]{k}).ToArray();
+        }
+        return result;
+    }
     private static string EncodeMouseBindings(Dictionary<string,int[]> bindings){
         var used=new HashSet<int>();var list=new List<string>();
         foreach(string name in DefaultMouseBindings().Keys){int[] codes;if(!bindings.TryGetValue(name,out codes)||codes==null)continue;foreach(int k in codes)
-            if(k>0&&k<=255&&k!=0x70&&k!=0x71&&k!=0x78&&k!=0x79&&k!=0x7a&&used.Add(k))list.Add(k.ToString(CultureInfo.InvariantCulture)+":"+name);}
+            if(k>0&&k<=255&&!new[]{0x70,0x71,0x72,0x74,0x75,0x76,0x77,0x78,0x79,0x7a}.Contains(k)&&used.Add(k))list.Add(k.ToString(CultureInfo.InvariantCulture)+":"+name);}
         return list.Count==0?"none":String.Join(",",list);
     }
     internal static ProcessStartInfo StartInfo(ViSettings s,IEnumerable<string> args,bool capture){
@@ -351,7 +417,7 @@ internal static class ViRuntime {
         env["LARP_CONTROLS_INI"]=Controls;
         env["LARP_VI_LIVE_FILE"]=PanelFile;
         env["LARP_VI_F2_FG"]=s.FramegenReady||s.Framegen>0?"1":"0";
-        env["LARP_PERF_OVERLAY"]=s.FpsHud?"mini":"off";
+        env["LARP_PERF_OVERLAY"]=s.AdvancedOptions["VI_PERF_SIZE"]=="2"?"medium":s.FpsHud?"mini":"off";
         env["LARP_DISPLAY_MODE"]=s.AdvancedOptions["VI_FULLSCREEN"]=="1"?"borderless":"windowed";
         env["LARP_CONTROLS"]=!s.MouseKeyboard||s.AdvancedOptions["VI_MOUSE_CAPTURE"]=="0"?"pad":s.AdvancedOptions["VI_MOUSE_CAPTURE"]=="1"?"mnk":"auto";
         env["LARP_VI_WHEEL_MODE"]=s.AdvancedOptions["VI_WHEEL_MODE"];

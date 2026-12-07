@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as kb;
@@ -13,22 +13,21 @@ use windows_sys::core::w;
 use super::mouse;
 use larp_gpu::{dlssfg,overlay::perf};
 
-const W: i32 = 568;
-const H: i32 = 412;
-const BG: u32 = rgb(16, 20, 29);
-const SURFACE: u32 = rgb(29, 35, 48);
-const BORDER: u32 = rgb(52, 65, 81);
-const TEXT: u32 = rgb(241, 245, 249);
-const MUTED: u32 = rgb(157, 176, 199);
-const ACCENT: u32 = rgb(68, 208, 192);
-const DARK: u32 = rgb(9, 32, 35);
-const DIM: u32 = rgb(87, 100, 115);
-const TRACK_X: i32 = 273;
-const TRACK_W: i32 = 206;
-const FIRST_Y: i32 = 115;
-const ROW_H: i32 = 56;
-const APPLY_Y: i32 = 355;
-const PANEL_CLASS: windows_sys::core::PCWSTR = w!("VI.LiveSettings.Panel.v1");
+const W:i32=1120;
+const H:i32=690;
+const BORDER:u32=rgb(143,102,151);
+const TEXT:u32=rgb(255,255,255);
+const MUTED:u32=rgb(220,192,226);
+const ACCENT:u32=rgb(253,116,175);
+const DARK:u32=rgb(36,0,56);
+const IVORY:u32=rgb(251,243,237);
+const DIM:u32=rgb(184,156,192);
+const FIRST_Y:i32=143;
+const ROW_H:i32=47;
+const VISIBLE:usize=10;
+const LIST_RIGHT:i32=665;
+const TABS:&[&str]=&["Display","Controls","Bindings","HUD","Frames","Quality","Shadows","Textures","Water"];
+const PANEL_CLASS:windows_sys::core::PCWSTR=w!("VI.UnifiedSettings.Panel.v2");
 
 const fn rgb(r: u32, g: u32, b: u32) -> u32 { r | g << 8 | b << 16 }
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -59,129 +58,199 @@ pub(super) fn hotkeys(keys:&[super::KeyState]){
         }
         if ACTIVE.load(Ordering::Acquire)||crate::settings::is_open()||larp_gpu::pipeline::holding_input(){continue}
         if i==1&&std::env::var("LARP_VI_F2_FG").is_ok_and(|v|v=="0"){continue}
-        if i==2{let on=!perf::fps_line_visible();if save_values(&[("VI_FPS_HUD",if on{"1"}else{"0"}.into())]).is_ok(){perf::set_fps_line(on);}continue}
+        if i==2{let on=!perf::fps_line_visible();if save_values(&[("VI_FPS_HUD",if on{"1"}else{"0"}.into()),("VI_PERF_SIZE",if on{"1"}else{"0"}.into())]).is_ok(){perf::set_fps_line(on);}continue}
         let current=dlssfg::vi_requested_multiplier();let next=if current>0{LAST_FG.store(current-1,Ordering::Relaxed);0}else{let max=dlssfg::offered().ok().map(|(_,n)|n).unwrap_or(0);if max==0{continue}LAST_FG.load(Ordering::Relaxed).clamp(1,max)+1};
         match crate::settings::vi_set_multiplier(next){Ok(n)=>{if let Err(e)=save_values(&[("VI_FRAMEGEN",n.to_string())]){tracing::warn!(error=%e,"VI F2 preference not saved");}tracing::info!(multiplier=n,"VI F2 frame generation requested");},Err(e)=>tracing::warn!(error=%e,"VI F2 unavailable")}
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Values {
-    mouse: u32,
-    aim: u32,
-    fg: u32,
-    hud: bool,
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Action {
+    Native(&'static str), Mouse, Aim, Fg, Enabled, Invert, Wheel, Center,
+    Mode, Perf, Panel(&'static str), Profile, NativeBind(&'static str),
+    ViBind(&'static str,usize), ResetControls,
 }
-impl Values {
-    fn current() -> Self {
-        let (mouse,aim)=mouse::vi_sensitivity();
-        Self {mouse,aim,fg:dlssfg::vi_requested_multiplier(),hud:perf::fps_line_visible()}
+#[derive(Clone)]
+struct LiveRow {
+    action:Action, tab:usize, label:String, help:String,
+    choices:Vec<String>, value:usize, shown:String, editable:bool,
+}
+impl LiveRow {
+    fn choice(action:Action,tab:usize,label:&str,help:&str,choices:Vec<String>,current:&str,editable:bool)->Self{
+        let mut choices=choices;
+        if matches!(action,Action::Mouse|Action::Aim)&&!choices.iter().any(|v|v==current){
+            choices.push(current.to_owned());choices.sort_by_key(|v|v.parse::<u32>().unwrap_or(0));
+        }
+        let value=choices.iter().position(|x|x==current).unwrap_or_else(||{choices.push(current.to_owned());choices.len()-1});
+        Self{action,tab,label:label.into(),help:help.into(),choices,value,shown:current.into(),editable}
     }
 }
-
+fn strings(x:&[&str])->Vec<String>{x.iter().map(|s|s.to_string()).collect()}
+fn toggle_row(action:Action,tab:usize,label:&str,help:&str,on:bool,editable:bool)->LiveRow{
+    LiveRow::choice(action,tab,label,help,strings(&["off","on"]),if on{"on"}else{"off"},editable)
+}
+fn tab_for(key:&str)->usize{
+    if key.contains("shadow")||key.starts_with("rt_")||key=="bvh_quality"{6}
+    else if key.starts_with("water")||key.starts_with("volumetrics"){8}
+    else if key.starts_with("tex_")||key.contains("lod")||key.contains("texture")||key.contains("mip")||key.contains("cull")||key.contains("decoration"){7}
+    else if matches!(key,"frame_rate"|"frame_generator"|"reflex"|"motion_blur_limit"|"motion_blur_scale"){4}
+    else if key.starts_with("hud_"){3}
+    else if key=="first_person"{1}
+    else if matches!(key,"language"|"gamma"|"exposure"|"upscaler_sharpening"){0}
+    else{5}
+}
+fn panel_choice(key:&str,default:&str)->String{
+    crate::settings::vi_panel_value(key).or_else(||std::env::var(format!("LARP_{}",key.to_ascii_uppercase())).ok()).unwrap_or_else(||default.into())
+}
+fn make_rows()->Vec<LiveRow>{
+    let mut rows=Vec::new();
+    let (look,aim)=mouse::vi_sensitivity();
+    let sensitivity=|a, label, value, min, max| LiveRow::choice(a,1,label,"Changes camera sensitivity immediately; saved for the next launch.",(min..=max).step_by(5).map(|n:u32|n.to_string()).collect(),&format!("{value}"),mouse::mnk_enabled());
+    rows.push(sensitivity(Action::Mouse,"Mouse sensitivity",look,25,650));
+    rows.push(sensitivity(Action::Aim,"Aim sensitivity",aim,10,200));
+    rows.push(toggle_row(Action::Enabled,1,"Mouse and keyboard","Enable the mouse and keyboard mapping (controller-only startup mode cannot be overridden).",mouse::live_enabled(),true));
+    rows.push(toggle_row(Action::Invert,1,"Invert mouse Y","Invert vertical camera movement.",mouse::look_invert_y(),true));
+    rows.push(toggle_row(Action::Wheel,1,"Invert wheel scroll","Reverse the mouse wheel.",mouse::wheel_invert(),true));
+    rows.push(LiveRow::choice(Action::Center,1,"Vehicle camera auto-center","Available live only when the camera hook is installed; otherwise change this before launching.",strings(&["on","auto","off"]),mouse::vehicle_auto_center_mode().as_str(),crate::vehicle::auto_center_hook_active()));
+    let mode=crate::settings::vi_panel_value("display_mode").or_else(||std::env::var("LARP_DISPLAY_MODE").ok()).unwrap_or_else(||"borderless".into());
+    rows.push(LiveRow::choice(Action::Mode,0,"Window mode","Switch windowed / borderless without recreating the renderer.",strings(&["windowed","borderless"]),&mode,true));
+    rows.push(LiveRow::choice(Action::Fg,4,"Frame generation","Uses the prepared backend. Displayed frames and real render FPS are separate.",fg_values().iter().map(|n|if *n==0{"off".into()}else{format!("{n}x")}).collect(),&if dlssfg::vi_requested_multiplier()==0{"off".into()}else{format!("{}x",dlssfg::vi_requested_multiplier())},fg_kind().is_some()));
+    let mode=match perf::size(){perf::Size::Off=>"off",perf::Size::Small=>"mini",perf::Size::Medium=>"medium"};
+    rows.push(LiveRow::choice(Action::Perf,3,"Performance panel","Off, compact FPS, or detailed performance metrics.",strings(&["off","mini","medium"]),mode,true));
+    for (k,label,choices,default) in [
+        ("panel_corner","Panel position",&["top-left","top-right","bottom-left","bottom-right"][..],"top-left"),
+        ("panel_scale","Panel scale",&["50","60","70","80","90","100","110","120","130","140","150"][..],"100"),
+        ("panel_opacity","Panel opacity",&["0","25","50","75","100"][..],"50"),
+        ("panel_color","Panel color",&["black","plum","graphite","navy","petrol","forest","wine","violet","brown","midnight"][..],"black"),
+        ("panel_small_detail","Panel frame-time detail",&["0","1"][..],"1"),
+    ]{
+        rows.push(LiveRow::choice(Action::Panel(k),3,label,"Applies to the performance panel immediately and persists.",strings(choices),&panel_choice(k,default),true));
+    }
+    for o in crate::settings::vi_live_options(){
+        let mut help=o.about.to_owned();
+        if o.experimental{help.push_str(" Experimental title setting; visual or performance impact is not yet verified.");}
+        if !o.editable{help.push_str(" Not available live for this title layout; change before launch.");}
+        rows.push(LiveRow{action:Action::Native(o.key),tab:tab_for(o.key),label:o.label.into(),help,choices:o.choices,value:o.current,shown:o.shown,editable:o.editable});
+    }
+    if mouse::vi_has_bindings(){
+        for (action,slot,shown) in mouse::vi_binding_rows(){
+            rows.push(LiveRow{action:Action::ViBind(action,slot),tab:2,label:format!("{action} / slot {}",slot+1),help:"Enter or click the value to bind a key or mouse button. Delete clears the slot; Esc cancels. Duplicate and reserved keys are refused.".into(),choices:Vec::new(),value:0,shown,editable:true});
+        }
+    }else{
+        rows.push(LiveRow::choice(Action::Profile,2,"Native controls profile","Selecting a profile replaces native bindings. VI custom mapping is managed separately.",strings(&["modern","classic","custom"]),mouse::profile().as_str(),true));
+        rows.push(LiveRow::choice(Action::ResetControls,2,"Reset native bindings","Select a preset and press Enter to apply it.",strings(&["Cancel","Modern PC","Standard FPS"]),"Cancel",true));
+        for m in mouse::CONTROLS{
+            rows.push(LiveRow{action:Action::NativeBind(m.key),tab:2,label:m.label.into(),help:format!("{} Enter or click the value to rebind; Delete clears.",m.about),choices:Vec::new(),value:0,shown:mouse::format_binding(m.key),editable:true});
+        }
+    }
+    rows
+}
 struct Panel {
-    applied: Values,
-    pending: Values,
-    row: usize,
-    mouse_on: bool,
-    fg_kind: Option<&'static str>,
-    note: String,
-    drag: Option<usize>,
+    rows:Vec<LiveRow>, tab:usize, row:usize, top:usize,
+    note:String, capture:Option<Action>, preset:usize,
 }
-impl Panel {
-    fn new() -> Self {
-        let values = Values::current();
-        Self {
-            applied: values, pending: values, row: 0,
-            mouse_on: !std::env::var_os("LARP_VI_DISABLE_KEYBOARD").is_some_and(|v|v=="1") && mouse::mnk_enabled(),
-            fg_kind: fg_kind(),
-            note: "Choose settings, then Apply. No game restart.".into(),
-            drag: None,
-        }
+impl Panel{
+    fn new()->Self{Self{rows:make_rows(),tab:0,row:0,top:0,note:"Changes apply immediately. Reset/startup options are in VI Settings.".into(),capture:None,preset:0}}
+    fn indices(&self)->Vec<usize>{self.rows.iter().enumerate().filter_map(|(i,r)|(r.tab==self.tab).then_some(i)).collect()}
+    fn selected(&self)->Option<&LiveRow>{self.indices().get(self.row).and_then(|&i|self.rows.get(i))}
+    fn clamp(&mut self){
+        let n=self.indices().len();
+        self.row=self.row.min(n.saturating_sub(1));
+        if self.row<self.top{self.top=self.row;}
+        if self.row>=self.top+VISIBLE{self.top=self.row+1-VISIBLE;}
+        self.top=self.top.min(n.saturating_sub(VISIBLE));
     }
-    fn editable(&self, row: usize) -> bool {
-        match row {
-            0 | 1 => self.mouse_on,
-            2 => self.fg_kind.is_some(),
-            3 => true,
-            _ => false,
-        }
+    fn navigate(&mut self,n:i32){self.row=(self.row as i32+n).clamp(0,self.indices().len().saturating_sub(1)as i32)as usize;self.clamp();}
+    fn tab(&mut self,n:usize){self.tab=n%TABS.len();self.row=0;self.top=0;self.capture=None;self.preset=0;}
+    fn refresh(&mut self){self.rows=make_rows();self.clamp();}
+    fn step(&mut self,d:i32){
+        let Some(row)=self.selected().cloned()else{return};
+        if !row.editable {self.note="Not live on this run. Use the launcher.".into();return;}
+        if matches!(row.action,Action::NativeBind(_)|Action::ViBind(_, _)){self.capture=Some(row.action);self.note="Press the new key or mouse button. Delete clears, Esc cancels.".into();return;}
+        if row.action==Action::ResetControls{self.preset=(self.preset as i32+d).rem_euclid(3)as usize;return;}
+        if row.choices.is_empty(){return;}
+        let i=(row.value as i32+d).rem_euclid(row.choices.len()as i32)as usize;
+        let val=&row.choices[i];
+        let result=apply_row(row.action,val);
+        self.note=result.unwrap_or_else(|e|format!("Not applied: {e}"));
+        self.refresh();
     }
-    fn fg_values(&self) -> &'static [u32] {fg_values()}
-    fn step(&mut self, step: i32) {
-        if !self.editable(self.row) { return; }
-        match self.row {
-            0 => self.pending.mouse = (self.pending.mouse as i32 + step * 5).clamp(25, 650) as u32,
-            1 => self.pending.aim = (self.pending.aim as i32 + step * 5).clamp(10, 200) as u32,
-            2 => {
-                let v = self.fg_values();
-                let i = v.iter().position(|&n| n == self.pending.fg).unwrap_or(0) as i32;
-                self.pending.fg = v[(i + step).rem_euclid(v.len() as i32) as usize];
+    fn confirm(&mut self){
+        if self.selected().is_some_and(|r|r.action==Action::ResetControls){
+            let result=match self.preset{1=>mouse::reset_defaults().map(|_|"Native PC defaults restored.".into()),2=>mouse::reset_standard_fps().map(|_|"Standard FPS bindings restored.".into()),_=>Ok("Cancelled.".into())};
+            self.note=result.unwrap_or_else(|e|e);self.preset=0;self.refresh();
+        }else{self.step(1);}
+    }
+    fn bind(&mut self,key:Option<u8>){
+        let Some(action)=self.capture.take()else{return};
+        let result=match action{
+            Action::NativeBind(k)=>match key{Some(v)=>mouse::rebind_control(k,v).map(|_|()),None=>mouse::clear_control(k).map(|_|())},
+            Action::ViBind(k,i)=>mouse::vi_rebind_slot(k,i,key),
+            _=>Err("Not a binding".into()),
+        };
+        self.note=result.map(|_|"Binding saved and active.".into()).unwrap_or_else(|e|format!("Binding refused: {e}"));self.refresh();
+    }
+}
+fn apply_row(action:Action,v:&str)->Result<String,String>{
+    match action{
+        Action::Native(k)=>return crate::settings::vi_set_live(k,v),
+        Action::Mouse|Action::Aim=>{
+            let (mut look,mut aim)=mouse::vi_sensitivity();
+            let n=v.parse::<u32>().map_err(|_|"Invalid sensitivity")?;
+            if action==Action::Mouse{look=n;}else{aim=n;}
+            mouse::vi_set_sensitivity(look,aim)?;
+        }
+        Action::Fg=>{
+            let n=if v=="off"{0}else{v.trim_end_matches('x').parse::<u32>().map_err(|_|"Invalid multiplier")?};
+            crate::settings::vi_set_multiplier(n)?;
+            save_values(&[("VI_FRAMEGEN",n.to_string())]).map_err(|e|e.to_string())?;
+            if n>0{LAST_FG.store(n-1,Ordering::Relaxed);}
+        }
+        Action::Enabled=>{mouse::set_live_enabled(v=="on")?;}
+        Action::Invert=>{mouse::set_invert_y(v=="on")?;}
+        Action::Wheel=>{mouse::set_wheel_invert(v=="on")?;}
+        Action::Center=>{if !crate::vehicle::auto_center_hook_active(){return Err("Camera hook not live".into())}mouse::set_vehicle_auto_center_mode(mouse::AutoCenterMode::parse(v).ok_or("Invalid camera mode")?)?;}
+        Action::Mode=>{
+            if !larp_gpu::set_borderless(v=="borderless"){return Err("Window mode could not be changed live".into());}
+            crate::settings::vi_set_panel_value("display_mode",v)?;
+            save_values(&[("VI_FULLSCREEN",if v=="borderless"{"1"}else{"0"}.into())]).map_err(|e|e.to_string())?;
+        }
+        Action::Perf=>{
+            let (size,n)=match v{"off"=>(perf::Size::Off,0),"mini"=>(perf::Size::Small,1),"medium"=>(perf::Size::Medium,2),_=>return Err("Invalid panel size".into())};
+            save_values(&[("VI_PERF_SIZE",n.to_string()),("VI_FPS_HUD",if n>0{"1"}else{"0"}.into())]).map_err(|e|e.to_string())?;
+            perf::set_size(size);
+        }
+        Action::Panel(k)=>{
+            crate::settings::vi_set_panel_value(k,v)?;
+            if !larp_gpu::overlay::panels::set(k,v){return Err("Unknown panel setting".into());}
+        }
+        Action::Profile=>{mouse::set_profile(mouse::Profile::parse(v).ok_or("Invalid profile")?)?;}
+        _=>return Err("Choose a key or confirm the preset".into()),
+    }
+    Ok("Applied and saved.".into())
+}
+pub(super) fn pad_input(chord:bool,nav:u32)->bool{
+    static CHORD:AtomicBool=AtomicBool::new(false);
+    static HELD:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(0);
+    let was=CHORD.swap(chord,Ordering::Relaxed);
+    let pressed=chord&&!was;
+    let prior=HELD.swap(nav,Ordering::Relaxed);
+    if pressed&&!larp_gpu::pipeline::holding_input(){
+        let owner=unsafe{wm::GetForegroundWindow()};let mut pid=0;unsafe{wm::GetWindowThreadProcessId(owner,&mut pid);}
+        if pid==std::process::id(){toggle(owner);}
+        return true;
+    }
+    if ACTIVE.load(Ordering::Acquire){
+        let hwnd=WINDOW.load(Ordering::Acquire)as HWND;
+        if !hwnd.is_null()&&!chord{
+            for(i,k)in [kb::VK_UP,kb::VK_DOWN,kb::VK_LEFT,kb::VK_RIGHT,kb::VK_RETURN,kb::VK_ESCAPE,kb::VK_PRIOR,kb::VK_NEXT].into_iter().enumerate(){
+                if (nav&!prior)&(1<<i)!=0{unsafe{wm::PostMessageW(hwnd,wm::WM_KEYDOWN,k as usize,0);}}
             }
-            3 => self.pending.hud = !self.pending.hud,
-            _ => {}
         }
-        self.note = "Unsaved changes. Apply to use now.".into();
+        return true;
     }
-    fn point(&mut self, row: usize, x: i32) {
-        if !self.editable(row) { return; }
-        self.row = row;
-        match row {
-            0 => self.pending.mouse = slider_value(x, 25, 650),
-            1 => self.pending.aim = slider_value(x, 10, 200),
-            2 | 3 => self.step(1),
-            _ => {}
-        }
-        self.note = "Unsaved changes. Apply to use now.".into();
-    }
-    fn apply(&mut self) {
-        if self.pending == self.applied {
-            self.note = "Already applied.".into();
-            return;
-        }
-        if self.pending.fg != self.applied.fg && fg_kind() != self.fg_kind {
-            self.note = "Frame generation backend changed. Reopen this panel.".into();
-            return;
-        }
-        if self.pending.fg!=self.applied.fg && self.pending.fg>0 && (!fg_values().contains(&self.pending.fg)){self.note="Frame generation unavailable with the current upscaler.".into();return;}
-        let mut updates = Vec::new();
-        if self.mouse_on && self.pending.mouse != self.applied.mouse {
-            updates.push(("VI_MOUSE_PERCENT", self.pending.mouse.to_string()));
-        }
-        if self.mouse_on && self.pending.aim != self.applied.aim {
-            updates.push(("VI_AIM_PERCENT", self.pending.aim.to_string()));
-        }
-        if self.pending.hud != self.applied.hud {
-            updates.push(("VI_FPS_HUD", if self.pending.hud {"1"} else {"0"}.to_owned()));
-        }
-        if self.pending.fg != self.applied.fg {
-            updates.push(("VI_FRAMEGEN", self.pending.fg.to_string()));
-            if !fg_values().contains(&self.pending.fg){self.note="Frame generation unavailable.".into();return;}
-        }
-        if let Err(e) = save_values(&updates) {
-            tracing::warn!(error = %e, "live settings could not be saved");
-            self.note = "Could not save settings. Nothing applied.".into();
-            return;
-        }
-        if self.mouse_on {
-            if let Err(e)=mouse::vi_set_sensitivity(self.pending.mouse,self.pending.aim){self.note=format!("Mouse settings: {e}");return;}
-        }
-        if self.pending.fg != self.applied.fg {
-            if let Err(e)=crate::settings::vi_set_multiplier(self.pending.fg){self.note=format!("FG not applied: {e}");return;}
-            if self.pending.fg>0{LAST_FG.store(self.pending.fg-1,Ordering::Relaxed);}
-        }
-        perf::set_fps_line(self.pending.hud);
-        self.applied = self.pending;
-        self.note = "Applied and saved. Changes are active now.".into();
-        tracing::info!(mouse = self.pending.mouse, aim = self.pending.aim, fg = self.pending.fg,
-            hud = self.pending.hud, "live settings applied");
-    }
+    chord
 }
-fn slider_value(x: i32, min: u32, max: u32) -> u32 {
-    let fraction = (x - TRACK_X).clamp(0, TRACK_W) as u32;
-    min + ((max - min) * fraction + TRACK_W as u32 / 2) / TRACK_W as u32
-}
-
 fn merge_settings(old: &str, updates: &[(&str, String)]) -> String {
     let mut text = String::new();
     for line in old.lines() {
@@ -197,7 +266,7 @@ fn merge_settings(old: &str, updates: &[(&str, String)]) -> String {
     text
 }
 
-fn save_values(updates: &[(&str, String)]) -> std::io::Result<()> {
+pub(super) fn save_values(updates: &[(&str, String)]) -> std::io::Result<()> {
     use std::io::ErrorKind;
     if updates.is_empty() { return Ok(()); }
     let _writer=SETTINGS_WRITER.lock().unwrap_or_else(|e|e.into_inner());
@@ -301,72 +370,80 @@ fn fill(dc: gdi::HDC, x: i32, y: i32, width: i32, height: i32, colour: u32) {
         }
     }
 }
-fn text(dc: gdi::HDC, x: i32, y: i32, value: &str, size: i32, bold: bool, colour: u32) {
-    let wide: Vec<u16> = value.encode_utf16().collect();
-    // SAFETY: live DC and UTF-16 buffer; restore the selected font before freeing it.
-    unsafe {
-        let font = gdi::CreateFontW(-size, 0, 0, 0, if bold { 650 } else { 400 }, 0, 0, 0,
-            1, 0, 0, 5, 0, w!("Segoe UI"));
-        let previous = if font.is_null() { null_mut() } else { gdi::SelectObject(dc, font) };
-        gdi::SetBkMode(dc, 1);
-        gdi::SetTextColor(dc, colour);
-        gdi::TextOutW(dc, x, y, wide.as_ptr(), wide.len() as i32);
-        if !previous.is_null() {
-            gdi::SelectObject(dc, previous);
-            gdi::DeleteObject(font);
-        }
+fn text(dc:gdi::HDC,x:i32,y:i32,value:&str,size:i32,bold:bool,colour:u32){
+    let wide:Vec<u16>=value.encode_utf16().collect();
+    unsafe{
+        let font=gdi::CreateFontW(-size,0,0,0,if bold{600}else{400},0,0,0,1,0,0,5,0,
+            if bold{w!("Bahnschrift SemiBold Condensed")}else{w!("Verdana")});
+        let previous=if font.is_null(){null_mut()}else{gdi::SelectObject(dc,font)};
+        gdi::SetBkMode(dc,1);gdi::SetTextColor(dc,colour);
+        gdi::TextOutW(dc,x,y,wide.as_ptr(),wide.len()as i32);
+        if !previous.is_null(){gdi::SelectObject(dc,previous);}if !font.is_null(){gdi::DeleteObject(font);}
     }
 }
-
-fn draw(dc: gdi::HDC, p: &Panel) {
-    fill(dc, 0, 0, W, H, BG);
-    fill(dc, 0, 0, W, 4, ACCENT);
-    text(dc, 23, 16, "VI / Settings", 27, true, TEXT);
-    text(dc, 24, 50, "LIVE CONTROLS  /  DX12", 13, true, MUTED);
-    fill(dc, 516, 16, 32, 32, SURFACE);
-    text(dc, 525, 21, "X", 17, true, MUTED);
-    fill(dc, 20, 78, 526, 31, SURFACE);
-    let (fps,fg_display)=perf::fps_rates();
-    let displayed=if fg_display>0.{fg_display}else{fps};
-    text(dc, 30, 83, &format!("Render  {fps:.1} FPS    |    Display  {displayed:.1} FPS"), 15, true, ACCENT);
-    for row in 0..4 {
-        let y = FIRST_Y + row as i32 * ROW_H;
-        fill(dc, 20, y, 526, 50, if p.row == row { BORDER } else { SURFACE });
-        if p.row == row { fill(dc, 20, y, 3, 50, ACCENT); }
-        let active = p.editable(row);
-        let colour = if active { TEXT } else { DIM };
-        let (title, help) = match row {
-            0 => ("Mouse sensitivity", "Camera movement"),
-            1 => ("Aim sensitivity", "Precision while aiming"),
-            2 => ("Frame generation", p.fg_kind.unwrap_or("Set backend in VI-Settings")),
-            _ => ("FPS counter", "Display performance overlay"),
-        };
-        text(dc, 33, y + 6, title, 18, true, colour);
-        text(dc, 33, y + 29, help, 12, false, MUTED);
-        if row < 2 {
-            let (val, min, max) = if row == 0 {(p.pending.mouse,25,650)} else {(p.pending.aim,10,200)};
-            let offset = ((val - min) * TRACK_W as u32 / (max - min)) as i32;
-            fill(dc, TRACK_X, y + 23, TRACK_W, 5, BG);
-            fill(dc, TRACK_X, y + 23, offset, 5, if active {ACCENT} else {DIM});
-            fill(dc, TRACK_X + offset - 5, y + 18, 10, 15, if active {TEXT} else {DIM});
-            text(dc, 489, y + 15, &format!("{val}%"), 15, true, colour);
-        } else {
-            let value = if row == 2 { if p.pending.fg == 0 {"Off".to_owned()} else {format!("{}x", p.pending.fg)} }
-                else if p.pending.hud {"On".to_owned()} else {"Off".to_owned()};
-            fill(dc, 375, y + 10, 150, 30, if active {BG} else {SURFACE});
-            text(dc, 386, y + 15, "<", 16, true, colour);
-            text(dc, 425, y + 15, &value, 16, true, if active {ACCENT} else {DIM});
-            text(dc, 503, y + 15, ">", 16, true, colour);
-        }
-    }
-    text(dc, 24, 338, &p.note, 12, false, MUTED);
-    fill(dc, 337, APPLY_Y, 98, 36, SURFACE);
-    text(dc, 357, APPLY_Y + 7, "Close", 17, true, TEXT);
-    fill(dc, 445, APPLY_Y, 101, 36, ACCENT);
-    text(dc, 469, APPLY_Y + 7, "Apply", 17, true, DARK);
-    text(dc, 24, 372, "TAB / arrows   Enter apply   Esc close", 12, false, MUTED);
+fn fitted(s:&str,n:usize)->String{
+    if s.chars().count()<=n{s.into()}else{s.chars().take(n.saturating_sub(1)).collect::<String>()+"..."}
 }
-
+fn wrapped(dc:gdi::HDC,x:i32,mut y:i32,s:&str,columns:usize,max:usize,col:u32){
+    let mut lines=Vec::new();let mut line=String::new();
+    for word in s.split_whitespace(){if line.chars().count()+word.chars().count()+1>columns&&!line.is_empty(){lines.push(std::mem::take(&mut line));}if !line.is_empty(){line.push(' ');}line.push_str(word);}
+    if !line.is_empty(){lines.push(line);}
+    for l in lines.into_iter().take(max){text(dc,x,y,&fitted(&l,columns+3),15,false,col);y+=23;}
+}
+fn gradient(dc:gdi::HDC){
+    let mix=|a:f32,b:f32,t:f32|a+(b-a)*t;
+    let tl=[90.,46.,99.];let tr=[146.,77.,138.];let bl=[69.,36.,86.];let br=[91.,37.,101.];
+    for y in 0..24{for x in 0..40{
+        let fy=y as f32/23.;let fx=x as f32/39.;
+        let c:[u32;3]=std::array::from_fn(|i|mix(mix(tl[i],tr[i],fx),mix(bl[i],br[i],fx),fy)as u32);
+        fill(dc,x*W/40,y*H/24,(x+1)*W/40-x*W/40,(y+1)*H/24-y*H/24,rgb(c[0],c[1],c[2]));
+    }}
+}
+fn tab_shape(dc:gdi::HDC,x:i32,y:i32,width:i32,active:bool){
+    unsafe{
+        let brush=gdi::CreateSolidBrush(if active{TEXT}else{BORDER});
+        let prior=gdi::SelectObject(dc,brush);
+        let pts=[POINT{x:x+6,y},POINT{x:x+width,y},POINT{x:x+width-6,y:y+30},POINT{x,y:y+30}];
+        gdi::Polygon(dc,pts.as_ptr(),4);
+        gdi::SelectObject(dc,prior);gdi::DeleteObject(brush);
+    }
+}
+fn draw(dc:gdi::HDC,p:&Panel){
+    gradient(dc);
+    text(dc,24,16,"VI / SETTINGS",29,true,TEXT);
+    let(fps,shown)=perf::fps_rates();
+    text(dc,720,24,&format!("Render {:.1}   /   Display {:.1} FPS",fps,if shown>0.{shown}else{fps}),15,true,TEXT);
+    text(dc,W-39,15,"X",27,true,TEXT);
+    for(i,name)in TABS.iter().enumerate(){
+        let x=22+i as i32*119;tab_shape(dc,x,70,113,i==p.tab);text(dc,x+12,76,name,17,true,if i==p.tab{DARK}else{TEXT});
+    }
+    text(dc,26,111,TABS[p.tab],23,true,TEXT);
+    let ids=p.indices();
+    for (slot,&i)in ids.iter().skip(p.top).take(VISIBLE).enumerate(){
+        let row=&p.rows[i];let y=FIRST_Y+slot as i32*ROW_H;let picked=p.row==p.top+slot;
+        if picked{
+            for band in 0..20 {let t=band as u32;let col=rgb((251*(19-t)+213*t)/19,(243*(19-t)+162*t)/19,(237*(19-t)+212*t)/19);fill(dc,22+band*(LIST_RIGHT-22)/20,y,(band+1)*(LIST_RIGHT-22)/20-band*(LIST_RIGHT-22)/20,ROW_H-3,col);}
+        }else{fill(dc,24,y+ROW_H-3,LIST_RIGHT-30,1,BORDER);}
+        let ink=if picked{DARK}else if row.editable{TEXT}else{DIM};
+        text(dc,34,y+13,&fitted(&row.label,36),17,true,ink);
+        let shown=if row.action==Action::ResetControls{row.choices[p.preset].clone()}else if row.action==Action::Native("frame_rate")&&row.shown=="1000"{"Uncapped".into()}else if matches!(row.action,Action::Mouse|Action::Aim){format!("{}%",row.shown)}else{row.shown.clone()};
+        text(dc,421,y+14,&fitted(&shown,23),15,false,ink);
+        if row.editable{if row.choices.is_empty(){text(dc,620,y+12,"Edit",15,true,ink);}else{text(dc,608,y+12,"<",18,true,ink);text(dc,642,y+12,">",18,true,ink);}}
+    }
+    if ids.len()>VISIBLE{let h=(VISIBLE as i32*ROW_H-2)*VISIBLE as i32/ids.len()as i32;let y=FIRST_Y+(p.top as i32*(VISIBLE as i32*ROW_H-h))/(ids.len()-VISIBLE)as i32;fill(dc,674,y,5,h,IVORY);}
+    text(dc,24,620,&format!("{} / {}",if ids.is_empty(){0}else{p.row+1},ids.len()),15,false,MUTED);
+    if let Some(row)=p.selected(){
+        text(dc,708,113,&fitted(&row.label,35),24,true,TEXT);fill(dc,708,142,384,2,ACCENT);
+        wrapped(dc,708,160,&row.help,43,9,TEXT);
+        text(dc,708,393,"CURRENT VALUE",18,true,ACCENT);
+        wrapped(dc,708,423,&row.shown,40,3,TEXT);
+        if !row.choices.is_empty(){text(dc,708,496,&format!("{} / {} choices",row.value+1,row.choices.len()),15,false,MUTED);}
+    }
+    let note=if p.capture.is_some(){"Press a key / mouse button. Delete clears. Esc cancels."}else{&p.note};
+    wrapped(dc,708,555,note,43,3,IVORY);
+    fill(dc,22,650,W-44,1,BORDER);
+    text(dc,24,660,"Q / E tabs     Up / Down select     Left / Right change     Enter choose / bind     Esc / F1 close",14,false,TEXT);
+}
 fn coord(lparam: LPARAM) -> (i32, i32) {
     (lparam as u16 as i16 as i32, (lparam >> 16) as u16 as i16 as i32)
 }
@@ -402,62 +479,50 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 return 0;
             }
             wm::WM_KEYDOWN => {
-                let key = wparam as u16;
-                if key == kb::VK_ESCAPE || key == kb::VK_F1 { wm::PostMessageW(hwnd, wm::WM_CLOSE, 0, 0); return 0; }
-                STATE.with(|s| {
-                    let mut state = s.borrow_mut();
-                    let Some(p) = state.as_mut() else { return };
-                    match key {
-                        kb::VK_UP => p.row = (p.row + 3) % 4,
-                        kb::VK_DOWN | kb::VK_TAB => p.row = (p.row + 1) % 4,
-                        kb::VK_LEFT => p.step(-1),
-                        kb::VK_RIGHT | kb::VK_SPACE => p.step(1),
-                        kb::VK_RETURN => p.apply(),
-                        _ => {}
+                let key=wparam as u16;
+                let mut close=false;
+                STATE.with(|s|{
+                    let mut state=s.borrow_mut();let Some(p)=state.as_mut()else{return;};
+                    if p.capture.is_some(){
+                        if key==kb::VK_ESCAPE{p.capture=None;p.note="Binding cancelled.".into();}
+                        else if key==kb::VK_DELETE{p.bind(None);}
+                        else if key<=255&&(lparam&(1<<30))==0{p.bind(Some(key as u8));}
+                        return;
+                    }
+                    match key{
+                        kb::VK_ESCAPE|kb::VK_F1=>close=true,
+                        kb::VK_UP=>p.navigate(-1),kb::VK_DOWN=>p.navigate(1),
+                        kb::VK_LEFT=>p.step(-1),kb::VK_RIGHT=>p.step(1),
+                        kb::VK_PRIOR|0x51=>p.tab((p.tab+TABS.len()-1)%TABS.len()),
+                        kb::VK_NEXT|kb::VK_TAB|0x45=>p.tab(p.tab+1),
+                        kb::VK_RETURN|kb::VK_SPACE=>p.confirm(),
+                        kb::VK_DELETE=>{if let Some(row)=p.selected(){if matches!(row.action,Action::NativeBind(_)|Action::ViBind(_, _)){p.capture=Some(row.action);p.bind(None);}}},
+                        _=>{}
                     }
                 });
-                gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
-                return 0;
+                if close{wm::PostMessageW(hwnd,wm::WM_CLOSE,0,0);}
+                gdi::InvalidateRect(hwnd,std::ptr::null(),0);return 0;
             }
-            wm::WM_LBUTTONDOWN => {
-                let (x,y) = coord(lparam);
-                if (516..548).contains(&x) && (16..48).contains(&y) ||
-                    (337..435).contains(&x) && (APPLY_Y..APPLY_Y+36).contains(&y) {
-                    wm::PostMessageW(hwnd, wm::WM_CLOSE,0,0); return 0;
-                }
-                STATE.with(|s| {
-                    let mut state = s.borrow_mut();
-                    let Some(p) = state.as_mut() else { return };
-                    if (445..546).contains(&x) && (APPLY_Y..APPLY_Y+36).contains(&y) { p.apply(); }
-                    else if (20..546).contains(&x) && (FIRST_Y..FIRST_Y+4*ROW_H).contains(&y) {
-                        let row = ((y-FIRST_Y)/ROW_H) as usize;
-                        p.row = row;
-                        if row < 2 && x >= TRACK_X - 10 && x <= TRACK_X + TRACK_W + 10 && p.editable(row) {
-                            p.point(row,x); p.drag=Some(row); kb::SetCapture(hwnd);
-                        } else if row >= 2 && x >= 375 {
-                            p.step(if x < 410 {-1} else {1});
-                        }
+            wm::WM_MOUSEWHEEL=>{
+                let delta=(wparam>>16)as u16 as i16;
+                STATE.with(|s|{if let Some(p)=s.borrow_mut().as_mut(){if p.capture.is_none(){p.navigate(if delta>0{-3}else{3});}}});
+                gdi::InvalidateRect(hwnd,std::ptr::null(),0);return 0;
+            }
+            wm::WM_LBUTTONDOWN|wm::WM_RBUTTONDOWN|wm::WM_MBUTTONDOWN|wm::WM_XBUTTONDOWN=>{
+                let(x,y)=coord(lparam);let mut close=false;
+                STATE.with(|s|{
+                    let mut state=s.borrow_mut();let Some(p)=state.as_mut()else{return;};
+                    if p.capture.is_some(){p.bind(Some(match msg{wm::WM_LBUTTONDOWN=>1,wm::WM_RBUTTONDOWN=>2,wm::WM_MBUTTONDOWN=>4,_=>if(wparam>>16)&0xffff==1{5}else{6}}));return;}
+                    if msg!=wm::WM_LBUTTONDOWN{return;}
+                    if x>=W-50&&y<55{close=true;return;}
+                    if (70..100).contains(&y)&&(22..22+119*TABS.len()as i32).contains(&x){p.tab(((x-22)/119)as usize);return;}
+                    if (FIRST_Y..FIRST_Y+VISIBLE as i32*ROW_H).contains(&y)&&(22..LIST_RIGHT).contains(&x){
+                        let at=p.top+((y-FIRST_Y)/ROW_H)as usize;
+                        if at<p.indices().len(){p.row=at;p.clamp();if x>=603{p.step(if x<632{-1}else{1});}else if x>=415&&p.selected().is_some_and(|r|r.choices.is_empty()){p.confirm();}}
                     }
                 });
-                gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
-                return 0;
-            }
-            wm::WM_MOUSEMOVE => {
-                let (x,_) = coord(lparam);
-                let changed = STATE.with(|s| {
-                    let mut state = s.borrow_mut();
-                    if let Some(p) = state.as_mut() {
-                        if let Some(row) = p.drag { p.point(row,x); return true; }
-                    }
-                    false
-                });
-                if changed { gdi::InvalidateRect(hwnd, std::ptr::null(), 0); }
-                return 0;
-            }
-            wm::WM_LBUTTONUP | wm::WM_CAPTURECHANGED => {
-                let dragged = STATE.with(|s| s.borrow_mut().as_mut().and_then(|p| p.drag.take()).is_some());
-                if dragged && msg == wm::WM_LBUTTONUP { kb::ReleaseCapture(); }
-                return 0;
+                if close{wm::PostMessageW(hwnd,wm::WM_CLOSE,0,0);}
+                gdi::InvalidateRect(hwnd,std::ptr::null(),0);return 0;
             }
             wm::WM_CLOSE => {
                 RESTORE.with(|r| r.set(wm::GetForegroundWindow() == hwnd));
@@ -477,10 +542,12 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
 mod tests {
     use super::*;
     #[test]
-    fn sliders_clamp_to_launcher_ranges() {
-        assert_eq!(slider_value(-100,25,650),25);
-        assert_eq!(slider_value(TRACK_X+TRACK_W,25,650),650);
-        assert_eq!(slider_value(TRACK_X+TRACK_W/2,10,200),105);
+    fn native_live_tabs_are_in_range(){
+        for def in larp_game::settings::SETTINGS{
+            if def.when==larp_game::settings::When::Now{assert!(tab_for(def.key)<TABS.len());}
+        }
+        assert_eq!(tab_for("rt_dynamic_shadows"),6);
+        assert_eq!(tab_for("water_quality"),8);
     }
     #[test]
     fn live_panel_save_preserves_unrelated_settings() {

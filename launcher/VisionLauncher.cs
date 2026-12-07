@@ -22,17 +22,17 @@ using System.Windows.Forms;
 
 internal sealed class VisionLauncher : Form
 {
-    private static readonly Color Background = Color.FromArgb(15, 19, 26);
-    private static readonly Color Surface = Color.FromArgb(25, 32, 43);
-    private static readonly Color Field = Color.FromArgb(36, 47, 61);
-    private static readonly Color Hover = Color.FromArgb(48, 65, 81);
-    private static readonly Color Border = Color.FromArgb(110, 132, 154);
-    private static readonly Color Foreground = Color.FromArgb(247, 250, 253);
-    private static readonly Color Muted = Color.FromArgb(200, 213, 227);
-    private static readonly Color Accent = Color.FromArgb(139, 232, 198);
-    private static readonly Color AccentInk = Color.FromArgb(13, 41, 34);
-    private static readonly Color Selection = Color.FromArgb(35, 92, 83);
-    private static readonly Color ControllerHeld = Color.FromArgb(128, 187, 252);
+    private static readonly Color Background = Color.FromArgb(69, 36, 86);
+    private static readonly Color Surface = Color.FromArgb(90, 46, 99);
+    private static readonly Color Field = Color.FromArgb(105, 60, 117);
+    private static readonly Color Hover = Color.FromArgb(143, 102, 151);
+    private static readonly Color Border = Color.FromArgb(163, 119, 171);
+    private static readonly Color Foreground = Color.FromArgb(255, 255, 255);
+    private static readonly Color Muted = Color.FromArgb(220, 192, 226);
+    private static readonly Color Accent = Color.FromArgb(253, 116, 175);
+    private static readonly Color AccentInk = Color.FromArgb(36, 0, 56);
+    private static readonly Color Selection = Color.FromArgb(251, 243, 237);
+    private static readonly Color ControllerHeld = Color.FromArgb(213, 162, 212);
 
     private static readonly Option[] BindingActions = {
         new Option("A", "A"), new Option("B", "B"), new Option("X", "X"), new Option("Y", "Y"),
@@ -58,13 +58,30 @@ internal sealed class VisionLauncher : Form
     private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X (experimental)", "series-x"));
     private readonly ComboBox resolution = Choice();
     private readonly ComboBox dlss = Choice(
-        new Option("Game upscaler", "off"), new Option("DLSS DLAA", "dlaa"), new Option("DLSS Quality", "quality"),
-        new Option("DLSS Balanced", "balanced"), new Option("DLSS Performance", "performance"), new Option("FSR Native", "fsr-native"), new Option("FSR Quality", "fsr-quality"), new Option("FSR Balanced", "fsr-balanced"), new Option("FSR Performance", "fsr-performance"), new Option("DittoSR Quality", "ditto-quality"));
+        new Option("Game upscaler", "off"),
+        new Option("DLSS DLAA", "dlaa"),
+        new Option("DLSS Ultra Quality", "ultra quality"),
+        new Option("DLSS Quality", "quality"),
+        new Option("DLSS Balanced", "balanced"),
+        new Option("DLSS Performance", "performance"),
+        new Option("DLSS Ultra Performance", "ultra performance"),
+        new Option("FSR Native", "fsr-native"),
+        new Option("FSR Ultra Quality", "fsr-ultra quality"),
+        new Option("FSR Quality", "fsr-quality"),
+        new Option("FSR Balanced", "fsr-balanced"),
+        new Option("FSR Performance", "fsr-performance"),
+        new Option("FSR Ultra Performance", "fsr-ultra performance"),
+        new Option("DittoSR Native", "ditto-native"),
+        new Option("DittoSR Ultra Quality", "ditto-ultra quality"),
+        new Option("DittoSR Quality", "ditto-quality"),
+        new Option("DittoSR Balanced", "ditto-balanced"),
+        new Option("DittoSR Performance", "ditto-performance"),
+        new Option("DittoSR Ultra Performance", "ditto-ultra performance"));
     private readonly ComboBox framegenType = Choice(
         new Option("Auto (GPU based)", "auto"), new Option("DLSS FG", "dlss"), new Option("FSR 3 FG", "fsr"), new Option("MVFG", "mvfg"), new Option("DittoSR FG", "ditto"));
     private readonly ComboBox framegen = Choice(new Option("Off", "0"), new Option("2×", "2"));
     private readonly ComboBox fps = Choice(
-        new Option("Uncapped", "1000"), new Option("30 FPS", "30"), new Option("60 FPS", "60"),
+        new Option("Uncapped", "1000"), new Option("30 FPS", "30"), new Option("40 FPS", "40"), new Option("60 FPS", "60"),
         new Option("120 FPS", "120"), new Option("144 FPS", "144"));
     private readonly CheckBox closeOnLaunch = Toggle("Close launcher when the game starts");
     private readonly CheckBox focusPlay = Toggle("Select Play on startup");
@@ -74,11 +91,15 @@ internal sealed class VisionLauncher : Form
     private readonly Button boosterOptions = ActionButton("Booster apps...");
     private bool boosterBrowsers, boosterMedia, boosterLaunchers;
     private readonly CheckBox mouseKeyboard = Toggle("Enable mouse and keyboard");
-    private readonly Button graphicsTab = ActionButton("Graphics");
-    private readonly Button mouseTab = ActionButton("Mouse and keyboard");
-    private readonly Button advancedTab = ActionButton("Advanced");
-    private readonly Button savesTab = ActionButton("Saves");
-    private readonly Button debugTab = ActionButton("DEBUG");
+    private readonly Button graphicsTab = MenuTab("DISPLAY / START");
+    private readonly Button mouseTab = MenuTab("CONTROLS");
+    private readonly Button advancedTab = MenuTab("RENDERING");
+    private readonly Button savesTab = MenuTab("SAVES");
+    private readonly Button debugTab = MenuTab("DIAGNOSTICS");
+    private readonly Panel detailPane = new PlumPanel { Dock=DockStyle.Right,Width=340,Padding=new Padding(24,16,24,16) };
+    private readonly Label detailTitle = new Label { Dock=DockStyle.Top,Height=60,ForeColor=Foreground,Font=new Font("Bahnschrift SemiBold Condensed",21),AutoEllipsis=true };
+    private readonly Label detailBody = new Label { Dock=DockStyle.Fill,ForeColor=Foreground,Font=new Font("Verdana",10),Padding=new Padding(0,20,0,0) };
+    private string presetDlss, presetTexture;
     private readonly Panel advancedPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, AutoScroll = true, Visible = false };
     private readonly Panel savesPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, Visible = false };
     private readonly Panel graphicsPage = new Panel { Dock = DockStyle.Fill, BackColor = Background };
@@ -148,13 +169,15 @@ internal sealed class VisionLauncher : Form
         this.directPlay = directPlay;
         Text = directPlay ? "VI" : "VI Settings";
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        Font = new Font("Segoe UI", 12);
+        Font = new Font("Verdana", 10);
         BackColor = Background;
+        DoubleBuffered=true;
         ForeColor = Foreground;
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(940, 700);
-        MinimumSize = SizeFromClientSize(new Size(900, 680));
+        var area=Screen.PrimaryScreen.WorkingArea;
+        ClientSize = new Size(Math.Min(1300,Math.Max(900,area.Width-80)),Math.Min(800,Math.Max(640,area.Height-90)));
+        MinimumSize = SizeFromClientSize(new Size(900,620));
 
         var settings = ViRuntime.Load();
         startupOptions = settings.AdvancedOptions;
@@ -167,10 +190,18 @@ internal sealed class VisionLauncher : Form
         mouseBindings = LimitBindingSlots(settings.MouseBindings);
         mouseSensitivity = settings.MouseSensitivity;
         mouseAimSensitivity = settings.MouseAimSensitivity;
-        var content = new Panel { Dock = DockStyle.Fill, TabIndex = 0 };
-        var pages = new Panel { Dock = DockStyle.Fill, TabIndex = 1 };
+        var content = new PlumPanel { Dock = DockStyle.Fill, TabIndex = 0 };
+        var pages = new PlumPanel { Dock = DockStyle.Fill, TabIndex = 1 };
         var tabs = ButtonRow();
-        tabs.Padding = new Padding(22, 12, 22, 0);
+        tabs.BackColor=Color.Transparent;
+        tabs.Padding = new Padding(22, 0, 22, 5);
+        var header=new PlumPanel{Dock=DockStyle.Top,Height=66,Padding=new Padding(24,9,24,0)};
+        var heading=new Label{Text="VI / SETTINGS",Dock=DockStyle.Left,AutoSize=true,Font=new Font("Bahnschrift SemiBold Condensed",29),ForeColor=Foreground,BackColor=Color.Transparent};
+        header.Controls.Add(heading);
+        var sub=new Label{Text="NATIVE DX12    |    SELECTED PROFILE",Dock=DockStyle.Right,AutoSize=true,Font=new Font("Bahnschrift",12),Padding=new Padding(0,20,0,0),ForeColor=Muted,BackColor=Color.Transparent};
+        header.Controls.Add(sub);
+        var divider=new Panel{Dock=DockStyle.Top,Height=2,BackColor=Accent};
+        detailPane.Controls.Add(detailBody);detailPane.Controls.Add(divider);detailPane.Controls.Add(detailTitle);
         tabs.TabIndex = 0;
         graphicsTab.AccessibleRole = mouseTab.AccessibleRole = advancedTab.AccessibleRole = savesTab.AccessibleRole = debugTab.AccessibleRole = AccessibleRole.PageTab;
         graphicsTab.Click += (sender, args) => SelectPage(LauncherPage.Graphics);
@@ -189,8 +220,14 @@ internal sealed class VisionLauncher : Form
         pages.Controls.Add(savesPage);
         pages.Controls.Add(debugPage);
         content.Controls.Add(pages);
+        content.Controls.Add(detailPane);
         content.Controls.Add(tabs);
+        content.Controls.Add(header);
         Controls.Add(content);
+        // Keep the full controller editor wide; other pages use list + help.
+        detailTitle.Text="Start settings";
+        detailBody.Text="Choose your game and rendering profile. Changes requiring resource rebuilds are applied only before the game starts. F1 contains live settings.";
+        foreach(var page in new[]{graphicsPage,advancedPage,savesPage,debugPage,mousePage})page.BackColor=Color.Transparent;
 
         var outer = Grid(1);
         outer.Padding = new Padding(22, 10, 22, 6);
@@ -201,9 +238,8 @@ internal sealed class VisionLauncher : Form
         SuspendLayout();
         BuildPaths(outer);
         BuildGraphics(outer);
-        var lowerCards = Grid(2);
-        lowerCards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        lowerCards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        var lowerCards = Grid(1);
+        lowerCards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         BuildStartup(lowerCards);
         BuildMaintenance(lowerCards);
         outer.Controls.Add(lowerCards, 0, 2);
@@ -211,6 +247,7 @@ internal sealed class VisionLauncher : Form
         BuildAdvancedPage();
         BuildSavesPage();
         BuildDebugPage();
+        InstallContextHelp(pages);
         SelectPage(LauncherPage.Graphics);
         BuildFooter();
         ResumeLayout(true);
@@ -304,45 +341,48 @@ internal sealed class VisionLauncher : Form
         outer.Controls.Add(paths, 0, 0);
     }
 
+    private static TableLayoutPanel SettingsList(){
+        var grid=Grid(2);
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,54));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,46));
+        return grid;
+    }
+    private void ListRow(TableLayoutPanel grid,int row,string label,ComboBox box,string description){
+        box.AccessibleName=label;box.Margin=new Padding(4,4,0,4);
+        var title=new Label{Text=label,AutoSize=false,Height=38,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Foreground,Font=new Font("Verdana",10),Padding=new Padding(10,0,0,0),Margin=new Padding(0,3,0,3)};
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.Controls.Add(title,0,row);grid.Controls.Add(box,1,row);
+        help.SetToolTip(box,description);
+        box.Enter+=(o,e)=>{title.BackColor=Selection;title.ForeColor=AccentInk;ShowDetail(box);};
+        box.Leave+=(o,e)=>{title.BackColor=Color.Transparent;title.ForeColor=Foreground;};
+        box.SelectedIndexChanged+=(o,e)=>{if(box.Focused)ShowDetail(box);};
+    }
+    private void ListExtra(TableLayoutPanel grid,int row,string key){
+        ViOptionSpec spec=Array.Find(ViOptionSpec.All,v=>v.Key==key);
+        if(spec==null)throw new InvalidOperationException("Unknown option "+key);
+        var values=new Option[spec.Values.Length];
+        for(int i=0;i<values.Length;i++)values[i]=new Option(spec.Labels[i],spec.Values[i]);
+        var box=Choice(values);box.Name=key;SelectValue(box,startupOptions[key]);advancedChoices.Add(key,box);
+        ListRow(grid,row,spec.Label,box,spec.Help);
+    }
     private void BuildGraphics(TableLayoutPanel outer)
     {
-        graphics = Section("Rendering");
-        var options = Grid(3);
-        for (int column = 0; column < options.ColumnCount; column++)
-            options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / options.ColumnCount));
-
-        // the owner-drawn combo height includes its item, border, and row spacing.
-        float choiceRowHeight = Font.Height + 26;
-        options.RowCount = 8;
-        for (int row = 0; row < options.RowCount; row++)
-            options.RowStyles.Add(row % 2 == 0 ? new RowStyle(SizeType.AutoSize) : new RowStyle(SizeType.Absolute, choiceRowHeight));
-
-        AddChoice(options, 0, 0, "Console profile", profile);
-        AddChoice(options, 1, 0, "Resolution", resolution);
-        AddChoice(options, 2, 0, "Upscaling", dlss);
-        AddChoice(options, 0, 2, "FG backend", framegenType);
-        AddChoice(options, 1, 2, "Frame generation", framegen);
-        AddChoice(options, 2, 2, "Frame rate cap", fps);
-        AddExtraChoice(options, 0, 4, "VI_FULLSCREEN");
-        AddExtraChoice(options, 1, 4, "VI_DLSS_PRESET");
-        var adapter = Caption(String.IsNullOrEmpty(ViRuntime.GpuName) ? "Auto: selected DXGI GPU" :
-            ViRuntime.GpuName + (ViRuntime.OlderRtx ? " / FSR 3" : ViRuntime.NativeDlssFg ? " / DLSS FG" : " / Auto"));
-        adapter.AutoEllipsis = true;
-        adapter.AutoSize = false;
-        adapter.Dock = DockStyle.Fill;
-        options.Controls.Add(Caption("Detected GPU"), 2, 4);
-        options.Controls.Add(adapter, 2, 5);
-        var rtNote = Caption("Full native rendering. F1: VI settings | F2: FG | F10: FPS | F11: full engine settings.");
-        rtNote.Dock = DockStyle.Fill;
-        options.Controls.Add(rtNote,0,6); options.SetColumnSpan(rtNote,3);
-        graphics.Controls.Add(options, 0, 1);
-        help.SetToolTip(profile, "Series S is recommended for 8-12 GB graphics cards.");
-        help.SetToolTip(framegenType, "Auto selects DLSS or FSR on the current GPU. FSR supports up to 2×.");
-        help.SetToolTip(framegen, "Frame generation adds display frames. The game's render rate is measured separately.");
-
-        outer.Controls.Add(graphics, 0, 1);
+        graphics=Section("OUTPUT & UPSCALING");
+        var options=SettingsList();
+        ListRow(options,0,"Console profile",profile,"Select the console profile. The audited local Series X layout supports 1080p only.");
+        ListRow(options,1,"Output resolution",resolution,"The output device and its back buffers are created at launch.");
+        ListRow(options,2,"Upscaler / render scale",dlss,"DLAA keeps native render scale. Upscaler changes need a frame reset, so are selected here.");
+        ListRow(options,3,"Frame generation backend",framegenType,"Select the backend for startup; F1 offers only initialized live generators.");
+        ListRow(options,4,"Frame generation",framegen,"Generated display frames are separate from real render FPS. F1 / F2 change the multiplier live.");
+        ListRow(options,5,"Frame rate",fps,"Uncapped is 1000 FPS in the engine. F1 also supports changing the cap live.");
+        ListExtra(options,6,"VI_FULLSCREEN");ListExtra(options,7,"VI_DLSS_PRESET");
+        graphics.Controls.Add(options,0,1);
+        var adapter=Caption("GPU: "+(String.IsNullOrEmpty(ViRuntime.GpuName)?"Automatic DXGI adapter":ViRuntime.GpuName));
+        adapter.ForeColor=Foreground;graphics.Controls.Add(adapter,0,2);
+        var note=Caption("F1: all live settings   |   F2: frame generation   |   F10: FPS");
+        note.MaximumSize=new Size(650,0);graphics.Controls.Add(note,0,3);
+        outer.Controls.Add(graphics,0,1);
     }
-
     private enum LauncherPage { Graphics, Mouse, Advanced, Saves, Debug }
 
     private void SelectPage(LauncherPage page)
@@ -357,13 +397,34 @@ internal sealed class VisionLauncher : Form
         SelectTab(advancedTab, page == LauncherPage.Advanced);
         SelectTab(savesTab, page == LauncherPage.Saves);
         SelectTab(debugTab, page == LauncherPage.Debug);
+        detailPane.Visible=page!=LauncherPage.Mouse;
+        detailTitle.Text=page==LauncherPage.Advanced?"Rendering":page==LauncherPage.Saves?"Save management":page==LauncherPage.Debug?"Diagnostics":"Display / startup";
+        detailBody.Text=page==LauncherPage.Advanced?"Choose native restart settings and experimental performance options. No frame reset is triggered from this launcher while the game runs.":page==LauncherPage.Saves?"Back up or restore saves explicitly. Rendering presets never alter save data.":page==LauncherPage.Debug?"Inspect logs, preparation status and offline cache.":"Choose a setting to see its purpose here.";
         UpdateControllerPolling(ActiveForm == this);
     }
 
+    private static Button MenuTab(string title){return new SlantedTab{Text=title,AutoSize=true,MinimumSize=new Size(90,36),Padding=new Padding(12,0,12,0),Margin=new Padding(0,0,5,5),FlatStyle=FlatStyle.Flat,Font=new Font("Bahnschrift SemiBold Condensed",13),ForeColor=Foreground};}
     private static void SelectTab(Button tab, bool active)
     {
-        tab.BackColor = active ? Selection : Field;
-        tab.FlatAppearance.BorderColor = active ? Accent : Border;
+        var t=tab as SlantedTab;if(t!=null){t.Selected=active;t.Invalidate();}
+        else{tab.BackColor=active?Selection:Field;tab.ForeColor=active?AccentInk:Foreground;}
+    }
+    private void ShowDetail(Control c){
+        string label=String.IsNullOrWhiteSpace(c.AccessibleName)?c.Text:c.AccessibleName;
+        string description=help.GetToolTip(c);
+        if(String.IsNullOrWhiteSpace(label))return;
+        detailTitle.Text=label;
+        var combo=c as ComboBox;
+        detailBody.Text=(String.IsNullOrWhiteSpace(description)?"Change this setting, then Save or Play.":description)+(combo==null?"":"\r\n\r\nSELECTED\r\n"+combo.Text+"   ("+(combo.SelectedIndex+1)+" / "+combo.Items.Count+")");
+    }
+    private void InstallContextHelp(Control root){
+        foreach(Control c in root.Controls){
+            if(c is ComboBox||c is CheckBox||c is Button||c is TextBox||c is TrackBar){
+                c.Enter+=(o,e)=>ShowDetail(c);
+                c.MouseEnter+=(o,e)=>{if(!String.IsNullOrWhiteSpace(help.GetToolTip(c)))ShowDetail(c);};
+            }
+            if(c.HasChildren)InstallContextHelp(c);
+        }
     }
 
     protected override void OnActivated(EventArgs args)
@@ -955,7 +1016,7 @@ internal sealed class VisionLauncher : Form
             }
             if (marker.Length != 0)
                 TextRenderer.DrawText(args.Graphics, marker, Font, ClientRectangle,
-                    Pressed || PhysicalPress ? AccentInk : Enabled ? Foreground : Muted,
+                    Pressed || PhysicalPress || Selected ? AccentInk : Enabled ? Foreground : Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
     }
@@ -979,7 +1040,7 @@ internal sealed class VisionLauncher : Form
             else if (Enabled && PhysicalPress) background = ControllerHeld;
             else if (Enabled && Selected) background = Selection;
             else if (Enabled && Hovered) background = Hover;
-            bool light = Enabled && (Pressed || PhysicalPress);
+            bool light = Enabled && (Pressed || PhysicalPress || Selected);
             Color ink = light ? AccentInk : Enabled && Text != "+" ? Foreground : Muted;
             using (var fill = new SolidBrush(background))
                 args.Graphics.FillRectangle(fill, ClientRectangle);
@@ -1136,7 +1197,7 @@ internal sealed class VisionLauncher : Form
         warm.Margin = new Padding(0, 0, 0, 6);
         refresh.Margin = Padding.Empty;
         maintenance.Controls.Add(tools, 0, 1);
-        outer.Controls.Add(maintenance, 1, 0);
+        outer.Controls.Add(maintenance, 0, 1);
     }
 
     private void AddExtraChoice(TableLayoutPanel grid, int column, int row, string key)
@@ -1160,43 +1221,53 @@ internal sealed class VisionLauncher : Form
         return ViRuntime.NormalizeAdvanced(values);
     }
 
-    private void BuildAdvancedPage()
-    {
-        var outer = Grid(1);
-        outer.Padding = new Padding(22, 10, 22, 8);
+    private void BuildAdvancedPage(){
+        var outer=Grid(1);
+        outer.Padding=new Padding(22,12,22,10);
         outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        var notice = Caption("Startup settings / changes take effect on the next launch. Compatibility options can trade correctness for speed.");
-        notice.MaximumSize = new Size(825,0);
-        outer.Controls.Add(notice,0,0);
-        int row = 1;
-        foreach (string group in new[] {"Lighting","Controller","Memory","Performance","Compatibility"})
-        {
-            var card = Section(group);
-            var grid = Grid(3);
-            for (int col = 0; col < 3; ++col) grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/3));
-            int pairs = (Array.FindAll(ViOptionSpec.All, s => s.Group == group).Length + 2) / 3;
-            grid.RowCount = 2 * pairs + (group == "Lighting" ? 1 : 0);
-            for (int r = 0; r < 2 * pairs; ++r)
-                grid.RowStyles.Add(r % 2 == 0 ? new RowStyle(SizeType.AutoSize) : new RowStyle(SizeType.Absolute, Font.Height + 26));
-            if (group == "Lighting") grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            int i = 0;
-            foreach (var spec in ViOptionSpec.All)
-                if (spec.Group == group) { AddExtraChoice(grid,i%3,2*(i/3),spec.Key); ++i; }
-            if (group == "Lighting")
-            {
-                grid.Controls.Add(Caption("Native VI renderer; no added lighting effects."),0,2*((i+2)/3));
-            }
-            card.Controls.Add(grid,0,1);
-            outer.Controls.Add(card,0,row++);
+        var notice=Caption("RESTART SETTINGS  /  Apply before launch");
+        notice.ForeColor=Foreground;outer.Controls.Add(notice,0,0);
+        int row=1;
+        foreach(string group in new[]{"Restart rendering","Lighting","Controller","Memory","Performance","Compatibility"}){
+            var card=Section(group.ToUpperInvariant());
+            var list=SettingsList();int i=0;
+            foreach(var spec in ViOptionSpec.All)
+                if(spec.Group==group)ListExtra(list,i++,spec.Key);
+            card.Controls.Add(list,0,1);outer.Controls.Add(card,0,row++);
         }
-        var buttons = ButtonRow();
-        AddAction(buttons,"Restore rendering defaults",ResetRenderingDefaults);
-        AddAction(buttons,"VI compatibility profile",ApplyCompatibilitySettings);
+        var buttons=ButtonRow();
+        AddAction(buttons,"Restore selected defaults",ResetRenderingDefaults);
+        AddAction(buttons,"Compatibility profile",ApplyCompatibilitySettings);
         outer.Controls.Add(buttons,0,row++);
-        var limits = Caption("Full native 1.2.3 engine. Advanced native controls are available with F11. No old VI visual or PSO patches are imported.");
-        limits.MaximumSize = new Size(825,0);
-        outer.Controls.Add(limits,0,row);
+        var tools=Section("NATIVE PROFILE & DRIVER");
+        var toolButtons=ButtonRow();toolButtons.WrapContents=true;
+        AddAction(toolButtons,"Performance preset",ApplyNativePerformancePreset);
+        AddAction(toolButtons,"Restore preset",RestoreNativePerformancePreset);
+        AddAction(toolButtons,"Shader heap 1024 MB",()=>SetShaderHeap(1024));
+        AddAction(toolButtons,"Shader heap 2048 MB",()=>SetShaderHeap(2048));
+        tools.Controls.Add(toolButtons,0,1);outer.Controls.Add(tools,0,row++);
+        var limits=Caption("Experimental settings may affect image correctness. Live controls are unified under F1. The strict pipeline preparation gate remains enabled.");
+        limits.MaximumSize=new Size(690,0);outer.Controls.Add(limits,0,row);
         advancedPage.Controls.Add(outer);
+    }
+    private void ApplyNativePerformancePreset(){
+        if(presetDlss==null){presetDlss=Value(dlss);presetTexture=Value(advancedChoices["LARP_TEXTURE_DETAIL"]);}
+        if(MessageBox.Show(this,"This preset reduces render and texture quality. Apply to the next launch?","VI / Performance preset",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        string current=Value(dlss);
+        SelectValue(dlss,current.StartsWith("fsr-")?"fsr-ultra performance":current.StartsWith("ditto-")?"ditto-ultra performance":"ultra performance");
+        SelectValue(advancedChoices["LARP_TEXTURE_DETAIL"],"2 levels down");
+        status.Text="Performance preset selected. Save to use on next launch.";
+    }
+    private void RestoreNativePerformancePreset(){
+        if(presetDlss==null){status.Text="No preset backup in this launcher session.";return;}
+        SelectValue(dlss,presetDlss);SelectValue(advancedChoices["LARP_TEXTURE_DETAIL"],presetTexture);
+        presetDlss=presetTexture=null;status.Text="Previous rendering settings restored.";
+    }
+    private void SetShaderHeap(int mb){
+        if(busy||Process.GetProcessesByName("VI-Engine").Length!=0){MessageBox.Show(this,"Close the game before changing the NVIDIA driver profile.");return;}
+        if(MessageBox.Show(this,"Set the NVIDIA shader heap to "+mb+" MiB for VI? Windows will request administrator approval.","VI / NVIDIA profile",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        try{Process.Start(new ProcessStartInfo(ViRuntime.EnginePath,"nv-profile --mb "+mb+" --exe game_scarlett_master.exe"){UseShellExecute=true,Verb="runas",WorkingDirectory=Path.GetDirectoryName(ViRuntime.EnginePath)});}
+        catch(Exception e){ShowError(e);}
     }
 
     private void ApplyCompatibilitySettings()
@@ -1266,7 +1337,7 @@ internal sealed class VisionLauncher : Form
         for (int column = 0; column < tools.ColumnCount; column++)
             tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / tools.ColumnCount));
 
-        tools.Controls.Add(DebugCard("Runtime log", "VI writes detailed runtime logs; F1 opens VI live settings; F2 toggles FG; F3 or F6 toggles mouse capture; F10 toggles FPS; F11 opens native settings.", async () => await Run(
+        tools.Controls.Add(DebugCard("Runtime log", "VI writes detailed runtime logs; F1 opens VI live settings; F2 toggles FG; F3 or F6 toggles mouse capture; F10 toggles FPS; F1 is the only settings menu.", async () => await Run(
             "Starting VI with runtime logging.", "VI started; logs are in the VI log folder.",
             ViRuntime.PlayDiagnostics, true)), 0, 0);
         var logs = DebugCard("Open logs", "View launch and shader preparation logs.", OpenLogs);
@@ -1437,7 +1508,7 @@ internal sealed class VisionLauncher : Form
             Framegen = ViRuntime.SupportsFramegen(Value(resolution),Value(dlss)) ? Number(framegen) : 0,
             Fps = Number(fps),
             PrestartVersion = 1,
-            FpsHud = Value(advancedChoices["LARP_VI_FPS_HUD"]) == "1",
+            FpsHud = Value(advancedChoices["VI_PERF_SIZE"]) != "0",
             CacheDirectory = cacheDirectory,
             NightFill = nightFillToggle.Checked,
             AdvancedOptions = ReadAdvancedChoices(),
@@ -1594,8 +1665,8 @@ internal sealed class VisionLauncher : Form
     private static TableLayoutPanel Card(int columns)
     {
         var card = Grid(columns);
-        card.BackColor = Surface;
-        card.Padding = new Padding(16, 9, 16, 9);
+        card.BackColor = Color.Transparent;
+        card.Padding = new Padding(10, 9, 10, 14);
         card.Margin = new Padding(0, 0, 0, 10);
         return card;
     }
@@ -1605,9 +1676,10 @@ internal sealed class VisionLauncher : Form
         var section = Card(1);
         section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         section.Controls.Add(new Label {
-            Text = heading, AutoSize = true, Font = new Font("Segoe UI Semibold", 14),
+            Text = heading, UseMnemonic=false, AutoSize = true, Font = new Font("Bahnschrift SemiBold Condensed", 18),
             ForeColor = Foreground, Margin = new Padding(0, 0, 0, 6)
         }, 0, 0);
+        section.Controls[0].Padding=new Padding(0,2,0,5);
         return section;
     }
 
@@ -1615,7 +1687,7 @@ internal sealed class VisionLauncher : Form
     {
         return new TableLayoutPanel {
             ColumnCount = columns, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Top, Margin = Padding.Empty
+            Dock = DockStyle.Top, Margin = Padding.Empty, BackColor=Color.Transparent
         };
     }
 
@@ -1651,14 +1723,14 @@ internal sealed class VisionLauncher : Form
         var result = new DarkActionButton {
             Text = title, AutoSize = true, FlatStyle = FlatStyle.Flat,
             BackColor = primary ? Accent : Field, ForeColor = primary ? AccentInk : Foreground,
-            Font = new Font("Segoe UI Semibold", 12), MinimumSize = new Size(primary ? 115 : 0, 39),
+            Font = new Font("Bahnschrift SemiBold Condensed", 13), MinimumSize = new Size(primary ? 115 : 0, 39),
             Padding = new Padding(primary ? 18 : 10, 0, primary ? 18 : 10, 0),
             Margin = new Padding(0, 0, 9, 4)
         };
-        result.FlatAppearance.BorderSize = primary ? 0 : 1;
+        result.FlatAppearance.BorderSize = 0;
         result.FlatAppearance.BorderColor = Border;
-        result.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(169, 242, 217) : Hover;
-        result.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(106, 205, 170) : Selection;
+        result.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(255, 164, 206) : Hover;
+        result.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(213, 162, 212) : Selection;
         return result;
     }
 
@@ -1694,7 +1766,7 @@ internal sealed class VisionLauncher : Form
                 args.Graphics.FillRectangle(fill, args.Bounds);
             if (args.Index < 0) return;
             TextRenderer.DrawText(args.Graphics, result.GetItemText(result.Items[args.Index]), args.Font,
-                Rectangle.Inflate(args.Bounds, -8, 0), result.Enabled ? Foreground : Muted,
+                Rectangle.Inflate(args.Bounds, -8, 0), result.Enabled ? (selected?AccentInk:Foreground) : Muted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             if (!edit) args.DrawFocusRectangle();
         };
@@ -1755,6 +1827,26 @@ internal sealed class VisionLauncher : Form
         public override string ToString() { return label; }
     }
 
+    private sealed class PlumPanel:Panel {
+        public PlumPanel(){DoubleBuffered=true;SetStyle(ControlStyles.SupportsTransparentBackColor|ControlStyles.ResizeRedraw,true);BackColor=Color.Transparent;}
+        protected override void OnPaintBackground(PaintEventArgs e){
+            if(Width<=0||Height<=0)return;
+            using(var g=new LinearGradientBrush(ClientRectangle,Color.FromArgb(69,36,86),Color.FromArgb(146,77,138),315f))e.Graphics.FillRectangle(g,ClientRectangle);
+        }
+    }
+    private sealed class SlantedTab:Button {
+        public bool Selected;
+        public SlantedTab(){SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.SupportsTransparentBackColor,true);BackColor=Color.Transparent;FlatAppearance.BorderSize=0;}
+        protected override void OnPaint(PaintEventArgs e){
+            if(Width<4||Height<4)return;
+            // Paint the entire native button surface before the slanted tab.
+            e.Graphics.Clear(Color.FromArgb(110,61,119));
+            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var brush=new SolidBrush(Selected?Foreground:Hover))
+                e.Graphics.FillPolygon(brush,new[]{new Point(8,0),new Point(Width-1,0),new Point(Width-9,Height-1),new Point(0,Height-1)});
+            TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,Selected?AccentInk:Foreground,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+        }
+    }
     private sealed class DarkActionButton : Button
     {
         protected override void OnPaint(PaintEventArgs args)
@@ -1776,6 +1868,18 @@ internal sealed class VisionLauncher : Form
 
     private sealed class DarkChoice : ComboBox
     {
+        private bool chevronPressed;
+        protected override bool IsInputKey(Keys keyData){
+            Keys key=keyData&Keys.KeyCode;
+            return key==Keys.Left||key==Keys.Right||base.IsInputKey(keyData);
+        }
+        protected override void OnKeyDown(KeyEventArgs e){
+            if(Enabled&&Items.Count>1&&!DroppedDown&&(e.KeyCode==Keys.Left||e.KeyCode==Keys.Right)){
+                SelectedIndex=(SelectedIndex+Items.Count+(e.KeyCode==Keys.Left?-1:1))%Items.Count;
+                e.Handled=true;e.SuppressKeyPress=true;Invalidate();return;
+            }
+            base.OnKeyDown(e);
+        }
         protected override void OnFontChanged(EventArgs e)
         {
             base.OnFontChanged(e);
@@ -1784,6 +1888,11 @@ internal sealed class VisionLauncher : Form
 
         protected override void WndProc(ref Message message)
         {
+            if(message.Msg==0x0201&&Enabled&&Items.Count>1&&!DroppedDown){
+                int mouseX=(short)(message.LParam.ToInt64()&0xffff);
+                if(mouseX>=Width-38){Focus();SelectedIndex=(SelectedIndex+Items.Count+(mouseX<Width-20?-1:1))%Items.Count;chevronPressed=true;Invalidate();return;}
+            }
+            if(message.Msg==0x0202&&chevronPressed){chevronPressed=false;return;}
             base.WndProc(ref message);
             bool print = message.Msg == 0x0317 || message.Msg == 0x0318;
             if ((message.Msg != 0x000f && !print) || !IsHandleCreated || Width < 4 || Height < 4) return;
@@ -1793,21 +1902,20 @@ internal sealed class VisionLauncher : Form
                 int width = SystemInformation.VerticalScrollBarWidth + 4;
                 int x = Width - width / 2 - 1;
                 int y = Height / 2;
-                var ink = Enabled ? Foreground : Muted;
-                using (var fill = new SolidBrush(Field))
-                    graphics.FillRectangle(fill, ClientRectangle);
-                if (SelectedIndex >= 0)
-                    TextRenderer.DrawText(graphics, GetItemText(SelectedItem), Font,
-                        new Rectangle(8, 0, Math.Max(0, Width - width - 12), Height), ink,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                using (var border = new Pen(Focused ? Accent : Border)) {
-                    graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
-                    graphics.DrawRectangle(border, 1, 1, Width - 3, Height - 3);
+                var selected=Focused&&Enabled;
+                var ink=selected?AccentInk:Enabled?Foreground:Muted;
+                using(var fill=new LinearGradientBrush(ClientRectangle,selected?Selection:Field,selected?Color.FromArgb(213,162,212):Field,0f))
+                    graphics.FillRectangle(fill,ClientRectangle);
+                if(SelectedIndex>=0){
+                    string count=(SelectedIndex+1)+" / "+Items.Count;
+                    int countWidth=TextRenderer.MeasureText(count,Font).Width;
+                    TextRenderer.DrawText(graphics,GetItemText(SelectedItem),Font,new Rectangle(8,0,Math.Max(0,Width-countWidth-52),Height),ink,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+                    TextRenderer.DrawText(graphics,count,Font,new Rectangle(Math.Max(0,Width-countWidth-40),0,countWidth,Height),ink,TextFormatFlags.VerticalCenter|TextFormatFlags.Right);
                 }
-                using (var arrow = new Pen(ink, 1.5f))
-                    graphics.DrawLines(arrow, new[] {
-                        new Point(x - 4, y - 2), new Point(x, y + 2), new Point(x + 4, y - 2)
-                    });
+                using(var arrow=new Pen(ink,1.8f)){
+                    graphics.DrawLines(arrow,new[]{new Point(Width-25,y-4),new Point(Width-29,y),new Point(Width-25,y+4)});
+                    graphics.DrawLines(arrow,new[]{new Point(Width-15,y-4),new Point(Width-11,y),new Point(Width-15,y+4)});
+                }
             }
         }
     }

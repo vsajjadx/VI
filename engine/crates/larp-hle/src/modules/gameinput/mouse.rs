@@ -1820,7 +1820,7 @@ pub fn bound_keys() -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     use larp_core::pad::PadControl as C;
     if let Some(bindings)=vi_bindings(){
         let mut out:Vec<(C,Vec<u8>)>=C::ALL.iter().copied().map(|c|(c,Vec::new())).collect();
-        for &(key,action) in bindings {
+        for &(key,action) in bindings.iter() {
             use ViAction::*;
             let c=match action{
                 Button(b)=>match b {A=>C::A,B=>C::B,X=>C::X,Y=>C::Y,LEFT_SHOULDER=>C::LeftShoulder,RIGHT_SHOULDER=>C::RightShoulder,LEFT_STICK=>C::LeftStick,RIGHT_STICK=>C::RightStick,MENU=>C::Menu,VIEW=>C::View,UP=>C::Up,DOWN=>C::Down,LEFT=>C::Left,RIGHT=>C::Right,_=>continue},
@@ -2118,7 +2118,7 @@ const VI_CURSOR_TIMER: usize = 0x56494355;
 
 // Executed on the title window thread, never the input polling or overlay
 // thread. The timer restores capture even if no mouse message arrives after
-// startup, Alt+Tab, F1/F11, or leaving the world map.
+// startup, Alt+Tab, F1, or leaving the world map.
 #[cfg(windows)]
 extern "system" fn cursor_timer(hwnd: windows_sys::Win32::Foundation::HWND, _: u32, _: usize, _: u32) {
     use windows_sys::Win32::Foundation::{POINT, RECT};
@@ -2394,7 +2394,7 @@ pub fn handle_window_message(
             // F6 toggles cursor capture, F8 cycles vehicle camera auto-center when hooked,
             // and '[' / ']' adjust look sensitivity live.
             let is_repeat = (lparam & (1 << 30)) != 0;
-            if matches!(wparam,0x70|0x7A) /* VI F1 / native F11 */ {
+            if wparam==0x70 /* unified VI F1 */ {
                 set_capture(hwnd, false);
             } else if !is_repeat
                 && !crate::settings::is_open()
@@ -2824,7 +2824,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
             key_held(keys,0x1b)||key_held(keys,0x09))
     }else{(mb,None)};
     wheel_open|=wheel_override.is_some();
-    let exact=vi_bindings().map(|bindings|vi_pad(bindings,keys,mb));
+    let exact=vi_bindings().map(|bindings|vi_pad(&bindings,keys,mb));
 
     // Where the player sits, read only when a seat feature is on.
     let force_on_foot = FORCE_ON_FOOT_MODE.load(Ordering::Relaxed);
@@ -3816,11 +3816,51 @@ fn parse_vi_bindings(raw:&str)->Option<Vec<(u8,ViAction)>>{
     if raw=="none" {return Some(Vec::new())} let mut v=Vec::new();let mut seen=[false;256];
     for item in raw.split(','){let (k,a)=item.split_once(':')?;let k=k.parse::<u8>().ok()?;let a=vi_action(a)?;if k==0||matches!(k,0x70|0x71|0x72|0x78|0x79|0x7a)||seen[k as usize]{return None}seen[k as usize]=true;v.push((k,a));}Some(v)
 }
-fn vi_bindings()->Option<&'static [(u8,ViAction)]>{
-    static V:OnceLock<Option<Vec<(u8,ViAction)>>>=OnceLock::new();
-    V.get_or_init(|| std::env::var("LARP_VI_BINDINGS").ok().map(|raw|{
-        let v=parse_vi_bindings(&raw).unwrap_or_else(||{tracing::warn!("invalid VI binding map; no keyboard actions mapped");Vec::new()});tracing::info!(bindings=v.len(),"VI launcher exact keyboard bindings active");v
-    })).as_deref()
+// Keep the launcher layout live without allocating/leaking a new static
+// slice on every rebind. Each input poll holds a short-lived Arc snapshot.
+type ViBindings = std::sync::Arc<[(u8,ViAction)]>;
+fn vi_binding_store()-> &'static std::sync::RwLock<Option<ViBindings>> {
+    static V:OnceLock<std::sync::RwLock<Option<ViBindings>>>=OnceLock::new();
+    V.get_or_init(||std::sync::RwLock::new(std::env::var("LARP_VI_BINDINGS").ok().map(|raw|{
+        let v=parse_vi_bindings(&raw).unwrap_or_else(||{tracing::warn!("invalid VI binding map; no keyboard actions mapped");Vec::new()});
+        tracing::info!(bindings=v.len(),"VI launcher exact keyboard bindings active");v.into()
+    })))
+}
+fn vi_bindings()->Option<ViBindings>{
+    vi_binding_store().read().unwrap_or_else(|e|e.into_inner()).clone()
+}
+const VI_ACTION_NAMES:&[&str]=&["A","B","X","Y","LB","RB","LT","RT","L3","R3","Menu","View","Up","Down","Left","Right","LeftUp","LeftDown","LeftLeft","LeftRight","RightUp","RightDown","RightLeft","RightRight"];
+pub(super) fn vi_binding_rows()->Vec<(&'static str,usize,String)>{
+    let Some(bindings)=vi_bindings()else{return Vec::new()};
+    VI_ACTION_NAMES.iter().flat_map(|&name|{
+        let a=vi_action(name).unwrap();
+        let keys:Vec<u8>=bindings.iter().filter(|(_,action)|*action==a).map(|(k,_)|*k).collect();
+        (0..3).map(move|slot|(name,slot,keys.get(slot).copied().map(vk_name).unwrap_or_else(||"Unbound".into())))
+    }).collect()
+}
+pub(super) fn vi_rebind_slot(name:&str,slot:usize,key:Option<u8>)->Result<(),String>{
+    let action=vi_action(name).ok_or("Unknown VI action")?;
+    if slot>=3{return Err("Invalid slot".into());}
+    let mut store=vi_binding_store().write().unwrap_or_else(|e|e.into_inner());
+    let old=store.as_ref().ok_or("VI custom layout is not active")?;
+    let mut groups:Vec<(&str,Vec<u8>)>=VI_ACTION_NAMES.iter().map(|&n|(n,
+        old.iter().filter(|(_,a)|Some(*a)==vi_action(n)).map(|(k,_)|*k).collect())).collect();
+    let at=groups.iter().position(|(n,_)|*n==name).ok_or("Unknown action")?;
+    if let Some(k)=key{
+        if k==0||matches!(k,0x70|0x71|0x72|0x74|0x75|0x76|0x77|0x78|0x79|0x7a){return Err("Reserved VI hotkey".into());}
+        if old.iter().any(|&(v,a)|v==k&&a!=action){return Err("Key already assigned to another action".into());}
+        let keys=&mut groups[at].1;
+        if keys.get(slot)==Some(&k){return Ok(());}
+        if keys.contains(&k){return Err("Key already assigned in this action".into());}
+        if slot<keys.len(){keys[slot]=k;}else{keys.push(k);}
+    }else if slot<groups[at].1.len(){groups[at].1.remove(slot);}else{return Ok(());}
+    let mut parts=Vec::new();
+    for (n,keys) in &groups{for k in keys{parts.push(format!("{k}:{n}"));}}
+    let raw=if parts.is_empty(){"none".to_owned()}else{parts.join(",")};
+    let next=parse_vi_bindings(&raw).ok_or("Invalid VI binding map")?;
+    super::vi_panel::save_values(&[("VI_BINDINGS",raw)]).map_err(|e|e.to_string())?;
+    *store=Some(next.into());
+    Ok(())
 }
 fn vi_pad(bindings:&[(u8,ViAction)],keys:&[KeyState],mb:u32)->PadState{
     use ViAction::*;let mut p=PadState::default();let mut axes=[false;8];

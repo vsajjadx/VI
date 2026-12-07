@@ -162,6 +162,17 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     }
 }
 
+/// Keep the retired menu's file cache coherent with the unified F1 popup
+/// and report a failed write instead of claiming a persisted setting.
+pub(super) fn persist_live_value(s:&mut State,key:&str,value:&str)->Result<(),String>{
+    let mut v=super::menu_values(&s.path);
+    v.insert(key.to_owned(),value.to_owned());
+    let text:String=v.iter().map(|(k,x)|format!("{k} = {x}\n")).collect();
+    save(&super::menu_path(&s.path),&text).map_err(|e|e.to_string())?;
+    s.menu.values=Some(v);
+    Ok(())
+}
+
 /// Whether the classic panel is shown: it is unless the menu file asks for the new look.
 pub(super) fn classic(s: &State) -> bool {
     value(s, "style").as_deref() != Some("new")
@@ -412,15 +423,9 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         }
     }
     if pressed & TOGGLE != 0 {
-        if s.menu.open {
-            close(s);
-        } else {
-            s.menu.open = true;
-            super::set_menu_open(true);
-            s.menu.swallow = false;
-            show(s);
-        }
-        return true;
+        // Retired native overlay; F1 owns all settings UI.
+        if s.menu.open { close(s); }
+        return false;
     }
     if !s.menu.open {
         if s.menu.swallow && anything {

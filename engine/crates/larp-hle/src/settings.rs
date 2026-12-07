@@ -1181,3 +1181,114 @@ pub(crate) fn vi_set_multiplier(multiplier:u32)->Result<u32,String>{
     ours(def.target,Some(f64::from(count)));
     Ok(multiplier)
 }
+
+
+// VI F1 is the only settings UI in-game. The same native table is used for
+// classification, offered choices and the actual settings-manager update.
+#[derive(Clone, Debug)]
+pub(crate) struct ViLiveOption {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub about: &'static str,
+    pub choices: Vec<String>,
+    pub current: usize,
+    pub shown: String,
+    pub experimental: bool,
+    pub editable: bool,
+}
+
+fn vi_live_here(o: &Opt, live: bool) -> bool {
+    o.def.when == When::Now && o.when(live) == When::Now
+}
+
+fn vi_choice_available(def: &Setting, choice: &str) -> bool {
+    if def.target == Target::FrameGenerator {
+        return larp_gpu::dlssfg::vi_generator_available(
+            parse(def, choice).flatten().map(|i| def.choices[i].value as u32));
+    }
+    true
+}
+
+pub(crate) fn vi_live_options() -> Vec<ViLiveOption> {
+    let guard = state();
+    let Some(s) = guard.as_ref() else { return Vec::new(); };
+    s.opts.iter().filter(|o| o.def.when == When::Now && o.def.target != Target::FrameGeneration)
+        .map(|o| {
+            let raw = o.env.as_ref().map(|(v,_)| v.clone())
+                .unwrap_or_else(|| o.wanted.map_or("default".to_owned(), |i| o.def.choices[i].text.to_owned()));
+            let mut choices = vec!["default".to_owned()];
+            choices.extend(o.def.choices.iter().filter(|c|vi_choice_available(o.def,c.text)).map(|c| c.text.to_owned()));
+            if o.def.key == "frame_rate" { choices.retain(|v|v!="default"); }
+            let current = choices.iter().position(|v| v.eq_ignore_ascii_case(&raw))
+                .or_else(||o.written().and_then(|v|o.def.choices.iter().find(|c|(c.value-v).abs()<0.0001)
+                    .and_then(|c|choices.iter().position(|x|x==c.text))))
+                .unwrap_or_else(||{choices.push(raw.clone()); choices.len()-1});
+            let shown = if raw=="default" {o.text(None)} else {raw};
+            ViLiveOption {key:o.def.key,label:o.def.label,about:o.def.about,
+                choices,current,shown,experimental:o.def.page==larp_game::settings::Page::Untested,
+                editable:vi_live_here(o,s.live) && (!o.def.target.in_block() || s.applied)}
+        }).collect()
+}
+
+// Save first, then change runtime state. An invalid, reset-only, or
+// unavailable choice never writes to the settings file or queues a reset.
+pub(crate) fn vi_set_live(key: &str, value: &str) -> Result<String,String> {
+    let mut guard=state();
+    let s=guard.as_mut().ok_or("Settings are not loaded")?;
+    let i=s.opts.iter().position(|o|o.def.key==key).ok_or("Unknown setting")?;
+    let o=&s.opts[i];
+    let def=o.def;
+    if !vi_live_here(o,s.live) || (def.target.in_block() && !s.applied) {
+        return Err("Not live on this run. Change in VI Settings before launch.".into());
+    }
+    if def.target==Target::FrameGeneration {return Err("Use the frame-generation multiplier".into());}
+    if key=="frame_rate" && value=="default" {return Err("Select an explicit FPS cap".into());}
+    let to=parse(def,value).ok_or("Invalid setting value")?;
+    if !vi_choice_available(def,value){return Err("Backend is unavailable in this run".into());}
+    let canonical=to.map_or("default",|n|def.choices[n].text);
+    let mut next=file::File::parse(&s.file.text());
+    next.set(def.key,canonical,def.page);
+    save(&s.path,&next.text()).map_err(|e|format!("Settings not saved: {e}"))?;
+    s.file=next;
+    let o=&mut s.opts[i];
+    o.env=None; // F1 explicit choice supersedes this launch's VI value.
+    o.wanted=to;
+    if def.target.in_block(){
+        o.queued=Some(to);
+        QUEUED.store(true,Ordering::Release);
+    }else{
+        o.running=to;
+        ours(def.target,to.map(|n|def.choices[n].value));
+    }
+    tracing::info!(key, value=canonical, "VI F1 live setting saved");
+    Ok(if def.target.in_block() {"Saved; queued for the next settings update.".into()} else {"Applied and saved.".into()})
+}
+
+pub(crate) fn vi_panel_value(key:&str)->Option<String>{
+    let guard=state();
+    let s=guard.as_ref()?;
+    menu_values(&s.path).remove(key)
+}
+
+pub(crate) fn vi_set_panel_value(key:&str,value:&str)->Result<(),String>{
+    let mut guard=state();
+    let s=guard.as_mut().ok_or("Settings not loaded")?;
+    menu::persist_live_value(s,key,value)
+}
+
+#[cfg(test)]
+mod vi_menu_migration_tests {
+    use super::*;
+    #[test]
+    fn native_routes_are_disjoint_and_uncapped_is_an_ini_choice(){
+        let mut keys=std::collections::BTreeSet::new();
+        for def in SETTINGS {
+            assert!(keys.insert(def.key));
+            let o=Opt{def,wanted:None,running:None,queued:None,title:None,env:None};
+            if def.when!=When::Now{assert!(!vi_live_here(&o,true));}
+            if def.target.in_block(){assert!(!vi_live_here(&o,false));}
+        }
+        let fps=SETTINGS.iter().find(|s|s.key=="frame_rate").unwrap();
+        assert_eq!(parse(fps,"1000").flatten().map(|i|fps.choices[i].value),Some(1000.0));
+    }
+}

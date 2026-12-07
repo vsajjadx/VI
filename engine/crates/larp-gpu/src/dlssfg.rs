@@ -241,6 +241,18 @@ pub fn offered() -> Result<(Generator, u32), String> {
     })
 }
 
+/// Validate an F1 choice before switching the running generator.
+pub fn vi_generator_available(which: Option<u32>) -> bool {
+    match which {
+        Some(1) => offered_by(Generator::Dlss).is_ok(),
+        Some(2) => offered_by(Generator::Fsr).is_ok(),
+        Some(3) => offered_by(Generator::Mvfg).is_ok(),
+        Some(4) => offered_by(Generator::Ditto).is_ok(),
+        None => offered_by(Generator::Dlss).is_ok() || offered_by(Generator::Fsr).is_ok(),
+        _ => false,
+    }
+}
+
 /// Asks for `count` frames generated to each of the title's (0: off), from
 /// any thread at any time; taken at the title's next present. What will be
 /// generated: `count` within what [`offered`] says, 0 where it offers none.

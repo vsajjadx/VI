@@ -422,68 +422,25 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// held on the host's pads and keyboard. While the menu takes the input
 /// the title gets pads at rest and no keys.
 fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
-    use crate::settings as menu;
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
-    // Q and E (the tabs of the new look), Space and F (back to the default:
-    // the row, the tab).
-    const KEYS: [(u8, u32); 15] = [
-        (0x7A, menu::TOGGLE), // F11 keeps every native setting accessible
-        (0x76, menu::FIRST_PERSON),
-        (0x26, menu::UP),
-        (0x28, menu::DOWN),
-        (0x25, menu::LEFT),
-        (0x27, menu::RIGHT),
-        (0x0D, menu::CONFIRM),
-        (0x1B, menu::BACK),
-        (0x09, menu::NEXT_PAGE),
-        (0x21, menu::PREV_PAGE),
-        (0x22, menu::NEXT_PAGE),
-        (0x51, menu::PREV_PAGE),
-        (0x45, menu::NEXT_PAGE),
-        (0x20, menu::RESET),
-        (0x46, menu::RESET_ALL),
-    ];
-    const BUTTONS: [(u32, u32); 10] = [
-        (UP, menu::UP),
-        (DOWN, menu::DOWN),
-        (LEFT, menu::LEFT),
-        (RIGHT, menu::RIGHT),
-        (A, menu::CONFIRM),
-        (B, menu::BACK),
-        (LEFT_SHOULDER, menu::PREV_PAGE),
-        (RIGHT_SHOULDER, menu::NEXT_PAGE),
-        (X, menu::RESET),
-        (Y, menu::RESET_ALL),
-    ];
-    let mut held = KEYS
-        .iter()
-        .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
-        .fold(0, |all, (_, action)| all | action);
-    for pad in pads.iter().flatten() {
-        // Controller toggle for the F10 settings menu (Issue #32):
-        // View + Menu (Back+Start / Create+Options) or LB + RB + View.
-        const CHORD_VIEW_MENU: u32 = VIEW | MENU;
-        const CHORD_BUMPERS_VIEW: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
-        if (pad.buttons & CHORD_VIEW_MENU) == CHORD_VIEW_MENU
-            || (pad.buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW
-        {
-            held |= menu::TOGGLE;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static FIRST_HELD:AtomicBool=AtomicBool::new(false);
+    let first=keys.iter().any(|k|k.virtual_key==0x76);
+    if first&&!FIRST_HELD.swap(first,Ordering::Relaxed) && !larp_gpu::pipeline::holding_input() {
+        #[cfg(windows)]
+        if vi_panel::is_open(){return true;}
+        if let Err(e)=crate::settings::vi_set_live("first_person",if crate::firstperson::on(){"off"}else{"on"}) {
+            tracing::warn!(error=%e,"First person shortcut unavailable");
         }
-        held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
-        // The left stick as a d-pad.
-        for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
-            if on {
-                held |= action;
-            }
-        }
+    }else if !first { FIRST_HELD.store(false,Ordering::Relaxed); }
+    #[cfg(windows)] {
+        let buttons=pads.iter().flatten().fold(0u32,|b,p|b|p.buttons);
+        let chord=(buttons&(VIEW|MENU))==(VIEW|MENU)||(buttons&(LEFT_SHOULDER|RIGHT_SHOULDER|VIEW))==(LEFT_SHOULDER|RIGHT_SHOULDER|VIEW);
+        let mut nav=0u32;
+        for (i,b) in [UP,DOWN,LEFT,RIGHT,A,B,LEFT_SHOULDER,RIGHT_SHOULDER].into_iter().enumerate(){if buttons&b!=0{nav|=1<<i;}}
+        for p in pads.iter().flatten(){if p.left_y>0.5{nav|=1;}if p.left_y< -0.5{nav|=2;}if p.left_x< -0.5{nav|=4;}if p.left_x>0.5{nav|=8;}}
+        return vi_panel::pad_input(chord,nav);
     }
-    let pad_pressed = pads.iter().flatten().any(PadState::pressed);
-    if pad_pressed || !keys.is_empty() {
-        menu::from_pad(pad_pressed && keys.is_empty());
-    }
-    let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
-    let anything = !keys.is_empty() || pad_pressed;
-    menu::input_with_keys(held, anything, &raw_vks)
+    #[cfg(not(windows))] {let _=pads;false}
 }
 
 #[repr(C)]
@@ -820,8 +777,9 @@ impl Hub {
         let vi_blocked=false;
         let mut keys=keys;
         keys.retain(|k|!matches!(k.virtual_key,0x70|0x71|0x72|0x79));
-        let blocked=vi_blocked||menu_input(&pads,&keys)||larp_gpu::pipeline::holding_input();
-        keys.retain(|k|k.virtual_key!=0x7A);
+        let menu_blocked=menu_input(&pads,&keys);
+        let blocked=vi_blocked||menu_blocked||larp_gpu::pipeline::holding_input();
+        keys.retain(|k|!matches!(k.virtual_key,0x76|0x7a));
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);
