@@ -318,6 +318,10 @@ fn fsr_version() -> String {
 fn asked() -> u32 {
     ASKED.load(Relaxed)
 }
+pub fn vi_requested_multiplier()->u32{
+    let n=asked();
+    if n==0{0}else{n+1}
+}
 
 /// The generator asked for, and the count asked for within what it offers.
 fn wanted() -> (Generator, u32) {

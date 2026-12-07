@@ -338,9 +338,9 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
                 raw_vks
                     .iter()
                     .copied()
-                    .find(|&vk| vk != 0x79 && !is_modifier(vk))
+                    .find(|&vk| vk != 0x7A && !is_modifier(vk))
             })
-            .or_else(|| raw_vks.iter().copied().find(|&vk| vk != 0x79));
+            .or_else(|| raw_vks.iter().copied().find(|&vk| vk != 0x7A));
         if let Some(vk) = key_vk {
             s.menu.rebind = None;
             mouse::set_capturing_rebind(false);

@@ -1157,3 +1157,27 @@ mod tests {
         assert_eq!(scale_from_env("junk"), None);
     }
 }
+
+/// VI F1/F2 update the existing native option and file. No renderer or
+/// frame generation implementation is replaced.
+pub(crate) fn vi_set_multiplier(multiplier:u32)->Result<u32,String>{
+    let count=if multiplier==0{0}else{
+        if multiplier<2{return Err("invalid frame generation multiplier".into())}
+        let (_,most)=larp_gpu::dlssfg::offered()?;
+        let n=multiplier-1;
+        if n>most{return Err("multiplier is not available on the current GPU/backend".into())}
+        n
+    };
+    let mut guard=state();
+    let s=guard.as_mut().ok_or("settings are not loaded")?;
+    let i=s.opts.iter().position(|o|matches!(o.def.target,Target::FrameGeneration)).ok_or("frame generation setting missing")?;
+    let def=s.opts[i].def;
+    let pick=def.choices.iter().position(|c|c.value==f64::from(count)).ok_or("multiplier not in settings")?;
+    s.file.set(def.key,def.choices[pick].text,def.page);
+    save(&s.path,&s.file.text()).map_err(|e|e.to_string())?;
+    s.opts[i].env=None;
+    s.opts[i].wanted=Some(pick);
+    s.opts[i].running=Some(pick);
+    ours(def.target,Some(f64::from(count)));
+    Ok(multiplier)
+}

@@ -1806,6 +1806,19 @@ pub(crate) fn reset_standard_fps() -> Result<PathBuf, String> {
 /// (`larp_game::prompts::use_bound_keys`). The right stick's directions are
 /// the mouse and are left out, so their prompts keep the stick's picture.
 pub fn bound_keys() -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
+    use larp_core::pad::PadControl as C;
+    if let Some(bindings)=vi_bindings(){
+        let mut out:Vec<(C,Vec<u8>)>=C::ALL.iter().copied().map(|c|(c,Vec::new())).collect();
+        for &(key,action) in bindings {
+            use ViAction::*;
+            let c=match action{
+                Button(b)=>match b {A=>C::A,B=>C::B,X=>C::X,Y=>C::Y,LEFT_SHOULDER=>C::LeftShoulder,RIGHT_SHOULDER=>C::RightShoulder,LEFT_STICK=>C::LeftStick,RIGHT_STICK=>C::RightStick,MENU=>C::Menu,VIEW=>C::View,UP=>C::Up,DOWN=>C::Down,LEFT=>C::Left,RIGHT=>C::Right,_=>continue},
+                LT=>C::LeftTrigger,RT=>C::RightTrigger,LU=>C::LeftStickUp,LD=>C::LeftStickDown,LL=>C::LeftStickLeft,LR=>C::LeftStickRight,RU=>C::RightStickUp,RD=>C::RightStickDown,RL=>C::RightStickLeft,RR=>C::RightStickRight
+            };
+            if let Some((_,keys))=out.iter_mut().find(|(control,_)|*control==c){keys.push(key);}
+        }
+        return out;
+    }
     let cfg = load_config();
     bound_keys_of(&cfg)
 }
@@ -1883,6 +1896,11 @@ pub fn mouse_captured() -> bool {
 }
 
 pub(super) fn discard_motion() {
+    if vi_weapon_scroll(){
+        let mut wheel=VI_WHEEL.lock().unwrap_or_else(|e|e.into_inner());
+        let _=wheel.1.pad(None,MOUSE_BUTTONS.load(Ordering::Relaxed),true,super::now());
+    }
+    crate::mousehook::clear_motion();
     RAW_DX.store(0, Ordering::Relaxed);
     RAW_DY.store(0, Ordering::Relaxed);
     WHEEL_ACCUM.store(0, Ordering::Relaxed);
@@ -2263,7 +2281,7 @@ pub fn handle_window_message(
             // F6 toggles cursor capture, F8 cycles vehicle camera auto-center when hooked,
             // and '[' / ']' adjust look sensitivity live.
             let is_repeat = (lparam & (1 << 30)) != 0;
-            if wparam == 0x79 /* VK_F10 */ {
+            if matches!(wparam,0x70|0x7A) /* VI F1 / native F11 */ {
                 set_capture(hwnd, false);
             } else if !is_repeat
                 && !crate::settings::is_open()
@@ -2273,7 +2291,7 @@ pub fn handle_window_message(
                     let next = !FORCE_ON_FOOT_MODE.fetch_xor(true, Ordering::SeqCst);
                     tracing::info!(active = next, "mouse: force on-foot mode toggled (F5)");
                     return true;
-                } else if wparam == 0x75 /* VK_F6 */ {
+                } else if matches!(wparam,0x72|0x75) /* VI F3 / native F6 */ {
                     let next = !CAPTURED.load(Ordering::Relaxed);
                     set_capture(hwnd, next);
                     return true;
@@ -2678,13 +2696,21 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let map_open = crate::mapmouse::is_map_active();
     MAP_OPEN_HINT.store(map_open, Ordering::Relaxed);
     LAST_MAP_POLL_US.store(super::now(), Ordering::Release);
-    let wheel_open = crate::mousehook::refresh_radial_wheel_cache();
+    let mut wheel_open = crate::mousehook::refresh_radial_wheel_cache();
 
     let mb = if captured {
         MOUSE_BUTTONS.load(Ordering::Relaxed)
     } else {
         0
     };
+    let wheel=WHEEL_ACCUM.swap(0,Ordering::Relaxed);
+    let vi_wheel=vi_weapon_scroll();
+    let (mb,wheel_override)=if vi_wheel{
+        vi_wheel_pad(wheel,mb,captured&&!map_open,
+            key_held(keys,0x1b)||key_held(keys,0x09))
+    }else{(mb,None)};
+    wheel_open|=wheel_override.is_some();
+    let exact=vi_bindings().map(|bindings|vi_pad(bindings,keys,mb));
 
     // Where the player sits, read only when a seat feature is on.
     let force_on_foot = FORCE_ON_FOOT_MODE.load(Ordering::Relaxed);
@@ -2712,7 +2738,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let left_drag_held = drag_ok && any_bound_vk_held(keys, mb, &cfg.left_drag_vks);
     let right_drag_held = drag_ok && any_bound_vk_held(keys, mb, &cfg.right_drag_vks);
     // The mouse is on a stick now, not the direct camera.
-    let mouse_on_pad = rs_mouse_held || left_drag_held || right_drag_held || flight_mouse;
+    let mouse_on_pad = rs_mouse_held || left_drag_held || right_drag_held || flight_mouse || wheel_override.is_some();
     let was_on_pad = RIGHT_STICK_MOUSE_ACTIVE.swap(mouse_on_pad, Ordering::Relaxed);
     if mouse_on_pad && !was_on_pad {
         crate::mousehook::clear_motion();
@@ -2725,11 +2751,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         eval_buttons(&cfg, keys, mb, driving, cinematic, direct_active)
     };
 
-    let wheel = WHEEL_ACCUM.swap(0, Ordering::Relaxed);
-    if wheel > 0 {
-        buttons |= LEFT;
-    } else if wheel < 0 {
-        buttons |= RIGHT;
+    if let Some(exact)=exact.as_ref().filter(|_|!flying){buttons=exact.buttons;}
+    if !vi_wheel {
+        if wheel>0{buttons|=LEFT;}else if wheel<0{buttons|=RIGHT;}
     }
 
     // Triggers: a mouse-button bind (e.g. `rt = Mouse4`) is read from the
@@ -2749,6 +2773,10 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let mut right_trigger = bound_trigger(cfg.right_trigger_vk, MB_LEFT);
     let mut left_y = on(cfg.move_up) - on(cfg.move_down);
     let mut left_x = on(cfg.move_right) - on(cfg.move_left);
+    if let Some(exact)=exact.as_ref().filter(|_|!flying){
+        left_x=exact.left_x;left_y=exact.left_y;
+        left_trigger=exact.left_trigger;right_trigger=exact.right_trigger;
+    }
     if driving {
         apply_driving_overrides(
             &cfg,
@@ -2842,7 +2870,8 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     // Keyboard arrow-style fallback for right stick (I/J/K/L) normalized to unit circle
     // so diagonal minigame sweeps stay circular instead of sqrt(2) corners.
     if rx == 0.0 && ry == 0.0 {
-        (rx, ry) = normalize_unit_circle(on(b'L') - on(b'J'), on(b'I') - on(b'K'));
+        (rx,ry)=if let Some(exact)=exact.as_ref(){normalize_unit_circle(exact.right_x,exact.right_y)}
+            else{normalize_unit_circle(on(b'L')-on(b'J'),on(b'I')-on(b'K'))};
     }
 
     if !driving && !flying && cfg.walk_vks.iter().any(|&vk| bound_vk_held(keys, mb, vk)) {
@@ -2856,6 +2885,10 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         (left_x, left_y) = l;
     }
 
+    if let Some(w)=wheel_override{
+        buttons|=w.buttons;rx=w.right_x;ry=w.right_y;
+        left_trigger=0.;right_trigger=0.;
+    }
     PadState {
         buttons,
         left_trigger,
@@ -3643,4 +3676,68 @@ mod tests {
         assert_eq!(eval_buttons(&d, &[], MB_X2, false, false, true), RIGHT_SHOULDER);
     }
 
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum ViAction { Button(u32), LT, RT, LU, LD, LL, LR, RU, RD, RL, RR }
+fn vi_action(s:&str)->Option<ViAction>{use ViAction::*;Some(match s{
+    "A"=>Button(A),"B"=>Button(B),"X"=>Button(X),"Y"=>Button(Y),"LB"=>Button(LEFT_SHOULDER),"RB"=>Button(RIGHT_SHOULDER),
+    "L3"=>Button(LEFT_STICK),"R3"=>Button(RIGHT_STICK),"Menu"=>Button(MENU),"View"=>Button(VIEW),"Up"=>Button(UP),"Down"=>Button(DOWN),"Left"=>Button(LEFT),"Right"=>Button(RIGHT),
+    "LT"=>LT,"RT"=>RT,"LeftUp"=>LU,"LeftDown"=>LD,"LeftLeft"=>LL,"LeftRight"=>LR,"RightUp"=>RU,"RightDown"=>RD,"RightLeft"=>RL,"RightRight"=>RR,_=>return None})}
+fn parse_vi_bindings(raw:&str)->Option<Vec<(u8,ViAction)>>{
+    if raw=="none" {return Some(Vec::new())} let mut v=Vec::new();let mut seen=[false;256];
+    for item in raw.split(','){let (k,a)=item.split_once(':')?;let k=k.parse::<u8>().ok()?;let a=vi_action(a)?;if k==0||matches!(k,0x70|0x71|0x72|0x78|0x79|0x7a)||seen[k as usize]{return None}seen[k as usize]=true;v.push((k,a));}Some(v)
+}
+fn vi_bindings()->Option<&'static [(u8,ViAction)]>{
+    static V:OnceLock<Option<Vec<(u8,ViAction)>>>=OnceLock::new();
+    V.get_or_init(|| std::env::var("LARP_VI_BINDINGS").ok().map(|raw|{
+        let v=parse_vi_bindings(&raw).unwrap_or_else(||{tracing::warn!("invalid VI binding map; no keyboard actions mapped");Vec::new()});tracing::info!(bindings=v.len(),"VI launcher exact keyboard bindings active");v
+    })).as_deref()
+}
+fn vi_pad(bindings:&[(u8,ViAction)],keys:&[KeyState],mb:u32)->PadState{
+    use ViAction::*;let mut p=PadState::default();let mut axes=[false;8];
+    for &(k,a) in bindings {let on=match k {1=>mb&MB_LEFT!=0,2=>mb&MB_RIGHT!=0,4=>mb&MB_MIDDLE!=0,5=>mb&MB_X1!=0,6=>mb&MB_X2!=0,_=>key_held(keys,k)};if !on{continue}
+        match a{Button(b)=>p.buttons|=b,LT=>p.left_trigger=1.,RT=>p.right_trigger=1.,LU=>axes[0]=true,LD=>axes[1]=true,LL=>axes[2]=true,LR=>axes[3]=true,RU=>axes[4]=true,RD=>axes[5]=true,RL=>axes[6]=true,RR=>axes[7]=true}
+    }let f=|i:usize|if axes[i]{1.0}else{0.0};p.left_y=f(0)-f(1);p.left_x=f(3)-f(2);p.right_y=f(4)-f(5);p.right_x=f(7)-f(6);p
+}
+pub(super) fn vi_has_bindings()->bool{vi_bindings().is_some()}
+pub(super) fn mapped_game_key(vk:u8)->bool{
+    vi_bindings().is_some_and(|bindings|bindings.iter().any(|&(key,_)|key==vk))
+}
+
+
+pub(super) fn vi_sensitivity()->(u32,u32){
+    let _=load_config();
+    (((look_sensitivity()*100.).round()as u32).clamp(25,650),
+     ((ads_multiplier()*100.).round()as u32).clamp(10,200))
+}
+pub(super) fn vi_set_sensitivity(mouse:u32,aim:u32)->Result<PathBuf,String>{
+    let look=mouse.clamp(25,650)as f32/100.;
+    let ads=aim.clamp(10,200)as f32/100.;
+    mutate_and_save(|s|{
+        s.sens=look;
+        let val=format!("{look:.2}");
+        s.entries.insert("sensitivity".into(),val.clone());
+        s.entries.remove("mouse_sensitivity");
+        s.raw_text=upsert_ini_key(&s.raw_text,"sensitivity",&["mouse_sensitivity"],&val);
+        let val=format!("{ads:.2}");
+        s.entries.insert("ads_sensitivity".into(),val.clone());
+        s.raw_text=upsert_ini_key(&s.raw_text,"ads_sensitivity",&[],&val);
+        ADS_SENS_BITS.store(ads.to_bits(),Ordering::Relaxed);
+    })
+}
+static VI_WHEEL:std::sync::Mutex<(i64,super::weapon_wheel::WeaponWheel)>=std::sync::Mutex::new((0,super::weapon_wheel::WeaponWheel::new()));
+fn vi_weapon_scroll()->bool{
+    static ON:OnceLock<bool>=OnceLock::new();
+    *ON.get_or_init(||std::env::var("LARP_VI_WHEEL_MODE").is_ok_and(|v|v=="weapon"))
+}
+fn vi_wheel_pad(delta:i32,mb:u32,allowed:bool,cancel:bool)->(u32,Option<PadState>){
+    let mut w=VI_WHEEL.lock().unwrap_or_else(|e|e.into_inner());
+    w.0=w.0.saturating_add(i64::from(delta));
+    let total=w.0;
+    let wheel=&mut w.1;
+    let old=wheel.is_open();
+    let result=wheel.pad(allowed.then_some(total),mb,cancel,super::now());
+    if old!=wheel.is_open(){crate::mousehook::clear_motion();}
+    (mb&!wheel.captured_buttons(),result)
 }

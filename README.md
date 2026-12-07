@@ -1,18 +1,28 @@
-# VI — full Larp / Community Enhanced Fork v1.2.0
+# VI 1.2.3.1 — Full Windows NVIDIA runtime
 
-This candidate preserves the **complete unmodified upstream engine**, not a selected set of VI patches.
+VI launcher and live controls integrated into the complete official Larp v1.2.3 engine. Original project and contributors: https://github.com/larpcity/larp . GPL-3.0-or-later; see engine/LICENSE.
 
-- Upstream: https://github.com/gamingwithhomie/larp
-- Release: https://github.com/gamingwithhomie/larp/releases/tag/v1.2.0
-- Exact source commit: `05e5f00aa226cfe34a59321f898fce24e9fbbc67`
-- Exact source tree: `c5ec5774e924a6b626b48b951087e17d743120cf`
-- License: upstream GPL-3.0-or-later; all original files and notices are retained under `engine/`.
-- Full Windows NVIDIA ZIP: https://github.com/gamingwithhomie/larp/releases/download/v1.2.0/larp-v1.2.0-windows-FULL.zip
-- Published ZIP SHA-256: `07b2714965ba22cd8380d6c37f1d84743de2919976a6185d3be79d4a0a95bfd2`
-- Published engine SHA-256: `8750a433b0a6b7b1a24f8a7018af4ca3f3584f69a8a2834fe90326324d1951de`
+Upstream commit: eb85fe362f24b4c7379e20e68ad657e33910d0b6.
+The untouched upstream source is preserved in branch larp-v1.2.3-full.
+This branch retains the complete engine, with VI-facing naming, launcher, input, and live-settings integration. Internal compatibility identifiers and upstream attribution are retained. The previous experimental VI renderer, frame-generation image patches, and PSO catalog are not transplanted.
 
-The workflow imports the exact source tree, checks its Git identity, downloads and verifies the unchanged official FULL archive, and performs a separate source build on Windows. The official archive and source-build package are separately labelled artifacts. The source-build package preserves all official files and replaces only the engine and its matching compiled replacement shaders. No game files, personal saves, or caches are included.
+## Windows usage
 
-For an actual run: extract into a new directory, run the original `configure.cmd`, select your own game directory, and use the original `series-s.cmd` or `series-x.cmd`. Series S is the documented recommendation for 8–12 GB VRAM. Keep existing VI saves and cache backed up; do not overwrite the old installation. Upstream's full shader cache rebuild may be required.
+Use VI-Settings.exe to select your own game directory and adjust settings. GTA-VI.exe and VI-Series-S/X.cmd use the same launcher and configuration. No game files are included.
 
-The old VI release and main branch are intentionally unchanged. This branch is a clean upstream candidate; no former VI renderer, custom launcher, patch, or diagnostic is silently mixed into it. Build status must be checked in Actions; neither compiling nor ZIP verification establishes in-game correctness.
+- F1: VI live settings, mouse sensitivity, aim sensitivity, frame generation and FPS.
+- F2: toggle the supported native FG multiplier.
+- F3/F6: mouse capture.
+- F9: native performance overlay.
+- F10: FPS counter.
+- F11: full native settings.
+- VI weapon-wheel mode or native wheel mode, with native direct mouse camera and customizable VI bindings.
+- All upstream runtime components and 174 original DXIL replacements are packaged. Independent upstream-style scripts remain under VI-Native-*.
+
+Use a separate cache for the new engine. Old VI caches and save data are not bundled. Save migration is a separate, verified local operation. Unsupported old VI-specific controls are omitted rather than exposed as inactive options. The shader scan is not a guarantee of complete PSO coverage.
+
+## Build
+
+The workflow vi-1.2.3-full.yml builds the Windows executable and launchers, verifies the official FULL archive SHA-256, preserves every upstream packaged file with renamed public entry points, and generates a full runtime integrity manifest. See scripts/package-vi-1.2.3.py.
+
+Build completion and launcher smoke tests do not establish gameplay performance or visual correctness; those require a real gameplay run.

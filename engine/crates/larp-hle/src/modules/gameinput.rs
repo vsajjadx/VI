@@ -25,6 +25,9 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 pub mod mouse;
+#[cfg(windows)]
+mod vi_panel;
+mod weapon_wheel;
 mod haptics;
 mod taps;
 mod playstation;
@@ -424,7 +427,7 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
     // Q and E (the tabs of the new look), Space and F (back to the default:
     // the row, the tab).
     const KEYS: [(u8, u32); 15] = [
-        (0x79, menu::TOGGLE),
+        (0x7A, menu::TOGGLE), // F11 keeps every native setting accessible
         (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
@@ -809,9 +812,16 @@ impl Hub {
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
         let keys = perf_key(keys);
-        // Neutralise mapped mouse buttons as well as host keys/pads while
-        // the settings overlay or pipeline prewarm owns input.
-        let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
+        #[cfg(windows)]
+        vi_panel::hotkeys(&keys);
+        #[cfg(windows)]
+        let vi_blocked=vi_panel::blocks_input(!keys.is_empty()||pads.iter().flatten().any(PadState::pressed));
+        #[cfg(not(windows))]
+        let vi_blocked=false;
+        let mut keys=keys;
+        keys.retain(|k|!matches!(k.virtual_key,0x70|0x71|0x72|0x79));
+        let blocked=vi_blocked||menu_input(&pads,&keys)||larp_gpu::pipeline::holding_input();
+        keys.retain(|k|k.virtual_key!=0x7A);
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);
@@ -886,6 +896,7 @@ impl State {
             let pad = pad.map(|p| with_keys(p, &keys));
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
+        if mapped && mouse::vi_has_bindings(){keys.retain(|k|!mouse::mapped_game_key(k.virtual_key));}
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
     }

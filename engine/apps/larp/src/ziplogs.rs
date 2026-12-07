@@ -232,7 +232,7 @@ pub fn run() -> Result<()> {
     } else {
         root.to_path_buf()
     };
-    let zip_path = out_dir.join(format!("larp-logs-{stamp}.zip"));
+    let zip_path = out_dir.join(format!("VI-logs-{stamp}.zip"));
     write_zip(&zip_path, &entries)?;
 
     for (name, _) in &entries {

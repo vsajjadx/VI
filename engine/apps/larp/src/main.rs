@@ -30,8 +30,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
 #[command(
-    name = "larp",
-    version,
+    name = "VI",
+    version = "1.2.3.1",
     about = "Run an Xbox Series title natively on Windows"
 )]
 struct Cli {
@@ -184,6 +184,19 @@ fn parse_budget_mb(value: &str) -> Result<u64, String> {
 }
 
 fn main() -> Result<()> {
+    // At process entry, before runtime threads read the environment.
+    let aliases:Vec<_>=std::env::vars_os().filter_map(|(k,v)|{
+        let k=k.to_str()?;
+        let suffix=k.strip_prefix("VI_")?;
+        if suffix.is_empty(){return None}
+        Some((format!("LARP_{suffix}"),v))
+    }).collect();
+    for (key,value) in aliases {
+        if std::env::var_os(&key).is_none(){
+            // SAFETY: process entry before runtime threads read environment.
+            unsafe {std::env::set_var(key,value);}
+        }
+    }
     agility::choose();
     larp_core::logging::init();
     larp_tracy::thread_name("larp-main");

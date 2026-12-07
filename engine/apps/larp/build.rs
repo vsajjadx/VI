@@ -45,6 +45,17 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:d3d12.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref()==Ok("msvc"){
+        let root=PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+        let out=PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("VI.res");
+        println!("cargo:rerun-if-changed=VI.rc");
+        println!("cargo:rerun-if-changed=VI.ico");
+        let status=Command::new("rc.exe").current_dir(&root)
+            .arg("/nologo").arg("/fo").arg(&out).arg("VI.rc")
+            .status().expect("Windows SDK resource compiler (rc.exe)");
+        assert!(status.success(),"VI icon/version resource compilation failed");
+        println!("cargo:rustc-link-arg-bins={}",out.display());
+    }
     replacements();
 }
 

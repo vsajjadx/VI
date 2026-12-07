@@ -283,6 +283,7 @@ pub fn run(
     }));
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
+    println!("VI_TITLE_STARTED");
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;

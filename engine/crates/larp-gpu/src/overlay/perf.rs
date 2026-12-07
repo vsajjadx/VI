@@ -178,6 +178,34 @@ pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
 }
 
 pub(crate) use sampler::frame;
+static VI_RATES: std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+pub fn fps_line_visible()->bool{size()!=Size::Off}
+pub fn set_fps_line(on:bool){set_size(if on{Size::Small}else{Size::Off});}
+pub fn fps_rates()->(f64,f64){
+    let bits=VI_RATES.load(Ordering::Relaxed);
+    (f32::from_bits((bits>>32)as u32)as f64,f32::from_bits(bits as u32)as f64)
+}
+fn vi_measure(){
+    use std::time::Instant;
+    thread_local!{
+        static METER:std::cell::RefCell<Option<(Instant,u64,u64)>>=const{std::cell::RefCell::new(None)};
+    }
+    METER.with(|cell|{
+        let mut m=cell.borrow_mut();let now=Instant::now();
+        let p=PRESENTS.load(Ordering::Relaxed);
+        let (start,prior,count)=m.get_or_insert((now,p,0));
+        *count+=1;
+        let secs=now.saturating_duration_since(*start).as_secs_f64();
+        if secs<0.5{return}
+        let base=*count as f64/secs;
+        let (times,_,_,streamline)=generation();
+        let screen=if streamline&&times>1{base*f64::from(times)}
+            else if times>1{p.saturating_sub(*prior)as f64/secs}else{base};
+        VI_RATES.store(((base as f32).to_bits()as u64)<<32|(screen as f32).to_bits()as u64,Ordering::Relaxed);
+        *m=Some((now,p,0));
+    });
+}
+
 
 /// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Both F9
 /// panels use the mean duration of the slowest fraction of title frames.
@@ -269,6 +297,7 @@ mod sampler {
     /// One of the title's frames reached the host's present (on either
     /// path).
     pub(crate) fn frame() {
+        super::vi_measure();
         super::poll_key();
         let size = Size::of(toggles());
         if size == Size::Off {
