@@ -1,0 +1,44 @@
+name: VI 1.2.3.2 Full Windows NVIDIA
+on:
+  push:
+    branches: [vi-v1.2.3-full]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build VI engine
+        shell: pwsh
+        working-directory: engine
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64"
+        run: |
+          cargo +1.98.1 build --release --locked --target x86_64-pc-windows-msvc -p larp --bin larp
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build launchers
+        shell: powershell
+        run: |
+          & .\launcher\Build-VI-Launchers.ps1 -Output "$env:RUNNER_TEMP\vi-launchers"
+      - name: Assemble verified complete package
+        shell: pwsh
+        run: |
+          $archive = "$env:RUNNER_TEMP\upstream-full.zip"
+          Invoke-WebRequest -Uri 'https://github.com/larpcity/larp/releases/download/v1.2.3/larp-v1.2.3-windows-FULL.zip' -OutFile $archive
+          python scripts/package-vi-1.2.3.py --archive $archive --engine engine/target/x86_64-pc-windows-msvc/release/larp.exe --launchers "$env:RUNNER_TEMP\vi-launchers" --output "$env:RUNNER_TEMP\VI"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\VI\bin\VI-Engine.exe" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VI-1.2.3.2-Windows-NVIDIA-FULL
+          path: ${{ runner.temp }}/VI/
+          if-no-files-found: error
+          retention-days: 90
