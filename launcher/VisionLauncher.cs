@@ -1191,7 +1191,7 @@ internal sealed class VisionLauncher : Form
     {
         if(busy)return;
         using(var dialog=new FolderBrowserDialog()){
-            dialog.Description="Choose local storage for the new VI cache";
+            dialog.Description="Choose local storage for VI cache (existing compatible entries are reused)";
             if(Directory.Exists(cacheDirectory))dialog.SelectedPath=cacheDirectory;
             if(dialog.ShowDialog(this)==DialogResult.OK){
                 cacheDirectory=ViRuntime.SelectCacheLocation(dialog.SelectedPath);

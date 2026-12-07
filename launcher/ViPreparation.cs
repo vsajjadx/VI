@@ -105,6 +105,8 @@ internal sealed class ViCompileView : UserControl
         if(line.StartsWith("VI_ADAPTIVE_STARTUP ",StringComparison.Ordinal)){
             Discovery=true;Done=0;Total=-1;Stage="Discovering local pipelines";
             Detail="The complete startup count is not known until the title finishes creating pipelines.";
+        }else if(line.StartsWith("Reusing ",StringComparison.Ordinal)||line.StartsWith("Restored local PSO candidates:",StringComparison.Ordinal)){
+            Stage="Reusing previous cache";Detail=line;
         }else if(line.StartsWith("VI_PRESTART_BEGIN ",StringComparison.Ordinal)){
             Stage=Discovery?"Discovering local pipelines":"Checking local PSO index";Done=0;Total=Discovery?-1:ViPreparationGate.Number(line,"unique");Loaded=Compiled=Cached=Written=-1;
             Detail=Discovery?"Learning the real local title's pipeline set.":"Reusing verified disk entries; only missing or needed resident objects are made.";

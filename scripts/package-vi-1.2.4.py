@@ -1,4 +1,4 @@
-﻿"""Assemble a clean VI candidate from the verified 1.2.4 Windows release.
+"""Assemble a clean VI candidate from the verified 1.2.4 Windows release.
 
 Use VI launchers exclusively. Do not copy upstream interactive configuration
 scripts, game data, saves, machine-specific options, or third-party add-ons.
@@ -80,7 +80,8 @@ def main():
         "F11 and the upstream F10 settings popup are retired.\n"
         "Live settings remain in F1. Restart-only settings remain in VI Settings.\n"
         "Existing graphics keys are migrated to the 1.2.4 names.\n"
-        "Use a new compiled shader/PSO cache for this engine.\n"
+        "Keep the existing VI cache across upgrades; exact content keys and driver validation reject stale entries.\n"
+        "Moving cache storage imports only local scoped PSO candidates and complete catalogs; no old readiness manifests.\n"
         "Do not replace save data. No game files or local add-ons are supplied.\n"
         "This candidate still requires real gameplay and lighting-regression tests.\n",
         encoding="utf-8")

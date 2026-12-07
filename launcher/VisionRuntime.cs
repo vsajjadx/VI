@@ -398,6 +398,7 @@ internal sealed class ViSettings
     public string Dlss { get; set; }
     public string FramegenType { get; set; }
     public string CacheDirectory { get; set; }
+    public string[] PreviousCacheDirectories { get; set; }
     public int Framegen { get; set; }
     public bool FramegenReady { get; set; }
     public bool MouseKeyboard { get; set; }
@@ -560,8 +561,12 @@ internal static class ViRuntime {
     }
     internal static string SelectCacheLocation(string folder){
         string f=LocalPath(folder);
-        if(String.Equals(Path.GetFileName(f.TrimEnd('\\')),"VI-1.2.3-cache",StringComparison.OrdinalIgnoreCase))return f;
-        return Path.Combine(f,"VI-1.2.3-cache");
+        if(ViCacheReuse.HasCatalog(f)||Path.GetFileName(f.TrimEnd('\\')).Equals("VI-cache",StringComparison.OrdinalIgnoreCase)
+            ||Path.GetFileName(f.TrimEnd('\\')).Equals("VI-1.2.3-cache",StringComparison.OrdinalIgnoreCase))return f;
+        string stable=Path.Combine(f,"VI-cache");
+        string legacy=Path.Combine(f,"VI-1.2.3-cache");
+        if(!Directory.Exists(stable)&&ViCacheReuse.HasCatalog(legacy))return LocalPath(legacy);
+        return stable;
     }
     internal static string LocalPath(string p){
         if(String.IsNullOrWhiteSpace(p))throw new IOException("Missing local path.");
@@ -673,7 +678,9 @@ internal static class ViRuntime {
         if(existing)s=js.Deserialize<ViSettings>(File.ReadAllText(Config))??s;
         else if(File.Exists(Legacy)){
             s=js.Deserialize<ViSettings>(File.ReadAllText(Legacy))??s;
-            s.CacheDirectory=null; // Never reuse old VI readiness / compiled PSOs.
+            // Keep a known VI catalog; the engine's full shader/PSO keys
+            // and adapter/driver scopes remain the compatibility authority.
+            if(!ViCacheReuse.HasCatalog(s.CacheDirectory))s.CacheDirectory=null;
             s.BoosterEnabled=false;
         }
         if(String.IsNullOrWhiteSpace(s.GamePath)&&File.Exists(Path.Combine(Root,"game-dir.txt")))s.GamePath=File.ReadAllText(Path.Combine(Root,"game-dir.txt")).Trim();
@@ -801,9 +808,21 @@ internal static class ViRuntime {
         if(!String.IsNullOrWhiteSpace(s.GamePath))WriteAtomic(Path.Combine(Root,"game-dir.txt"),Path.GetDirectoryName(Game(s))+"\r\n");
         WriteIni(Path.Combine(Root,"options.ini"),new Dictionary<string,string>{{"frame_rate",s.Fps.ToString()},{"stream_budget",a["VI_STREAM_BUDGET_MB"]=="default"?"2500":a["VI_STREAM_BUDGET_MB"]}});
     }
+    private static void RememberPreviousCaches(ViSettings s){
+        ViSettings previous=null;
+        if(File.Exists(Config))previous=new JavaScriptSerializer().Deserialize<ViSettings>(File.ReadAllText(Config));
+        var sources=(s.PreviousCacheDirectories??new string[0]).AsEnumerable();
+        if(previous!=null){
+            sources=sources.Concat(previous.PreviousCacheDirectories??new string[0]);
+            if(!String.IsNullOrWhiteSpace(previous.CacheDirectory))sources=sources.Concat(new[]{previous.CacheDirectory});
+        }
+        // Only previously selected local cache roots, never a disk-wide search.
+        // Do not import data/saves or follow junctions.
+        s.PreviousCacheDirectories=ViCacheReuse.Sources(Cache(s),sources);
+    }
     public static void Save(ViSettings s){
         if(AnyEngine())throw new InvalidOperationException("Close the game before changing startup settings; use F1 for live settings.");
-        Normalize(s);if(!String.IsNullOrWhiteSpace(s.GamePath))Game(s);
+        Normalize(s);RememberPreviousCaches(s);if(!String.IsNullOrWhiteSpace(s.GamePath))Game(s);
         Sync(s);
         WriteAtomic(Config,new JavaScriptSerializer().Serialize(s));
     }
@@ -825,6 +844,7 @@ internal static class ViRuntime {
     }
     internal static ViSettings MergeLiveSettings(ViSettings baseline,ViSettings draft,ViSettings latest){
         var merged=CopySettings(draft);
+        merged.PreviousCacheDirectories=(draft.PreviousCacheDirectories??new string[0]).Concat(latest.PreviousCacheDirectories??new string[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         // All scalar preferences that the current F1 can change.
         if(draft.Fps==baseline.Fps)merged.Fps=latest.Fps;
         if(draft.Framegen==baseline.Framegen)merged.Framegen=latest.Framegen;
@@ -956,6 +976,10 @@ internal static class ViRuntime {
     }
     private static void LaunchPrepared(ViSettings s,Action<string> progress,bool only){
         CheckPackage(progress);Sync(s);Directory.CreateDirectory(Cache(s));
+        RememberPreviousCaches(s);
+        ViCacheReuse.ImportPrevious(Cache(s),s.PreviousCacheDirectories,progress);
+        s.PreviousCacheDirectories=new string[0];
+        WriteAtomic(Config,new JavaScriptSerializer().Serialize(s));
         if(!only&&s.BoosterEnabled)ViGameBooster.Run(s.BoosterBrowsers,s.BoosterMedia,s.BoosterLaunchers,LogsDirectory,progress);
         var args=PlayArgs(s).ToArray();var start=StartInfo(s,args,false);
         string log=Log(only?"precompile":"play");
@@ -1059,4 +1083,149 @@ internal static class ViRuntime {
     }
 
 
+}
+
+
+// Version-independent local cache policy. The directory's namespace is stable;
+// shader translations carry the translator fingerprint, while host PSO keys
+// include the full shader bytes, root signature and pipeline description.
+// The engine validates the blob hash and the driver decides whether to use it.
+// Never move data between different driver scopes or forge a cache key.
+internal static class ViCacheReuse {
+    private static readonly Regex Scope=new Regex(@"^blobs-windows-v1-[0-9a-f]{64}-[0-9a-f]{16}-(plain|pix)$",RegexOptions.CultureInvariant);
+    private static readonly Regex Prefix=new Regex(@"^[0-9a-f]{2}$",RegexOptions.CultureInvariant);
+    private static readonly Regex Entry=new Regex(@"^[0-9a-f]{30}$",RegexOptions.CultureInvariant);
+    private const string Recipes="created-pipelines.bin", Shaders="created-shaders.bin";
+    private static bool SafeExisting(string p){
+        try{
+            if(!File.Exists(p)&&!Directory.Exists(p))return false;
+            ViRuntime.LocalPath(p);
+            return (File.GetAttributes(p)&FileAttributes.ReparsePoint)==0;
+        }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}catch(ArgumentException){return false;}
+    }
+    private static string Canonical(string p){return ViRuntime.LocalPath(p).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);}
+    private static bool Nested(string a,string b){
+        return a.StartsWith(b+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
+    }
+    internal static bool HasCatalog(string root){
+        if(String.IsNullOrWhiteSpace(root))return false;
+        try{
+            string dir=Path.Combine(ViRuntime.LocalPath(root),"pipelines");
+            return Tagged(Path.Combine(dir,Recipes),"VICPSOS1")&&Tagged(Path.Combine(dir,Shaders),"VICPSHD1");
+        }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}catch(ArgumentException){return false;}
+    }
+    private static bool Tagged(string p,string tag){
+        if(!SafeExisting(p)||!File.Exists(p))return false;
+        using(var f=File.Open(p,FileMode.Open,FileAccess.Read,FileShare.Read))
+        using(var b=new BinaryReader(f)){
+            return Encoding.ASCII.GetString(b.ReadBytes(8))==tag;
+        }
+    }
+    private static bool CompleteBook(string p,string tag){
+        if(!Tagged(p,tag))return false;
+        using(var f=File.Open(p,FileMode.Open,FileAccess.Read,FileShare.Read))
+        using(var b=new BinaryReader(f)){
+            f.Position=8;
+            while(f.Position<f.Length){
+                if(f.Length-f.Position<4)return false;
+                uint size=b.ReadUInt32();
+                if(size==0||size>f.Length-f.Position)return false;
+                f.Position+=size;
+            }
+            return true;
+        }
+    }
+    internal static string[] Sources(string target,IEnumerable<string> paths){
+        var result=new List<string>();
+        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string dest=Canonical(target);
+        foreach(string path in paths??new string[0]){
+            if(String.IsNullOrWhiteSpace(path))continue;
+            string source;
+            try{source=Canonical(path);}catch(IOException){continue;}catch(UnauthorizedAccessException){continue;}catch(ArgumentException){continue;}
+            if(String.Equals(source,dest,StringComparison.OrdinalIgnoreCase)||Nested(source,dest)||Nested(dest,source))continue;
+            if(HasCatalog(source)&&seen.Add(source))result.Add(source);
+            if(result.Count>=8)break;
+        }
+        return result.ToArray();
+    }
+    private static bool BlobHeader(string p){
+        if(!SafeExisting(p)||!File.Exists(p))return false;
+        using(var f=File.Open(p,FileMode.Open,FileAccess.Read,FileShare.Read))
+        using(var b=new BinaryReader(f)){
+            return f.Length>32&&Encoding.ASCII.GetString(b.ReadBytes(8))=="VICBLOB1"&&b.ReadUInt64()==(ulong)(f.Length-32);
+        }
+    }
+    private static bool CopyNew(string source,string destination){
+        // No overwrite, even if a different process creates a file after
+        // the existence check. Never expose a partially copied blob.
+        ViRuntime.LocalPath(destination);
+        if(File.Exists(destination))return false;
+        Directory.CreateDirectory(Path.GetDirectoryName(destination));
+        string temp=Path.Combine(Path.GetDirectoryName(destination),".vi-"+Guid.NewGuid().ToString("N").Substring(0,12)+".tmp");
+        try{
+            File.Copy(source,temp,false);
+            if(new FileInfo(temp).Length!=new FileInfo(source).Length)throw new IOException("Incomplete VI cache copy.");
+            try{File.Move(temp,destination);return true;}
+            catch(IOException){if(File.Exists(destination))return false;throw;}
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+    }
+    internal sealed class Result {internal long Copied, Existing, Skipped, Books;}
+    internal static Result Import(string source,string target,Action<string> progress){
+        var result=new Result();
+        if(Sources(target,new[]{source}).Length==0)return result;
+        string from=Path.Combine(Canonical(source),"pipelines"),to=Path.Combine(Canonical(target),"pipelines");
+        ViRuntime.LocalPath(to);Directory.CreateDirectory(to);
+        string dstRecipes=Path.Combine(to,Recipes),dstShaders=Path.Combine(to,Shaders);
+        bool hasRecipes=File.Exists(dstRecipes),hasShaders=File.Exists(dstShaders);
+        // Do not combine catalog books from unrelated snapshots. If there is
+        // a partial pair, leave it to the strict startup validation to reject.
+        if(!hasRecipes&&!hasShaders&&CompleteBook(Path.Combine(from,Recipes),"VICPSOS1")&&CompleteBook(Path.Combine(from,Shaders),"VICPSHD1")){
+            bool first=false,second=false;
+            try{
+                first=CopyNew(Path.Combine(from,Recipes),dstRecipes);
+                if(!first)throw new IOException("VI catalog destination changed.");
+                second=CopyNew(Path.Combine(from,Shaders),dstShaders);
+                if(!second)throw new IOException("VI catalog destination changed.");
+                result.Books=2;
+            }catch{
+                if(first&&File.Exists(dstRecipes))File.Delete(dstRecipes);
+                if(second&&File.Exists(dstShaders))File.Delete(dstShaders);
+                throw;
+            }
+            foreach(string n in new[]{"drawn-pipelines.txt","quad-pipelines.txt"}){
+                string p=Path.Combine(from,n);
+                if(SafeExisting(p)&&File.Exists(p))CopyNew(p,Path.Combine(to,n));
+            }
+        }
+        // Preserve the complete driver identity in the directory name.
+        // A different adapter/driver has its own scope; only the current
+        // scope and exact content key can be selected by the engine.
+        foreach(string dir in Directory.EnumerateDirectories(from)){
+            string scope=Path.GetFileName(dir);
+            if(!Scope.IsMatch(scope)||!SafeExisting(dir))continue;
+            foreach(string sub in Directory.EnumerateDirectories(dir)){
+                string prefix=Path.GetFileName(sub);
+                if(!Prefix.IsMatch(prefix)||!SafeExisting(sub))continue;
+                foreach(string file in Directory.EnumerateFiles(sub)){
+                    if(!Entry.IsMatch(Path.GetFileName(file)))continue;
+                    string dest=Path.Combine(to,scope,prefix,Path.GetFileName(file));
+                    if(File.Exists(dest)){result.Existing++;continue;}
+                    if(!BlobHeader(file)){result.Skipped++;continue;}
+                    if(CopyNew(file,dest)){
+                        result.Copied++;
+                        if(progress!=null&&result.Copied%2000==0)progress("Reusing local PSO candidates: "+result.Copied.ToString("N0",CultureInfo.InvariantCulture));
+                    }else result.Existing++;
+                }
+            }
+        }
+        return result;
+    }
+    internal static void ImportPrevious(string target,IEnumerable<string> sources,Action<string> progress){
+        foreach(string source in Sources(target,sources)){
+            if(progress!=null)progress("Reusing compatible local cache namespaces.");
+            var r=Import(source,target,progress);
+            if(progress!=null)progress("Restored local PSO candidates: "+r.Copied+"; existing "+r.Existing+"; invalid headers skipped "+r.Skipped+". Engine validation follows.");
+        }
+    }
 }
