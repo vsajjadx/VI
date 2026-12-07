@@ -1214,9 +1214,10 @@ internal sealed class VisionLauncher : Form
         SelectValue(profile,defaults.Profile);
         SetResolutions(defaults.Resolution);
         SelectValue(dlss,defaults.Dlss);
-        SelectValue(framegenType,"auto");
-        SelectValue(framegen,"0");
-        SelectValue(fps,"1000");
+        SelectValue(framegenType,defaults.FramegenType);
+        UpdateFramegenChoices();
+        SelectValue(framegen,defaults.Framegen.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        SelectValue(fps,defaults.Fps.ToString(System.Globalization.CultureInfo.InvariantCulture));
         framegenReady.Checked = defaults.FramegenReady;
         nightFillToggle.Checked = defaults.NightFill;
         foreach (var spec in ViOptionSpec.All) SelectValue(advancedChoices[spec.Key],spec.Default);

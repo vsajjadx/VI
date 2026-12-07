@@ -1,4 +1,4 @@
-# VI 1.2.3.1 — Full Windows NVIDIA runtime
+# VI 1.2.3.2 — Full Windows NVIDIA runtime
 
 VI launcher and live controls integrated into the complete official Larp v1.2.3 engine. Original project and contributors: https://github.com/larpcity/larp . GPL-3.0-or-later; see engine/LICENSE.
 
@@ -29,3 +29,14 @@ Build completion and launcher smoke tests do not establish gameplay performance 
 
 ## 1.2.3.1 tested startup hotfix
 The launcher gates visible game-window handoff on successful preparation of recorded and observed startup PSOs, including cache-write receipts, and defaults controller prompts to PlayStation. Internal title execution during hidden discovery is intentional. The verified Series S run completed 83,757 of 83,757 known PSOs with zero pending or failed PSOs. Unknown later gameplay PSOs and other hardware profiles are not certified by this test. Release archives contain no game files, personal settings, saves, or machine-specific cache.
+
+## 1.2.3.2 selected NVIDIA baseline
+
+- Defaults: Series X, explicit 1920x1080 output, DLAA, FSR 2x, Reflex Boost, FPS cap 1000, 8 ms late graphics pipeline budget, and 5000 MB streaming budget. A fresh install seeds the selected graphics INI; existing user settings are not overwritten.
+- Checked UI-pool sizing for the audited local Series X 1080p layout; other local Series X resolutions are rejected rather than guessed.
+- XGameSave registers the async request before committing an update.
+- Cursor auto-capture and hiding on the window-owning thread, including focus recovery and UI release.
+- Startup pipeline handoff remains strict, using recorded and observed recipes. Later unseen pipelines can still compile. The 8 ms budget is not a universal stutter fix.
+- Optional third-party add-on information is included; the unsigned third-party DLL has no redistribution grant and is not included in the public package.
+
+The settings are the selected local RTX 3080 baseline, not a guarantee of 30/60 FPS or compatibility on all PCs. No game assets, saves, machine-specific paths, or caches are distributed.

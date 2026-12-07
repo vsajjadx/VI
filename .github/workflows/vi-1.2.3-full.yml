@@ -1,4 +1,4 @@
-name: VI 1.2.3.1 Full Windows NVIDIA
+name: VI 1.2.3.2 Full Windows NVIDIA
 on:
   push:
     branches: [vi-v1.2.3-full]
@@ -38,7 +38,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: VI-1.2.3.1-Windows-NVIDIA-FULL
+          name: VI-1.2.3.2-Windows-NVIDIA-FULL
           path: ${{ runner.temp }}/VI/
           if-no-files-found: error
           retention-days: 90

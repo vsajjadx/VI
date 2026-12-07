@@ -244,49 +244,44 @@ pub unsafe fn ultrawide_output(hash: &str, base: usize, series_s: bool, output: 
 /// Patches the Series X (`+0x247AD4A`) and Series S (`+0x247AD45`) UI memory
 /// pool sizes in the retail build when a custom output resolution is requested,
 /// preventing the `+0x247AF2D` (`exit -2147483645`) assert at `System Init`.
-pub fn ui_pool_for_resolution(blake3_hex: &str, base: usize, series_s: bool, (w, h): (u32, u32)) {
-    const UI_POOL_X: usize = 0x0247_AD4A; // mov ecx, 0x04000000 (64 MiB)
-    const UI_POOL_S: usize = 0x0247_AD45; // mov eax, 0x05200000 (82 MiB)
-    if blake3_hex != RETAIL_BUILD {
-        return;
+pub fn ui_pool_for_resolution(blake3_hex: &str, base: usize, series_s: bool, (w, h): (u32, u32)) -> anyhow::Result<()> {
+    const UI_POOL_X: usize = 0x0247_AD4A;
+    const UI_POOL_S: usize = 0x0247_AD45;
+    let local = blake3_hex.eq_ignore_ascii_case(larp_game::LOCAL_1_0_2_1);
+    if larp_game::layout_hash(blake3_hex) != RETAIL_BUILD {
+        return Ok(());
     }
-    // Stock Series X @ 3840x2160 (legacy flag 0) and Stock Series S @ 1920x1080 need no patch.
-    if (!series_s && (w, h) == (3840, 2160)) || (series_s && (w, h) == (1920, 1080)) {
-        return;
+    if (!series_s && !local && (w, h) == (3840, 2160)) || (series_s && (w, h) == (1920, 1080)) {
+        return Ok(());
     }
+    // The audited local X layout's native mode is 1920x1080, and the stock
+    // 18 MiB pool fits just the two output surfaces. Explicit resolution sets
+    // legacy UI to 3840x2160 as well, requiring the same 82 MiB as Series S.
     let pool = ui_pool_bytes_for(w, h);
     let bytes = pool.to_le_bytes();
     let (rva, expected, replacement) = if series_s {
-        (
-            UI_POOL_S,
-            [0xB8, 0x00, 0x00, 0x20, 0x05],
-            [0xB8, bytes[0], bytes[1], bytes[2], bytes[3]],
-        )
+        (UI_POOL_S, [0xB8, 0x00, 0x00, 0x20, 0x05], [0xB8, bytes[0], bytes[1], bytes[2], bytes[3]])
     } else {
-        (
-            UI_POOL_X,
-            [0xB9, 0x00, 0x00, 0x00, 0x04],
-            [0xB9, bytes[0], bytes[1], bytes[2], bytes[3]],
-        )
+        let expected = if local {
+            anyhow::ensure!((w, h) == (1920, 1080), "VI: unvalidated local Series X resolution");
+            [0xB9, 0x00, 0x00, 0x20, 0x01]
+        } else {
+            [0xB9, 0x00, 0x00, 0x00, 0x04]
+        };
+        (UI_POOL_X, expected, [0xB9, bytes[0], bytes[1], bytes[2], bytes[3]])
     };
-    // SAFETY: verified retail build hash and exact stock opcode bytes before patching.
     match unsafe { larp_loader::patch(base + rva, &expected, &replacement) } {
         Ok(()) => {
-            tracing::info!(
-                width = w,
-                height = h,
-                pool_mb = pool >> 20,
-                "hook: UI memory pool patched for custom resolution"
-            );
-            println!(
-                "resolution     UI memory pool adjusted to {} MiB for {w}x{h}",
-                pool >> 20
-            );
+            tracing::info!(width = w, height = h, pool_mb = pool >> 20, "hook: UI memory pool patched for custom resolution");
+            println!("resolution     UI memory pool adjusted to {} MiB for {w}x{h}", pool >> 20);
+            if local && !series_s {
+                println!("VI_SERIES_X_UI_LAYOUT_VALIDATED stock_mib=18 target_mib={}", pool >> 20);
+            }
         }
-        Err(e) => {
-            tracing::warn!("hook: UI pool at title+{rva:#x} not patched: {e}");
-        }
+        Err(e) if local && !series_s => anyhow::bail!("VI: local Series X UI layout validation failed: {e}"),
+        Err(e) => tracing::warn!("hook: UI pool at title+{rva:#x} not patched: {e}"),
     }
+    Ok(())
 }
 
 #[cfg(test)]

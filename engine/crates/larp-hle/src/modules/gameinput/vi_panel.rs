@@ -39,6 +39,7 @@ static LAST_FG:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(1)
 fn settings_file()->Option<std::path::PathBuf>{std::env::var_os("LARP_VI_LIVE_FILE").filter(|p|!p.is_empty()).map(std::path::PathBuf::from)}
 fn fg_kind()->Option<&'static str>{dlssfg::offered().ok().map(|(g,_)|g.name())}
 fn fg_values()->&'static [u32]{const ALL:[u32;6]=[0,2,3,4,5,6];&ALL[..1+dlssfg::offered().ok().map(|(_,n)|n.min(5)as usize).unwrap_or(0)]}
+pub(super) fn is_open() -> bool { ACTIVE.load(Ordering::Acquire) }
 pub(super) fn blocks_input(anything:bool)->bool{
     if ACTIVE.load(Ordering::Acquire){SWALLOW.store(true,Ordering::Relaxed);return true}
     if SWALLOW.load(Ordering::Relaxed){if anything{return true} SWALLOW.store(false,Ordering::Relaxed);return true}false
@@ -52,7 +53,7 @@ pub(super) fn hotkeys(keys:&[super::KeyState]){
             // SAFETY: the foreground HWND is checked again by the popup thread.
             let owner=unsafe{wm::GetForegroundWindow()};let mut pid=0;unsafe{wm::GetWindowThreadProcessId(owner,&mut pid);}
             if pid==std::process::id()&&!crate::settings::is_open()&&!larp_gpu::pipeline::holding_input(){
-                 if !ACTIVE.load(Ordering::Acquire){mouse::set_capture(owner,false);mouse::discard_motion();crate::mousehook::clear_motion();}
+                 if !ACTIVE.load(Ordering::Acquire){mouse::discard_motion();crate::mousehook::clear_motion();}
                  toggle(owner);
              }continue
         }

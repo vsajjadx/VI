@@ -96,10 +96,9 @@ pub fn run(
     let chosen = larp_hle::settings::chosen_console(&larp_hle::runtime::title().settings_file());
     larp_hle::settings::console_from_command_line(console.is_some());
     let console = console.unwrap_or(if chosen == Some(true) { Console::SeriesS } else { Console::SeriesX });
-    anyhow::ensure!(
-        !execute || !local_layout || matches!(console, Console::SeriesS),
-        "VI: this local executable's Series X layout is not validated; select Series S"
-    );
+    // The audited local executable has a different Series X UI allocation.
+    // Permit only the exact 1080p configuration after the checked pool fix below.
+    let local_x = local_layout && matches!(console, Console::SeriesX);
     larp_hle::console::set(match console {
         Console::SeriesX => larp_hle::console::Console::SeriesX,
         Console::SeriesS => larp_hle::console::Console::SeriesS,
@@ -204,7 +203,12 @@ pub fn run(
     larp_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
-    if let Some(res) = larp_hle::settings::requested_resolution() {
+    let requested = larp_hle::settings::requested_resolution();
+    anyhow::ensure!(
+        !local_x || requested == Some((1920, 1080)),
+        "VI: the audited local Series X profile currently supports only explicit 1920x1080"
+    );
+    if let Some(res) = requested {
         let series_s = matches!(console, Console::SeriesS);
         if matches!(res, (3440, 1440) | (5120, 1440)) {
             let legacy = if larp_hle::modules::d3d12x::virtual_hud() {
@@ -221,7 +225,7 @@ pub fn run(
             let _ = larp_core::NATIVE_OUTPUT.set(res);
             println!("resolution     native SDR display mode {}x{}", res.0, res.1);
         } else {
-            crate::hooks::ui_pool_for_resolution(&hash, image.base(), series_s, res);
+            crate::hooks::ui_pool_for_resolution(&actual_hash, image.base(), series_s, res)?;
         }
     } else if matches!(console, Console::SeriesS) {
         larp_hle::modules::d3d12x::set_default_present_cap(1920, 1080);

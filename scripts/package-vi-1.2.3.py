@@ -85,8 +85,10 @@ def main():
     ):
         (out/name).write_bytes(("@echo off\r\n"+line+"\r\n").encode("ascii"))
     shutil.copy2(root/"engine/LICENSE",out/"LICENSE.txt")
+    for name in ("VI-Selected-Profile.ini", "VI-Optional-Addons.txt"):
+        shutil.copy2(root/"launcher"/name, out/name)
     (out/"README.txt").write_text(
-        "VI 1.2.3.1 - Complete Windows NVIDIA runtime\n"
+        "VI 1.2.3.2 - Complete Windows NVIDIA runtime\n"
         "GPL-3.0-or-later. Based on the complete official Larp v1.2.3 release.\n"
         "Original project: https://github.com/larpcity/larp\n"
         "Source: https://github.com/vsajjadx/VI/tree/vi-v1.2.3-full\n"
@@ -100,10 +102,14 @@ def main():
         "Do not replace an older installation's saves or cache without a backup.\n"
         "No game files are included. User-supplied game data is required.\n"
         "All original runtime dependencies and replacement shaders are retained.\n"
+        "Selected NVIDIA defaults: Series X, 1080p, DLAA, FSR 2x, Reflex Boost, uncapped (1000), 8 ms late pipeline wait, 5000 MB streaming.\n"
+        "The selected graphics INI seeds fresh installations; existing settings and saves are preserved.\n"
+        "The audited local Series X layout supports explicit 1920x1080 only.\n"
+        "See VI-Optional-Addons.txt for third-party add-on licensing and compatibility limitations.\n"
         "Old experimental renderer and PSO patches have not been ported.\n",
         encoding="utf-8")
     (out/"BUILD.txt").write_text(
-        "VI 1.2.3.1 / FULL Windows NVIDIA\n"
+        "VI 1.2.3.2 / FULL Windows NVIDIA\n"
         "Upstream source: "+UPSTREAM+"\n"
         "Upstream archive SHA256: "+ARCHIVE_HASH+"\n"
         "VI-Engine.exe SHA256: "+sha(out/"bin/VI-Engine.exe")+"\n",encoding="utf-8")

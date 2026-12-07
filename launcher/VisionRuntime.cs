@@ -50,16 +50,16 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_WHEEL_MODE","Mouse wheel","Input","weapon","weapon","VI scroll opens the weapon wheel; Native uses original cycling.","weapon","VI weapon wheel","native","Native cycling"),
         new ViOptionSpec("LARP_EXPOSURE","Exposure","Lighting","0.0","0.0","Native exposure; no extra lighting effect.","-1.0","-1 EV","-0.5","-0.5 EV","0.0","Default","+0.5","+0.5 EV","+1.0","+1 EV"),
         new ViOptionSpec("LARP_TEXTURE_DETAIL","Texture detail","Lighting","full","full","Native streamed texture detail.","full","Full","1 level down","One level down","2 levels down","Two levels down"),
-        new ViOptionSpec("LARP_REFLEX","NVIDIA Reflex","Performance","on","on","Native NVIDIA latency mode.","off","Off","on","On","boost","Boost"),
+        new ViOptionSpec("LARP_REFLEX","NVIDIA Reflex","Performance","boost","on","Native NVIDIA latency mode.","off","Off","on","On","boost","Boost"),
         new ViOptionSpec("LARP_MOUSE_CAMERA","Mouse camera","Compatibility","direct","direct","Native direct camera or right stick.","direct","Direct 1:1","stick","Right stick"),
         new ViOptionSpec("LARP_MAP_MOUSE","World map mouse","Compatibility","default","default","Native map wheel zoom or normal pointer.","default","Pointer","wheel","Wheel zoom"),
         new ViOptionSpec("VI_CONTROL_LAYOUT","Key bindings","Compatibility","vi","vi","VI uses the controller diagram; Native uses controls.ini and F11 rebinding.","vi","VI custom mapping","native","Native controls"),
-        new ViOptionSpec("LARP_PIPELINE_WAIT_MS","Late graphics wait budget","Performance","0","0","Original engine wait policy; 0 uses native default.","0","Native default","2","2 ms","4","4 ms","8","8 ms","16","16 ms"),
+        new ViOptionSpec("LARP_PIPELINE_WAIT_MS","Late graphics wait budget","Performance","8","0","Original engine wait policy; 0 uses native default.","0","Native default","2","2 ms","4","4 ms","8","8 ms","16","16 ms"),
         new ViOptionSpec("LARP_PRELOAD_THREADS","Startup compile workers","Performance","max","max","Native prewarm workers.","medium","Medium","high","High","max","Maximum"),
         Toggle("LARP_VI_FPS_HUD","FPS counter","Performance",true,false,"F10 or F1 controls the native small FPS panel."),
         Toggle("LARP_KEEP_DRAWN_PIPELINES","Keep drawn pipelines","Performance",true,true,"Original hot drawn PSO residency."),
         new ViOptionSpec("LARP_SUBRENDER_WORKERS","Recording threads","Performance","default","default","Original engine option.","default","Default","5","5","6","6","7","7","8","8"),
-        new ViOptionSpec("VI_STREAM_BUDGET_MB","Streamed texture/geometry budget","Memory","2500","2500","Native streaming budget, MB.","default","Game default","2000","2000 MB","2500","2500 MB","3000","3000 MB","4000","4000 MB","5000","5000 MB"),
+        new ViOptionSpec("VI_STREAM_BUDGET_MB","Streamed texture/geometry budget","Memory","5000","2500","Native streaming budget, MB.","default","Game default","2000","2000 MB","2500","2500 MB","3000","3000 MB","4000","4000 MB","5000","5000 MB"),
         new ViOptionSpec("VI_CARD_BUDGET_MB","VRAM budget","Memory","default","default","Native host budget, MB.","default","System budget","6144","6 GiB","8192","8 GiB","9216","9 GiB","10240","10 GiB","12288","12 GiB"),
         Toggle("LARP_HDR","HDR10","Compatibility",false,false,"Enable only on compatible displays."),
         Toggle("LARP_DS_TRIGGERS","Adaptive triggers (DualSense)","Controller",true,false,"Native HID adaptive trigger effects."),
@@ -99,12 +99,14 @@ internal sealed class ViSettings
 
     public ViSettings()
     {
-        Profile = "series-s";
+        Profile = "series-x";
         Resolution = "1080";
-        Dlss = "quality";
-        FramegenType = "auto";
-        Framegen = 0;
+        Dlss = "dlaa";
+        FramegenType = "fsr";
+        Framegen = 2;
         MouseKeyboard = true;
+        MouseSensitivity = 467;
+        MouseAimSensitivity = 150;
         NightFill = false;
         Fps = 1000;
         CloseOnLaunch = true;
@@ -115,7 +117,7 @@ internal sealed class ViSettings
         FramegenReady = true;
         BoosterBrowsers = true;
         BoosterMedia = true;
-        BoosterLaunchers = false;
+        BoosterLaunchers = true;
     }
 }
 
@@ -296,6 +298,10 @@ internal static class ViRuntime {
     }
     private static void Sync(ViSettings s){
         var a=s.AdvancedOptions;
+        if(!File.Exists(LiveIni)){
+            string selected=Path.Combine(Root,"VI-Selected-Profile.ini");
+            if(File.Exists(selected))WriteAtomic(LiveIni,File.ReadAllText(selected));
+        }
         WriteIni(LiveIni,new Dictionary<string,string>{{"resolution",Resolution(s.Resolution)},{"frame_rate",new[]{30,40,60}.Contains(s.Fps)?s.Fps.ToString(CultureInfo.InvariantCulture):"60"},{"upscaler",Backend(s)},{"upscaler_mode",UpscaleMode(s)},{"frame_generation",FgValue(s)},{"frame_generator",FgBackend(s)},{"exposure",a["LARP_EXPOSURE"]},{"texture_detail",a["LARP_TEXTURE_DETAIL"]},{"reflex",a["LARP_REFLEX"]}});
         WriteIni(Controls,new Dictionary<string,string>{{"sensitivity",(s.MouseSensitivity.Value/100.0).ToString(CultureInfo.InvariantCulture)},{"ads_sensitivity",(s.MouseAimSensitivity.Value/100.0).ToString(CultureInfo.InvariantCulture)},{"invert_y",a["LARP_MOUSE_INVERT_Y"]},{"wheel_invert",a["LARP_WHEEL_SCROLL_INVERT"]},{"enabled",s.MouseKeyboard?"1":"0"}});
         WriteIni(PanelFile,new Dictionary<string,string>{{"VI_MOUSE_PERCENT",s.MouseSensitivity.Value.ToString()},{"VI_AIM_PERCENT",s.MouseAimSensitivity.Value.ToString()},{"VI_FRAMEGEN",s.Framegen.ToString()},{"VI_FPS_HUD",s.FpsHud?"1":"0"}});
@@ -500,11 +506,11 @@ internal static class ViRuntime {
     public static Dictionary<string, int[]> DefaultMouseBindings()
     {
         return new Dictionary<string, int[]> {
-            { "A", new[] { 32, 13 } }, { "B", new[] { 82, 8 } },
-            { "X", new[] { 88 } }, { "Y", new[] { 70, 89 } },
-            { "LB", new[] { 9 } }, { "RB", new[] { 81, 69 } },
-            { "LT", new[] { 2, 90 } }, { "RT", new[] { 1 } },
-            { "L3", new[] { 160, 161, 162 } }, { "R3", new[] { 4, 67, 72 } },
+            { "A", new[] { 32, 13, 71 } }, { "B", new[] { 8 } },
+            { "X", new[] { 70 } }, { "Y", new[] { 89, 69 } },
+            { "LB", new[] { 9, 67 } }, { "RB", new[] { 4, 82 } },
+            { "LT", new[] { 2, 90 } }, { "RT", new[] { 1, 81 } },
+            { "L3", new[] { 160, 161, 162 } }, { "R3", new[] { 72 } },
             { "Menu", new[] { 27 } }, { "View", new[] { 86 } },
             { "Up", new[] { 38 } }, { "Down", new[] { 40 } },
             { "Left", new[] { 37 } }, { "Right", new[] { 39 } },

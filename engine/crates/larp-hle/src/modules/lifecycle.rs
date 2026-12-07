@@ -254,6 +254,7 @@ fn hook(hwnd: HWND) {
     }
     super::theme::apply(hwnd);
     detach_ime(hwnd);
+    super::gameinput::mouse::install_cursor_timer(hwnd);
 }
 
 /// Detaches the Windows IME from `hwnd` so CJK input methods (MS Pinyin,
@@ -312,7 +313,7 @@ extern "system" fn window_proc(
         return 0;
     }
     if super::gameinput::mouse::handle_window_message(hwnd, message, wparam, lparam) {
-        return 0;
+        return if message == wm::WM_SETCURSOR { 1 } else { 0 };
     }
     // SAFETY: the procedure `hook` stored, called the way the system would.
     unsafe {

@@ -5,8 +5,8 @@
 //!   MMB = Right Stick Click, XButton1 = LB, XButton2 = RB
 //! - Scroll wheel (`WM_MOUSEWHEEL`) for weapon/radio cycling (`LARP_WHEEL_SENS`, `LARP_WHEEL_SCROLL_INVERT`)
 //! - Natural PC action-game keybinds + customizable `controls.ini` beside `larp`
-//! - Auto cursor capture on window click (when in `mnk` mode or no controller used),
-//!   auto release on focus loss, `F10` menu open, or `Alt+Tab`
+//! - Automatically capture/hide the cursor while the foreground title accepts mouse look.
+//!   Restore on focus loss, settings/map UI, or explicit F3 release; recapture when play resumes.
 //! - In gamepad-only mode, hide the OS cursor only over the client area while
 //!   the game window is foreground; keep title-bar and resize cursors visible
 //! - While captured, the OS cursor is centre-locked (`ClipCursor` 1×1) so relative
@@ -65,6 +65,17 @@ static RAW_DY: AtomicI32 = AtomicI32::new(0);
 static WHEEL_ACCUM: AtomicI32 = AtomicI32::new(0);
 static MOUSE_BUTTONS: AtomicU32 = AtomicU32::new(0);
 static CAPTURED: AtomicBool = AtomicBool::new(false);
+// ShowCursor and SetCursor belong to the owning window thread. Track the
+// window which actually owns our capture, rather than releasing another one.
+#[cfg(windows)]
+static CAPTURE_OWNER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(windows)]
+static MANUAL_RELEASE: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+thread_local! {
+    static CURSOR_HIDE_COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 static STORE_INIT: AtomicBool = AtomicBool::new(false);
 static MNK_LIVE_ENABLED: AtomicBool = AtomicBool::new(true);
@@ -2053,23 +2064,106 @@ fn clip_cursor_to_client_center(hwnd: windows_sys::Win32::Foundation::HWND) {
 
 #[cfg(windows)]
 pub fn set_capture(hwnd: windows_sys::Win32::Foundation::HWND, capture: bool) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, ShowCursor};
-    let prev = CAPTURED.swap(capture, Ordering::Relaxed);
-    if prev == capture {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    if hwnd.is_null() { return; }
+    let owner = hwnd as usize;
+    if capture {
+        // Only the foreground window may take capture; a hidden startup or
+        // a secondary title window must not steal it.
+        if unsafe { wm::GetForegroundWindow() != hwnd || wm::IsWindowVisible(hwnd) == 0 } { return; }
+        if CAPTURE_OWNER.compare_exchange(0, owner, Ordering::AcqRel, Ordering::Acquire).is_err() { return; }
+        unsafe {
+            clip_cursor_to_client_center(hwnd);
+            let mut hidden = 1u32;
+            while wm::ShowCursor(0) >= 0 { hidden += 1; }
+            CURSOR_HIDE_COUNT.with(|c| c.set(hidden));
+            wm::SetCursor(std::ptr::null_mut());
+        }
+        CAPTURED.store(true, Ordering::Release);
+        tracing::info!("VI cursor: captured and hidden");
+    } else {
+        if CAPTURE_OWNER.compare_exchange(owner, 0, Ordering::AcqRel, Ordering::Acquire).is_err() { return; }
+        CAPTURED.store(false, Ordering::Release);
+        unsafe {
+            wm::ClipCursor(std::ptr::null());
+            CURSOR_HIDE_COUNT.with(|c| {
+                for _ in 0..c.replace(0) { wm::ShowCursor(1); }
+            });
+        }
+        MOUSE_BUTTONS.store(0, Ordering::Relaxed);
+        RIGHT_STICK_MOUSE_ACTIVE.store(false, Ordering::Relaxed);
+        discard_motion();
+        tracing::info!("VI cursor: released");
+    }
+}
+
+/// A manually released cursor stays free until a click or focus transition.
+/// Menus and the map always win over the automatic gameplay capture.
+#[cfg(windows)]
+fn auto_capture_wanted(foreground_visible: bool, mouse_mode: bool, blocked: bool,
+    manually_released: bool, over_client: bool, owns_capture: bool) -> bool {
+    foreground_visible && mouse_mode && !blocked && !manually_released &&
+        (over_client || owns_capture)
+}
+
+#[cfg(windows)]
+fn ui_releases_cursor() -> bool {
+    crate::settings::is_open() || super::vi_panel::is_open() ||
+        REBIND_CAPTURING.load(Ordering::Relaxed) || larp_gpu::pipeline::holding_input() ||
+        (crate::mapmouse::is_map_active() && !crate::mapmouse::wheel_only())
+}
+
+#[cfg(windows)]
+const VI_CURSOR_TIMER: usize = 0x56494355;
+
+// Executed on the title window thread, never the input polling or overlay
+// thread. The timer restores capture even if no mouse message arrives after
+// startup, Alt+Tab, F1/F11, or leaving the world map.
+#[cfg(windows)]
+extern "system" fn cursor_timer(hwnd: windows_sys::Win32::Foundation::HWND, _: u32, _: usize, _: u32) {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    let owns = CAPTURE_OWNER.load(Ordering::Acquire) == hwnd as usize;
+    let foreground = unsafe { wm::GetForegroundWindow() == hwnd &&
+        wm::IsWindowVisible(hwnd) != 0 && wm::IsIconic(hwnd) == 0 };
+    if !foreground {
+        if owns { set_capture(hwnd, false); }
         return;
     }
+    let over_client = unsafe {
+        let mut pt = POINT::default();
+        let mut rect = RECT::default();
+        wm::GetCursorPos(&mut pt) != 0 &&
+            wm::GetAncestor(wm::WindowFromPoint(pt), wm::GA_ROOT) == hwnd &&
+            ScreenToClient(hwnd, &mut pt) != 0 &&
+            wm::GetClientRect(hwnd, &mut rect) != 0 &&
+            pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
+    };
+    let blocked = ui_releases_cursor();
+    let want = auto_capture_wanted(foreground, mnk_enabled() && super::maps_keys(),
+        blocked, MANUAL_RELEASE.load(Ordering::Relaxed), over_client, owns);
+    if want && !owns {
+        set_capture(hwnd, true);
+    } else if !want && owns {
+        set_capture(hwnd, false);
+    }
+    if CAPTURE_OWNER.load(Ordering::Acquire) == hwnd as usize && want {
+        // Some window procedures restore the cursor without changing our
+        // capture state. Reassert only for this foreground game window.
+        unsafe { wm::SetCursor(std::ptr::null_mut()); }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn install_cursor_timer(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
     unsafe {
-        if capture {
-            clip_cursor_to_client_center(hwnd);
-            while ShowCursor(0) >= 0 {}
-            tracing::debug!("mouse: captured for camera look (centre-locked)");
-        } else {
-            ClipCursor(std::ptr::null());
-            while ShowCursor(1) < 0 {}
-            MOUSE_BUTTONS.store(0, Ordering::Relaxed);
-            RIGHT_STICK_MOUSE_ACTIVE.store(false, Ordering::Relaxed);
-            discard_motion();
-            tracing::debug!("mouse: released");
+        if !hwnd.is_null() && wm::GetAncestor(hwnd, wm::GA_ROOT) == hwnd &&
+            wm::GetWindow(hwnd, wm::GW_OWNER).is_null() {
+            if wm::SetTimer(hwnd, VI_CURSOR_TIMER, 100, Some(cursor_timer)) == 0 {
+                tracing::warn!("VI cursor: automatic capture timer unavailable");
+            }
         }
     }
 }
@@ -2130,12 +2224,17 @@ pub fn handle_window_message(
     };
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
+    if message == wm::WM_NCDESTROY {
+        unsafe { wm::KillTimer(hwnd, VI_CURSOR_TIMER); }
+        set_capture(hwnd, false);
+        return false;
+    }
     if !mnk_enabled() {
         if CAPTURED.load(Ordering::Relaxed) {
             set_capture(hwnd, false);
         }
         let foreground = unsafe { wm::GetForegroundWindow() == hwnd };
-        if should_hide_pad_cursor(message, lparam, foreground) {
+        if should_hide_pad_cursor(message, lparam, foreground) && !ui_releases_cursor() {
             unsafe { wm::SetCursor(std::ptr::null_mut()) };
             return true;
         }
@@ -2176,7 +2275,18 @@ pub fn handle_window_message(
         && !crate::settings::is_open()
     {
         MAP_RELEASED.store(false, Ordering::Relaxed);
-        set_capture(hwnd, true);
+        if !MANUAL_RELEASE.load(Ordering::Relaxed) && !ui_releases_cursor() {
+            set_capture(hwnd, true);
+        }
+    }
+
+    // Do not let the title's default WM_SETCURSOR restore an OS arrow
+    // while gameplay is captured. UI, resize cursors and other apps are exempt.
+    if should_hide_pad_cursor(message, lparam, unsafe { wm::GetForegroundWindow() == hwnd })
+        && CAPTURE_OWNER.load(Ordering::Acquire) == hwnd as usize && !ui_releases_cursor()
+    {
+        unsafe { wm::SetCursor(std::ptr::null_mut()); }
+        return true;
     }
 
     match message {
@@ -2187,6 +2297,7 @@ pub fn handle_window_message(
             false
         }
         wm::WM_KILLFOCUS => {
+            MANUAL_RELEASE.store(false, Ordering::Relaxed);
             MAP_RELEASED.store(false, Ordering::Relaxed);
             crate::mapmouse::on_focus_lost();
             set_capture(hwnd, false);
@@ -2194,6 +2305,7 @@ pub fn handle_window_message(
         }
         wm::WM_ACTIVATE => {
             if (wparam & 0xFFFF) == 0 {
+                MANUAL_RELEASE.store(false, Ordering::Relaxed);
                 MAP_RELEASED.store(false, Ordering::Relaxed);
                 crate::mapmouse::on_focus_lost();
                 set_capture(hwnd, false);
@@ -2206,7 +2318,8 @@ pub fn handle_window_message(
             if crate::settings::is_open() || REBIND_CAPTURING.load(Ordering::Relaxed) {
                 return false;
             }
-            if !CAPTURED.load(Ordering::Relaxed) && super::maps_keys() {
+            if !CAPTURED.load(Ordering::Relaxed) && super::maps_keys() && !ui_releases_cursor() {
+                MANUAL_RELEASE.store(false, Ordering::Relaxed);
                 set_capture(hwnd, true);
                 return true;
             }
@@ -2293,6 +2406,7 @@ pub fn handle_window_message(
                     return true;
                 } else if matches!(wparam,0x72|0x75) /* VI F3 / native F6 */ {
                     let next = !CAPTURED.load(Ordering::Relaxed);
+                    MANUAL_RELEASE.store(!next, Ordering::Relaxed);
                     set_capture(hwnd, next);
                     return true;
                 } else if wparam == 0x77 /* VK_F8 */
@@ -2913,6 +3027,20 @@ mod tests {
         assert!(!should_hide_pad_cursor(wm::WM_SETCURSOR, wm::HTLEFT as isize, true));
         assert!(!should_hide_pad_cursor(wm::WM_SETCURSOR, wm::HTCLIENT as isize, false));
         assert!(!should_hide_pad_cursor(wm::WM_MOUSEMOVE, wm::HTCLIENT as isize, true));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn automatic_cursor_capture_restores_only_for_play() {
+        assert!(auto_capture_wanted(true, true, false, false, true, false));
+        assert!(auto_capture_wanted(true, true, false, false, false, true));
+        assert!(!auto_capture_wanted(false, true, false, false, true, true));
+        assert!(!auto_capture_wanted(true, false, false, false, true, true));
+        assert!(!auto_capture_wanted(true, true, true, false, true, true));
+        assert!(!auto_capture_wanted(true, true, false, true, true, true));
+        assert!(!auto_capture_wanted(true, true, false, false, false, false));
+        // Closing the menu / regaining focus restores the default state.
+        assert!(auto_capture_wanted(true, true, false, false, true, false));
     }
 
     fn ks(vk: u8) -> KeyState {

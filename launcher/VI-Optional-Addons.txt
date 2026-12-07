@@ -1,0 +1,9 @@
+VI optional third-party add-ons
+
+Ultimate Edition and Vintage Vice City Pack: an independent add-on exists at
+https://github.com/Qu34tin/GIMZZY-Larp-Ultimate-Edtn-Plus-Vintage-Vice-City-Pack-Unlocker
+The original author explicitly excludes the supplied xinput1_4.dll from the MIT license.
+VI does not redistribute, download or execute this unsigned DLL automatically.
+Only use add-ons and content for which you have the relevant permissions.
+Compatibility with VI's custom engine and controllers is not verified.
+An existing local third-party DLL is not a required component of the public VI package.

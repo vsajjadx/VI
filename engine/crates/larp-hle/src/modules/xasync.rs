@@ -768,6 +768,35 @@ pub fn finished(block: *mut AsyncBlock, identity: *const c_void, hr: HRESULT) ->
     )
 }
 
+/// Registers a no-payload operation before performing its side effects.
+/// A rejected async submission must never commit a save.
+pub(crate) fn finished_work<F>(block: *mut AsyncBlock, identity: *const c_void, work: F) -> HRESULT
+where F: FnOnce() -> HRESULT + Send + 'static {
+    extern "system" fn provider<F>(op: u32, data: *const ProviderData) -> HRESULT
+    where F: FnOnce() -> HRESULT + Send + 'static {
+        // The accepted call owns this context until OP_CLEANUP, as in finished_with.
+        let data = unsafe { &*data };
+        let work = data.context.cast::<Option<F>>();
+        match op {
+            OP_BEGIN => {
+                let f = unsafe { (&mut *work).take() };
+                let hr = f.map_or(E_ABORT, |f| f());
+                XAsyncComplete(data.block, hr, 0);
+            }
+            OP_CLEANUP => drop(unsafe { Box::from_raw(work) }),
+            _ => {}
+        }
+        S_OK
+    }
+    let ctx = Box::into_raw(Box::new(Some(work)));
+    let hr = XAsyncBegin(block, ctx.cast(), identity, std::ptr::null(), Some(provider::<F>));
+    if hr < 0 {
+        // Registration failed before the operation ran.
+        drop(unsafe { Box::from_raw(ctx) });
+    }
+    hr
+}
+
 /// Like [`finished`], with the bytes `XAsyncGetResult` hands out for
 /// `identity` (an error has none).
 pub fn finished_with(

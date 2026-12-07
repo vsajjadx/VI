@@ -352,6 +352,7 @@ struct Container {
     name: String,
     dir: PathBuf,
 }
+#[derive(Clone)]
 struct Update {
     name: String,
     dir: PathBuf,
@@ -471,6 +472,7 @@ impl Update {
             })
             .sum();
         if written > MAX_UPDATE {
+            tracing::warn!(container = %self.name, written, max = MAX_UPDATE, "VI save: update too large");
             return UPDATE_TOO_BIG;
         }
         let replaced: u64 = current.as_ref().map_or(0, |v| {
@@ -480,7 +482,10 @@ impl Update {
         });
         let root = self.dir.parent().unwrap_or(&self.dir);
         let free = storage::disk_free(root);
-        if let Some(hr) = no_room(written as u64, replaced, used_bytes(root), free) {
+        let used = used_bytes(root);
+        if let Some(hr) = no_room(written as u64, replaced, used, free) {
+            tracing::warn!(container = %self.name, written, replaced, used, free,
+                hr = format_args!("{:#010x}", hr as u32), "VI save: quota or storage rejected");
             return hr;
         }
         let display = self.display.as_deref();
@@ -493,6 +498,7 @@ impl Update {
         if let Some(old) = &current {
             let _ = std::fs::remove_dir_all(&old.dir);
         }
+        tracing::info!(container = %self.name, version = number, written, blobs = blobs.len(), "VI save: committed");
         S_OK
     }
 }
@@ -518,6 +524,33 @@ fn a_bad_newer_version_does_not_displace_the_last_complete_save() {
     assert!(dir.join("v5/manifest").is_file());
     assert_eq!(read(&c, None).unwrap()[0].1, b"next");
     assert!(dir.join("v09").is_dir());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn submit_registration_must_precede_commit() {
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("vi-save-registration-{}-{unique}", std::process::id()));
+    let dir = container_dir(&root, "test");
+    commit(&dir, 1, "test", "", &[("checkpoint", Source::Data(b"old"))]).unwrap();
+    let update = Update { dir: dir.clone(), name: "test".into(), display: None,
+        changes: vec![("checkpoint".into(), Some(b"new".to_vec()))] };
+    let this = std::ptr::null();
+    assert_eq!(submit_async(this, &update, std::ptr::null_mut()), E_INVALIDARG);
+    assert!(!dir.join("v2").exists());
+    let mut block = AsyncBlock { queue: std::ptr::null(), context: std::ptr::null_mut(), callback: None, internal: [0; 4] };
+    let identity = (&raw const READ).cast();
+    assert_eq!(xasync::finished_with(&mut block, identity, Ok(vec![1])), S_OK);
+    assert_eq!(submit_async(this, &update, &mut block), E_INVALIDARG);
+    assert!(!dir.join("v2").exists());
+    let mut data = 0u8;
+    assert_eq!(xasync::XAsyncGetResult(&mut block, identity, 1, (&mut data as *mut u8).cast(), std::ptr::null_mut()), S_OK);
+    assert_eq!(data, 1);
+    assert_eq!(submit_async(this, &update, &mut block), S_OK);
+    assert_eq!(submit_result(this, &mut block), S_OK);
+    assert_eq!(std::fs::read(dir.join("v2/0")).unwrap(), b"new");
+    assert!(!dir.join("v3").exists());
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -906,6 +939,7 @@ extern "system" fn write_blob(
         return E_INVALIDARG;
     }
     if size > MAX_UPDATE {
+        tracing::warn!(container = %update.name, size, "VI save: blob too large");
         return UPDATE_TOO_BIG;
     }
     let data = if size == 0 {
@@ -930,12 +964,32 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
 }
 
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
-    let hr = get(update).map_or(E_INVALIDARG, Update::submit);
-    xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+    let Some(update) = get(update).cloned() else {
+        tracing::warn!("VI save: submit received an invalid update");
+        return xasync::finished(block, (&raw const SUBMIT).cast(), E_INVALIDARG);
+    };
+    let name = update.name.clone();
+    let hr = xasync::finished_work(block, (&raw const SUBMIT).cast(), move || {
+        let hr = update.submit();
+        if hr < 0 {
+            tracing::warn!(container = %update.name, hr = format_args!("{:#010x}", hr as u32), "VI save: submit failed");
+        }
+        hr
+    });
+    if hr < 0 {
+        tracing::warn!(container = %name, hr = format_args!("{:#010x}", hr as u32), "VI save: async registration refused (no save written)");
+    }
+    hr
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {
     let none = std::ptr::null_mut();
-    xasync::XAsyncGetResult(block, (&raw const SUBMIT).cast(), 0, none, none.cast())
+    let hr = xasync::XAsyncGetResult(block, (&raw const SUBMIT).cast(), 0, none, none.cast());
+    if hr < 0 {
+        tracing::warn!(hr = format_args!("{:#010x}", hr as u32), "VI save: submit result failed");
+    } else {
+        tracing::info!(hr, "VI save: submit result accepted");
+    }
+    hr
 }
 
 static VTABLE: Methods<30> = Methods([
