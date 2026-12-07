@@ -64,11 +64,6 @@ pub(crate) struct Pending {
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
     dropped: Mutex<Option<(u64, u64, u64)>>,
-    /// A budgeted wait already dropped a draw or dispatch with this
-    /// pipeline: never budget-drop it again (`ready` waits in full), so a
-    /// one-time draw unknown to [`Pending::lasting`] can only be lost once
-    /// per pipeline, not forever (#335).
-    dropped_once: AtomicBool,
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
     /// made with its graphics state.
     base: Option<Arc<Pending>>,
@@ -104,7 +99,6 @@ impl Pending {
             world: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
-            dropped_once: AtomicBool::new(false),
             base: None,
         }
     }
@@ -125,7 +119,6 @@ impl Pending {
             world: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
-            dropped_once: AtomicBool::new(false),
             base: Some(base.clone()),
         }
     }
@@ -642,16 +635,15 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
-        // Depth-pyramid and culling outputs feed later draws; a skipped
-        // pass can leave stale instance counts. Never drop these recipes.
-        if crate::cullfirst::on() && p.shaders.iter().any(|s| s.cull) {
+        // The prestart gate, persistent results and culling are correctness
+        // barriers. An ordinary graphics miss in play is not one.
+        if holding_input() || p.lasting() || (crate::cullfirst::on() && p.shaders.iter().any(|s| s.cull)) {
             wait_for(p, frame);
             return p.made.get()?.as_ref();
         }
         match budgeted_wait(
             p.lasting(),
             p.base.is_some(),
-            p.dropped_once.load(Ordering::Relaxed),
             pipeline_wait_budget(),
             quad_variant_waits(),
         ) {
@@ -662,13 +654,9 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                 // budget so normal pipelines keep the full budget.
             }
             BudgetedWait::Wait(budget) => {
+                // All requests share the same per-frame budget; a miss never
+                // escalates into an inline or indefinite compilation wait.
                 wait_budgeted(p, frame, budget);
-                if p.made.get().is_none() {
-                    // This pipeline has now lost a draw to the budget once;
-                    // the next ask waits in full (below), so an unknown
-                    // one-time draw can only be lost once, never forever.
-                    p.dropped_once.store(true, Ordering::Relaxed);
-                }
             }
             BudgetedWait::DefaultPath => {
                 if waits_for_all() {
@@ -701,7 +689,6 @@ enum BudgetedWait {
 fn budgeted_wait(
     lasting: bool,
     is_quad_variant: bool,
-    dropped_once: bool,
     budget: Option<Duration>,
     quad_variant_waits: bool,
 ) -> BudgetedWait {
@@ -713,7 +700,7 @@ fn budgeted_wait(
     }
     match budget {
         Some(_) if !lasting && is_quad_variant => BudgetedWait::SkipQuadVariant,
-        Some(d) if !lasting && !dropped_once => BudgetedWait::Wait(d),
+        Some(d) => BudgetedWait::Wait(d),
         _ => BudgetedWait::DefaultPath,
     }
 }
@@ -750,7 +737,7 @@ fn pipeline_wait_budget() -> Option<Duration> {
         if let Some(d) = budget {
             tracing::info!(
                 budget_ms = d.as_millis() as u64,
-                "pipelines: graphics pipelines use opt-in per-frame wait budget (LARP_PIPELINE_WAIT_MS)"
+                "pipelines: repeated ordinary graphics requests share a bounded per-frame wait (LARP_PIPELINE_WAIT_MS); startup, persistent and culling passes remain protected"
             );
         }
         budget
@@ -2778,28 +2765,19 @@ mod tests {
     }
 
     #[test]
-    fn quad_mask_variants_skip_wait_budget_while_normal_pipelines_keep_dropped_once_guard() {
+    fn ordinary_pipeline_budget_never_escalates_on_repeated_asks() {
         let b = Some(Duration::from_millis(8));
-        // With LARP_QUAD_VARIANT_WAIT=1, an unset budget keeps the default path.
-        for lasting in [false, true] {
-            for is_quad in [false, true] {
-                for dropped_once in [false, true] {
-                    assert_eq!(budgeted_wait(lasting, is_quad, dropped_once, None, true), BudgetedWait::DefaultPath);
-                }
+        for _ in 0..10000 {
+            assert_eq!(budgeted_wait(false,false,b,true),BudgetedWait::Wait(Duration::from_millis(8)));
+            assert_eq!(budgeted_wait(false,true,b,true),BudgetedWait::SkipQuadVariant);
+            assert_eq!(budgeted_wait(true,false,b,true),BudgetedWait::DefaultPath);
+            assert_eq!(budgeted_wait(true,true,b,true),BudgetedWait::DefaultPath);
+        }
+        for lasting in [false,true] {
+            for quad in [false,true] {
+                assert_eq!(budgeted_wait(lasting,quad,None,true),BudgetedWait::DefaultPath);
             }
         }
-        // Lasting pipelines keep the default wait path.
-        assert_eq!(budgeted_wait(true, false, false, b, true), BudgetedWait::DefaultPath);
-        assert_eq!(budgeted_wait(true, true, false, b, true), BudgetedWait::DefaultPath);
-        // Non-lasting quad_mask variants skip spending wait budget (base fallback).
-        assert_eq!(budgeted_wait(false, true, false, b, true), BudgetedWait::SkipQuadVariant);
-        assert_eq!(budgeted_wait(false, true, true, b, true), BudgetedWait::SkipQuadVariant);
-        // Normal non-lasting pipelines spend budget once, then fall back to DefaultPath.
-        assert_eq!(
-            budgeted_wait(false, false, false, b, true),
-            BudgetedWait::Wait(Duration::from_millis(8))
-        );
-        assert_eq!(budgeted_wait(false, false, true, b, true), BudgetedWait::DefaultPath);
     }
 
     #[test]
@@ -2815,17 +2793,15 @@ mod tests {
     fn quad_mask_variants_are_not_waited_for_by_default() {
         let b = Some(Duration::from_millis(8));
         for budget in [None, b] {
-            for dropped_once in [false, true] {
-                assert_eq!(budgeted_wait(false, true, dropped_once, budget, false), BudgetedWait::SkipQuadVariant);
-                // A lasting variant (a bake target) keeps the default wait.
-                assert_eq!(budgeted_wait(true, true, dropped_once, budget, false), BudgetedWait::DefaultPath);
-            }
+            assert_eq!(budgeted_wait(false, true, budget, false), BudgetedWait::SkipQuadVariant);
+            // A lasting variant (a bake target) keeps the default wait.
+            assert_eq!(budgeted_wait(true, true, budget, false), BudgetedWait::DefaultPath);
         }
         // Other pipelines are unchanged by it.
-        assert_eq!(budgeted_wait(false, false, false, None, false), BudgetedWait::DefaultPath);
-        assert_eq!(budgeted_wait(true, false, false, None, false), BudgetedWait::DefaultPath);
+        assert_eq!(budgeted_wait(false, false, None, false), BudgetedWait::DefaultPath);
+        assert_eq!(budgeted_wait(true, false, None, false), BudgetedWait::DefaultPath);
         assert_eq!(
-            budgeted_wait(false, false, false, b, false),
+            budgeted_wait(false, false, b, false),
             BudgetedWait::Wait(Duration::from_millis(8))
         );
     }

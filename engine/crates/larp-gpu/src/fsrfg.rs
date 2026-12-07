@@ -1,4 +1,5 @@
-//! AMD FSR frame generation: the second of [`crate::dlssfg`]'s two
+//! Shared FidelityFX DX12 ABI for the shadPS4 independent FSR 3.1.6 port and DittoSR.
+//! Original runtime binding:
 //! generators, through AMD's runtime ([`crate::ffx`]), which runs the newest
 //! version the card has (FSR 4's frame generation on the cards that have
 //! it, else FSR 3.1's frame interpolation). It generates one frame to each
@@ -238,6 +239,8 @@ pub(crate) struct Frame<'a> {
     pub fov: f32,
     pub frame_ms: f32,
     pub reset: bool,
+    pub meters: f32,
+    pub luminance: Option<[f32;2]>,
     /// The camera in the world: its position and its unit axes.
     pub position: [f32; 3],
     pub up: [f32; 3],
@@ -340,7 +343,7 @@ impl Context {
             far: f.planes[1],
             fov: f.fov,
             // As AMD's sample: the runtime's own unit.
-            meters: 0.0,
+            meters: f.meters,
             depth: ffx::resource(f.depth, ffx::STATE_COMPUTE_READ),
             vectors: ffx::resource(f.vectors, ffx::STATE_COMPUTE_READ),
             position: f.position,
@@ -366,7 +369,7 @@ impl Context {
             // scRGB's 1.0 is 80 nits: a range of 0 to 80 leaves its values
             // as they are in the runtime's linear colour.
             transfer: if hdr { TRANSFER_SCRGB } else { TRANSFER_SRGB },
-            luminance: if hdr { [0.0, 80.0] } else { [0.0, 0.0] },
+            luminance: f.luminance.unwrap_or(if hdr { [0.0, 80.0] } else { [0.0, 0.0] }),
             rect,
             frame,
         };

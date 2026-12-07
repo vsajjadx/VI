@@ -78,7 +78,7 @@ internal sealed class VisionLauncher : Form
         new Option("DittoSR Performance", "ditto-performance"),
         new Option("DittoSR Ultra Performance", "ditto-ultra performance"));
     private readonly ComboBox framegenType = Choice(
-        new Option("Auto (GPU based)", "auto"), new Option("DLSS FG", "dlss"), new Option("FSR 3 FG", "fsr"), new Option("MVFG", "mvfg"), new Option("DittoSR FG", "ditto"));
+        new Option("Auto (GPU based)", "auto"), new Option("DLSS FG", "dlss"), new Option("shadPS4 FSR 3.1 FG", "fsr"), new Option("MVFG", "mvfg"), new Option("DittoSR FG", "ditto"));
     private readonly ComboBox framegen = Choice(new Option("Off", "0"), new Option("2×", "2"));
     private readonly ComboBox fps = Choice(
         new Option("Uncapped", "1000"), new Option("Display refresh / VSync", "0"),

@@ -469,7 +469,7 @@
     "status.exposure_active": "Активно: {0} EV ({1}x линейной яркости).",
     "status.fg_ditto_active": "DittoSR генерирует {0} кадр. на каждый кадр ({1}x).",
     "status.fg_dlss_active": "DLSS генерирует {0} кадр. на каждый кадр ({1}x).",
-    "status.fg_fsr_active": "FSR генерирует {0} кадр. на каждый кадр ({1}x), {2}.",
+    "status.fg_fsr_active": "shadPS4 FSR генерирует {0} кадр. на каждый кадр ({1}x), {2}.",
     "status.fg_most": "Максимум: {0}x.",
     "status.fg_mvfg_active": "MVFG генерирует {0} кадр. на каждый кадр ({1}x).",
     "status.fg_needs_upscaler": "Требуется включённый апскейлер слоя (DLSS, FSR или DittoSR).",

@@ -132,7 +132,7 @@ const FSR_MOST: u32 = 1;
 pub enum Generator {
     /// NVIDIA's, through NGX.
     Dlss,
-    /// AMD's, through its FidelityFX runtime ([`crate::fsrfg`]).
+    /// shadPS4 independent FSR 3.1.6, through its DX12 port ([`crate::shadfg`]).
     Fsr,
     /// The layer's own, from the title's motion vectors ([`crate::mvfg`]).
     Mvfg,
@@ -161,7 +161,7 @@ impl Generator {
     fn card_name(self) -> &'static str {
         match self {
             Generator::Dlss => "layer: DLSS frame generation",
-            Generator::Fsr => "layer: FSR frame generation",
+            Generator::Fsr => "layer: shadPS4 FSR 3.1.6 frame generation",
             Generator::Mvfg => "layer: MVFG frame generation",
             Generator::Ditto => "layer: DittoSR frame generation",
         }
@@ -736,14 +736,16 @@ fn available_mvfg() -> Result<u32, String> {
 fn available_fsr() -> Result<u32, String> {
     let amd = crate::ffx::Library::Amd;
     crate::ffx::prepare(amd).map_err(|why| format!("AMD's FidelityFX runtime is not there: {why}"))?;
-    if CAMERA_SOURCE.get().is_none() {
-        return Err(NO_CAMERA_HOOK.to_owned());
-    }
     let versions: Vec<String> =
         crate::ffx::versions(amd, crate::ffx::CREATE_FRAMEGENERATION).into_iter().map(|(_, name)| name).collect();
     if versions.is_empty() {
         return Err("AMD's FidelityFX runtime offers no frame generation on this card".to_owned());
     }
+    if versions.first().map(String::as_str)!=Some("3.1.6") {
+        return Err(format!("shadPS4 FG requires the FSR 3.1.6 provider, available: {}",versions.join(", ")));
+    }
+    // Compile our small host passes before a live frame can request them.
+    crate::shadfg::prepare()?;
     let _ = FSR_VERSIONS.set(versions);
     Ok(FSR_MOST)
 }
@@ -909,6 +911,11 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // Streamline's frame generation (`crate::slfg`) tags the same copies.
     if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) {
+        return;
+    }
+    // The new FSR path is image-only. Never copy or pass the title's
+    // motion vectors/depth to it. Streamline and other backends keep theirs.
+    if running()==Some(Generator::Fsr) && !crate::slfg::live() {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -1181,7 +1188,8 @@ struct Feature {
 
 enum Of {
     Ngx(NgxFeature),
-    Fsr(crate::fsrfg::Context),
+    ShadFsr(crate::shadfg::Context),
+    Ditto(crate::fsrfg::Context),
     Mvfg(crate::mvfg::Context),
 }
 
@@ -1286,6 +1294,9 @@ struct Presenting {
     /// ready long before its time, would otherwise follow it by that much
     /// less than a step (short and long steps in turn).
     anchor: Option<(u64, Instant)>,
+    /// Exact fence and context for the pending shadPS4 signature. The
+    /// context's readback is read before another generation can reuse it.
+    shad_guard: Option<(u64,Arc<Feature>)>,
 }
 
 // SAFETY: host objects that are free-threaded (a swap chain, a fence, lists
@@ -1323,6 +1334,7 @@ impl Presenting {
             step: Duration::from_micros(33_333),
             failures: 0,
             anchor: None,
+            shad_guard: None,
         })
     }
 
@@ -1422,6 +1434,28 @@ impl Presenting {
     /// Shows one of our pictures: put into the swap chain's buffer on a
     /// list of ours, with the planes over it, then presented.
     fn show(&mut self, host: &Host, shown: Shown) {
+        if let Some((sent,feature))=self.shad_guard.take() {
+            if matches!(shown,Shown::Generated(_)) {
+                let completed=unsafe{self.fence.GetCompletedValue()};
+                let accepted=completed!=u64::MAX && completed>=sent &&
+                    matches!(&feature.of,Of::ShadFsr(c) if c.scene_cut()==Some(false));
+                if !accepted {
+                    // A scene cut, an invalid signature or a late GPU result
+                    // must not reach the display. Show the real picture once.
+                    DROPPED.fetch_add(1,Relaxed);
+                    self.anew=true;
+                    self.anchor=None;
+                    self.waiting.clear();
+                    self.show(host,Shown::Kept);
+                    return;
+                }
+                GENERATED[Generator::Fsr.index()].fetch_add(1,Relaxed);
+            } else {
+                // Pacer superseded the generated image. Do not retain its
+                // readback ticket or interpolate across the missed sequence.
+                self.anew=true;
+            }
+        }
         let Some(pictures) = self.pictures.clone() else { return };
         let source = match shown {
             Shown::Kept => &pictures.kept,
@@ -1493,6 +1527,7 @@ impl Presenting {
     /// pictures are let go and the title's own picture is shown now.
     fn catch_up(&mut self, host: &Host) {
         self.anchor = None;
+        if self.shad_guard.take().is_some(){self.anew=true;}
         let waiting = std::mem::take(&mut self.waiting);
         for (_, shown) in waiting {
             match shown {
@@ -1573,14 +1608,18 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
     memory("right before the frame generation feature is made");
     let of = match made.generator {
         Generator::Dlss => make_ngx(list, picture, render).map(Of::Ngx),
-        generator @ (Generator::Fsr | Generator::Ditto) => match crate::fsrfg::Context::make(
+        Generator::Fsr => match crate::shadfg::Context::make([picture.0,picture.1],DXGI_FORMAT(picture.2)) {
+            Ok(context)=>Some(Of::ShadFsr(context)),
+            Err(why)=>{tracing::warn!("shadPS4 FG: {why}; showing real frames");None}
+        },
+        generator @ Generator::Ditto => match crate::fsrfg::Context::make(
             generator.library(),
             [picture.0, picture.1],
             DXGI_FORMAT(picture.2),
             render,
             made.flags,
         ) {
-            Ok(context) => Some(Of::Fsr(context)),
+            Ok(context) => Some(Of::Ditto(context)),
             Err(why) => {
                 tracing::error!(
                     picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
@@ -1614,10 +1653,13 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
             generated_each = generated_each(),
             "DLSS frame generation: feature made"
         ),
-        Of::Fsr(context) => {
-            if made.generator == Generator::Fsr {
-                *held(&FSR_RUNS) = Some(context.provider.clone());
-            }
+        Of::ShadFsr(context)=>{
+            *held(&FSR_RUNS)=Some(context.provider.clone());
+            tracing::info!(version=%context.provider,card_memory_mb=context.memory/(1<<20),
+                picture=format_args!("{}x{}",picture.0,picture.1),
+                "shadPS4 FSR frame generation: independent optical-flow context made; title motion inputs disabled");
+        }
+        Of::Ditto(context) => {
             tracing::info!(
                 picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
                 render = format_args!("{}x{}", render[0], render[1]),
@@ -2096,6 +2138,9 @@ pub(crate) fn present(
     if plain {
         return aside(p, &STEPPED_ASIDE);
     }
+    if generator==Generator::Fsr {
+        return present_shad(p,host,shown,over,size,format,hudless,now);
+    }
     let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
         static SAID: AtomicBool = AtomicBool::new(false);
@@ -2135,7 +2180,8 @@ pub(crate) fn present(
         render: inputs.render,
         flags: match generator {
             Generator::Dlss | Generator::Mvfg => 0,
-            Generator::Fsr | Generator::Ditto => {
+            Generator::Fsr => unreachable!("shadPS4 FG has its own presentation path"),
+            Generator::Ditto => {
                 crate::fsrfg::flags(inputs.depth_inverted, inputs.vectors_jittered, inputs.vectors_at_output, format)
             }
         },
@@ -2230,7 +2276,8 @@ pub(crate) fn present(
                             }
                         }
                     }
-                    Of::Fsr(context) => {
+                    Of::ShadFsr(_)=>unreachable!("shadPS4 FG never uses title motion inputs"),
+                    Of::Ditto(context) => {
                         // DittoSR's generation ignores the picture without the
                         // interface its configuration names, and moves all it is
                         // given: it is given that picture, and the interface is
@@ -2257,6 +2304,8 @@ pub(crate) fn present(
                             fov: inputs.fov,
                             frame_ms,
                             reset,
+                            meters:0.0,
+                            luminance:None,
                             position,
                             up,
                             right,
@@ -2379,6 +2428,108 @@ pub(crate) fn present(
     true
 }
 
+/// Independent shadPS4 FSR presentation. This is the only FSR path;
+/// the title camera/motion/depth dispatch and legacy FSR generation cannot
+/// enter it. All GPU references live until their submission fence.
+fn present_shad(
+    p:&mut Presenting,host:&Host,shown:&crate::resource::HostTexture,over:&[Over],
+    size:[u32;2],format:DXGI_FORMAT,hudless:Option<ID3D12Resource>,now:Instant,
+)->bool{
+    let generator=Generator::Fsr;
+    let failed=&FAILED[generator.index()];
+    if !crate::shadfg::supported_format(format)||size.contains(&0){
+        p.anew=true;
+        return false;
+    }
+    let wanted=Made{generator,picture:(size[0],size[1],format.0),render:size,flags:0};
+    if p.refused==Some(wanted){p.anew=true;return false;}
+    let Some(pictures)=p.pictures_for(size,format,1,over)else{
+        p.anew=true;return false;
+    };
+    let mut feature=p.feature.clone().filter(|f|f.made_for==wanted);
+    let frame_ms=p.step.as_secs_f32()*1000.0;
+    let reset=p.anew||feature.is_none()||!crate::shadfg::interval_valid(frame_ms);
+    let mut made=None;
+    let mut failure=None;
+    let swap_chain=p.swap_chain.as_raw();
+    // Only use the matching HUDless capture from this present. It is an
+    // optional color input to the SDK, never a game motion input.
+    let hudless=hudless.filter(|h|over.is_empty() && {
+        let (a,b)=unsafe{(h.GetDesc(),pictures.kept.GetDesc())};
+        (a.Width,a.Height,a.Format)==(b.Width,b.Height,b.Format)
+    });
+    let ran=p.run(host,CARD_KEPT,|list,zones|{
+        if feature.is_none(){
+            made=Some(make_feature(list,wanted).map(Arc::new));
+            feature=made.clone().flatten();
+        }
+        unsafe{
+            let(mut read,mut unread)=crate::barriers::bracket(shown,crate::barriers::ACCESS_COPY_SOURCE);
+            for plane in over{
+                let(a,b)=crate::barriers::bracket(plane.0,crate::barriers::ACCESS_COPY_SOURCE);
+                read.extend(a);unread.extend(b);
+            }
+            crate::barriers::record_textures(list,&read);
+            list.ResourceBarrier(&[transition(&pictures.kept,PICTURE_REST,D3D12_RESOURCE_STATE_COPY_DEST)]);
+            list.CopyResource(&pictures.kept,&shown.texture);
+            for((ours,_),plane)in pictures.over.iter().zip(over){
+                list.ResourceBarrier(&[transition(ours,OVER_REST,D3D12_RESOURCE_STATE_COPY_DEST)]);
+                list.CopyResource(ours,&plane.0.texture);
+                list.ResourceBarrier(&[transition(ours,D3D12_RESOURCE_STATE_COPY_DEST,OVER_REST)]);
+            }
+            crate::barriers::record_textures(list,&unread);
+            list.ResourceBarrier(&[transition(&pictures.kept,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+            if let Some(Feature{of:Of::ShadFsr(context),..})=feature.as_deref(){
+                let output=&pictures.generated[0];
+                list.ResourceBarrier(&[transition(output,PICTURE_REST,D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+                if let Some(h)=&hudless{
+                    list.ResourceBarrier(&[transition(h,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+                }
+                zones.mark(list,generator.card_name());
+                failure=context.generate(list,&pictures.kept,output,hudless.as_ref(),swap_chain,frame_ms,reset).err();
+                if let Some(h)=&hudless{
+                    list.ResourceBarrier(&[transition(h,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST)]);
+                }
+                list.ResourceBarrier(&[transition(output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,PICTURE_REST)]);
+            }
+            list.ResourceBarrier(&[transition(&pictures.kept,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,PICTURE_REST)]);
+        }
+    });
+    p.retire(Box::new((pictures.clone(),feature.clone(),hudless)));
+    match made{
+        Some(Some(new))=>{if let Some(old)=p.feature.replace(new){p.retire(Box::new(old));}}
+        Some(None)=>p.refused=Some(wanted),
+        None=>{}
+    }
+    if !ran{p.anew=true;return false;}
+    if feature.is_none()||failure.is_some(){
+        failed.fetch_add(1,Relaxed);
+        p.failures+=1;
+        if let Some(why)=failure{
+            static SAID:AtomicBool=AtomicBool::new(false);
+            if !SAID.swap(true,Relaxed){tracing::warn!("shadPS4 FG: {why}; real frames only");}
+        }
+        if gives_up(p.failures){give_up(generator,format_args!("standalone generation failed repeatedly"),||None);}
+        p.anew=true;
+        p.show(host,Shown::Kept);
+        return true;
+    }
+    p.failures=0;p.anew=false;p.earlier=None;
+    RESETS.fetch_add(u64::from(reset),Relaxed);
+    // Source's first/reset frame and interval guard: record history but
+    // do not display a generated copy of the real frame.
+    if reset{
+        p.show(host,Shown::Kept);
+        return true;
+    }
+    p.shad_guard=Some((p.sent,feature.expect("recorded shadFG feature")));
+    p.anchor=Some((p.sent,now));
+    p.waiting.push_back((now,Shown::Generated(0)));
+    p.waiting.push_back((now+p.interval/2,Shown::Kept));
+    WAITING.notify_one();
+    true
+}
+
 /// The swap chain's buffers are about to be made again: nothing of ours
 /// waits to be shown, and no list of ours that names a buffer still runs.
 pub(crate) fn before_resize() {
@@ -2387,6 +2538,7 @@ pub(crate) fn before_resize() {
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     p.waiting.clear();
     p.anchor = None;
+    p.shad_guard=None;
     p.anew = true;
     p.earlier = None;
     p.wait();
@@ -2439,7 +2591,7 @@ fn pacer() {
             // SAFETY: our fence.
             let made = unsafe { p.fence.GetCompletedValue() } >= value;
             let took = since.elapsed();
-            let each = (p.waiting.len() as u32).max(generated_each()).max(1);
+            let each = if p.shad_guard.is_some(){1}else{(p.waiting.len() as u32).max(generated_each()).max(1)};
             let most = anchor_wait_cap(p.interval, each);
             if made || took >= most {
                 p.anchor = None;
@@ -2728,7 +2880,7 @@ mod card_time_tests {
         names.extend([CARD_KEPT, CARD_SHOWN]);
         let wanted = [
             "layer: DLSS frame generation",
-            "layer: FSR frame generation",
+            "layer: shadPS4 FSR 3.1.6 frame generation",
             "layer: MVFG frame generation",
             "layer: DittoSR frame generation",
             "layer: frame generation's copies of the title's picture",
