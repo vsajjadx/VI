@@ -23,11 +23,16 @@ pub fn run(
     let cfg = larp_core::Config::load()?;
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = larp_loader::prepare(&original)?;
-    let hash = prepared.original_hash.to_hex();
-    let build = larp_game::identify(&hash);
+    let actual_hash = prepared.original_hash.to_hex();
+    let hash = larp_game::layout_hash(actual_hash.as_str());
+    let build = larp_game::identify(hash);
     match build {
-        Some(build) => println!("build          {} ({hash})", build.label),
-        None => println!("build          unknown ({hash})"),
+        Some(build) => println!("build          {} ({actual_hash})", build.label),
+        None => println!("build          unknown ({actual_hash})"),
+    }
+    let local_layout = hash != actual_hash.as_str();
+    if local_layout {
+        tracing::info!(actual = %actual_hash, layout = hash, "VI: audited local title layout selected");
     }
 
     let title_dir = exe.parent().unwrap_or(Path::new("."));
@@ -91,6 +96,10 @@ pub fn run(
     let chosen = larp_hle::settings::chosen_console(&larp_hle::runtime::title().settings_file());
     larp_hle::settings::console_from_command_line(console.is_some());
     let console = console.unwrap_or(if chosen == Some(true) { Console::SeriesS } else { Console::SeriesX });
+    anyhow::ensure!(
+        !execute || !local_layout || matches!(console, Console::SeriesS),
+        "VI: this local executable's Series X layout is not validated; select Series S"
+    );
     larp_hle::console::set(match console {
         Console::SeriesX => larp_hle::console::Console::SeriesX,
         Console::SeriesS => larp_hle::console::Console::SeriesS,
@@ -152,7 +161,8 @@ pub fn run(
             Some("xbox") => None,
             Some("playstation" | "ps" | "dualsense") => Some(larp_game::prompts::Style::PlayStation),
             Some("keys" | "keycaps" | "keyboard" | "kb") => Some(larp_game::prompts::Style::KeyCaps),
-            _ => auto_prompt_style(),
+            Some("auto") => auto_prompt_style(),
+            _ => Some(larp_game::prompts::Style::PlayStation),
         };
         if let Some(style) = style {
             let label = match style {
@@ -281,6 +291,15 @@ pub fn run(
     larp_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    if std::env::var_os("LARP_VI_PRESTART").is_some_and(|v|v=="1") {
+        let prepare_only=std::env::var_os("LARP_VI_PREPARE_ONLY").is_some_and(|v|v=="1");
+        if !prepare_only {
+            let ack=std::env::var_os("LARP_VI_START_ACK").map(std::path::PathBuf::from)
+                .context("missing VI window handoff path")?;
+            anyhow::ensure!(!ack.exists(),"stale VI window handoff path");
+        }
+        larp_hle::modules::d3d12x::arm_play_startup();
+    }
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
     println!("VI_TITLE_STARTED");

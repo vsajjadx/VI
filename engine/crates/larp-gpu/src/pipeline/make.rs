@@ -166,7 +166,8 @@ impl Pending {
         // shows (dithered clouds flickering).
         let keep_quad = !compute && keeps_quad_variant(self.base.is_some(), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
         let keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn;
-        let warming = self.needs_blob_only(keep_resident);
+        // The strict gate validates driver blobs rather than trusting file length.
+        let warming = self.needs_blob_only(keep_resident) && !crate::vi_window::gate_active();
         let (mut made, passed) = super::blobs::unless_on_disk(warming, host);
         if passed {
             if self.release_if_unasked(keep_resident) {
@@ -908,6 +909,7 @@ fn feeder() {
                     && (WAITING.load(Ordering::Relaxed) != 0
                         || IN_WAIT.load(Ordering::Relaxed) != 0
                         || AT_PHASES.load(Ordering::Relaxed)
+                        || crate::vi_window::gate_active()
                         || feeds_always())
                 {
                     // SAFETY: the heartbeat of this build of the title
@@ -1168,15 +1170,27 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 /// keys a previous draw requested. Many pipelines share render targets
 /// with fading draws but never use the mask. A first request for a new
 /// variant is handled by [`ready`], including its usual cache lookup.
+pub fn arm_play_startup(){
+    HOLD.store(true,Ordering::Release);
+    crate::vi_window::arm_gate();
+    feeder();
+}
+
 fn listed() {
     HOLD.store(true, Ordering::Relaxed);
     let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(|| {
         let began = Instant::now();
-        let bytes = super::created::container_bytes();
-        let mut stored = super::created::ListedShaders::new(&bytes);
-        let with_variant = super::created::quads();
-        let [mut queued, mut variants, mut without_shader] = [0u64; 3];
-        super::created::visit_list(|listed| {
+        let strict=crate::vi_window::gate_active();
+        let (bytes,recipes)=match super::created::checked_books(){
+            Ok(v)=>v,
+            Err(e) if strict=>{println!("Error: VI startup catalog: {e}");std::process::exit(1);}
+            Err(e)=>{tracing::warn!(error=%e,"pipeline catalog not reused");(Vec::new(),Vec::new())}
+        };
+        let mut stored=super::created::ListedShaders::new(&bytes);
+        let with_variant=super::created::quads();
+        let [mut queued,mut variants,mut without_shader]=[0u64;3];
+        if strict {println!("VI_PRESTART_BEGIN recipes={} variants={} unique={}",recipes.len(),with_variant.len(),recipes.len());}
+        for listed in recipes {
             let shaders: Option<Vec<Arc<Shader>>> = listed
                 .shaders
                 .iter()
@@ -1184,8 +1198,11 @@ fn listed() {
                 .collect();
             let Some(shaders) = shaders else {
                 without_shader += 1;
-                return;
+                continue;
             };
+            if strict&&(shaders.is_empty()||super::skipped_shader(&shaders).is_some()){
+                println!("Error: VI recorded pipeline has no usable shaders");std::process::exit(1);
+            }
             let p = shared(Pending::new(shaders, listed.graphics()));
             queue(&p);
             queued += 1;
@@ -1193,7 +1210,8 @@ fn listed() {
                 queue(&shared(Pending::quad_of(&p)));
                 variants += 1;
             }
-        });
+        }
+        if strict && without_shader!=0{println!("Error: VI catalog has {without_shader} missing shader records");std::process::exit(1);}
         tracing::info!(
             listed = queued + without_shader,
             queued,
@@ -1202,11 +1220,12 @@ fn listed() {
             ms = began.elapsed().as_millis() as u64,
             "pipelines: those of the title's creations in earlier runs are queued"
         );
-        LISTED_QUEUED.store(true, Ordering::Relaxed);
+        LISTED_QUEUED.store(true, Ordering::Release);
     });
     if let Err(e) = spawned {
+        if crate::vi_window::gate_active(){println!("Error: VI cannot queue catalog: {e}");std::process::exit(1);}
         tracing::warn!(error = %e, "pipelines: no thread to queue the listed ones");
-        LISTED_QUEUED.store(true, Ordering::Relaxed);
+        LISTED_QUEUED.store(true, Ordering::Release);
     }
     progress();
 }
@@ -1253,7 +1272,7 @@ pub fn wait_until_all_made() {
     let waiting = WAITING.load(Ordering::Relaxed);
     feeder();
     AT_PHASES.store(true, Ordering::Relaxed);
-    while WAITING.load(Ordering::Relaxed) > 0 {
+    while WAITING.load(Ordering::Acquire) > 0 || BUSY.load(Ordering::Acquire) > 0 {
         std::thread::sleep(Duration::from_millis(50));
     }
     AT_PHASES.store(false, Ordering::Relaxed);
@@ -1275,113 +1294,112 @@ fn finished() {
     }
 }
 
-/// Starts the thread that shows the queue's progress across the top of
-/// the picture while pipelines are being made, a bar and "made / of" for
-/// the batch since the queue was last empty (while the title is held, and
-/// later for a batch of [`SHOWN_FROM`] or more), and that ends the hold.
-fn progress() {
-    /// A batch smaller than this after the hold is not shown: a handful
-    /// made in play would flash the bar.
-    const SHOWN_FROM: u64 = 10;
-    let spawned = std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(|| {
-        // What was finished when the batch began, and since when the queue is empty.
-        let mut batch_from = FINISHED.load(Ordering::Relaxed);
-        let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
-        let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
-        let mut empty_since: Option<Instant> = None;
-        let mut shown: Option<(u64, u64, bool)> = None;
-        let mut last_commit_sample = Instant::now();
-        let mut commit_warning_active = false;
-        loop {
-            std::thread::sleep(Duration::from_millis(250));
-            if (keep_graphics_pipelines() || keep_drawn_pipelines_enabled())
-                && last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL
-            {
-                last_commit_sample = Instant::now();
-                if let Some(commit) = SystemCommit::sample() {
-                    if keep_graphics_pipelines() {
-                        let low = commit.headroom() < LOW_COMMIT_HEADROOM_BYTES;
-                        if low && !commit_warning_active {
-                            commit.report(LOW_COMMIT_HEADROOM_BYTES, "running");
-                        }
-                        commit_warning_active = low;
-                    }
-                    if keep_drawn_pipelines_enabled() && drawn_commit_headroom_low(commit.headroom()) {
-                        refresh_drawn_commit_guard();
-                    }
-                }
-            }
-            let waiting = WAITING.load(Ordering::Relaxed);
-            let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
-            let of = made + waiting;
-            let compiled = super::blobs::MADE.load(Ordering::Relaxed).saturating_sub(batch_made_from);
-            let loaded = super::blobs::LOADED.load(Ordering::Relaxed).saturating_sub(batch_loaded_from);
-            let loading_cache = loaded > 0 && loaded >= compiled;
-            let hold = HOLD.load(Ordering::Relaxed);
-            if waiting == 0 {
-                let since = *empty_since.get_or_insert_with(Instant::now);
-                if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
-                    HOLD.store(false, Ordering::Relaxed);
-                    tracing::info!(
-                        made,
-                        resident_graphics = KEPT_FOR_DRAWS.load(Ordering::Relaxed),
-                        loaded_with_blob = super::blobs::LOADED.load(Ordering::Relaxed),
-                        skipped_with_blob = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
-                        created_without_blob = super::blobs::MADE.load(Ordering::Relaxed),
-                        "pipelines: every queued one is made, the title gets its input"
-                    );
-                    if preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref()) {
-                        preload_done(made);
-                    }
-                }
-                if !HOLD.load(Ordering::Relaxed) {
-                    batch_from = FINISHED.load(Ordering::Relaxed);
-                    batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
-                    batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
-                    if shown.take().is_some() {
-                        crate::overlay::hide_top();
-                    }
-                    continue;
-                }
-            } else {
-                empty_since = None;
-            }
-            if (hold || of >= SHOWN_FROM) && shown != Some((made, of, loading_cache)) {
-                shown = Some((made, of, loading_cache));
-                crate::overlay::show_at_top(progress_panel(made, of, loading_cache));
-            }
-        }
-    });
-    if let Err(e) = spawned {
-        tracing::warn!(error = %e, "pipelines: no thread for their progress, the title is not held at its menu");
-        HOLD.store(false, Ordering::Relaxed);
+/// Every known recipe and every PSO observed during startup must be ready.
+/// Unknown future scene recipes cannot be claimed as compiled.
+fn startup_counts()->(usize,usize){
+    let shared=SHARED.lock().unwrap_or_else(|e|e.into_inner());
+    let Some(map)=shared.as_ref() else{return (0,0)};
+    let ready=map.values().filter(|p|match p.made.get(){
+        Some(m)=>m.is_some(),
+        None=>p.warmed.load(Ordering::Acquire),
+    }).count();
+    (map.len(),ready)
+}
+fn startup_idle()->bool{
+    WAITING.load(Ordering::Acquire)==0&&BUSY.load(Ordering::Acquire)==0
+}
+fn finish_gated_play()->Result<bool,String>{
+    if !startup_idle(){return Ok(false)}
+    let (total,ready)=startup_counts();
+    if total==0{return Err("no usable startup PSOs were observed".into())}
+    let failed=total-ready;
+    if failed!=0{
+        println!("VI_PRESTART_RESULT total={total} ready={ready} existing_failures=0 unexpected_failures={failed} pending=0");
+        return Err(format!("VI startup incomplete: {ready}/{total} pipelines ready"))
     }
+    super::blobs::prestart_flush()?;
+    if let Some(result)=super::created::save(){result.map_err(|e|format!("cannot persist catalog: {e}"))?;}
+    if !startup_idle()||startup_counts()!=(total,ready)||super::blobs::queued_writes()!=0{return Ok(false)}
+    let loaded=super::blobs::LOADED.load(Ordering::Relaxed);
+    let compiled=super::blobs::MADE.load(Ordering::Relaxed);
+    let cached=super::blobs::PASSED_OVER.load(Ordering::Relaxed);
+    println!("VI_PRESTART_RESULT total={total} ready={ready} existing_failures=0 unexpected_failures=0 pending=0");
+    println!("VI_STARTUP_READY completed={total} pending=0 loaded={loaded} compiled={compiled} cached={cached}");
+    println!("VI_PRESTART_RELEASE");
+    use std::io::Write as _;
+    std::io::stdout().flush().map_err(|e|e.to_string())?;
+    if std::env::var_os("LARP_VI_PREPARE_ONLY").is_some_and(|v|v=="1"){
+        println!("VI_PRESTART_ONLY_DONE");
+        std::io::stdout().flush().map_err(|e|e.to_string())?;
+        std::process::exit(0);
+    }
+    crate::vi_window::wait_for_gate_ack()?;
+    if !startup_idle()||startup_counts()!=(total,ready)||super::blobs::queued_writes()!=0{
+        return Err("VI startup changed during window handoff".into());
+    }
+    crate::vi_window::release_gate()?;
+    HOLD.store(false,Ordering::Release);
+    println!("VI_PRESTART_UI_ACKNOWLEDGED");
+    Ok(true)
 }
 
-/// The progress panel: the count, and a bar under it, the panel widened
-/// for a title longer than the English one ([`crate::overlay::Panel::fit`]).
-fn progress_panel(made: u64, of: u64, loading_cache: bool) -> crate::overlay::Panel {
-    use crate::overlay::{Band, Panel, Row, Span, Tone};
-    const COLUMNS: u16 = 40;
-    let key = if loading_cache { "overlay.loading_pipelines" } else { "overlay.compiling_pipelines" };
-    let title = larp_core::i18n::text(key);
-    let count = format!("{made} / {of}");
-    let count_w = larp_core::i18n::display_width(&count) as u16;
-    let filled = if of == 0 { u16::MAX } else { (made * u64::from(u16::MAX) / of) as u16 };
-    Panel {
-        columns: COLUMNS,
-        rows: vec![
-            Row {
-                band: Band::Plain,
-                spans: vec![
-                    Span { column: 0, text: title.into(), tone: Tone::Text },
-                    Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Value },
-                ],
-            },
-            Row { band: Band::Meter { parts: vec![(filled, [120, 170, 255])], mark: None, thick: 4 }, spans: Vec::new() },
-        ],
+/// Report preparation to the launcher, never to the rendered game image.
+fn progress(){
+    let spawned=std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(||{
+        let mut empty_since:Option<Instant>=None;
+        let mut last_commit_sample=Instant::now();
+        let mut last_report=Instant::now();
+        let mut commit_warning_active=false;
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            if (keep_graphics_pipelines()||keep_drawn_pipelines_enabled())&&last_commit_sample.elapsed()>=COMMIT_SAMPLE_INTERVAL{
+                last_commit_sample=Instant::now();
+                if let Some(commit)=SystemCommit::sample(){
+                    if keep_graphics_pipelines(){
+                        let low=commit.headroom()<LOW_COMMIT_HEADROOM_BYTES;
+                        if low&&!commit_warning_active{commit.report(LOW_COMMIT_HEADROOM_BYTES,"running");}
+                        commit_warning_active=low;
+                    }
+                    if keep_drawn_pipelines_enabled()&&drawn_commit_headroom_low(commit.headroom()){refresh_drawn_commit_guard();}
+                }
+            }
+            let hold=HOLD.load(Ordering::Acquire);
+            if !hold{continue}
+            let strict=crate::vi_window::gate_active();
+            let listed=LISTED_QUEUED.load(Ordering::Acquire);
+            if strict&&last_report.elapsed()>=Duration::from_secs(1){
+                let (total,ready)=startup_counts();
+                let loaded=super::blobs::LOADED.load(Ordering::Relaxed);
+                let compiled=super::blobs::MADE.load(Ordering::Relaxed);
+                let cached=super::blobs::PASSED_OVER.load(Ordering::Relaxed);
+                println!("VI_STARTUP_PROGRESS {ready} of {total} pipelines; loaded={loaded} compiled={compiled} cached={cached}");
+                last_report=Instant::now();
+            }
+            if startup_idle()&&listed&&(!strict||crate::vi_window::has_presentation()){
+                let since=*empty_since.get_or_insert_with(Instant::now);
+                if since.elapsed()>=HOLD_EMPTY {
+                    if strict {
+                        match finish_gated_play(){
+                            Ok(true)=>{},
+                            Ok(false)=>{empty_since=None;continue}
+                            Err(e)=>{println!("Error: {e}");std::process::exit(1)}
+                        }
+                    } else {
+                        HOLD.store(false,Ordering::Release);
+                        if preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref()){
+                            preload_done(FINISHED.load(Ordering::Relaxed));
+                        }
+                    }
+                    tracing::info!("pipelines: every queued one is made, the title gets its input");
+                }
+            }else{empty_since=None;}
+        }
+    });
+    if let Err(e)=spawned{
+        if crate::vi_window::gate_active(){println!("Error: VI startup progress worker: {e}");std::process::exit(1);}
+        tracing::warn!(error=%e,"pipelines: no progress worker");
+        HOLD.store(false,Ordering::Relaxed);
     }
-    .fit(COLUMNS)
 }
 
 /// Title pipelines created (with shaders): graphics and mesh, compute.

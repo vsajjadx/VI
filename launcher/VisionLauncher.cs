@@ -260,7 +260,7 @@ internal sealed class VisionLauncher : Form
             MaximizeBox = false;
             ClientSize = new Size(620, 430);
             TopMost = true;
-            status.Text = "Starting VI and its native pipeline warmup.";
+            status.Text = "Preparing VI pipelines before opening the game.";
             Shown += async (sender, args) => {
                 try { await StartPlay(); }
                 catch (Exception error) { ShowError(error); }
@@ -1114,11 +1114,11 @@ internal sealed class VisionLauncher : Form
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         var compile = AddAction(tools, "Scan / translate shaders", async () => await Run(
-            "Scanning and translating shader containers without running the title.", "Translation finished; complete title PSO coverage still requires native startup.", ViRuntime.CompileShaders));
+            "Preparing local recorded and observed startup pipelines in an isolated run.", "Startup pipeline preparation verified and saved.", ViRuntime.CompileShaders));
         var warm = AddAction(tools, "Check cache", async () => await Run(
-            "Checking existing VI cache.", "Existing cache located; no files cleared.", (settings, report) => ViRuntime.Prepare(settings, report, false)));
+            "Verifying and preparing the local VI pipeline cache.", "Pipeline cache prepared; no files cleared.", (settings, report) => ViRuntime.Prepare(settings, report, false)));
         var refresh = AddAction(tools, "Recheck cache", async () => await Run(
-            "Checking saved cache.", "Cache checked; no reset performed.", (settings, report) => ViRuntime.Prepare(settings, report, true)));
+            "Revalidating the saved pipeline cache.", "Pipeline cache revalidated; no reset performed.", (settings, report) => ViRuntime.Prepare(settings, report, true)));
         help.SetToolTip(refresh, "Verify the existing VI cache without deletion or Deep Warm.");
         tools.SetCellPosition(compile, new TableLayoutPanelCellPosition(0, 0));
         tools.SetCellPosition(warm, new TableLayoutPanelCellPosition(1, 0));
@@ -1457,7 +1457,7 @@ internal sealed class VisionLauncher : Form
 
     private Task StartPlay()
     {
-        return Run("Starting VI and its native pipeline warmup.", "Game started.", ViRuntime.Play, true);
+        return Run("Preparing VI pipelines before opening the game.", "Game started.", ViRuntime.Play, true);
     }
 
     private void SaveSettings()
@@ -1483,7 +1483,7 @@ internal sealed class VisionLauncher : Form
         }
 
         SetBusy(true);
-        if(!directPlay&&(launch||operation.Method.Name=="CompileShaders"))OpenPreparationWindow();
+        if(!directPlay&&(launch||operation.Method.Name=="CompileShaders"||starting.Contains("pipeline cache")))OpenPreparationWindow();
         if(compileView!=null)compileView.Reset(starting);
         status.Text = starting;
         bool started = false;
@@ -1491,7 +1491,15 @@ internal sealed class VisionLauncher : Form
             // the backend invokes progress on a worker; the form only reads it on its own thread.
             await Task.Run(() => operation(settings, line => {
                 if(line==ViLaunchHandoff.Marker){
-                    ViLaunchHandoff.Dismiss(this,preparationWindow,directPlay||settings.CloseOnLaunch);
+                    Action dismiss=()=>{
+                        ViLaunchHandoff.Dismiss(this,preparationWindow,directPlay||settings.CloseOnLaunch);
+                        if(preparationWindow!=null){
+                            preparationWindow.Dispose();
+                            preparationWindow=null;
+                            compileView=null;
+                        }
+                    };
+                    if(InvokeRequired)Invoke(dismiss);else dismiss();
                     return;
                 }
                 if (!string.IsNullOrWhiteSpace(line)) progressUpdates.Enqueue(line);

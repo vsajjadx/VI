@@ -677,7 +677,10 @@ fn pipeline_in<T>(
             began.elapsed().as_secs_f64() * 1e3
         )
     });
-    let Some(store) = store else { return Ok(pso) };
+    let Some(store) = store else {
+        if crate::vi_window::gate_active(){COUNTS.blob_failed.fetch_add(1, Relaxed);}
+        return Ok(pso)
+    };
     let asked = Instant::now();
     let getting = larp_tracy::zone!("pipeline blob: get from the host");
     let blob = cached_blob(&pso);
@@ -722,7 +725,10 @@ enum Job {
 fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
     let mut pending = store.pending.lock().unwrap_or_else(|e| e.into_inner());
     pending.insert(name.to_owned(), blob.clone());
-    let Some(dir) = &store.entries else { return };
+    let Some(dir) = &store.entries else {
+        if crate::vi_window::gate_active(){COUNTS.write_failed.fetch_add(1, Relaxed);}
+        return
+    };
     COUNTS.queue_peak.fetch_max(COUNTS.queue.fetch_add(1, Relaxed) + 1, Relaxed);
     if !send(Job::Entry {
         dir: dir.clone(),
@@ -732,6 +738,7 @@ fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
         replace,
     }) {
         pending.remove(name);
+        COUNTS.write_failed.fetch_add(1, Relaxed);
         COUNTS.queue.fetch_sub(1, Relaxed);
     }
 }
@@ -851,6 +858,20 @@ pub(crate) fn end() {
         std::thread::sleep(Duration::from_millis(10));
     }
     say("the end");
+}
+
+/// Strict startup receipt: no pending or lost disk writes.
+pub(crate) fn prestart_flush()->Result<(),String>{
+    let began=Instant::now();
+    while queued_writes()!=0{
+        if began.elapsed()>Duration::from_secs(300){return Err("pipeline cache writer did not drain".into())}
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let write_failed=COUNTS.write_failed.load(Relaxed);
+    let no_blob=COUNTS.blob_failed.load(Relaxed);
+    println!("VI_PRESTART_CACHE loaded={} compiled={} written={} pending=0 write_failed={write_failed} no_blob={no_blob}",LOADED.load(Relaxed),MADE.load(Relaxed),COUNTS.written.load(Relaxed));
+    if write_failed!=0||no_blob!=0{return Err(format!("pipeline cache incomplete: {write_failed} failed writes, {no_blob} missing blobs"))}
+    Ok(())
 }
 
 /// The counts' line, said `at` a save of the list, the end, or the

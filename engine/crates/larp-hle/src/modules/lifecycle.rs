@@ -158,12 +158,16 @@ pub extern "system" fn CreateWindowExW(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
+    let gated=parent.is_null()&&style & wm::WS_CHILD==0&&larp_gpu::vi_window::gate_active();
+    let visible=style & wm::WS_VISIBLE!=0;
+    let style=if gated{style & !wm::WS_VISIBLE}else{style};
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExW(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
         )
     };
+    if gated{larp_gpu::vi_window::gate_created(hwnd,visible);}
     hook(hwnd);
     hwnd
 }
@@ -184,12 +188,16 @@ pub extern "system" fn CreateWindowExA(
     param: *const c_void,
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
+    let gated=parent.is_null()&&style & wm::WS_CHILD==0&&larp_gpu::vi_window::gate_active();
+    let visible=style & wm::WS_VISIBLE!=0;
+    let style=if gated{style & !wm::WS_VISIBLE}else{style};
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExA(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
         )
     };
+    if gated{larp_gpu::vi_window::gate_created(hwnd,visible);}
     hook(hwnd);
     hwnd
 }

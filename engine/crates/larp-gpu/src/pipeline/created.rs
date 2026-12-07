@@ -706,6 +706,31 @@ fn parse(bytes: &[u8]) -> (Vec<Listed>, u64) {
     (records, whole)
 }
 
+/// Read both books under the same lock as the writer. A missing pair is
+/// a cold start; a truncated, invalid or unreadable book is not complete.
+pub(crate) fn checked_books() -> Result<(Vec<u8>,Vec<Listed>),String> {
+    let dir=super::blobs::dir().ok_or("pipeline cache folder missing")?;
+    let _disk=DISK.lock().unwrap_or_else(|e|e.into_inner());
+    let read=|name:&str| match std::fs::read(dir.join(name)){
+        Ok(bytes)=>Ok(Some(bytes)),
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(None),
+        Err(e)=>Err(format!("{name}: {e}")),
+    };
+    let (recipes,shaders)=match (read(FILE)?,read(SHADERS_FILE)?){
+        (None,None)=>return Ok((Vec::new(),Vec::new())),
+        (Some(r),Some(s))=>(r,s),
+        _=>return Err("pipeline and shader catalog books must both exist".into()),
+    };
+    if visit_shaders(&shaders,|_,_|{})!=shaders.len() as u64 || !shaders.starts_with(SHADERS_TAG){
+        return Err("invalid or truncated shader catalog".into());
+    }
+    let mut jobs=Vec::new();
+    if visit_listed(&recipes,|r|jobs.push(r))!=recipes.len() as u64 || !recipes.starts_with(TAG){
+        return Err("invalid or truncated pipeline catalog".into());
+    }
+    Ok((shaders,jobs))
+}
+
 /// Visits every saved creation, or nothing without a catalog file.
 pub(crate) fn visit_list(visit: impl FnMut(Listed)) {
     if let Some(bytes) = super::blobs::dir().and_then(|dir| std::fs::read(dir.join(FILE)).ok()) {

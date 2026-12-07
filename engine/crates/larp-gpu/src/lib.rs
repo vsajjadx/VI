@@ -91,6 +91,7 @@ pub mod object;
 pub mod overlay;
 mod output_mode;
 pub mod pipeline;
+pub mod vi_window;
 mod primitive;
 pub mod query;
 pub mod queue;

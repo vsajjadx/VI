@@ -64,7 +64,7 @@ internal sealed class ViOptionSpec
         Toggle("LARP_HDR","HDR10","Compatibility",false,false,"Enable only on compatible displays."),
         Toggle("LARP_DS_TRIGGERS","Adaptive triggers (DualSense)","Controller",true,false,"Native HID adaptive trigger effects."),
         new ViOptionSpec("LARP_DS_LIGHTBAR","Controller lightbar","Controller","default","default","Native DualSense/DualShock lightbar.","default","Game color","off","Off","red","Red","amber","Amber","magenta","Magenta","white","White"),
-        new ViOptionSpec("LARP_PROMPTS","Button prompts","Controller","auto","auto","Native prompt style.","auto","Auto","xbox","Xbox","playstation","PlayStation","keyboard","Keyboard"),
+        new ViOptionSpec("LARP_PROMPTS","Button prompts","Controller","playstation","playstation","PlayStation symbols by default, independent of input device.","playstation","PlayStation","xbox","Xbox","keyboard","Keyboard"),
         Toggle("LARP_MOUSE_INVERT_Y","Invert mouse Y","Compatibility",false,false,"Native mouse inversion."),
         Toggle("LARP_WHEEL_SCROLL_INVERT","Invert mouse wheel","Compatibility",false,false,"Native wheel inversion.")
     };
@@ -370,44 +370,88 @@ internal static class ViRuntime {
         if(!seen.Contains("bin/VI-Engine.exe")||!seen.Contains("bin/VI-Runner.exe")||!seen.Contains("VI-Settings.exe"))throw new IOException("Core files missing from package manifest.");
     }
     private static string Log(string name){Directory.CreateDirectory(LogsDirectory);return Path.Combine(LogsDirectory,"vi-"+name+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")+".log");}
-    public static void Play(ViSettings s,Action<string> progress){WithEngine(()=>{
-        CheckPackage(progress);Sync(s);Directory.CreateDirectory(Cache(s));
-        if(s.BoosterEnabled)ViGameBooster.Run(s.BoosterBrowsers,s.BoosterMedia,s.BoosterLaunchers,LogsDirectory,progress);
-        var args=PlayArgs(s).ToArray();var start=StartInfo(s,args,false);string log=Log("play");
-        start.FileName=Path.Combine(Root,"bin","VI-Runner.exe");start.Arguments=String.Join(" ",new[]{EnginePath,log}.Concat(args).Select(Quote));
-        using(var p=Process.Start(start)){
-            if(p==null)throw new IOException("Runner did not start.");
-            var watch=Stopwatch.StartNew();
-            while(watch.Elapsed<TimeSpan.FromMinutes(3)){
-                if(File.Exists(log)){
-                    using(var f=new FileStream(log,FileMode.Open,FileAccess.Read,FileShare.ReadWrite))using(var reader=new StreamReader(f)){
-                        string t=reader.ReadToEnd();
-                        if(t.Contains("VI_TITLE_STARTED")){if(progress!=null){progress("VI title started; native startup pipeline warmup continues.");progress(ViLaunchHandoff.Marker);}return;}
-                    }
-                }
-                if(p.HasExited)throw new InvalidOperationException("VI exited during startup. Log: "+log);
-                Thread.Sleep(250);
+    private static void WaitForPreparation(Process p,string log,Action<string> progress,bool only,string ack){
+        string tail="",failure="";bool started=false,handedOff=false,acknowledged=false,ready=false;
+        var gate=new ViPreparationGate();
+        FileStream fs=null;StreamReader reader=null;
+        Action<string> accept=line=>{
+            line=line.TrimEnd('\r');gate.Observe(line);
+            if(line=="VI_TITLE_STARTED")started=true;
+            if(line.StartsWith("VI_STARTUP_READY ",StringComparison.Ordinal)&&line.Contains("pending=0"))ready=true;
+            if(line=="VI_PRESTART_UI_ACKNOWLEDGED")acknowledged=true;
+            if(line.StartsWith("Error:")||line.StartsWith("VI exit:"))failure=line;
+            if(progress!=null&&(line.StartsWith("VI_PRESTART_")||line.StartsWith("VI_STARTUP_")||line=="VI_TITLE_STARTED"))progress(line);
+            if(!only&&line=="VI_PRESTART_RELEASE"){
+                if(!gate.Prepared()||!ready||!started||handedOff||progress==null)
+                    throw new IOException("Incomplete VI preparation. "+gate.Summary);
+                progress(ViLaunchHandoff.Marker);
+                ViLaunchHandoff.PublishAcknowledgement(ack);
+                handedOff=true;
             }
-            if(p.HasExited)throw new InvalidOperationException("VI exited. Log: "+log);
-            throw new IOException("VI runner is active but title startup is not yet confirmed. Log: "+log);
+        };
+        Action drain=()=>{
+            if(reader==null&&File.Exists(log)){
+                try{fs=new FileStream(log,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);reader=new StreamReader(fs,Encoding.UTF8,true);}
+                catch(IOException){if(fs!=null)fs.Dispose();fs=null;}
+            }
+            if(reader==null)return;
+            tail+=reader.ReadToEnd();int at;
+            while((at=tail.IndexOf('\n'))>=0){accept(tail.Substring(0,at));tail=tail.Substring(at+1);}
+        };
+        try{
+            for(;;){
+                drain();
+                if(!only&&handedOff&&acknowledged&&started&&ready&&!p.HasExited)return;
+                if(p.HasExited){
+                    drain();if(tail.Length!=0)accept(tail);
+                    if(only&&gate.Accepted(p.ExitCode))return;
+                    throw new InvalidOperationException("VI preparation did not complete successfully. "+gate.Summary+" "+failure+"\nLog: "+log);
+                }
+                Thread.Sleep(150);
+            }
+        }finally{if(reader!=null)reader.Dispose();else if(fs!=null)fs.Dispose();}
+    }
+    private static void LaunchPrepared(ViSettings s,Action<string> progress,bool only){
+        CheckPackage(progress);Sync(s);Directory.CreateDirectory(Cache(s));
+        if(!only&&s.BoosterEnabled)ViGameBooster.Run(s.BoosterBrowsers,s.BoosterMedia,s.BoosterLaunchers,LogsDirectory,progress);
+        var args=PlayArgs(s).ToArray();var start=StartInfo(s,args,false);
+        string log=Log(only?"precompile":"play");
+        string ack=only?null:log+"."+Guid.NewGuid().ToString("N")+".ack";
+        string isolated=null;
+        start.EnvironmentVariables["LARP_VI_PRESTART"]="1";
+        if(only){
+            isolated=Path.Combine(Data,"vi-preparation-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(isolated,"7952987A"));
+            File.Copy(LiveIni,Path.Combine(isolated,"7952987A","settings.ini"),true);
+            start.EnvironmentVariables["LARP_DATA_DIR"]=isolated;
+            start.EnvironmentVariables["LARP_VI_PREPARE_ONLY"]="1";
+            start.EnvironmentVariables["LARP_VI_DISCOVERY_ONLY"]="1";
+            start.EnvironmentVariables["LARP_CONTROLS_INI"]=Path.Combine(isolated,"vi-controls.ini");
+            start.EnvironmentVariables["LARP_VI_LIVE_FILE"]=Path.Combine(isolated,"vi-live-settings.txt");
+            File.Copy(Controls,Path.Combine(isolated,"vi-controls.ini"),true);
+            File.Copy(PanelFile,Path.Combine(isolated,"vi-live-settings.txt"),true);
+        }else start.EnvironmentVariables["LARP_VI_START_ACK"]=ack;
+        start.FileName=Path.Combine(Root,"bin","VI-Runner.exe");
+        start.Arguments=String.Join(" ",new[]{EnginePath,log}.Concat(args).Select(Quote));
+        if(progress!=null)progress("Preparing all recorded and observed startup pipelines locally. The game window remains closed.");
+        try{
+            using(var p=Process.Start(start)){
+                if(p==null)throw new IOException("Runner did not start.");
+                WaitForPreparation(p,log,progress,only,ack);
+            }
+        }finally{
+            if(ack!=null&&File.Exists(ack))File.Delete(ack);
+            if(isolated!=null&&Directory.Exists(isolated)&&!AnyEngine())Directory.Delete(isolated,true);
         }
-    });}
+    }
+    public static void Play(ViSettings s,Action<string> progress){WithEngine(()=>LaunchPrepared(s,progress,false));}
     public static void PlayDiagnostics(ViSettings s,Action<string> progress){Play(s,progress);}
-    public static bool IsPrepared(ViSettings s){return Directory.Exists(Path.Combine(Cache(s),"pipelines"))&&Directory.EnumerateFileSystemEntries(Path.Combine(Cache(s),"pipelines")).Any();}
-    public static void Prepare(ViSettings s,Action<string> progress,bool refresh){WithEngine(()=>{
-        CheckPackage(progress);
-        if(progress!=null)progress(IsPrepared(s)?"Native pipeline cache exists. The engine checks actual compatibility at launch.":"No native pipeline cache yet; the first Play warms it.");
-    });}
-    public static void CompileShaders(ViSettings s,Action<string> progress){WithEngine(()=>{
-        CheckPackage(progress);string log=Log("translate");
-        var info=StartInfo(s,new[]{"translate",Path.GetDirectoryName(Game(s)),"--validate"},true);
-        using(var writer=new StreamWriter(log))using(var p=new Process{StartInfo=info}){
-            DataReceivedEventHandler line=(o,e)=>{if(e.Data!=null){lock(writer){writer.WriteLine(e.Data);writer.Flush();}if(progress!=null)progress(e.Data);}};
-            p.OutputDataReceived+=line;p.ErrorDataReceived+=line;p.Start();p.BeginOutputReadLine();p.BeginErrorReadLine();p.WaitForExit();
-            if(p.ExitCode!=0)throw new IOException("Shader translation failed. "+log);
-        }
-        if(progress!=null)progress("Static shader translation completed. This is not a complete game PSO catalog.");
-    });}
+    public static bool IsPrepared(ViSettings s){
+        string dir=Path.Combine(Cache(s),"pipelines");
+        return File.Exists(Path.Combine(dir,"created-pipelines.bin"))&&File.Exists(Path.Combine(dir,"created-shaders.bin"));
+    }
+    public static void Prepare(ViSettings s,Action<string> progress,bool refresh){WithEngine(()=>LaunchPrepared(s,progress,true));}
+    public static void CompileShaders(ViSettings s,Action<string> progress){WithEngine(()=>LaunchPrepared(s,progress,true));}
     public static string SavesFolder(ViSettings s){return Path.Combine(Root,"Saves");}
     public static void ExportSave(ViSettings s,Action<string> progress){WithEngine(()=>{
         Directory.CreateDirectory(SavesFolder(s));string path=Path.Combine(SavesFolder(s),"VI-save-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")+".zip");

@@ -26,3 +26,6 @@ Use a separate cache for the new engine. Old VI caches and save data are not bun
 The workflow vi-1.2.3-full.yml builds the Windows executable and launchers, verifies the official FULL archive SHA-256, preserves every upstream packaged file with renamed public entry points, and generates a full runtime integrity manifest. See scripts/package-vi-1.2.3.py.
 
 Build completion and launcher smoke tests do not establish gameplay performance or visual correctness; those require a real gameplay run.
+
+## 1.2.3.1 tested startup hotfix
+The launcher gates visible game-window handoff on successful preparation of recorded and observed startup PSOs, including cache-write receipts, and defaults controller prompts to PlayStation. Internal title execution during hidden discovery is intentional. The verified Series S run completed 83,757 of 83,757 known PSOs with zero pending or failed PSOs. Unknown later gameplay PSOs and other hardware profiles are not certified by this test. Release archives contain no game files, personal settings, saves, or machine-specific cache.

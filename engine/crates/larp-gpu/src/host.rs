@@ -14272,6 +14272,7 @@ impl Host {
             Some(hwnd) => hwnd,
             None => window(width, height)?,
         };
+        crate::vi_window::shown(hwnd.0);
         self.log_video_memory("right before the swap chain is made");
         // SAFETY: plain object creation for our window.
         unsafe {
@@ -15555,11 +15556,12 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             bottom: height as i32,
         };
         AdjustWindowRect(&mut rect, WS_OVERLAPPEDWINDOW, false)?;
-        CreateWindowExW(
+        let gated=crate::vi_window::gate_active();
+        let hwnd=CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
             w!("VI"),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            if gated{WS_OVERLAPPEDWINDOW}else{WS_OVERLAPPEDWINDOW | WS_VISIBLE},
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             rect.right - rect.left,
@@ -15568,7 +15570,9 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             None,
             Some(instance.into()),
             None,
-        )
+        )?;
+        if gated{crate::vi_window::gate_created(hwnd.0,true);}
+        Ok(hwnd)
     }
 }
 
