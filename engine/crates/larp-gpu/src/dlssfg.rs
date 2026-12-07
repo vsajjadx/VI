@@ -1517,6 +1517,9 @@ impl Presenting {
                 }
                 Shown::Kept => {
                     LATE.fetch_add(1, Relaxed);
+                    if running()==Some(Generator::Fsr){
+                        SHAD_LATE_REAL.fetch_add(1,Relaxed);
+                    }
                     self.show(host, Shown::Kept);
                 }
             }
@@ -2121,7 +2124,7 @@ pub(crate) fn present(
         return aside(p, &STEPPED_ASIDE);
     }
     if generator==Generator::Fsr {
-        return present_shad(p,host,shown,over,size,format,hudless,now);
+        return present_shad(p,host,shown,over,size,format,hudless);
     }
     let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
@@ -2420,6 +2423,9 @@ static SHAD_SIGNATURE_LATE:AtomicU64=AtomicU64::new(0);
 static SHAD_CUT:AtomicU64=AtomicU64::new(0);
 static SHAD_RESET:AtomicU64=AtomicU64::new(0);
 static SHAD_FAILED:AtomicU64=AtomicU64::new(0);
+static SHAD_PACED_REAL:AtomicU64=AtomicU64::new(0);
+static SHAD_LATE_REAL:AtomicU64=AtomicU64::new(0);
+static SHAD_MAX_PACER_LATE_US:AtomicU64=AtomicU64::new(0);
 fn shad_report(){
     static LAST:Mutex<Option<Instant>>=Mutex::new(None);
     let mut last=held(&LAST);
@@ -2433,6 +2439,8 @@ fn shad_report(){
         extra_present_ok=n(&SHAD_EXTRA_PRESENT),signatures_read=n(&SHAD_SIGNATURE_READ),
         signatures_not_ready=n(&SHAD_SIGNATURE_LATE),scene_cuts=n(&SHAD_CUT),
         resets=n(&SHAD_RESET),failed=n(&SHAD_FAILED),
+        paced_real=n(&SHAD_PACED_REAL),late_real=n(&SHAD_LATE_REAL),
+        max_pacer_late_us=n(&SHAD_MAX_PACER_LATE_US),
         "shadPS4 FG: actual submission/presentation counts (cut fallback may repeat real color)");
 }
 fn shad_reset_needed(discontinuous:bool,has_feature:bool,frame_ms:f32,previous_cut:bool)->bool{
@@ -2452,12 +2460,34 @@ fn shad_fg_late_signature_does_not_reset_consecutive_history(){
     assert!(shad_reset_needed(false,true,f32::NAN,false));
 }
 
+/// Absolute submission deadline for the original picture in a 2x pair.
+fn shad_midpoint_due(first:Instant,interval:Duration)->Instant{
+    first+interval/2
+}
+
+#[cfg(test)]
+#[test]
+fn shad_midpoint_is_not_shifted_by_busy_graphics_fence(){
+    let t=Instant::now();
+    for native_ms in [8,16,24,33,40,50,60,62,80,120,160]{
+        let interval=Duration::from_millis(native_ms);
+        let due=shad_midpoint_due(t,interval);
+        assert_eq!(due-t,interval/2);
+        assert_eq!((t+interval)-due,interval/2);
+        assert!(due<t+interval);
+    }
+    let busy=Duration::from_millis(62);
+    let old_due=t+busy/2+anchor_wait_cap(busy,1);
+    assert_eq!(old_due-t,Duration::from_millis(61));
+    assert_eq!(shad_midpoint_due(t,busy)-t,Duration::from_millis(31));
+}
+
 /// Independent shadPS4 FSR presentation. This is the only FSR path;
 /// the title camera/motion/depth dispatch and legacy FSR generation cannot
 /// enter it. All GPU references live until their submission fence.
 fn present_shad(
     p:&mut Presenting,host:&Host,shown:&crate::resource::HostTexture,over:&[Over],
-    size:[u32;2],format:DXGI_FORMAT,hudless:Option<ID3D12Resource>,now:Instant,
+    size:[u32;2],format:DXGI_FORMAT,hudless:Option<ID3D12Resource>,
 )->bool{
     let generator=Generator::Fsr;
     let failed=&FAILED[generator.index()];
@@ -2582,12 +2612,18 @@ fn present_shad(
     // Do not wait on the CPU for this generation's readback. A scene-cut
     // output is already safely replaced by real color on the GPU.
     p.shad_signature=Some((p.sent,feature.expect("recorded shadFG feature")));
+    let first=Instant::now();
     if p.show(host,Shown::Generated(0)){
         GENERATED[generator.index()].fetch_add(1,Relaxed);
         SHAD_EXTRA_PRESENT.fetch_add(1,Relaxed);
-        // Same presentation anchor as the proven queue-ordered path.
-        p.anchor=pace_from_made().then_some((p.sent,now));
-        p.waiting.push_back((now+p.interval/2,Shown::Kept));
+        // GPU ordering guarantees validity, not a CPU completion deadline.
+        // On a saturated card anchoring this pair on its own fence adds up
+        // to half a title interval to Kept. It then lands immediately
+        // before the next generated present (observed by DXGI ETW:
+        // 0.5/60 ms alternating at 16 fps). Use one midpoint, not midpoint
+        // PLUS fence delay. Never move the title's tick or force a sleep.
+        p.anchor=None;
+        p.waiting.push_back((shad_midpoint_due(first,p.interval),Shown::Kept));
         WAITING.notify_one();
     }else{
         SHAD_FAILED.fetch_add(1,Relaxed);
@@ -2686,7 +2722,13 @@ fn pacer() {
                     {
                         if skipped != 0 { DROPPED.fetch_add(skipped, Relaxed); }
                         let _zone = larp_tracy::zone!("frame generation: show a waiting picture");
-                        p.show(host, shown);
+                        let measured=running()==Some(Generator::Fsr)&&shown==Shown::Kept;
+                        let late_us=now.saturating_duration_since(at).as_micros().min(u128::from(u64::MAX)) as u64;
+                        let ok=p.show(host, shown);
+                        if measured && ok {
+                            SHAD_PACED_REAL.fetch_add(1,Relaxed);
+                            SHAD_MAX_PACER_LATE_US.fetch_max(late_us,Relaxed);
+                        }
                     }
                     presenting
                 }
