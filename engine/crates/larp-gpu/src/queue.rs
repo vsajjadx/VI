@@ -1108,6 +1108,9 @@ extern "system" fn present(
         #[cfg(not(feature = "diagnostics"))]
         let _ = shown;
     }
+    // Upstream PR #2665: same boundary for native and generated frames.
+    // host.present has returned and released its own locks before settling.
+    crate::host::settle_at_present();
     // Diagnostics: the pass recorder's frame, triggers and saves.
     #[cfg(feature = "diagnostics")]
     crate::passrec::presented(frame);

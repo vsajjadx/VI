@@ -1,0 +1,345 @@
+[
+  {
+    "key": "move_up",
+    "label": "Move forward / Gas",
+    "help": "Move forward on foot, or accelerate in a vehicle.",
+    "default": "W",
+    "aliases": [
+      "moveup"
+    ]
+  },
+  {
+    "key": "move_down",
+    "label": "Move backward / Brake",
+    "help": "Move backward on foot, or brake/reverse in a vehicle.",
+    "default": "S",
+    "aliases": [
+      "movedown"
+    ]
+  },
+  {
+    "key": "move_left",
+    "label": "Move left / Steer left",
+    "help": "Strafe left on foot, or steer left in a vehicle.",
+    "default": "A",
+    "aliases": [
+      "moveleft"
+    ]
+  },
+  {
+    "key": "move_right",
+    "label": "Move right / Steer right",
+    "help": "Strafe right on foot, or steer right in a vehicle.",
+    "default": "D",
+    "aliases": [
+      "moveright"
+    ]
+  },
+  {
+    "key": "sprint",
+    "label": "Sprint / Handbrake (A)",
+    "help": "Xbox A: sprint on foot, handbrake in vehicles, confirm in menus.",
+    "default": "Shift",
+    "aliases": [
+      "a"
+    ]
+  },
+  {
+    "key": "jump",
+    "label": "Jump / Melee (X)",
+    "help": "Xbox X: jump/climb/melee on foot, switch weapon in vehicles.",
+    "default": "Space",
+    "aliases": [
+      "x"
+    ]
+  },
+  {
+    "key": "reload",
+    "label": "Reload / Cancel (B)",
+    "help": "Xbox B: reload weapon, melee/cancel, back in menus.",
+    "default": "R",
+    "aliases": [
+      "b"
+    ]
+  },
+  {
+    "key": "enter_vehicle",
+    "label": "Enter / Hijack (Y)",
+    "help": "Xbox Y: enter, hijack, or exit vehicles.",
+    "default": "F",
+    "aliases": [
+      "y"
+    ]
+  },
+  {
+    "key": "interact",
+    "label": "Interact (D-pad Right)",
+    "help": "Context interact action (also drives D-pad Right).",
+    "default": "E",
+    "aliases": []
+  },
+  {
+    "key": "weapon_wheel",
+    "label": "Weapon wheel (LB)",
+    "help": "Left bumper: hold to open the weapon/item wheel.",
+    "default": "Tab",
+    "aliases": [
+      "lb"
+    ]
+  },
+  {
+    "key": "cover",
+    "label": "Cover / Car fire (RB)",
+    "help": "Right bumper: take cover on foot, fire weapon from vehicle.",
+    "default": "Q",
+    "aliases": [
+      "rb"
+    ]
+  },
+  {
+    "key": "crouch",
+    "label": "Crouch / Horn (LS)",
+    "help": "Left stick click: crouch/stealth on foot, horn in vehicles.",
+    "default": "Ctrl",
+    "aliases": [
+      "ls"
+    ]
+  },
+  {
+    "key": "look_behind",
+    "label": "Look behind (RS)",
+    "help": "Right stick click: look behind you (MMB also triggers RS).",
+    "default": "C",
+    "aliases": [
+      "rs"
+    ]
+  },
+  {
+    "key": "focus",
+    "label": "Focus / Special (LS+RS)",
+    "help": "Presses LS + RS together in one button (CapsLock, Mouse4, Mouse5, or any key).",
+    "default": "CapsLock",
+    "aliases": []
+  },
+  {
+    "key": "menu",
+    "label": "Pause / Menu (Start)",
+    "help": "Open the pause menu.",
+    "default": "Esc",
+    "aliases": [
+      "start"
+    ]
+  },
+  {
+    "key": "view",
+    "label": "Camera / View (Back)",
+    "help": "Cycle camera distance or view mode.",
+    "default": "V",
+    "aliases": [
+      "back",
+      "select"
+    ]
+  },
+  {
+    "key": "dpad_up",
+    "label": "D-pad Up (Phone)",
+    "help": "D-pad Up: phone / menu up.",
+    "default": "Up",
+    "aliases": [
+      "dpadup"
+    ]
+  },
+  {
+    "key": "dpad_down",
+    "label": "D-pad Down",
+    "help": "D-pad Down: character switch / menu down.",
+    "default": "Down",
+    "aliases": [
+      "dpaddown"
+    ]
+  },
+  {
+    "key": "dpad_left",
+    "label": "D-pad Left",
+    "help": "D-pad Left: context action / menu left.",
+    "default": "Left",
+    "aliases": [
+      "dpadleft"
+    ]
+  },
+  {
+    "key": "dpad_right",
+    "label": "D-pad Right",
+    "help": "D-pad Right: interact / menu right.",
+    "default": "Right",
+    "aliases": [
+      "dpadright"
+    ]
+  },
+  {
+    "key": "shoot_key",
+    "label": "Shoot fallback (RT)",
+    "help": "Keyboard fallback for Right Trigger (LMB always fires/accelerates).",
+    "default": "X",
+    "aliases": [
+      "rt"
+    ]
+  },
+  {
+    "key": "aim_key",
+    "label": "Aim fallback (LT)",
+    "help": "Keyboard fallback for Left Trigger (RMB always aims/brakes).",
+    "default": "Z",
+    "aliases": [
+      "lt"
+    ]
+  },
+  {
+    "key": "handbrake",
+    "label": "Driving handbrake (A)",
+    "help": "Vehicle handbrake when keyboard_driving=1 (yields to X in Cinematic Camera for Auto Drive).",
+    "default": "Space",
+    "aliases": []
+  },
+  {
+    "key": "right_stick_mouse",
+    "label": "Mouse -> Right stick",
+    "help": "Hold under LARP_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
+    "default": "Alt",
+    "aliases": [
+      "rightstickmouse"
+    ]
+  },
+  {
+    "key": "walk",
+    "label": "Walk (hold)",
+    "help": "Hold to walk slowly: the left stick is shortened to walk_scale (LARP_WALK_SCALE, 0.4). Unbound unless set here or by LARP_WALK_KEY.",
+    "default": "none",
+    "aliases": []
+  },
+  {
+    "key": "horn",
+    "label": "Horn (in vehicle)",
+    "help": "Hold to sound the horn while driving (presses LS; needs keyboard_driving). Replaces that key's on-foot action in a vehicle. Unbound by default.",
+    "default": "none",
+    "aliases": []
+  },
+  {
+    "key": "radio_wheel",
+    "label": "Radio / vehicle menu (in vehicle)",
+    "help": "While driving (keyboard_driving): D-pad Left, which is radio on foot and the indicator / vehicle menu at the wheel. Replaces that key's on-foot action in a vehicle. Unbound by default.",
+    "default": "none",
+    "aliases": []
+  },
+  {
+    "key": "headlights",
+    "label": "Headlights (in vehicle)",
+    "help": "While driving (keyboard_driving): toggles headlights (presses B; also duck if held). Replaces that key's on-foot action in a vehicle. Unbound by default.",
+    "default": "none",
+    "aliases": []
+  },
+  {
+    "key": "left_stick_drag",
+    "label": "Puzzle drag: left stick (hold)",
+    "help": "Hold and move the mouse: the left stick follows the mouse and stays where you leave it (slide / drag / turn puzzles). Released: centered. The camera pauses meanwhile. Unbound by default (Classic PC profile: Mouse4).",
+    "default": "none",
+    "aliases": []
+  },
+  {
+    "key": "right_stick_drag",
+    "label": "Puzzle drag: right stick (hold)",
+    "help": "Hold and move the mouse: the right stick follows the mouse and stays where you leave it (dials, lock picks, rotate puzzles). Released: centered. The camera pauses meanwhile. Unbound by default (Classic PC profile: Mouse5).",
+    "default": "none",
+    "aliases": []
+  },
+  {
+    "key": "flight_throttle_up",
+    "label": "Aircraft: throttle up / climb",
+    "help": "Pilot seat only: plane throttle, helicopter climb (Right Trigger). Replaces the key's normal action while flying. Unbound by default (Classic PC profile: Num+).",
+    "default": "none",
+    "aliases": [
+      "flightthrottleup"
+    ]
+  },
+  {
+    "key": "flight_throttle_down",
+    "label": "Aircraft: throttle down / descend",
+    "help": "Pilot seat only: plane brake / reverse, helicopter descend (Left Trigger). Unbound by default (Classic PC profile: Num-).",
+    "default": "none",
+    "aliases": [
+      "flightthrottledown"
+    ]
+  },
+  {
+    "key": "flight_yaw_left",
+    "label": "Aircraft: yaw left (X)",
+    "help": "Pilot seat only: yaw / rudder left (sends X, the game's aircraft scheme). Unbound by default (Classic PC profile: Q, Num7).",
+    "default": "none",
+    "aliases": [
+      "flightyawleft"
+    ]
+  },
+  {
+    "key": "flight_yaw_right",
+    "label": "Aircraft: yaw right (B)",
+    "help": "Pilot seat only: yaw / rudder right (sends B, the game's aircraft scheme). Unbound by default (Classic PC profile: E, Num9).",
+    "default": "none",
+    "aliases": [
+      "flightyawright"
+    ]
+  },
+  {
+    "key": "flight_pitch_down",
+    "label": "Aircraft: pitch forward (nose down)",
+    "help": "Pilot seat only: left stick forward. Unbound by default (Classic PC profile: W, Num8).",
+    "default": "none",
+    "aliases": [
+      "flightpitchdown"
+    ]
+  },
+  {
+    "key": "flight_pitch_up",
+    "label": "Aircraft: pitch back (nose up)",
+    "help": "Pilot seat only: left stick back (lift off / climb). Unbound by default (Classic PC profile: S, Num5).",
+    "default": "none",
+    "aliases": [
+      "flightpitchup"
+    ]
+  },
+  {
+    "key": "flight_roll_left",
+    "label": "Aircraft: roll left",
+    "help": "Pilot seat only: left stick left. Unbound by default (Classic PC profile: A, Num4).",
+    "default": "none",
+    "aliases": [
+      "flightrollleft"
+    ]
+  },
+  {
+    "key": "flight_roll_right",
+    "label": "Aircraft: roll right",
+    "help": "Pilot seat only: left stick right. Unbound by default (Classic PC profile: D, Num6).",
+    "default": "none",
+    "aliases": [
+      "flightrollright"
+    ]
+  },
+  {
+    "key": "flight_fire",
+    "label": "Aircraft: fire (RB)",
+    "help": "Pilot seat only: fire the aircraft's weapons (sends RB, the game's aircraft scheme). Unbound by default (Classic PC profile: Space, Num0).",
+    "default": "none",
+    "aliases": [
+      "flightfire"
+    ]
+  },
+  {
+    "key": "flight_gear",
+    "label": "Aircraft: landing gear (L3)",
+    "help": "Pilot seat only: landing gear (sends Left Stick click). Unbound by default (Classic PC profile: G).",
+    "default": "none",
+    "aliases": [
+      "flightgear"
+    ]
+  }
+]

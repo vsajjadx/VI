@@ -88,6 +88,7 @@ mod halves;
 pub mod hdr;
 pub(crate) mod hudless;
 mod host;
+pub use host::vi_hardware_info;
 pub mod nvapi;
 mod indirect;
 pub mod list;

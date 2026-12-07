@@ -43,11 +43,18 @@
     "when": "Now",
     "page": "Picture",
     "choices": [
+      "0",
       "30",
       "40",
       "60",
+      "75",
+      "90",
       "120",
       "144",
+      "165",
+      "180",
+      "240",
+      "360",
       "1000"
     ],
     "route": "F1"
@@ -377,7 +384,7 @@
       "40",
       "60"
     ],
-    "route": "F1"
+    "route": "Hidden: no identified reader"
   },
   {
     "key": "directional_shadow_quality",
@@ -419,7 +426,7 @@
       "2",
       "3"
     ],
-    "route": "F1"
+    "route": "Hidden: no identified reader"
   },
   {
     "key": "lighting_quality",
@@ -531,7 +538,7 @@
       "high",
       "ultra"
     ],
-    "route": "F1"
+    "route": "Hidden: no identified reader"
   },
   {
     "key": "volumetrics_quality",
@@ -1214,7 +1221,7 @@
       "1.5",
       "2"
     ],
-    "route": "F1"
+    "route": "Hidden: no identified reader"
   },
   {
     "key": "ssro_sample_count",

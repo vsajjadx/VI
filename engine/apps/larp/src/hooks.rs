@@ -185,29 +185,53 @@ fn ui_pool_load_stub(address: usize) -> Vec<u8> {
     code
 }
 
+/// Output modes supported by the native settings table. The audited local
+/// variant has a changed SDR mode and pool immediate, so its original hash
+/// must be retained for these checks.
+pub(crate) const VI_OUTPUT_MODES: [(u32,u32);7] = [
+    (1280,720),(1664,936),(1920,1080),(2560,1440),(3840,2160),(3440,1440),(5120,1440),
+];
+
+fn expected_ui_pool(series_s:bool, local:bool) -> [u8;5] {
+    if series_s { [0xb8,0,0,0x20,5] }
+    else if local { [0xb9,0,0,0x20,1] }
+    else { [0xb9,0,0,0,4] }
+}
+
+// Local variant: exact SDR data inspected from the original PE, whose
+// BLAKE3 is checked separately. Do not match by layout alias alone.
+fn native_mode_matches(local:bool, bytes:&[u8;16])->bool{
+    if local {
+        *bytes == [0x80,0x07,0,0,0x38,0x04,0,0,0x3c,0,0,0,1,0,0,0]
+    } else {
+        blake3::hash(bytes).to_hex().as_str() ==
+            "abfb5438d8153b6a0b8d08f33f4f0066e5383925b55aacc5f669131f3f51d4cf"
+    }
+}
+
 /// Darner's native output profile (GPL-3.0-or-later). Verify the mode, scale
 /// and pool together before changing the mapped image or starting title threads.
 pub unsafe fn ultrawide_output(hash: &str, base: usize, series_s: bool, output: (u32, u32), legacy: (u32, u32)) -> anyhow::Result<()> {
-    anyhow::ensure!(hash == RETAIL_BUILD, "unsupported build for native ultrawide output");
+    let local = hash.eq_ignore_ascii_case(larp_game::LOCAL_1_0_2_1);
+    anyhow::ensure!(larp_game::layout_hash(hash) == RETAIL_BUILD, "unsupported build for native output");
+    anyhow::ensure!(VI_OUTPUT_MODES.contains(&output), "unsupported output dimensions");
     let mode = base + 0x0615_c100;
     let scale = base + 0x028f_1e7e;
-    let (pool, stock_pool) = if series_s {
-        (base + 0x0247_ad45, [0xb8, 0, 0, 0x20, 5])
-    } else {
-        (base + 0x0247_ad4a, [0xb9, 0, 0, 0, 4])
-    };
+    let pool = base + if series_s { 0x0247_ad45 } else { 0x0247_ad4a };
+    let stock_pool = expected_ui_pool(series_s, local);
     // SAFETY: the caller holds the mapped retail image, identified above.
     unsafe {
         let stock_mode = (mode as *const [u8; 16]).read_unaligned();
-        anyhow::ensure!(blake3::hash(&stock_mode).to_hex().as_str() ==
-            "abfb5438d8153b6a0b8d08f33f4f0066e5383925b55aacc5f669131f3f51d4cf", "unexpected SDR mode");
-        let stock_scale = (2.0f32 / 3.0).to_le_bytes();
+        anyhow::ensure!(native_mode_matches(local, &stock_mode), "unexpected SDR mode");
+        let stock_scale = if local { 1.0f32 } else { 2.0f32 / 3.0 }.to_le_bytes();
         anyhow::ensure!((scale as *const [u8; 4]).read_unaligned() == stock_scale, "unexpected temporal scale");
         anyhow::ensure!((pool as *const [u8; 5]).read_unaligned() == stock_pool, "unexpected UI pool");
         let copy = base + SETTINGS_COPY as usize;
         let cave = base + SETTINGS_CAVE as usize;
         let stock_copy = (copy as *const [u8; SETTINGS_COPY_LEN]).read_unaligned();
-        anyhow::ensure!(blake3::hash(&stock_copy).to_hex().as_str() == STOCK_SETTINGS_COPY, "unexpected settings copy");
+        anyhow::ensure!(if local {
+            stock_copy == [0xc5,0xfc,0x11,0x86,0x38,0x06,0,0,0xc5,0xf8,0x77]
+        }else{blake3::hash(&stock_copy).to_hex().as_str() == STOCK_SETTINGS_COPY}, "unexpected settings copy");
         let code = settings_cave_bytes(base, output, legacy, crate::hud_virtual::stage_address())?;
         let jump = settings_copy_bytes()?;
         anyhow::ensure!((cave as *const [u8; SETTINGS_CAVE_LEN]).read_unaligned() == [0xcc; SETTINGS_CAVE_LEN], "unexpected settings padding");
@@ -219,7 +243,9 @@ pub unsafe fn ultrawide_output(hash: &str, base: usize, series_s: bool, output: 
         larp_loader::patch(cave, &[0xcc; SETTINGS_CAVE_LEN][..code.len()], &code)?;
         larp_loader::patch(copy, &stock_copy, &jump)?;
         larp_loader::patch(mode, &stock_mode, &new_mode)?;
-        larp_loader::patch(scale, &stock_scale, &1.0f32.to_le_bytes())?;
+        if stock_scale != 1.0f32.to_le_bytes() {
+            larp_loader::patch(scale, &stock_scale, &1.0f32.to_le_bytes())?;
+        }
         if let Some(address) = crate::hud_virtual::pool_address() {
             // A live resize may temporarily need the previous layout's pool.
             // The title's assert assumes the pool is within 2 MiB of the
@@ -238,6 +264,7 @@ pub unsafe fn ultrawide_output(hash: &str, base: usize, series_s: bool, output: 
             larp_loader::patch(pool, &stock_pool, &new_pool)?;
         }
     }
+    println!("VI_NATIVE_OUTPUT_VALIDATED width={} height={} pool_mib={} local={}",output.0,output.1,ui_pool_bytes_for_layout(legacy,output)>>20,local);
     Ok(())
 }
 
@@ -259,17 +286,11 @@ pub fn ui_pool_for_resolution(blake3_hex: &str, base: usize, series_s: bool, (w,
     // legacy UI to 3840x2160 as well, requiring the same 82 MiB as Series S.
     let pool = ui_pool_bytes_for(w, h);
     let bytes = pool.to_le_bytes();
-    let (rva, expected, replacement) = if series_s {
-        (UI_POOL_S, [0xB8, 0x00, 0x00, 0x20, 0x05], [0xB8, bytes[0], bytes[1], bytes[2], bytes[3]])
-    } else {
-        let expected = if local {
-            anyhow::ensure!((w, h) == (1920, 1080), "VI: unvalidated local Series X resolution");
-            [0xB9, 0x00, 0x00, 0x20, 0x01]
-        } else {
-            [0xB9, 0x00, 0x00, 0x00, 0x04]
-        };
-        (UI_POOL_X, expected, [0xB9, bytes[0], bytes[1], bytes[2], bytes[3]])
-    };
+    anyhow::ensure!(VI_OUTPUT_MODES.contains(&(w,h)), "VI: unsupported resolution");
+    let rva = if series_s { UI_POOL_S } else { UI_POOL_X };
+    let expected = expected_ui_pool(series_s,local);
+    let mut replacement=expected;
+    replacement[1..].copy_from_slice(&bytes);
     match unsafe { larp_loader::patch(base + rva, &expected, &replacement) } {
         Ok(()) => {
             tracing::info!(width = w, height = h, pool_mb = pool >> 20, "hook: UI memory pool patched for custom resolution");
@@ -286,7 +307,29 @@ pub fn ui_pool_for_resolution(blake3_hex: &str, base: usize, series_s: bool, (w,
 
 #[cfg(test)]
 mod ui_pool_tests {
-    use super::{SETTINGS_CAVE, settings_cave_bytes, ui_pool_bytes_for, ui_pool_bytes_for_layout};
+    use super::{SETTINGS_CAVE, settings_cave_bytes, ui_pool_bytes_for, ui_pool_bytes_for_layout, expected_ui_pool, native_mode_matches, VI_OUTPUT_MODES};
+    #[test]
+    fn exact_local_mode_is_distinct_from_retail(){
+        let local=[0x80,0x07,0,0,0x38,0x04,0,0,0x3c,0,0,0,1,0,0,0];
+        assert!(native_mode_matches(true,&local));
+        assert!(!native_mode_matches(false,&local));
+        let mut bad=local;bad[0]^=1;assert!(!native_mode_matches(true,&bad));
+        assert_eq!(expected_ui_pool(false,true),[0xb9,0,0,0x20,1]);
+        assert_eq!(expected_ui_pool(false,false),[0xb9,0,0,0,4]);
+    }
+    #[test]
+    fn every_output_has_a_bounded_aligned_pool_and_settings_copy(){
+        assert_eq!(VI_OUTPUT_MODES.len(),7);
+        for output in VI_OUTPUT_MODES {
+            let bytes=ui_pool_bytes_for(output.0,output.1);
+            assert!(bytes >= 72<<20 && bytes <= 128<<20);
+            assert_eq!(bytes%(2<<20),0);
+            let code=settings_cave_bytes(0x140000000,output,(3840,2160),None).unwrap();
+            assert!(code.len()<=super::SETTINGS_CAVE_LEN);
+            let pair=(u64::from(output.1)<<32|u64::from(output.0)).to_le_bytes();
+            assert!(code.windows(8).any(|w|w==pair));
+        }
+    }
 
     #[test]
     fn settings_copy_reads_the_shared_hud_size() {

@@ -2302,6 +2302,36 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     Ok(device)
 }
 
+/// A short-lived, read-only launcher probe. Use exactly the device
+/// selection and required feature checks used by the game. Do not load a
+/// title, allocate title memory, create a swap chain, or initialize NGX.
+pub fn vi_hardware_info() -> windows::core::Result<String> {
+    let device = unsafe { create_host_device()? };
+    let factory = unsafe { CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))? };
+    let adapter = unsafe { factory.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid())? };
+    let desc = unsafe { adapter.GetDesc1()? };
+    let name = String::from_utf16_lossy(&desc.Description);
+    let name = name.trim_end_matches(char::from(0)).replace(['\r','\n','\t'], " ");
+    let mut o1 = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
+    let mut o5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+    let mut o6 = D3D12_FEATURE_DATA_D3D12_OPTIONS6::default();
+    let mut o16 = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+    let q1=unsafe{device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1,(&raw mut o1).cast(),size_of_val(&o1)as u32)}.is_ok();
+    let q5=unsafe{device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5,(&raw mut o5).cast(),size_of_val(&o5)as u32)}.is_ok();
+    let q6=unsafe{device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6,(&raw mut o6).cast(),size_of_val(&o6)as u32)}.is_ok();
+    let q16=unsafe{device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16,(&raw mut o16).cast(),size_of_val(&o16)as u32)}.is_ok();
+    let dynamic = q16 && o16.DynamicDepthBiasSupported.as_bool()
+        && crate::allocators::closed_list(crate::allocators::DIRECT,&device).ok()
+           .and_then(|list|list.cast::<ID3D12GraphicsCommandList9>().ok()).is_some();
+    let hdr=crate::hdr::output_desc().map_or(-1,|d|i32::from(d.ColorSpace==DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020));
+    Ok(format!("VI_HW vendor={} vram={} dxr={} vrs={} wave32={} upload={} depthbias={} hdr={}\t{}",
+        desc.VendorId,desc.DedicatedVideoMemory>>20,
+        u8::from(q5&&o5.RaytracingTier.0>=D3D12_RAYTRACING_TIER_1_1.0),
+        u8::from(q6&&o6.VariableShadingRateTier.0>0),
+        u8::from(q1&&o1.WaveOps.as_bool()&&o1.WaveLaneCountMin<=32&&o1.WaveLaneCountMax>=32),
+        u8::from(q16&&o16.GPUUploadHeapSupported.as_bool()),u8::from(dynamic),hdr,name))
+}
+
 /// What the host device must have for the layer's barriers: D3D12 enhanced
 /// barriers (`D3D12_OPTIONS12.EnhancedBarriersSupported`), and its lists as
 /// `ID3D12GraphicsCommandList7`, whose `Barrier` records them. The title's
@@ -5978,6 +6008,37 @@ pub(crate) fn settle_for_fence() {
 /// was given has run when the call returns.
 pub(crate) fn settle_for_suspend() {
     settle_now(WHY_SYNC);
+}
+
+/// Opt-in frame-boundary synchronization, adapted from upstream PR #2665.
+/// Retain late submission within the frame. Complete all earlier flights
+/// before returning from title Present, including the native FG path.
+/// This is a diagnostic workaround; the actual racing resource is unknown.
+pub(crate) fn settle_at_present() {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| {
+        let on = parse_settle_at_present(std::env::var("LARP_SETTLE_AT_PRESENT").ok().as_deref());
+        tracing::info!(enabled=on,"VI present boundary synchronization (upstream #2665)");
+        on
+    }) {
+        settle_now(WHY_SYNC);
+    }
+}
+
+fn parse_settle_at_present(value:Option<&str>)->bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"on"|"true"|"yes"))
+}
+
+#[cfg(test)]
+mod vi_present_settle_tests {
+    use super::parse_settle_at_present;
+    #[test]
+    fn only_explicit_enable_activates_present_settle() {
+        for v in [None,Some(""),Some("0"),Some("off"),Some("false"),Some("auto"),Some("3")]{
+            assert!(!parse_settle_at_present(v));
+        }
+        for v in ["1","on","true","yes"," ON "]{assert!(parse_settle_at_present(Some(v)));}
+    }
 }
 
 /// Since the last frame-rate line, with [`late`]: the most host lists

@@ -270,7 +270,7 @@ pub const SETTINGS: &[Setting] = &[
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        choices: &[c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0), c("144", 144.0), c("1000", 1000.0)],
+        choices: &[c("0", 0.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("75",75.0), c("90",90.0), c("120",120.0), c("144",144.0), c("165",165.0), c("180",180.0), c("240",240.0), c("360",360.0), c("1000",1000.0)],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },

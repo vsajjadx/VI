@@ -97,7 +97,7 @@ pub fn run(
     larp_hle::settings::console_from_command_line(console.is_some());
     let console = console.unwrap_or(if chosen == Some(true) { Console::SeriesS } else { Console::SeriesX });
     // The audited local executable has a different Series X UI allocation.
-    // Permit only the exact 1080p configuration after the checked pool fix below.
+    // Only explicit listed output modes are accepted for this variant.
     let local_x = local_layout && matches!(console, Console::SeriesX);
     larp_hle::console::set(match console {
         Console::SeriesX => larp_hle::console::Console::SeriesX,
@@ -205,25 +205,32 @@ pub fn run(
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
     let requested = larp_hle::settings::requested_resolution();
     anyhow::ensure!(
-        !local_x || requested == Some((1920, 1080)),
-        "VI: the audited local Series X profile currently supports only explicit 1920x1080"
+        !local_x || requested.is_some_and(|res| crate::hooks::VI_OUTPUT_MODES.contains(&res)),
+        "VI: the audited local Series X profile requires an explicit supported output resolution"
     );
     if let Some(res) = requested {
         let series_s = matches!(console, Console::SeriesS);
-        if matches!(res, (3440, 1440) | (5120, 1440)) {
-            let legacy = if larp_hle::modules::d3d12x::virtual_hud() {
-                anyhow::ensure!(!series_s, "experimental virtual HUD requires Series X");
+        let wide = matches!(res, (3440,1440)|(5120,1440));
+        // This local executable replaced its SDR mode with 1080p and its
+        // UI pool with an 18 MiB allocation. For other local X sizes
+        // make the exact mode and the fixed legacy UI plane agree before
+        // starting title threads. Keep the known-good 1080p path.
+        let local_mode = local_layout && (local_x && res != (1920,1080) || res == (3840,2160));
+        if wide || local_mode {
+            let legacy = if wide && larp_hle::modules::d3d12x::virtual_hud() {
+                anyhow::ensure!(!series_s && !local_layout, "experimental virtual HUD requires the stock Series X executable; use fixed HUD for the local variant");
                 let size = larp_hle::modules::d3d12x::selected_virtual_size(res)
                     .context("HUD dimensions exceed supported texture limits")?;
                 crate::hud_virtual::install(image.base(), &hash, &original, res)?;
                 size
             } else {
-                (3840, 2160)
+                (3840,2160)
             };
-            // SAFETY: the mapped image is live and no title thread has started.
-            unsafe { crate::hooks::ultrawide_output(&hash, image.base(), series_s, res, legacy)? };
+            // Use the actual original hash, never its alias, for the
+            // variant-specific exact byte checks.
+            unsafe { crate::hooks::ultrawide_output(actual_hash.as_str(), image.base(), series_s, res, legacy)? };
             let _ = larp_core::NATIVE_OUTPUT.set(res);
-            println!("resolution     native SDR display mode {}x{}", res.0, res.1);
+            println!("resolution     native SDR display mode {}x{}",res.0,res.1);
         } else {
             crate::hooks::ui_pool_for_resolution(&actual_hash, image.base(), series_s, res)?;
         }

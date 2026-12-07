@@ -1,0 +1,1513 @@
+[
+  {
+    "key": "LARP_TEXTURE_DETAIL",
+    "label": "Texture detail",
+    "group": "Textures & streaming",
+    "choices": [
+      "full",
+      "1 level down",
+      "2 levels down"
+    ],
+    "selected": "full",
+    "tiers": [
+      "2 levels down",
+      "1 level down",
+      "full",
+      "full"
+    ],
+    "help": "Controls streamed texture resolution. Higher detail consumes more graphics memory."
+  },
+  {
+    "key": "VI_NATIVE_lighting_quality",
+    "label": "Lighting quality",
+    "group": "Lighting & reflections",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of the lighting. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_global_illumination_quality",
+    "label": "Global illumination quality",
+    "group": "Lighting & reflections",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of the global illumination. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_reflection_quality",
+    "label": "Reflection quality",
+    "group": "Lighting & reflections",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of reflections. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_mirror_quality",
+    "label": "Mirror quality",
+    "group": "Lighting & reflections",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of mirror reflections. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_subsurface_scatter_quality",
+    "label": "Subsurface scattering",
+    "group": "Lighting & reflections",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of subsurface scattering (skin and the like). Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_alpha_transmission",
+    "label": "Light through thin surfaces",
+    "group": "Lighting & reflections",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of light through thin surfaces (leaves, cloth). Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_timecycle_quality",
+    "label": "Time-of-day quality",
+    "group": "Lighting & reflections",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of the time-of-day effects. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_ssro_sample_count",
+    "label": "Screen-space samples",
+    "group": "Lighting & reflections",
+    "choices": [
+      "default",
+      "1",
+      "2",
+      "4",
+      "8"
+    ],
+    "selected": "1",
+    "tiers": [
+      "1",
+      "2",
+      "4",
+      "8"
+    ],
+    "help": "Samples of the screen-space reflection and occlusion. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_directional_shadow_quality",
+    "label": "Sun shadow quality",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of the sun's shadows. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_local_shadow_quality",
+    "label": "Local shadow quality",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of the shadows of local lights. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_directional_screen_space_shadow_quality",
+    "label": "Sun screen-space shadows",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "0",
+      "1",
+      "2",
+      "3"
+    ],
+    "selected": "0",
+    "tiers": [
+      "0",
+      "1",
+      "2",
+      "3"
+    ],
+    "help": "Quality of the sun's screen-space shadows. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_shadow_alpha_shadow_quality",
+    "label": "See-through shadow quality",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of shadows of see-through surfaces. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_shadow_alpha_tinted_shadows",
+    "label": "Tinted see-through shadows",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "off",
+      "on"
+    ],
+    "selected": "default",
+    "tiers": [
+      "off",
+      "off",
+      "on",
+      "on"
+    ],
+    "help": "Tinted shadows of see-through surfaces. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_shadow_grass_shadows",
+    "label": "Grass shadows",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of grass shadows. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_shadow_long_shadows",
+    "label": "Long shadows",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "off",
+      "on"
+    ],
+    "selected": "off",
+    "tiers": [
+      "off",
+      "off",
+      "on",
+      "on"
+    ],
+    "help": "Long shadows. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_shadow_particle_shadows",
+    "label": "Particle shadows",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "off",
+      "on"
+    ],
+    "selected": "default",
+    "tiers": [
+      "off",
+      "off",
+      "on",
+      "on"
+    ],
+    "help": "Shadows of particles. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_shadow_soft_shadows",
+    "label": "Soft shadows",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Soft shadows. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_world_height_shadow_quality",
+    "label": "Height-map shadow quality",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "0",
+      "1",
+      "2",
+      "3"
+    ],
+    "selected": "0",
+    "tiers": [
+      "0",
+      "1",
+      "2",
+      "3"
+    ],
+    "help": "Quality of the world height-map shadows. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_bvh_quality",
+    "label": "Ray-tracing structure quality",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of the ray-tracing structures. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_rt_directional_shadows",
+    "label": "Ray-traced sun shadows",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Ray-traced shadows of the sun. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_rt_local_shadows",
+    "label": "Ray-traced local shadows",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Ray-traced shadows of local lights. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_rt_lod_light_shadows",
+    "label": "Ray-traced distant lights",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "off",
+      "on"
+    ],
+    "selected": "off",
+    "tiers": [
+      "off",
+      "off",
+      "on",
+      "on"
+    ],
+    "help": "Ray-traced shadows of distant lights. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_rt_dynamic_shadows",
+    "label": "Ray-traced moving shadows",
+    "group": "Shadows & ray tracing",
+    "choices": [
+      "default",
+      "off",
+      "on"
+    ],
+    "selected": "on",
+    "tiers": [
+      "on",
+      "on",
+      "on",
+      "on"
+    ],
+    "help": "Ray-traced shadows of moving objects. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_texture_streaming_quality",
+    "label": "Texture streaming quality",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "default",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of texture streaming. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_decoration_resolution_shift",
+    "label": "Decoration texture shift",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "0",
+      "1",
+      "2",
+      "3"
+    ],
+    "selected": "default",
+    "tiers": [
+      "3",
+      "2",
+      "1",
+      "0"
+    ],
+    "help": "Resolution of decoration textures, as a power-of-two shift down. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_max_tex_upgrades_per_frame",
+    "label": "Texture upgrades a frame",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "1",
+      "2",
+      "5",
+      "10",
+      "20",
+      "40"
+    ],
+    "selected": "default",
+    "tiers": [
+      "2",
+      "5",
+      "10",
+      "20"
+    ],
+    "help": "Texture detail upgrades the streamer makes a frame at most. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_ped_max_texture_quality",
+    "label": "People texture limit",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "default",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Highest texture quality of people. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_ped_prop_max_texture_quality",
+    "label": "People props texture limit",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "default",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Highest texture quality of people's props. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_vehicle_max_texture_quality",
+    "label": "Vehicle texture limit",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "default",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Highest texture quality of vehicles. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_weapon_max_texture_quality",
+    "label": "Weapon texture limit",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "default",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Highest texture quality of weapons. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_global",
+    "label": "Texture distance, all",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "4"
+    ],
+    "selected": "default",
+    "tiers": [
+      "0.5",
+      "0.75",
+      "1",
+      "2"
+    ],
+    "help": "Texture detail distance scale, all textures. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_mat_high",
+    "label": "Texture distance, high mat.",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "0.0625",
+      "0.125",
+      "0.1875",
+      "0.25",
+      "0.375",
+      "0.5",
+      "1"
+    ],
+    "selected": "default",
+    "tiers": [
+      "0.125",
+      "0.1875",
+      "0.25",
+      "0.5"
+    ],
+    "help": "Texture detail distance scale, high-detail materials. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_mat_med",
+    "label": "Texture distance, medium mat.",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "0.125",
+      "0.25",
+      "0.375",
+      "0.5",
+      "0.75",
+      "1",
+      "2"
+    ],
+    "selected": "default",
+    "tiers": [
+      "0.25",
+      "0.375",
+      "0.5",
+      "1"
+    ],
+    "help": "Texture detail distance scale, medium-detail materials. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_mat_low",
+    "label": "Texture distance, low mat.",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "4"
+    ],
+    "selected": "default",
+    "tiers": [
+      "0.5",
+      "0.75",
+      "1",
+      "2"
+    ],
+    "help": "Texture detail distance scale, low-detail materials. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_buildings",
+    "label": "Texture distance, buildings",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "4"
+    ],
+    "selected": "default",
+    "tiers": [
+      "0.5",
+      "0.75",
+      "1",
+      "2"
+    ],
+    "help": "Texture detail distance scale, buildings. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_objects",
+    "label": "Texture distance, objects",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "4"
+    ],
+    "selected": "default",
+    "tiers": [
+      "0.5",
+      "0.75",
+      "1",
+      "2"
+    ],
+    "help": "Texture detail distance scale, objects. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_hd",
+    "label": "Texture distance, HD models",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "4"
+    ],
+    "selected": "default",
+    "tiers": [
+      "0.5",
+      "0.75",
+      "1",
+      "2"
+    ],
+    "help": "Texture detail distance scale, high-detail models. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_orphan_hd",
+    "label": "Texture distance, lone HD",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "4"
+    ],
+    "selected": "default",
+    "tiers": [
+      "0.5",
+      "0.75",
+      "1",
+      "2"
+    ],
+    "help": "Texture detail distance scale, high-detail models without a parent. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_lod",
+    "label": "Texture distance, distant",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "0.5",
+      "1",
+      "1.5",
+      "2",
+      "3",
+      "4",
+      "8"
+    ],
+    "selected": "default",
+    "tiers": [
+      "1",
+      "1.5",
+      "2",
+      "4"
+    ],
+    "help": "Texture detail distance scale, distant models. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_slod1",
+    "label": "Texture distance, far 1",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "1",
+      "2",
+      "3",
+      "4",
+      "6",
+      "8",
+      "16"
+    ],
+    "selected": "default",
+    "tiers": [
+      "2",
+      "3",
+      "4",
+      "8"
+    ],
+    "help": "Texture detail distance scale, far models, level 1. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_slod2",
+    "label": "Texture distance, far 2",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "2",
+      "4",
+      "6",
+      "8",
+      "12",
+      "16",
+      "32"
+    ],
+    "selected": "default",
+    "tiers": [
+      "4",
+      "6",
+      "8",
+      "16"
+    ],
+    "help": "Texture detail distance scale, far models, level 2. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_slod3",
+    "label": "Texture distance, far 3",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "4",
+      "8",
+      "12",
+      "16",
+      "24",
+      "32",
+      "64"
+    ],
+    "selected": "default",
+    "tiers": [
+      "8",
+      "12",
+      "16",
+      "32"
+    ],
+    "help": "Texture detail distance scale, far models, level 3. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tex_lod_scale_slod4",
+    "label": "Texture distance, far 4",
+    "group": "Textures & streaming",
+    "choices": [
+      "default",
+      "8",
+      "16",
+      "24",
+      "32",
+      "48",
+      "64",
+      "128"
+    ],
+    "selected": "default",
+    "tiers": [
+      "16",
+      "24",
+      "32",
+      "64"
+    ],
+    "help": "Texture detail distance scale, far models, level 4. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tessellation",
+    "label": "Tessellation",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Tessellation level. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_grass_lod",
+    "label": "Grass detail distance",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "4"
+    ],
+    "selected": "0.5",
+    "tiers": [
+      "0.5",
+      "0.75",
+      "1",
+      "2"
+    ],
+    "help": "Distance scale of grass detail. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_lod_scale",
+    "label": "Object detail distance",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "0.25",
+      "0.5",
+      "0.75",
+      "1",
+      "1.5",
+      "2",
+      "4"
+    ],
+    "selected": "0.5",
+    "tiers": [
+      "0.5",
+      "0.75",
+      "1",
+      "2"
+    ],
+    "help": "Distance scale of object detail. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_small_cull_threshold",
+    "label": "Small object cull size",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "0",
+      "0.5",
+      "1",
+      "2",
+      "4"
+    ],
+    "selected": "2",
+    "tiers": [
+      "2",
+      "1",
+      "0.5",
+      "0"
+    ],
+    "help": "Size under which small objects are not drawn. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tree_quality",
+    "label": "Tree quality",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of trees. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_tree_tessellation_enabled",
+    "label": "Tree tessellation",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "off",
+      "on"
+    ],
+    "selected": "off",
+    "tiers": [
+      "off",
+      "off",
+      "on",
+      "on"
+    ],
+    "help": "Tessellation of trees. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_imposter_quality",
+    "label": "Imposter quality",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of imposters (flat stand-ins for distant objects). Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_vehicle_lod_bias",
+    "label": "Vehicle detail bias",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "-1",
+      "-0.5",
+      "0",
+      "0.5",
+      "1"
+    ],
+    "selected": "default",
+    "tiers": [
+      "-0.5",
+      "0",
+      "0.5",
+      "1"
+    ],
+    "help": "Detail bias of vehicles. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_vehicle_hd_count",
+    "label": "High-detail vehicles",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+      "6",
+      "8"
+    ],
+    "selected": "default",
+    "tiers": [
+      "1",
+      "2",
+      "4",
+      "8"
+    ],
+    "help": "Vehicles in high detail at once. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_pom_quality",
+    "label": "Parallax occlusion quality",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of parallax occlusion mapping. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_decal_quality",
+    "label": "Decal quality",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of decals. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_deepsurface_quality",
+    "label": "Deep surface quality",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of deep surfaces (snow, mud, sand that deforms). Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_fur_display_quality",
+    "label": "Fur display quality",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of fur. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_hair_gpu_memory_budget",
+    "label": "Hair memory budget",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Memory budget of hair on the card. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_hair_simulation_quality",
+    "label": "Hair simulation quality",
+    "group": "Geometry & detail",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of the hair simulation. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_particle_quality",
+    "label": "Particle quality",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of particles. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_volumetrics_quality",
+    "label": "Volumetrics quality",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of volumetric effects (fog, light shafts). Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_volumetrics_lighting_quality",
+    "label": "Volumetric lighting quality",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of the lighting of volumetric effects. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_volumetrics_raymarch_resolution_unclamped",
+    "label": "Volumetric full resolution",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "off",
+      "on"
+    ],
+    "selected": "off",
+    "tiers": [
+      "off",
+      "off",
+      "on",
+      "on"
+    ],
+    "help": "Ray marching of volumetric effects at an unclamped resolution. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_water_quality",
+    "label": "Water quality",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of water. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_water_lighting_quality",
+    "label": "Water lighting quality",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of the lighting of water. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_water_simulation_quality",
+    "label": "Water simulation quality",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of the water simulation. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_water_reflection_res_x",
+    "label": "Water reflection width",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "256",
+      "512",
+      "1024",
+      "2048"
+    ],
+    "selected": "256",
+    "tiers": [
+      "256",
+      "512",
+      "1024",
+      "2048"
+    ],
+    "help": "Width of the water reflection. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_water_reflection_res_y",
+    "label": "Water reflection height",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "128",
+      "256",
+      "512",
+      "1024"
+    ],
+    "selected": "128",
+    "tiers": [
+      "128",
+      "256",
+      "512",
+      "1024"
+    ],
+    "help": "Height of the water reflection. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_water_reflection_ssr",
+    "label": "Water screen-space reflection",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "off",
+      "on"
+    ],
+    "selected": "on",
+    "tiers": [
+      "on",
+      "on",
+      "on",
+      "on"
+    ],
+    "help": "Screen-space reflections on water. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_water_surface_wave_sim_quality",
+    "label": "Water wave simulation",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Quality of the water surface wave simulation. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_water_tessellation_quality",
+    "label": "Water tessellation",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "selected": "low",
+    "tiers": [
+      "low",
+      "medium",
+      "high",
+      "ultra"
+    ],
+    "help": "Tessellation of water. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_lens_flares_screen_res_div_exponent",
+    "label": "Lens flare resolution shift",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "0",
+      "1",
+      "2",
+      "3",
+      "4"
+    ],
+    "selected": "default",
+    "tiers": [
+      "3",
+      "2",
+      "1",
+      "0"
+    ],
+    "help": "Resolution of lens flares, as a power-of-two division of the screen. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_map_msaa",
+    "label": "Map multisampling",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "off",
+      "on"
+    ],
+    "selected": "off",
+    "tiers": [
+      "off",
+      "off",
+      "on",
+      "on"
+    ],
+    "help": "Multisampling of the map. Native experimental graphics setting; changes take effect on next launch."
+  },
+  {
+    "key": "VI_NATIVE_vrs_enabled",
+    "label": "Variable-rate shading",
+    "group": "Water & effects",
+    "choices": [
+      "default",
+      "off",
+      "on"
+    ],
+    "selected": "on",
+    "tiers": [
+      "on",
+      "on",
+      "off",
+      "off"
+    ],
+    "help": "Variable-rate shading. Native experimental graphics setting; changes take effect on next launch."
+  }
+]

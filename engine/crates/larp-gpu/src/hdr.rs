@@ -69,13 +69,25 @@ pub fn paper_white() -> f32 {
     })
 }
 
-fn output_desc() -> Option<DXGI_OUTPUT_DESC1> {
+pub(crate) fn output_desc() -> Option<DXGI_OUTPUT_DESC1> {
     unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let adapter = factory.EnumAdapters1(0).ok()?;
-        let output = adapter.EnumOutputs(0).ok()?;
-        let output6: IDXGIOutput6 = output.cast().ok()?;
-        output6.GetDesc1().ok()
+        let factory: IDXGIFactory1=CreateDXGIFactory1().ok()?;
+        let mut fallback=None;
+        let mut i=0;
+        while let Ok(adapter)=factory.EnumAdapters1(i) {
+            i+=1;
+            let mut j=0;
+            while let Ok(output)=adapter.EnumOutputs(j) {
+                j+=1;
+                let Ok(output6)=output.cast::<IDXGIOutput6>() else {continue};
+                let Ok(desc)=output6.GetDesc1() else {continue};
+                if !desc.AttachedToDesktop.as_bool(){continue}
+                let r=desc.DesktopCoordinates;
+                if r.left<=0&&r.top<=0&&r.right>0&&r.bottom>0{return Some(desc)}
+                if fallback.is_none(){fallback=Some(desc)}
+            }
+        }
+        fallback
     }
 }
 

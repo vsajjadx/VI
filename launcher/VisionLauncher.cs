@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.Collections.Concurrent;
@@ -52,7 +53,6 @@ internal sealed class VisionLauncher : Form
 
     private readonly TextBox game = new TextBox();
     private string cacheDirectory;
-    private readonly CheckBox nightFillToggle = Toggle("Legacy night fill (unavailable)");
     private readonly Dictionary<string, ComboBox> advancedChoices = new Dictionary<string, ComboBox>(StringComparer.Ordinal);
     private Dictionary<string, string> startupOptions;
     private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X (experimental)", "series-x"));
@@ -81,8 +81,11 @@ internal sealed class VisionLauncher : Form
         new Option("Auto (GPU based)", "auto"), new Option("DLSS FG", "dlss"), new Option("FSR 3 FG", "fsr"), new Option("MVFG", "mvfg"), new Option("DittoSR FG", "ditto"));
     private readonly ComboBox framegen = Choice(new Option("Off", "0"), new Option("2×", "2"));
     private readonly ComboBox fps = Choice(
-        new Option("Uncapped", "1000"), new Option("30 FPS", "30"), new Option("40 FPS", "40"), new Option("60 FPS", "60"),
-        new Option("120 FPS", "120"), new Option("144 FPS", "144"));
+        new Option("Uncapped", "1000"), new Option("Display refresh / VSync", "0"),
+        new Option("30 FPS", "30"), new Option("40 FPS", "40"), new Option("60 FPS", "60"),
+        new Option("75 FPS","75"), new Option("90 FPS","90"), new Option("120 FPS", "120"),
+        new Option("144 FPS", "144"), new Option("165 FPS","165"), new Option("180 FPS","180"),
+        new Option("240 FPS","240"), new Option("360 FPS","360"));
     private readonly CheckBox closeOnLaunch = Toggle("Close launcher when the game starts");
     private readonly CheckBox focusPlay = Toggle("Select Play on startup");
     private readonly CheckBox revalidateGame = Toggle("Check game path on startup");
@@ -91,15 +94,28 @@ internal sealed class VisionLauncher : Form
     private readonly Button boosterOptions = ActionButton("Booster apps...");
     private bool boosterBrowsers, boosterMedia, boosterLaunchers;
     private readonly CheckBox mouseKeyboard = Toggle("Enable mouse and keyboard");
-    private readonly Button graphicsTab = MenuTab("DISPLAY / START");
+    private readonly Button graphicsTab = MenuTab("DISPLAY");
+    private readonly Button advancedTab = MenuTab("GRAPHICS");
+    private readonly Button framesTab = MenuTab("FRAME GENERATION");
     private readonly Button mouseTab = MenuTab("CONTROLS");
-    private readonly Button advancedTab = MenuTab("RENDERING");
+    private readonly Button debugTab = MenuTab("SYSTEM");
     private readonly Button savesTab = MenuTab("SAVES");
-    private readonly Button debugTab = MenuTab("DIAGNOSTICS");
+    private readonly Panel framesPage = new Panel{Dock=DockStyle.Fill,AutoScroll=true,Visible=false};
+    private readonly Panel qualityPages = new Panel{Dock=DockStyle.Fill};
+    private readonly Panel inputPage = new Panel{Dock=DockStyle.Fill,AutoScroll=true,Visible=false};
+    private readonly Panel mappingPage = new Panel{Dock=DockStyle.Fill};
+    private readonly Dictionary<string,Panel> qualityGroups = new Dictionary<string,Panel>();
+    private readonly Dictionary<string,Button> qualityTabs = new Dictionary<string,Button>();
+    private readonly ComboBox quality = Choice(new Option("Optimized (VI)","optimized"),new Option("Low","low"),new Option("Medium","medium"),new Option("High","high"),new Option("Ultra (experimental)","ultra"),new Option("Custom","custom"));
+    private readonly Dictionary<Control,ChoiceRow> listRows = new Dictionary<Control,ChoiceRow>();
+    private bool updatingQuality;
+    private Label fgUnavailable;
+    private Panel framegenHotkeyPanel;
+    private sealed class ChoiceRow{internal TableLayoutPanel Grid;internal int Row;internal Label Title;}
+
     private readonly Panel detailPane = new PlumPanel { Dock=DockStyle.Right,Width=340,Padding=new Padding(24,16,24,16) };
     private readonly Label detailTitle = new Label { Dock=DockStyle.Top,Height=60,ForeColor=Foreground,Font=new Font("Bahnschrift SemiBold Condensed",21),AutoEllipsis=true };
     private readonly Label detailBody = new Label { Dock=DockStyle.Fill,ForeColor=Foreground,Font=new Font("Verdana",10),Padding=new Padding(0,20,0,0) };
-    private string presetDlss, presetTexture;
     private readonly Panel advancedPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, AutoScroll = true, Visible = false };
     private readonly Panel savesPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, Visible = false };
     private readonly Panel graphicsPage = new Panel { Dock = DockStyle.Fill, BackColor = Background };
@@ -116,6 +132,13 @@ internal sealed class VisionLauncher : Form
     private readonly Button clearAction = ActionButton("Clear action");
     private readonly Dictionary<string, int[]> defaultMouseBindings;
     private Dictionary<string, int[]> mouseBindings;
+    private Dictionary<string,string> nativeBindings;
+    private readonly Dictionary<string,Button> nativeBindingButtons=new Dictionary<string,Button>();
+    private readonly ComboBox nativeProfile=Choice(new Option("Modern PC","modern"),new Option("Classic PC","classic"),new Option("Custom","custom"));
+    private readonly Panel nativeBindingsPage=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Visible=false,BackColor=Color.Transparent};
+    private ViSettings openedSettings;
+    private bool syncingSettings;
+    private bool nativePresetChanged;
     private int? mouseSensitivity;
     private int? mouseAimSensitivity;
     private readonly Button play = ActionButton("Play", true);
@@ -126,7 +149,7 @@ internal sealed class VisionLauncher : Form
     private readonly ProgressBar progress = new ProgressBar {
         Dock = DockStyle.Top, Height = 10, Visible = false, Margin = new Padding(0, 4, 0, 0)
     };
-    private readonly ToolTip help = new ToolTip();
+    private readonly ToolTip help = new ToolTip { Active=false };
     private readonly System.Windows.Forms.Timer progressTimer = new System.Windows.Forms.Timer { Interval = 130 };
     private readonly System.Windows.Forms.Timer controllerTimer = new System.Windows.Forms.Timer { Interval = 33 };
     private readonly VisionControllerInput controllerInput = new VisionControllerInput();
@@ -134,8 +157,6 @@ internal sealed class VisionLauncher : Form
 
     private TableLayoutPanel paths;
     private TableLayoutPanel graphics;
-    private TableLayoutPanel startup;
-    private TableLayoutPanel maintenance;
     private FlowLayoutPanel actions;
     private readonly ConcurrentQueue<string> progressUpdates = new ConcurrentQueue<string>(); private ViCompileView compileView; private Form preparationWindow;
     private bool busy;
@@ -181,13 +202,11 @@ internal sealed class VisionLauncher : Form
 
         var settings = ViRuntime.Load();
         startupOptions = settings.AdvancedOptions;
-        if (ViRuntime.OlderRtx)
-        {
-            framegenType.Items.RemoveAt(1);
-            framegenType.SelectedIndex = 0;
-        }
+        FilterChoices(dlss,ViRuntime.UpscalerAvailable);
+        FilterChoices(framegenType,ViRuntime.FgAvailable);
         defaultMouseBindings = ViRuntime.DefaultMouseBindings();
         mouseBindings = LimitBindingSlots(settings.MouseBindings);
+        nativeBindings=ViNativeControls.Copy(settings.NativeBindings);
         mouseSensitivity = settings.MouseSensitivity;
         mouseAimSensitivity = settings.MouseAimSensitivity;
         var content = new PlumPanel { Dock = DockStyle.Fill, TabIndex = 0 };
@@ -198,27 +217,26 @@ internal sealed class VisionLauncher : Form
         var header=new PlumPanel{Dock=DockStyle.Top,Height=66,Padding=new Padding(24,9,24,0)};
         var heading=new Label{Text="VI / SETTINGS",Dock=DockStyle.Left,AutoSize=true,Font=new Font("Bahnschrift SemiBold Condensed",29),ForeColor=Foreground,BackColor=Color.Transparent};
         header.Controls.Add(heading);
-        var sub=new Label{Text="NATIVE DX12    |    SELECTED PROFILE",Dock=DockStyle.Right,AutoSize=true,Font=new Font("Bahnschrift",12),Padding=new Padding(0,20,0,0),ForeColor=Muted,BackColor=Color.Transparent};
+        var sub=new Label{Text=ViRuntime.Hardware.Known?ViRuntime.GpuName+"  |  "+ViRuntime.Hardware.VramMiB+" MiB":"NATIVE DX12  |  GPU CAPABILITIES UNVERIFIED",Dock=DockStyle.Right,AutoSize=true,Font=new Font("Bahnschrift",12),Padding=new Padding(0,20,0,0),ForeColor=Muted,BackColor=Color.Transparent};
         header.Controls.Add(sub);
         var divider=new Panel{Dock=DockStyle.Top,Height=2,BackColor=Accent};
         detailPane.Controls.Add(detailBody);detailPane.Controls.Add(divider);detailPane.Controls.Add(detailTitle);
         tabs.TabIndex = 0;
-        graphicsTab.AccessibleRole = mouseTab.AccessibleRole = advancedTab.AccessibleRole = savesTab.AccessibleRole = debugTab.AccessibleRole = AccessibleRole.PageTab;
+        graphicsTab.AccessibleRole = mouseTab.AccessibleRole = advancedTab.AccessibleRole = savesTab.AccessibleRole = debugTab.AccessibleRole = framesTab.AccessibleRole = AccessibleRole.PageTab;
         graphicsTab.Click += (sender, args) => SelectPage(LauncherPage.Graphics);
         mouseTab.Click += (sender, args) => SelectPage(LauncherPage.Mouse);
         debugTab.Click += (sender, args) => SelectPage(LauncherPage.Debug);
         advancedTab.Click += (sender, args) => SelectPage(LauncherPage.Advanced);
         savesTab.Click += (sender, args) => SelectPage(LauncherPage.Saves);
-        tabs.Controls.Add(graphicsTab);
-        tabs.Controls.Add(mouseTab);
-        tabs.Controls.Add(advancedTab);
-        tabs.Controls.Add(savesTab);
-        tabs.Controls.Add(debugTab);
+        framesTab.Click+=(sender,args)=>SelectPage(LauncherPage.Frames);
+        foreach(var tab in new[]{graphicsTab,advancedTab,framesTab,mouseTab,debugTab,savesTab})tabs.Controls.Add(tab);
+        tabs.WrapContents=true;
         pages.Controls.Add(graphicsPage);
         pages.Controls.Add(mousePage);
         pages.Controls.Add(advancedPage);
         pages.Controls.Add(savesPage);
         pages.Controls.Add(debugPage);
+        pages.Controls.Add(framesPage);
         content.Controls.Add(pages);
         content.Controls.Add(detailPane);
         content.Controls.Add(tabs);
@@ -227,7 +245,7 @@ internal sealed class VisionLauncher : Form
         // Keep the full controller editor wide; other pages use list + help.
         detailTitle.Text="Start settings";
         detailBody.Text="Choose your game and rendering profile. Changes requiring resource rebuilds are applied only before the game starts. F1 contains live settings.";
-        foreach(var page in new[]{graphicsPage,advancedPage,savesPage,debugPage,mousePage})page.BackColor=Color.Transparent;
+        foreach(var page in new[]{graphicsPage,advancedPage,savesPage,debugPage,mousePage,framesPage,inputPage,mappingPage,qualityPages})page.BackColor=Color.Transparent;
 
         var outer = Grid(1);
         outer.Padding = new Padding(22, 10, 22, 6);
@@ -236,15 +254,11 @@ internal sealed class VisionLauncher : Form
         graphicsPage.Controls.Add(outer);
 
         SuspendLayout();
-        BuildPaths(outer);
         BuildGraphics(outer);
-        var lowerCards = Grid(1);
-        lowerCards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        BuildStartup(lowerCards);
-        BuildMaintenance(lowerCards);
-        outer.Controls.Add(lowerCards, 0, 2);
-        BuildMousePage();
         BuildAdvancedPage();
+        BuildFramesPage();
+        BuildMousePage();
+        BuildControlPreferences();
         BuildSavesPage();
         BuildDebugPage();
         InstallContextHelp(pages);
@@ -257,11 +271,10 @@ internal sealed class VisionLauncher : Form
 
         game.Text = settings.GamePath ?? "";
         cacheDirectory = settings.CacheDirectory;
-        nightFillToggle.Checked = false; nightFillToggle.Enabled = false;
         SelectValue(profile, settings.Profile);
         SetResolutions(settings.Resolution);
-        SelectValue(dlss, settings.Dlss);
-        SelectValue(framegenType, settings.FramegenType);
+        SelectValue(dlss,ViRuntime.CompatibleUpscaler(settings.Dlss));
+        SelectValue(framegenType,ViRuntime.FgAvailable(settings.FramegenType)?settings.FramegenType:"auto");
         SelectNumber(framegen, settings.Framegen, 3, 6, "× (saved)");
         SelectNumber(fps, settings.Fps, 1, 999, " FPS");
         closeOnLaunch.Checked = settings.CloseOnLaunch;
@@ -272,21 +285,27 @@ internal sealed class VisionLauncher : Form
         boosterBrowsers = settings.BoosterBrowsers;
         boosterMedia = settings.BoosterMedia;
         boosterLaunchers = settings.BoosterLaunchers;
-        boosterOptions.Enabled = boosterEnabled.Checked;
-        boosterEnabled.CheckedChanged += (sender,args) => boosterOptions.Enabled = boosterEnabled.Checked;
+        boosterOptions.Visible = boosterEnabled.Checked;
+        boosterEnabled.CheckedChanged += (sender,args) => boosterOptions.Visible = boosterEnabled.Checked;
         mouseKeyboard.Checked = settings.MouseKeyboard;
         profile.SelectedIndexChanged += (sender, args) => SetResolutions(Value(resolution));
         framegenType.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         framegen.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         resolution.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         dlss.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
+        fps.SelectedIndexChanged+=(o,e)=>UpdateAdvancedDependencies();
+        foreach(string key in new[]{"LARP_HDR","VI_PERF_SIZE","LARP_DS_TRIGGERS","VI_NATIVE_water_reflection_ssr","VI_NATIVE_tree_tessellation_enabled"}){
+            ComboBox b;if(advancedChoices.TryGetValue(key,out b))b.SelectedIndexChanged+=(o,e)=>UpdateAdvancedDependencies();
+        }
+        ComboBox mfg;if(advancedChoices.TryGetValue("LARP_MFG_UNLOCKER",out mfg))mfg.SelectedIndexChanged+=(o,e)=>UpdateFramegenChoices();
         framegenReady.CheckedChanged += (sender,args) => UpdateAdvancedDependencies();
         mouseKeyboard.CheckedChanged += (sender,args) => UpdateAdvancedDependencies();
 
         advancedChoices["VI_MOUSE_CAPTURE"].SelectedIndexChanged += (sender,args) => UpdateAdvancedDependencies();
-        advancedChoices["LARP_DS_TRIGGERS"].SelectedIndexChanged += (sender,args) => UpdateControllerChoices();
-        UpdateControllerChoices();
         UpdateFramegenChoices();
+        UpdateQualityPreset();
+        quality.SelectedIndexChanged+=(sender,args)=>ApplyQualitySelection();
+        openedSettings=ViRuntime.CopySettings(ReadSettings());
         if (settings.RevalidateGameDirectory) CheckStartupStatus(settings);
         if (directPlay) {
             // use the same initialized controls, saved settings and worker as the play button.
@@ -350,8 +369,9 @@ internal sealed class VisionLauncher : Form
     private void ListRow(TableLayoutPanel grid,int row,string label,ComboBox box,string description){
         box.AccessibleName=label;box.Margin=new Padding(4,4,0,4);
         var title=new Label{Text=label,AutoSize=false,Height=38,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Foreground,Font=new Font("Verdana",10),Padding=new Padding(10,0,0,0),Margin=new Padding(0,3,0,3)};
-        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        while(grid.RowStyles.Count<=row)grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         grid.Controls.Add(title,0,row);grid.Controls.Add(box,1,row);
+        listRows[box]=new ChoiceRow{Grid=grid,Row=row,Title=title};
         help.SetToolTip(box,description);
         box.Enter+=(o,e)=>{title.BackColor=Selection;title.ForeColor=AccentInk;ShowDetail(box);};
         box.Leave+=(o,e)=>{title.BackColor=Color.Transparent;title.ForeColor=Foreground;};
@@ -364,46 +384,103 @@ internal sealed class VisionLauncher : Form
         for(int i=0;i<values.Length;i++)values[i]=new Option(spec.Labels[i],spec.Values[i]);
         var box=Choice(values);box.Name=key;SelectValue(box,startupOptions[key]);advancedChoices.Add(key,box);
         ListRow(grid,row,spec.Label,box,spec.Help);
+        if(Array.Exists(ViQuality.Rows,r=>r.Key==key))box.SelectedIndexChanged+=(o,e)=>UpdateQualityPreset();
     }
-    private void BuildGraphics(TableLayoutPanel outer)
-    {
-        graphics=Section("OUTPUT & UPSCALING");
+    private static void FilterChoices(ComboBox box,Func<string,bool> allowed){
+        for(int i=box.Items.Count-1;i>=0;i--)if(!allowed(((Option)box.Items[i]).Value))box.Items.RemoveAt(i);
+        if(box.Items.Count>0)box.SelectedIndex=0;
+    }
+    private void ShowRow(Control control,bool shown){
+        ChoiceRow row;
+        if(!listRows.TryGetValue(control,out row))return;
+        row.Grid.SuspendLayout();
+        try{
+            control.Visible=shown;row.Title.Visible=shown;
+            var style=row.Grid.RowStyles[row.Row];
+            style.SizeType=shown?SizeType.AutoSize:SizeType.Absolute;
+            if(!shown)style.Height=0;
+        }finally{row.Grid.ResumeLayout(true);}
+    }
+    private void ShowOption(string key,bool shown){
+        ComboBox box;if(advancedChoices.TryGetValue(key,out box))ShowRow(box,shown);
+    }
+    private string SelectedOption(string key){
+        ComboBox box;return advancedChoices.TryGetValue(key,out box)?Value(box):startupOptions[key];
+    }
+    private static TableLayoutPanel PageList(Panel page){
+        var outer=Grid(1);outer.Padding=new Padding(22,12,22,10);outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));page.Controls.Add(outer);return outer;
+    }
+    private void AddGroup(TableLayoutPanel outer,int row,string title,params string[] keys){
+        var card=Section(title);var grid=SettingsList();int i=0;
+        foreach(string key in keys)ListExtra(grid,i++,key);
+        card.Controls.Add(grid,0,1);outer.Controls.Add(card,0,row);
+    }
+    private void BuildGraphics(TableLayoutPanel outer){
+        graphics=Section("SCREEN");
         var options=SettingsList();
-        ListRow(options,0,"Console profile",profile,"Select the console profile. The audited local Series X layout supports 1080p only.");
-        ListRow(options,1,"Output resolution",resolution,"The output device and its back buffers are created at launch.");
-        ListRow(options,2,"Upscaler / render scale",dlss,"DLAA keeps native render scale. Upscaler changes need a frame reset, so are selected here.");
-        ListRow(options,3,"Frame generation backend",framegenType,"Select the backend for startup; F1 offers only initialized live generators.");
-        ListRow(options,4,"Frame generation",framegen,"Generated display frames are separate from real render FPS. F1 / F2 change the multiplier live.");
-        ListRow(options,5,"Frame rate",fps,"Uncapped is 1000 FPS in the engine. F1 also supports changing the cap live.");
-        ListExtra(options,6,"VI_FULLSCREEN");ListExtra(options,7,"VI_DLSS_PRESET");
+        ListRow(options,0,"Output resolution",resolution,"Native output resolution; applied before launch. The local Series X 1080p profile is gameplay-tested; other output sizes are experimental until tested.");
+        ListExtra(options,1,"VI_FULLSCREEN");
+        ListRow(options,2,"Frame rate limit",fps,"Uncapped keeps the engine limit at 1000 FPS.");
+        ListExtra(options,3,"VI_NATIVE_language");
+        ListExtra(options,4,"VI_NATIVE_gamma");
+        ListExtra(options,5,"LARP_EXPOSURE");
+        ListExtra(options,6,"VI_NATIVE_sync_interval");
+        ListExtra(options,7,"LARP_STRETCH");
+        // A monitor's HDR mode can be enabled in Windows after installation.
+        // Keep the explicit switch, but only offer brightness when HDR is on.
+        ListExtra(options,8,"LARP_HDR");
+        ListExtra(options,9,"LARP_HDR_PAPER_WHITE");
+        ListExtra(options,10,"LARP_HDR_MAX_NITS");
         graphics.Controls.Add(options,0,1);
-        var adapter=Caption("GPU: "+(String.IsNullOrEmpty(ViRuntime.GpuName)?"Automatic DXGI adapter":ViRuntime.GpuName));
-        adapter.ForeColor=Foreground;graphics.Controls.Add(adapter,0,2);
-        var note=Caption("F1: all live settings   |   F2: frame generation   |   F10: FPS");
-        note.MaximumSize=new Size(650,0);graphics.Controls.Add(note,0,3);
-        outer.Controls.Add(graphics,0,1);
+        outer.Controls.Add(graphics,0,0);
+        AddGroup(outer,1,"ON-SCREEN DISPLAY","VI_PERF_SIZE","LARP_PANEL_CORNER","LARP_PANEL_SCALE","LARP_PANEL_OPACITY","LARP_PANEL_COLOR","LARP_PANEL_SMALL_DETAIL","VI_NATIVE_hud_placement","VI_NATIVE_hud_scale");
+        var hint=Caption("Display settings are independent of overall Graphics Quality.");hint.MaximumSize=new Size(650,0);outer.Controls.Add(hint,0,2);
     }
-    private enum LauncherPage { Graphics, Mouse, Advanced, Saves, Debug }
-
-    private void SelectPage(LauncherPage page)
-    {
-        graphicsPage.Visible = page == LauncherPage.Graphics;
-        mousePage.Visible = page == LauncherPage.Mouse;
-        advancedPage.Visible = page == LauncherPage.Advanced;
-        savesPage.Visible = page == LauncherPage.Saves;
-        debugPage.Visible = page == LauncherPage.Debug;
-        SelectTab(graphicsTab, page == LauncherPage.Graphics);
-        SelectTab(mouseTab, page == LauncherPage.Mouse);
-        SelectTab(advancedTab, page == LauncherPage.Advanced);
-        SelectTab(savesTab, page == LauncherPage.Saves);
-        SelectTab(debugTab, page == LauncherPage.Debug);
+    private void BuildFramesPage(){
+        var outer=PageList(framesPage);
+        var card=Section("UPSCALING");
+        var list=SettingsList();
+        ListRow(list,0,"Upscaler / anti-aliasing",dlss,"DLAA renders at native scale. Other modes trade render resolution for speed.");
+        if(ViRuntime.HasRtx&&ViRuntime.HasDlss)ListExtra(list,1,"VI_DLSS_PRESET");
+        ListExtra(list,2,"VI_NATIVE_upscaler_sharpening");
+        ListExtra(list,3,"VI_NATIVE_scaling_mode");
+        ListExtra(list,4,"VI_NATIVE_taa");
+        card.Controls.Add(list,0,1);outer.Controls.Add(card,0,0);
+        var gen=Section("FRAME GENERATION");var grid=SettingsList();
+        ListRow(grid,0,"Generator",framegenType,"Only installed and hardware-appropriate backends are offered. The engine verifies actual support on launch.");
+        ListRow(grid,1,"Multiplier",framegen,"Generated frames improve presentation rate, not native render FPS.");
+        if(ViRuntime.NativeDlssFg)ListExtra(grid,2,"LARP_FG_BACKEND");
+        if(ViRuntime.HasNvidia)ListExtra(grid,3,"LARP_REFLEX");
+        if(ViRuntime.HasRtx&&ViRuntime.HasRayReconstruction)ListExtra(grid,4,"LARP_DLSS_RR");
+        if(ViRuntime.Hardware.Ada&&ViRuntime.HasDlssFg)ListExtra(grid,5,"LARP_MFG_UNLOCKER");
+        gen.Controls.Add(grid,0,1);
+        framegenHotkeyPanel=new Panel{AutoSize=true,Dock=DockStyle.Top,BackColor=Color.Transparent};
+        framegenReady.Text="Enable F2 frame generation hotkey";
+        framegenHotkeyPanel.Controls.Add(framegenReady);gen.Controls.Add(framegenHotkeyPanel,0,2);
+        fgUnavailable=Caption("Frame generation requires an external upscaler.");fgUnavailable.Visible=false;gen.Controls.Add(fgUnavailable,0,3);
+        outer.Controls.Add(gen,0,1);
+    }
+    private enum LauncherPage{Graphics,Advanced,Frames,Mouse,Debug,Saves}
+    private void SelectPage(LauncherPage page){
+        graphicsPage.Visible=page==LauncherPage.Graphics;
+        advancedPage.Visible=page==LauncherPage.Advanced;
+        framesPage.Visible=page==LauncherPage.Frames;
+        mousePage.Visible=page==LauncherPage.Mouse;
+        debugPage.Visible=page==LauncherPage.Debug;
+        savesPage.Visible=page==LauncherPage.Saves;
+        SelectTab(graphicsTab,page==LauncherPage.Graphics);
+        SelectTab(advancedTab,page==LauncherPage.Advanced);
+        SelectTab(framesTab,page==LauncherPage.Frames);
+        SelectTab(mouseTab,page==LauncherPage.Mouse);
+        SelectTab(debugTab,page==LauncherPage.Debug);
+        SelectTab(savesTab,page==LauncherPage.Saves);
         detailPane.Visible=page!=LauncherPage.Mouse;
-        detailTitle.Text=page==LauncherPage.Advanced?"Rendering":page==LauncherPage.Saves?"Save management":page==LauncherPage.Debug?"Diagnostics":"Display / startup";
-        detailBody.Text=page==LauncherPage.Advanced?"Choose native restart settings and experimental performance options. No frame reset is triggered from this launcher while the game runs.":page==LauncherPage.Saves?"Back up or restore saves explicitly. Rendering presets never alter save data.":page==LauncherPage.Debug?"Inspect logs, preparation status and offline cache.":"Choose a setting to see its purpose here.";
-        UpdateControllerPolling(ActiveForm == this);
+        detailTitle.Text=page==LauncherPage.Advanced?"Graphics Quality":page==LauncherPage.Frames?"Upscaling & frames":page==LauncherPage.Saves?"Save management":page==LauncherPage.Debug?"System":"Display";
+        detailBody.Text=page==LauncherPage.Advanced?"Quality changes 74 connected graphics settings together. Select Optimized, Low, Medium, High or Ultra. Individual adjustments automatically switch to Custom. Resolution, frame generation and FPS cap stay independent.":page==LauncherPage.Frames?"Configure render scale, anti-aliasing and generated frames separately from graphics quality.":page==LauncherPage.Debug?"Game location, console profile, local shader cache and engine performance.":page==LauncherPage.Saves?"Back up or restore saves explicitly. Graphics presets never change save files.":"Change display mode, resolution, brightness and on-screen indicators.";
+        UpdateControllerPolling(ActiveForm==this);
     }
 
-    private static Button MenuTab(string title){return new SlantedTab{Text=title,AutoSize=true,MinimumSize=new Size(90,36),Padding=new Padding(12,0,12,0),Margin=new Padding(0,0,5,5),FlatStyle=FlatStyle.Flat,Font=new Font("Bahnschrift SemiBold Condensed",13),ForeColor=Foreground};}
+    private static Button MenuTab(string title){return new SlantedTab{Text=title,AccessibleName=title,UseMnemonic=false,AutoSize=true,MinimumSize=new Size(90,36),Padding=new Padding(12,0,12,0),Margin=new Padding(0,0,5,5),FlatStyle=FlatStyle.Flat,Font=new Font("Bahnschrift SemiBold Condensed",13),ForeColor=Foreground};}
     private static void SelectTab(Button tab, bool active)
     {
         var t=tab as SlantedTab;if(t!=null){t.Selected=active;t.Invalidate();}
@@ -546,7 +623,7 @@ internal sealed class VisionLauncher : Form
             RefreshMouseBindings();
         });
         layout.Controls.Add(buttons, 0, 2);
-        mousePage.Controls.Add(layout);
+        mappingPage.Controls.Add(layout);
         RefreshMouseBindings();
     }
 
@@ -1110,27 +1187,6 @@ internal sealed class VisionLauncher : Form
         }
     }
 
-    private void BuildStartup(TableLayoutPanel outer)
-    {
-        startup = Section("Startup");
-        startup.Dock = DockStyle.Fill;
-        startup.Margin = new Padding(0, 0, 6, 0);
-        var toggles = Grid(1);
-        toggles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        toggles.Controls.Add(closeOnLaunch, 0, 0);
-        toggles.Controls.Add(focusPlay, 0, 1);
-        toggles.Controls.Add(revalidateGame, 0, 2);
-        toggles.Controls.Add(framegenReady, 0, 3);
-        toggles.Controls.Add(boosterEnabled, 0, 4);
-        toggles.Controls.Add(boosterOptions, 0, 5);
-        boosterOptions.Click += (sender,args) => EditBooster();
-        help.SetToolTip(boosterEnabled,"Gracefully close selected, resource-heavy apps in your session before preparation. Never force-terminate apps, touch Windows services, or close VI, input, audio, VPN or remote-control tools.");
-        help.SetToolTip(boosterOptions,"Choose browsers, media players and optional game storefronts. Apps that refuse a normal close are left running.");
-        help.SetToolTip(framegenReady, "Enable F2 to toggle the supported native FG backend during play.");
-        startup.Controls.Add(toggles, 0, 1);
-        outer.Controls.Add(startup, 0, 0);
-    }
-
     private void ChooseCacheLocation()
     {
         if(busy)return;
@@ -1166,40 +1222,6 @@ internal sealed class VisionLauncher : Form
         }
     }
 
-    private void BuildMaintenance(TableLayoutPanel outer)
-    {
-        maintenance = Section("Shader cache");
-        maintenance.Dock = DockStyle.Fill;
-        maintenance.Margin = new Padding(6, 0, 0, 0);
-        var tools = Grid(2);
-        tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        var compile = AddAction(tools, "Scan / translate shaders", async () => await Run(
-            "Preparing local recorded and observed startup pipelines in an isolated run.", "Startup pipeline preparation verified and saved.", ViRuntime.CompileShaders));
-        var warm = AddAction(tools, "Check cache", async () => await Run(
-            "Verifying and preparing the local VI pipeline cache.", "Pipeline cache prepared; no files cleared.", (settings, report) => ViRuntime.Prepare(settings, report, false)));
-        var refresh = AddAction(tools, "Recheck cache", async () => await Run(
-            "Revalidating the saved pipeline cache.", "Pipeline cache revalidated; no reset performed.", (settings, report) => ViRuntime.Prepare(settings, report, true)));
-        help.SetToolTip(refresh, "Verify the existing VI cache without deletion or Deep Warm.");
-        tools.SetCellPosition(compile, new TableLayoutPanelCellPosition(0, 0));
-        tools.SetCellPosition(warm, new TableLayoutPanelCellPosition(1, 0));
-        tools.SetCellPosition(refresh, new TableLayoutPanelCellPosition(0, 1));
-        var location=ActionButton("Cache location");
-        location.Click+=(sender,args)=>ChooseCacheLocation();
-        tools.Controls.Add(location,1,1);
-
-        location.Dock=DockStyle.Fill;
-        help.SetToolTip(location,"Select an existing recorded cache or a new drive/folder; the original cache is retained.");
-
-
-        compile.Dock = warm.Dock = refresh.Dock = DockStyle.Fill;
-        compile.Margin = new Padding(0, 0, 8, 6);
-        warm.Margin = new Padding(0, 0, 0, 6);
-        refresh.Margin = Padding.Empty;
-        maintenance.Controls.Add(tools, 0, 1);
-        outer.Controls.Add(maintenance, 0, 1);
-    }
-
     private void AddExtraChoice(TableLayoutPanel grid, int column, int row, string key)
     {
         ViOptionSpec spec = Array.Find(ViOptionSpec.All, s => s.Key == key);
@@ -1216,84 +1238,170 @@ internal sealed class VisionLauncher : Form
 
     private Dictionary<string, string> ReadAdvancedChoices()
     {
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        var values = new Dictionary<string, string>(startupOptions,StringComparer.Ordinal);
         foreach (var pair in advancedChoices) values[pair.Key] = Value(pair.Value);
         return ViRuntime.NormalizeAdvanced(values);
     }
 
+    // The global selector is independent of the selected category. Each
+    // individual row reads the same preset dictionary, including hidden
+    // dependent material/LOD values.
     private void BuildAdvancedPage(){
-        var outer=Grid(1);
-        outer.Padding=new Padding(22,12,22,10);
-        outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        var notice=Caption("RESTART SETTINGS  /  Apply before launch");
-        notice.ForeColor=Foreground;outer.Controls.Add(notice,0,0);
-        int row=1;
-        foreach(string group in new[]{"Restart rendering","Lighting","Controller","Memory","Performance","Compatibility"}){
-            var card=Section(group.ToUpperInvariant());
-            var list=SettingsList();int i=0;
-            foreach(var spec in ViOptionSpec.All)
-                if(spec.Group==group)ListExtra(list,i++,spec.Key);
-            card.Controls.Add(list,0,1);outer.Controls.Add(card,0,row++);
+        advancedPage.AutoScroll=false;
+        var top=Grid(1);top.Padding=new Padding(22,12,22,0);top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        var master=Section("GRAPHICS QUALITY");var list=SettingsList();
+        ListRow(list,0,"Quality",quality,"One preset sets all graphics quality fields together. Optimized restores VI's selected profile. Custom means individual settings differ. Upscaler, output resolution, FG, FPS and controls are unchanged. Ultra is unverified and can cause high VRAM pressure or visual artifacts.");
+        master.Controls.Add(list,0,1);top.Controls.Add(master,0,0);
+        var strip=ButtonRow();strip.WrapContents=true;
+        string[] names={"Lighting","Shadows / RT","Textures","Geometry","Water / FX"};
+        for(int i=0;i<ViQuality.Groups.Length;i++){
+            string group=ViQuality.Groups[i];
+            var tab=MenuTab(names[i]);qualityTabs.Add(group,tab);strip.Controls.Add(tab);
+            tab.Click+=(o,e)=>SelectQualityGroup(group);
+            var page=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Visible=false,BackColor=Color.Transparent};
+            qualityGroups.Add(group,page);qualityPages.Controls.Add(page);
+            var outer=PageList(page);var card=Section(group.ToUpperInvariant());var grid=SettingsList();int row=0;
+            foreach(var q in ViQuality.Rows){
+                if(q.Group!=group||!ShowQualityField(q.Key))continue;
+                ListExtra(grid,row++,q.Key);
+            }
+            if(group=="Geometry & detail")ListExtra(grid,row++,"VI_NATIVE_damage_models_enabled");
+            if(group=="Water & effects"){
+                ListExtra(grid,row++,"VI_NATIVE_motion_blur");
+                ListExtra(grid,row++,"VI_NATIVE_motion_blur_limit");
+                ListExtra(grid,row++,"VI_NATIVE_motion_blur_scale");
+            }
+            if(group=="Textures & streaming")ListExtra(grid,row++,"VI_NATIVE_manual_mip_bias");
+            card.Controls.Add(grid,0,1);outer.Controls.Add(card,0,0);
+            if(group=="Textures & streaming"||group=="Geometry & detail"||group=="Water & effects"){
+                var detail=Section("DETAILED QUALITY");
+                var extra=SettingsList();int j=0;
+                foreach(var q in ViQuality.Rows)if(q.Group==group&&!ShowQualityField(q.Key))ListExtra(extra,j++,q.Key);
+                if(j>0){
+                    var button=ActionButton("Show detailed settings");button.Dock=DockStyle.Top;
+                    extra.Visible=false;
+                    button.Click+=(o,e)=>{extra.Visible=!extra.Visible;button.Text=extra.Visible?"Hide detailed settings":"Show detailed settings";};
+                    detail.Controls.Add(button,0,1);detail.Controls.Add(extra,0,2);outer.Controls.Add(detail,0,1);
+                }
+            }
         }
-        var buttons=ButtonRow();
-        AddAction(buttons,"Restore selected defaults",ResetRenderingDefaults);
-        AddAction(buttons,"Compatibility profile",ApplyCompatibilitySettings);
-        outer.Controls.Add(buttons,0,row++);
-        var tools=Section("NATIVE PROFILE & DRIVER");
-        var toolButtons=ButtonRow();toolButtons.WrapContents=true;
-        AddAction(toolButtons,"Performance preset",ApplyNativePerformancePreset);
-        AddAction(toolButtons,"Restore preset",RestoreNativePerformancePreset);
-        AddAction(toolButtons,"Shader heap 1024 MB",()=>SetShaderHeap(1024));
-        AddAction(toolButtons,"Shader heap 2048 MB",()=>SetShaderHeap(2048));
-        tools.Controls.Add(toolButtons,0,1);outer.Controls.Add(tools,0,row++);
-        var limits=Caption("Experimental settings may affect image correctness. Live controls are unified under F1. The strict pipeline preparation gate remains enabled.");
-        limits.MaximumSize=new Size(690,0);outer.Controls.Add(limits,0,row);
-        advancedPage.Controls.Add(outer);
+        top.Controls.Add(strip,0,1);
+        advancedPage.Controls.Add(qualityPages);advancedPage.Controls.Add(top);
+        SelectQualityGroup(ViQuality.Groups[0]);
+        advancedChoices["VI_NATIVE_motion_blur"].SelectedIndexChanged+=(o,e)=>UpdateAdvancedDependencies();
     }
-    private void ApplyNativePerformancePreset(){
-        if(presetDlss==null){presetDlss=Value(dlss);presetTexture=Value(advancedChoices["LARP_TEXTURE_DETAIL"]);}
-        if(MessageBox.Show(this,"This preset reduces render and texture quality. Apply to the next launch?","VI / Performance preset",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-        string current=Value(dlss);
-        SelectValue(dlss,current.StartsWith("fsr-")?"fsr-ultra performance":current.StartsWith("ditto-")?"ditto-ultra performance":"ultra performance");
-        SelectValue(advancedChoices["LARP_TEXTURE_DETAIL"],"2 levels down");
-        status.Text="Performance preset selected. Save to use on next launch.";
+    private static bool ShowQualityField(string key){
+        // Keep useful player controls; granular per-material/SLod shifts
+        // are preset-managed, not dozens of near-identical menu entries.
+        if(key.StartsWith("VI_NATIVE_tex_lod_scale_")&&key!="VI_NATIVE_tex_lod_scale_global")return false;
+        if(key=="VI_NATIVE_max_tex_upgrades_per_frame"||key=="VI_NATIVE_lens_flares_screen_res_div_exponent"||key=="VI_NATIVE_hair_gpu_memory_budget")return false;
+        return true;
     }
-    private void RestoreNativePerformancePreset(){
-        if(presetDlss==null){status.Text="No preset backup in this launcher session.";return;}
-        SelectValue(dlss,presetDlss);SelectValue(advancedChoices["LARP_TEXTURE_DETAIL"],presetTexture);
-        presetDlss=presetTexture=null;status.Text="Previous rendering settings restored.";
+    private void SelectQualityGroup(string group){
+        foreach(var pair in qualityGroups)pair.Value.Visible=pair.Key==group;
+        foreach(var pair in qualityTabs)SelectTab(pair.Value,pair.Key==group);
     }
-    private void SetShaderHeap(int mb){
-        if(busy||Process.GetProcessesByName("VI-Engine").Length!=0){MessageBox.Show(this,"Close the game before changing the NVIDIA driver profile.");return;}
-        if(MessageBox.Show(this,"Set the NVIDIA shader heap to "+mb+" MiB for VI? Windows will request administrator approval.","VI / NVIDIA profile",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-        try{Process.Start(new ProcessStartInfo(ViRuntime.EnginePath,"nv-profile --mb "+mb+" --exe game_scarlett_master.exe"){UseShellExecute=true,Verb="runas",WorkingDirectory=Path.GetDirectoryName(ViRuntime.EnginePath)});}
-        catch(Exception e){ShowError(e);}
+    private void UpdateQualityPreset(){
+        if(updatingQuality)return;
+        updatingQuality=true;
+        try{SelectValue(quality,ViQuality.Detect(ReadAdvancedChoices()));}finally{updatingQuality=false;}
     }
-
-    private void ApplyCompatibilitySettings()
-    {
-        if(MessageBox.Show(this,"Use the VI compatibility profile with a 60 FPS cap, game-default streaming budget, gain 1, reverb on, default recording threads, full pipeline waits and DXC 1.9 shaders? DXC 1.9 uses an independent cache. Native FSR/DLSS FG stays hardware-dependent.","VI - Compatibility profile",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-        SelectValue(fps,"60");
-        foreach(var pair in ViRuntime.ViCompatibilityProfile())SelectValue(advancedChoices[pair.Key],pair.Value);
-        UpdateFramegenChoices();
-        status.Text="VI compatibility settings selected. Save to apply at next launch.";
+    private void ApplyQualitySelection(){
+        if(updatingQuality||syncingSettings)return;string preset=Value(quality);
+        if(preset==null)return;
+        if(preset=="custom"){UpdateQualityPreset();return;}
+        updatingQuality=true;
+        try{
+            ViQuality.Apply(startupOptions,preset);
+            foreach(var q in ViQuality.Rows){ComboBox box;if(advancedChoices.TryGetValue(q.Key,out box))SelectValue(box,startupOptions[q.Key]);}
+            status.Text="Quality: "+quality.Text+". "+ViQuality.Rows.Length+" settings selected. Save or Play to apply.";
+        }finally{updatingQuality=false;}
+        ShowDetail(quality);
     }
-
-    private void ResetRenderingDefaults()
-    {
-        var defaults = new ViSettings();
-        SelectValue(profile,defaults.Profile);
-        SetResolutions(defaults.Resolution);
-        SelectValue(dlss,defaults.Dlss);
-        SelectValue(framegenType,defaults.FramegenType);
-        UpdateFramegenChoices();
-        SelectValue(framegen,defaults.Framegen.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        SelectValue(fps,defaults.Fps.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        framegenReady.Checked = defaults.FramegenReady;
-        nightFillToggle.Checked = defaults.NightFill;
-        foreach (var spec in ViOptionSpec.All) SelectValue(advancedChoices[spec.Key],spec.Default);
-        UpdateFramegenChoices();
-        status.Text = "Rendering defaults restored. Save settings to keep them.";
+    private void BuildControlPreferences(){
+        var tabs=ButtonRow();tabs.Padding=new Padding(22,8,22,0);tabs.WrapContents=true;
+        var mapping=MenuTab("KEY MAPPING");var input=MenuTab("INPUT / CAMERA");var native=MenuTab("NATIVE BINDINGS");
+        tabs.Controls.Add(mapping);tabs.Controls.Add(input);tabs.Controls.Add(native);
+        Action<int> select=page=>{
+            mappingPage.Visible=page==0;inputPage.Visible=page==1;nativeBindingsPage.Visible=page==2;
+            SelectTab(mapping,page==0);SelectTab(input,page==1);SelectTab(native,page==2);
+        };
+        mapping.Click+=(o,e)=>select(0);input.Click+=(o,e)=>select(1);native.Click+=(o,e)=>select(2);
+        var outer=PageList(inputPage);
+        AddGroup(outer,0,"MOUSE & CAMERA","LARP_MOUSE_CAMERA","LARP_MAP_MOUSE","LARP_MOUSE_INVERT_Y","LARP_WHEEL_SCROLL_INVERT","VI_NATIVE_first_person","VI_NATIVE_CONTROL_vehicle_auto_center","VI_NATIVE_CONTROL_keyboard_driving");
+        AddGroup(outer,1,"CONTROLLER","VI_CONTROL_LAYOUT","LARP_PROMPTS","LARP_DS_TRIGGERS","LARP_DS_LIGHTBAR");
+        BuildNativeBindingsPage();
+        mousePage.Controls.Add(inputPage);mousePage.Controls.Add(mappingPage);mousePage.Controls.Add(nativeBindingsPage);mousePage.Controls.Add(tabs);select(0);
+    }
+    private void BuildNativeBindingsPage(){
+        var outer=PageList(nativeBindingsPage);
+        var head=Section("NATIVE CONTROL LAYOUT");
+        var list=SettingsList();
+        ListRow(list,0,"Native controls profile",nativeProfile,"The same Modern, Classic and Custom layouts available in F1. Selecting a preset replaces native bindings, not the VI controller mapping.");
+        SelectValue(nativeProfile,ViNativeControls.Profile(nativeBindings));
+        head.Controls.Add(list,0,1);
+        var buttons=ButtonRow();buttons.WrapContents=true;
+        AddAction(buttons,"Use native layout",()=>{
+            SelectValue(advancedChoices["VI_CONTROL_LAYOUT"],"native");
+            status.Text="Native controls selected for next launch.";
+        });
+        AddAction(buttons,"Reset Modern PC",()=>ResetNativeBindings(false));
+        AddAction(buttons,"Reset Standard FPS",()=>ResetNativeBindings(true));
+        head.Controls.Add(buttons,0,2);
+        var note=Caption("Native bindings are independent of VI's controller diagram. The selected key-binding layout determines which editor F1 shows in-game.");
+        note.MaximumSize=new Size(850,0);head.Controls.Add(note,0,3);outer.Controls.Add(head,0,0);
+        nativeProfile.SelectedIndexChanged+=(o,e)=>{
+            if(syncingSettings)return;
+            string wanted=Value(nativeProfile);
+            if(wanted==null||wanted==ViNativeControls.Profile(nativeBindings))return;
+            if(wanted!="custom"&&MessageBox.Show(this,"Replace the native bindings with this preset?","VI / Native controls",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){
+                RefreshNativeBindings();return;
+            }
+            ViNativeControls.ApplyProfile(nativeBindings,wanted);if(wanted!="custom")nativePresetChanged=true;RefreshNativeBindings();
+        };
+        var card=Section("ACTION BINDINGS");
+        var grid=Grid(3);grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,54));grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,34));grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,12));
+        int i=0;
+        foreach(var row in ViNativeControls.Rows){
+            var label=new Label{Text=row.Label,AutoSize=false,Height=38,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Foreground,Font=new Font("Verdana",10),Padding=new Padding(10,0,0,0),Margin=new Padding(0,3,0,3)};
+            var bind=ActionButton(NativeBindingLabel(row));bind.Dock=DockStyle.Top;bind.AccessibleName=row.Label;nativeBindingButtons[row.Key]=bind;
+            help.SetToolTip(bind,row.Help+" Click to bind a key or mouse button.");
+            bind.Click+=(o,e)=>{
+                int key=ReadBinding(this,row.Label);
+                if(key==0)return;
+                if(ViNativeControls.Reserved(key)){status.Text="This hotkey is reserved by VI.";return;}
+                ViNativeControls.Bind(nativeBindings,row,key);RefreshNativeBindings();
+            };
+            var clear=ActionButton("Clear");clear.Dock=DockStyle.Top;clear.AccessibleName="Clear "+row.Label;
+            clear.Click+=(o,e)=>{ViNativeControls.Bind(nativeBindings,row,null);RefreshNativeBindings();};
+            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));grid.Controls.Add(label,0,i);grid.Controls.Add(bind,1,i);grid.Controls.Add(clear,2,i);i++;
+        }
+        card.Controls.Add(grid,0,1);outer.Controls.Add(card,0,1);
+    }
+    private string NativeBindingLabel(ViNativeControls.Row row){
+        string raw=ViNativeControls.Value(row,nativeBindings);
+        if(String.Equals(raw,"none",StringComparison.OrdinalIgnoreCase)||String.Equals(raw,"unbound",StringComparison.OrdinalIgnoreCase))return "Unbound";
+        return String.Join(", ",raw.Split(',').Select(v=>{
+            int key;string t=v.Trim();
+            return t.StartsWith("0x",StringComparison.OrdinalIgnoreCase)&&Int32.TryParse(t.Substring(2),NumberStyles.HexNumber,CultureInfo.InvariantCulture,out key)?BindingName(key):t;
+        }));
+    }
+    private void RefreshNativeBindings(){
+        bool was=syncingSettings;syncingSettings=true;
+        try{
+            SelectValue(nativeProfile,ViNativeControls.Profile(nativeBindings));
+            foreach(var row in ViNativeControls.Rows){Button b;if(nativeBindingButtons.TryGetValue(row.Key,out b))b.Text=NativeBindingLabel(row);}
+        }finally{syncingSettings=was;}
+    }
+    private void ResetNativeBindings(bool standard){
+        if(MessageBox.Show(this,"Restore this native control preset, including mouse sensitivity and camera defaults?","VI / Native controls",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        ViNativeControls.Reset(nativeBindings,standard);nativePresetChanged=true;
+        lookSlider.Value=100;aimSlider.Value=100;mouseSensitivity=100;mouseAimSensitivity=100;
+        mouseKeyboard.Checked=SelectedOption("VI_MOUSE_CAPTURE")!="0";
+        SelectValue(advancedChoices["LARP_MOUSE_INVERT_Y"],"0");
+        SelectValue(advancedChoices["LARP_WHEEL_SCROLL_INVERT"],"0");
+        SelectValue(advancedChoices["VI_NATIVE_CONTROL_vehicle_auto_center"],"1");
+        RefreshNativeBindings();
     }
 
     private void BuildSavesPage()
@@ -1330,36 +1438,40 @@ internal sealed class VisionLauncher : Form
         savesPage.Controls.Add(outer);
     }
 
-    private void BuildDebugPage()
-    {
-        var tools = Grid(2);
-        tools.Padding = new Padding(22, 10, 22, 6);
-        for (int column = 0; column < tools.ColumnCount; column++)
-            tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / tools.ColumnCount));
-
-        tools.Controls.Add(DebugCard("Runtime log", "VI writes detailed runtime logs; F1 opens VI live settings; F2 toggles FG; F3 or F6 toggles mouse capture; F10 toggles FPS; F1 is the only settings menu.", async () => await Run(
-            "Starting VI with runtime logging.", "VI started; logs are in the VI log folder.",
-            ViRuntime.PlayDiagnostics, true)), 0, 0);
-        var logs = DebugCard("Open logs", "View launch and shader preparation logs.", OpenLogs);
-        logs.Margin = Padding.Empty;
-        tools.Controls.Add(logs, 1, 0);
-        debugPage.Controls.Add(tools);
-    }
-
-    private static TableLayoutPanel DebugCard(string title, string description, Action click)
-    {
-        var card = Card(1);
-        card.Dock = DockStyle.Fill;
-        card.Margin = new Padding(0, 0, 10, 0);
-        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        var button = AddAction(card, title, click);
-        button.Dock = DockStyle.Fill;
-        button.Margin = new Padding(0, 0, 0, 8);
-        var note = Caption(description);
-        note.Dock = DockStyle.Fill;
-        note.Margin = Padding.Empty;
-        card.Controls.Add(note, 0, 1);
-        return card;
+    private void BuildDebugPage(){
+        debugPage.AutoScroll=true;
+        var outer=PageList(debugPage);
+        BuildPaths(outer);
+        var platform=Section("GAME PROFILE");var settings=SettingsList();
+        ListRow(settings,0,"Console profile",profile,"Choose the console profile. All listed resolutions use the native output path; non-1080p local Series X modes are experimental.");
+        platform.Controls.Add(settings,0,1);outer.Controls.Add(platform,0,1);
+        var cache=Section("LOCAL PIPELINE CACHE");
+        var tools=ButtonRow();tools.WrapContents=true;
+        AddAction(tools,"Prepare / verify cache",async()=>await Run("Verifying all local startup pipelines.","Pipeline cache verified.",ViRuntime.CompileShaders));
+        AddAction(tools,"Cache location",ChooseCacheLocation);
+        AddAction(tools,"Open logs",OpenLogs);
+        AddAction(tools,"Sync from game",()=>{
+            try{
+                var latest=ViRuntime.Load();
+                var merged=openedSettings==null?latest:ViRuntime.MergeLiveSettings(openedSettings,ReadSettings(),latest);
+                if(nativePresetChanged)merged.NativeBindings=ViNativeControls.Copy(nativeBindings);
+                var baseline=ViRuntime.CopySettings(latest);
+                ApplySavedLiveSettings(merged);
+                openedSettings=baseline;
+                status.Text="F1 settings loaded. Unsaved launcher edits retained.";
+            }catch(Exception e){ShowError(e);}
+        });
+        cache.Controls.Add(tools,0,1);outer.Controls.Add(cache,0,2);
+        AddGroup(outer,3,"MEMORY & FRAME PACING","VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB","LARP_PIPELINE_WAIT_MS","LARP_PRELOAD_THREADS","VI_NATIVE_async_compute_enabled","VI_NATIVE_transfer_queues_enabled");
+        var perf=Section("ENGINE OPTIMIZATIONS");var grid=SettingsList();int row=0;
+        foreach(string key in new[]{"LARP_HEAP_AHEAD","LARP_COPY_SLABS","LARP_ONE_MAKER","LARP_BUFFER_AHEAD","LARP_TEXTURE_AT_CACHE","LARP_COPY_MEMO","LARP_DYNAMIC_DEPTH_BIAS","LARP_SETTLE_AT_PRESENT","LARP_CULL_FIRST","LARP_KEEP_DRAWN_PIPELINES","LARP_SUBRENDER_WORKERS"})ListExtra(grid,row++,key);
+        if(ViRuntime.HasNvidia)ListExtra(grid,row++,"LARP_DRIVER_CACHE_TRIM");
+        if(!ViRuntime.Hardware.Known||ViRuntime.Hardware.Wave32)ListExtra(grid,row++,"LARP_TILE_ALLOC_PATCH");
+        if(ViRuntime.HasNvidia&&(!ViRuntime.Hardware.Known||!ViRuntime.Hardware.Upload))ListExtra(grid,row++,"VI_NATIVE_nvapi_cvv");
+        perf.Controls.Add(grid,0,1);outer.Controls.Add(perf,0,4);
+        var launch=Section("LAUNCH");var opts=Grid(1);opts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        opts.Controls.Add(closeOnLaunch,0,0);opts.Controls.Add(boosterEnabled,0,1);opts.Controls.Add(boosterOptions,0,2);
+        boosterOptions.Click+=(o,e)=>EditBooster();launch.Controls.Add(opts,0,1);outer.Controls.Add(launch,0,5);
     }
 
     private void OpenPreparationWindow()
@@ -1430,71 +1542,72 @@ internal sealed class VisionLauncher : Form
         }
     }
 
-    private void SetResolutions(string selected)
-    {
-        bool seriesS = Value(profile) == "series-s";
+    private void SetResolutions(string selected){
         resolution.BeginUpdate();
-        try {
+        try{
             resolution.Items.Clear();
-            resolution.Items.Add(new Option("1080p", "1080"));
-            resolution.Items.Add(new Option("720p", "s-720"));
-            resolution.Items.Add(new Option("1440p", "s-1440"));
-            if(!seriesS)resolution.Items.Add(new Option("4K", "4k"));
-            if(selected=="1440"||selected=="1080to1440")selected="s-1440";
-            if(seriesS&&selected=="4k")selected="s-1440";
-            SelectValue(resolution,selected??"1080");
-        } finally { resolution.EndUpdate(); }
+            foreach(var mode in ViRuntime.OutputModes)resolution.Items.Add(new Option(mode[2],mode[0]));
+            SelectValue(resolution,ViRuntime.ResolutionKey(selected));
+        }finally{resolution.EndUpdate();}
     }
 
-    private void UpdateControllerChoices()
-    {
-        bool on=Value(advancedChoices["LARP_DS_TRIGGERS"])=="1";
-        foreach(string key in new[]{"LARP_DS_LIGHTBAR"}) { ComboBox box; if(advancedChoices.TryGetValue(key,out box))box.Enabled=on; }
-    }
-
-    private void UpdateFramegenChoices()
-    {
-        bool supported = ViRuntime.SupportsFramegen(Value(resolution), Value(dlss));
-        framegen.Enabled = framegenType.Enabled = framegenReady.Enabled = supported;
-        help.SetToolTip(dlss, supported ? null : "Frame generation requires an active external upscaler.");
-        int max = ViRuntime.MaxFg(Value(framegenType));
-        // Rebuild only when the allowed values change, avoiding a recursive event.
-        int wanted = framegen.SelectedItem == null ? 0 : Number(framegen);
-        if (framegen.Items.Count != max)
-        {
-            if (updatingFramegen) return;
-            updatingFramegen = true;
-            try {
-                framegen.Items.Clear();
-                framegen.Items.Add(new Option("Off","0"));
-                for (int n=2; n<=max; ++n) framegen.Items.Add(new Option(n+"x",n.ToString(CultureInfo.InvariantCulture)));
-                SelectValue(framegen, Math.Min(wanted,max).ToString(CultureInfo.InvariantCulture));
-            } finally { updatingFramegen = false; }
-        }
-        else if (wanted > max) SelectValue(framegen,max.ToString(CultureInfo.InvariantCulture));
-        ComboBox model;
-        if (advancedChoices.TryGetValue("VI_DLSS_PRESET",out model)) model.Enabled = Value(dlss) != "off";
+    private void UpdateFramegenChoices(){
+        bool supported=ViRuntime.SupportsFramegen(Value(resolution),Value(dlss));
+        if(updatingFramegen)return;
+        updatingFramegen=true;
+        try{
+            int max=ViRuntime.MaxFg(Value(framegenType),SelectedOption("LARP_MFG_UNLOCKER")=="1");
+            int wanted=framegen.SelectedItem==null?0:Number(framegen);
+            if(framegen.Items.Count!=max){
+                framegen.Items.Clear();framegen.Items.Add(new Option("Off","0"));
+                for(int n=2;n<=max;n++)framegen.Items.Add(new Option(n+"x",n.ToString(CultureInfo.InvariantCulture)));
+                SelectValue(framegen,Math.Min(wanted,max).ToString(CultureInfo.InvariantCulture));
+            }else if(wanted>max)SelectValue(framegen,max.ToString(CultureInfo.InvariantCulture));
+            framegen.Enabled=framegenType.Enabled=framegenReady.Enabled=supported;
+            ShowRow(framegen,supported);ShowRow(framegenType,supported);
+            if(framegenHotkeyPanel!=null)framegenHotkeyPanel.Visible=supported;
+            if(fgUnavailable!=null)fgUnavailable.Visible=!supported;
+            bool dlssFg=supported&&(Value(framegenType)=="dlss"||Value(framegenType)=="auto"&&ViRuntime.NativeDlssFg);
+            ShowOption("LARP_FG_BACKEND",dlssFg);
+            ShowOption("LARP_MFG_UNLOCKER",dlssFg);
+            ShowOption("VI_DLSS_PRESET",ViRuntime.IsDlss(Value(dlss)));
+            ShowOption("VI_NATIVE_upscaler_sharpening",supported);
+            ShowOption("VI_NATIVE_scaling_mode",!supported);
+            ShowOption("VI_NATIVE_taa",!supported);
+        }finally{updatingFramegen=false;}
         UpdateAdvancedDependencies();
     }
-
-    private void UpdateAdvancedDependencies()
-    {
-        ComboBox thin, asyncSubmit, capture;
-        if (advancedChoices.TryGetValue("VICTORY_THIN",out thin) &&
-            advancedChoices.TryGetValue("VICTORY_ASYNC_SUBMIT",out asyncSubmit)) {
-            bool usesThin = Value(thin) == "1";
-            bool requiresAsync = !usesThin && ViRuntime.SupportsFramegen(Value(resolution),Value(dlss)) &&
-                (framegenReady.Checked || framegen.SelectedItem != null && Number(framegen) >= 2);
-            if (requiresAsync) SelectValue(asyncSubmit,"1");
-            asyncSubmit.Enabled = !usesThin && !requiresAsync;
-            help.SetToolTip(asyncSubmit,usesThin ? "Thin lists already provide async submission." :
-                requiresAsync ? "Required for frame generation when Thin lists are off." :
-                "Asynchronous submissions without Thin command lists.");
+    private void UpdateAdvancedDependencies(){
+        ComboBox capture;
+        if(advancedChoices.TryGetValue("VI_MOUSE_CAPTURE",out capture)){
+            bool mouseLook=mouseKeyboard.Checked&&Value(capture)!="0";
+            lookSlider.Enabled=aimSlider.Enabled=mouseLook;
+            if(lookSlider.Parent!=null)lookSlider.Parent.Visible=mouseLook;
+            if(aimSlider.Parent!=null)aimSlider.Parent.Visible=mouseLook;
         }
-        if (advancedChoices.TryGetValue("VI_MOUSE_CAPTURE",out capture)) {
-            bool mouseLook = mouseKeyboard.Checked && Value(capture) != "0";
-            lookSlider.Enabled = aimSlider.Enabled = mouseLook;
+        ComboBox blur;
+        if(advancedChoices.TryGetValue("VI_NATIVE_motion_blur",out blur)){
+            bool on=Value(blur)!="off";
+            ShowOption("VI_NATIVE_motion_blur_limit",on);ShowOption("VI_NATIVE_motion_blur_scale",on);
         }
+        var hw=ViRuntime.Hardware;
+        ShowOption("LARP_DLSS_RR",ViRuntime.IsDlss(Value(dlss))&&(!hw.Known||hw.Dxr));
+        ShowOption("LARP_DYNAMIC_DEPTH_BIAS",!hw.Known||hw.DepthBias);
+        ShowOption("VI_NATIVE_vrs_enabled",!hw.Known||hw.Vrs);
+        foreach(string k in new[]{"VI_NATIVE_rt_directional_shadows","VI_NATIVE_rt_local_shadows","VI_NATIVE_rt_lod_light_shadows","VI_NATIVE_rt_dynamic_shadows","VI_NATIVE_bvh_quality"})
+            ShowOption(k,!hw.Known||hw.Dxr);
+        bool wide=Value(resolution)=="uw-1440"||Value(resolution)=="sw-1440";
+        ShowOption("VI_NATIVE_hud_placement",true);
+        ShowOption("VI_NATIVE_hud_scale",true);
+        ShowOption("LARP_STRETCH",wide);
+        ShowOption("VI_NATIVE_sync_interval",Value(fps)=="0");
+        bool hdr=SelectedOption("LARP_HDR")=="1";
+        ShowOption("LARP_HDR_PAPER_WHITE",hdr);
+        ShowOption("LARP_HDR_MAX_NITS",hdr);
+        string perf=SelectedOption("VI_PERF_SIZE");
+        foreach(string k in new[]{"LARP_PANEL_CORNER","LARP_PANEL_SCALE","LARP_PANEL_OPACITY","LARP_PANEL_COLOR"})ShowOption(k,perf!="0");
+        ShowOption("LARP_PANEL_SMALL_DETAIL",perf=="1");
+        ShowOption("LARP_DS_LIGHTBAR",SelectedOption("LARP_DS_TRIGGERS")!="0");
     }
 
     private ViSettings ReadSettings()
@@ -1510,13 +1623,14 @@ internal sealed class VisionLauncher : Form
             PrestartVersion = 1,
             FpsHud = Value(advancedChoices["VI_PERF_SIZE"]) != "0",
             CacheDirectory = cacheDirectory,
-            NightFill = nightFillToggle.Checked,
+            NightFill = false,
             AdvancedOptions = ReadAdvancedChoices(),
             CloseOnLaunch = closeOnLaunch.Checked,
             FocusPlayOnStart = focusPlay.Checked,
             FramegenReady = framegenReady.Checked && ViRuntime.SupportsFramegen(Value(resolution),Value(dlss)),
             MouseKeyboard = mouseKeyboard.Checked,
             MouseBindings = mouseBindings,
+            NativeBindings = nativeBindings,
             MouseSensitivity = mouseSensitivity,
             MouseAimSensitivity = mouseAimSensitivity,
             RevalidateGameDirectory = revalidateGame.Checked,
@@ -1532,11 +1646,40 @@ internal sealed class VisionLauncher : Form
         return Run("Preparing VI pipelines before opening the game.", "Game started.", ViRuntime.Play, true);
     }
 
+    private ViSettings SettingsForSave(){
+        var draft=ReadSettings();
+        var merged=openedSettings==null?draft:ViRuntime.MergeLiveSettings(openedSettings,draft,ViRuntime.Load());
+        if(nativePresetChanged)merged.NativeBindings=ViNativeControls.Copy(draft.NativeBindings);
+        return merged;
+    }
+    private void ApplySavedLiveSettings(ViSettings s){
+        syncingSettings=true;updatingQuality=true;
+        try{
+            SelectNumber(fps,s.Fps,1,999," FPS");
+            SelectValue(framegenType,s.FramegenType);
+            SelectNumber(framegen,s.Framegen,3,6,"x (saved)");
+            mouseKeyboard.Checked=s.MouseKeyboard;
+            mouseSensitivity=s.MouseSensitivity;mouseAimSensitivity=s.MouseAimSensitivity;
+            lookSlider.Value=Math.Max(lookSlider.Minimum,Math.Min(lookSlider.Maximum,s.MouseSensitivity??100));
+            aimSlider.Value=Math.Max(aimSlider.Minimum,Math.Min(aimSlider.Maximum,s.MouseAimSensitivity??100));
+            foreach(var pair in s.AdvancedOptions){
+                startupOptions[pair.Key]=pair.Value;ComboBox box;
+                if(advancedChoices.TryGetValue(pair.Key,out box))SelectValue(box,pair.Value);
+            }
+            mouseBindings=LimitBindingSlots(s.MouseBindings);RefreshMouseBindings();
+            nativeBindings=ViNativeControls.Copy(s.NativeBindings);RefreshNativeBindings();
+        }finally{updatingQuality=false;syncingSettings=false;}
+        UpdateFramegenChoices();UpdateQualityPreset();
+        openedSettings=ViRuntime.CopySettings(ReadSettings());
+    }
     private void SaveSettings()
     {
         try {
-            ViRuntime.Save(ReadSettings());
-            status.Text = "Settings saved.";
+            var settings=SettingsForSave();
+            ViRuntime.Save(settings);
+            nativePresetChanged=false;
+            ApplySavedLiveSettings(settings);
+            status.Text = "Settings saved; F1 preferences synchronized.";
         } catch (Exception error) {
             ShowError(error);
         }
@@ -1546,9 +1689,11 @@ internal sealed class VisionLauncher : Form
     {
         if (busy) return;
 
-        ViSettings settings = ReadSettings();
+        ViSettings settings = SettingsForSave();
         try {
             ViRuntime.Save(settings);
+            nativePresetChanged=false;
+            ApplySavedLiveSettings(settings);
         } catch (Exception error) {
             ShowError(error);
             return;
@@ -1593,7 +1738,7 @@ internal sealed class VisionLauncher : Form
     private void SetBusy(bool active)
     {
         busy = active;
-        graphicsPage.Enabled = mousePage.Enabled = advancedPage.Enabled = savesPage.Enabled = debugPage.Enabled = actions.Enabled = !active;
+        graphicsPage.Enabled = mousePage.Enabled = advancedPage.Enabled = framesPage.Enabled = savesPage.Enabled = debugPage.Enabled = actions.Enabled = !active;
         UpdateControllerPolling(ActiveForm == this);
         string discard;while(progressUpdates.TryDequeue(out discard)){}
         progress.Visible = active;
@@ -1907,12 +2052,12 @@ internal sealed class VisionLauncher : Form
                 using(var fill=new LinearGradientBrush(ClientRectangle,selected?Selection:Field,selected?Color.FromArgb(213,162,212):Field,0f))
                     graphics.FillRectangle(fill,ClientRectangle);
                 if(SelectedIndex>=0){
-                    string count=(SelectedIndex+1)+" / "+Items.Count;
-                    int countWidth=TextRenderer.MeasureText(count,Font).Width;
+                    string count=Items.Count>1?(SelectedIndex+1)+" / "+Items.Count:"";
+                    int countWidth=Items.Count>1?TextRenderer.MeasureText(count,Font).Width:0;
                     TextRenderer.DrawText(graphics,GetItemText(SelectedItem),Font,new Rectangle(8,0,Math.Max(0,Width-countWidth-52),Height),ink,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
                     TextRenderer.DrawText(graphics,count,Font,new Rectangle(Math.Max(0,Width-countWidth-40),0,countWidth,Height),ink,TextFormatFlags.VerticalCenter|TextFormatFlags.Right);
                 }
-                using(var arrow=new Pen(ink,1.8f)){
+                if(Items.Count>1&&Enabled)using(var arrow=new Pen(ink,1.8f)){
                     graphics.DrawLines(arrow,new[]{new Point(Width-25,y-4),new Point(Width-29,y),new Point(Width-25,y+4)});
                     graphics.DrawLines(arrow,new[]{new Point(Width-15,y-4),new Point(Width-11,y),new Point(Width-15,y+4)});
                 }

@@ -1209,10 +1209,15 @@ fn vi_choice_available(def: &Setting, choice: &str) -> bool {
     true
 }
 
+// These title fields have no identified reader and cannot serve as real
+// graphics settings. Preserve existing file values, but do not expose them.
+fn vi_has_effect(key:&str)->bool{
+    !matches!(key,"desired_fps"|"graphics_quality_preset"|"texture_quality"|"sharpen_intensity")
+}
 pub(crate) fn vi_live_options() -> Vec<ViLiveOption> {
     let guard = state();
     let Some(s) = guard.as_ref() else { return Vec::new(); };
-    s.opts.iter().filter(|o| o.def.when == When::Now && o.def.target != Target::FrameGeneration)
+    s.opts.iter().filter(|o| o.def.when == When::Now && o.def.target != Target::FrameGeneration && vi_has_effect(o.def.key))
         .map(|o| {
             let raw = o.env.as_ref().map(|(v,_)| v.clone())
                 .unwrap_or_else(|| o.wanted.map_or("default".to_owned(), |i| o.def.choices[i].text.to_owned()));
@@ -1238,6 +1243,7 @@ pub(crate) fn vi_set_live(key: &str, value: &str) -> Result<String,String> {
     let i=s.opts.iter().position(|o|o.def.key==key).ok_or("Unknown setting")?;
     let o=&s.opts[i];
     let def=o.def;
+    if !vi_has_effect(key){return Err("No identified title reader for this setting".into());}
     if !vi_live_here(o,s.live) || (def.target.in_block() && !s.applied) {
         return Err("Not live on this run. Change in VI Settings before launch.".into());
     }

@@ -219,8 +219,8 @@ fn chosen() -> Generator {
         2 => Generator::Fsr,
         3 => Generator::Mvfg,
         4 => Generator::Ditto,
-        _ if !can(Generator::Dlss) && can(Generator::Fsr) => Generator::Fsr,
-        _ => Generator::Dlss,
+        _ => [Generator::Dlss,Generator::Fsr,Generator::Mvfg,Generator::Ditto]
+            .into_iter().find(|&g|can(g)).unwrap_or(Generator::Dlss),
     }
 }
 
@@ -248,7 +248,7 @@ pub fn vi_generator_available(which: Option<u32>) -> bool {
         Some(2) => offered_by(Generator::Fsr).is_ok(),
         Some(3) => offered_by(Generator::Mvfg).is_ok(),
         Some(4) => offered_by(Generator::Ditto).is_ok(),
-        None => offered_by(Generator::Dlss).is_ok() || offered_by(Generator::Fsr).is_ok(),
+        None => Generator::ALL.into_iter().any(|g|offered_by(g).is_ok()),
         _ => false,
     }
 }

@@ -134,6 +134,8 @@ enum Command {
         #[arg(last = true)]
         title_args: Vec<String>,
     },
+    /// Query the actual selected host GPU and D3D12 features without starting a title.
+    HardwareInfo,
     /// Show the paths the environment gives (`LARP_GAME_DIR`,
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
@@ -269,6 +271,7 @@ fn main() -> Result<()> {
                 &title_args,
             )
         }
+        Command::HardwareInfo => {println!("{}",larp_hle::vi_hardware_info()?);Ok(())},
         Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),
         #[cfg(windows)]

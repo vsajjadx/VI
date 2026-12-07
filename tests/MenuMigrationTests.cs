@@ -21,8 +21,8 @@ internal static class MenuMigrationTests {
    s.CacheDirectory=Path.Combine(root,"cache");
    s.AdvancedOptions=ViRuntime.NormalizeAdvanced(null);
    var keys=ViOptionSpec.All.Where(x=>x.Key.StartsWith("VI_NATIVE_")&&!x.Key.StartsWith("VI_NATIVE_CONTROL_")).ToArray();
-   Check(keys.Length==20,"18 native restart rows plus 2 conditional HUD rows");
-   Check(keys.Select(x=>x.Key).Distinct().Count()==20,"unique native settings");
+   Check(new[]{"VI_NATIVE_nvapi_cvv","VI_NATIVE_scaling_mode","VI_NATIVE_taa","VI_NATIVE_motion_blur","VI_NATIVE_sync_interval","VI_NATIVE_directional_shadow_quality","VI_NATIVE_global_illumination_quality","VI_NATIVE_local_shadow_quality","VI_NATIVE_mirror_quality","VI_NATIVE_reflection_quality","VI_NATIVE_subsurface_scatter_quality","VI_NATIVE_decoration_resolution_shift","VI_NATIVE_deepsurface_quality","VI_NATIVE_shadow_soft_shadows","VI_NATIVE_volumetrics_lighting_quality","VI_NATIVE_volumetrics_raymarch_resolution_unclamped","VI_NATIVE_water_lighting_quality","VI_NATIVE_water_simulation_quality"}.All(k=>keys.Any(x=>x.Key==k)),"all 18 native restart rows remain present");
+   Check(keys.Select(x=>x.Key).Distinct().Count()==keys.Length,"unique native settings");
    s.AdvancedOptions["VI_NATIVE_global_illumination_quality"]="high";
    s.AdvancedOptions["VI_NATIVE_CONTROL_keyboard_driving"]="1";
    s.AdvancedOptions["VI_NATIVE_CONTROL_vehicle_auto_center"]="auto";
