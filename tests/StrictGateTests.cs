@@ -1,9 +1,10 @@
-﻿using System;
+using System;
 internal static class StrictGateTests{
  static int n;
  static void Check(bool v,string label){if(!v)throw new Exception(label);Console.WriteLine("PASS "+label);n++;}
  static ViPreparationGate G(string result,string disk,bool release=true,bool done=true){var g=new ViPreparationGate();if(result!=null)g.Observe(result);if(disk!=null)g.Observe(disk);if(release)g.Observe("VI_PRESTART_RELEASE");if(done)g.Observe("VI_PRESTART_ONLY_DONE");return g;}
  static void Main(){
+ ViRuntime.ProfileOverride=null;ViRuntime.KeepIntro=false;
  string ok="VI_PRESTART_RESULT total=83757 ready=83757 existing_failures=0 unexpected_failures=0 pending=0";
  string disk="VI_PRESTART_CACHE loaded=80000 compiled=3757 written=3757 pending=0 write_failed=0 no_blob=0";
  Check(G(ok,disk).Prepared(),"complete PSO and disk receipts");

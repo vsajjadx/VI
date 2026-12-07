@@ -61,27 +61,27 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_NATIVE_rt_lod_light_shadows","Ray-traced distant lights","Shadows & ray tracing","off","default","Ray-traced shadows of distant lights. Native experimental graphics setting; changes take effect on next launch.","default","Game default","off","off","on","on"),
         new ViOptionSpec("VI_NATIVE_rt_dynamic_shadows","Ray-traced moving shadows","Shadows & ray tracing","on","default","Ray-traced shadows of moving objects. Native experimental graphics setting; changes take effect on next launch.","default","Game default","off","off","on","on"),
         new ViOptionSpec("VI_NATIVE_texture_streaming_quality","Texture streaming quality","Textures & streaming","default","default","Quality of texture streaming. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
-        new ViOptionSpec("VI_NATIVE_max_tex_upgrades_per_frame","Texture upgrades a frame","Textures & streaming","default","default","Texture detail upgrades the streamer makes a frame at most. Native experimental graphics setting; changes take effect on next launch.","default","Game default","1","1","2","2","5","5","10","10","20","20","40","40"),
-        new ViOptionSpec("VI_NATIVE_ped_max_texture_quality","People texture limit","Textures & streaming","default","default","Highest texture quality of people. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
-        new ViOptionSpec("VI_NATIVE_ped_prop_max_texture_quality","People props texture limit","Textures & streaming","default","default","Highest texture quality of people's props. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
-        new ViOptionSpec("VI_NATIVE_vehicle_max_texture_quality","Vehicle texture limit","Textures & streaming","default","default","Highest texture quality of vehicles. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
-        new ViOptionSpec("VI_NATIVE_weapon_max_texture_quality","Weapon texture limit","Textures & streaming","default","default","Highest texture quality of weapons. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_global","Texture distance, all","Textures & streaming","default","default","Texture detail distance scale, all textures. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_mat_high","Texture distance, high mat.","Textures & streaming","default","default","Texture detail distance scale, high-detail materials. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.0625","0.0625","0.125","0.125","0.1875","0.1875","0.25","0.25","0.375","0.375","0.5","0.5","1","1"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_mat_med","Texture distance, medium mat.","Textures & streaming","default","default","Texture detail distance scale, medium-detail materials. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.125","0.125","0.25","0.25","0.375","0.375","0.5","0.5","0.75","0.75","1","1","2","2"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_mat_low","Texture distance, low mat.","Textures & streaming","default","default","Texture detail distance scale, low-detail materials. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_buildings","Texture distance, buildings","Textures & streaming","default","default","Texture detail distance scale, buildings. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_objects","Texture distance, objects","Textures & streaming","default","default","Texture detail distance scale, objects. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_hd","Texture distance, HD models","Textures & streaming","default","default","Texture detail distance scale, high-detail models. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_orphan_hd","Texture distance, lone HD","Textures & streaming","default","default","Texture detail distance scale, high-detail models without a parent. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_lod","Texture distance, distant","Textures & streaming","default","default","Texture detail distance scale, distant models. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.5","0.5","1","1","1.5","1.5","2","2","3","3","4","4","8","8"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_slod1","Texture distance, far 1","Textures & streaming","default","default","Texture detail distance scale, far models, level 1. Native experimental graphics setting; changes take effect on next launch.","default","Game default","1","1","2","2","3","3","4","4","6","6","8","8","16","16"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_slod2","Texture distance, far 2","Textures & streaming","default","default","Texture detail distance scale, far models, level 2. Native experimental graphics setting; changes take effect on next launch.","default","Game default","2","2","4","4","6","6","8","8","12","12","16","16","32","32"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_slod3","Texture distance, far 3","Textures & streaming","default","default","Texture detail distance scale, far models, level 3. Native experimental graphics setting; changes take effect on next launch.","default","Game default","4","4","8","8","12","12","16","16","24","24","32","32","64","64"),
-        new ViOptionSpec("VI_NATIVE_tex_lod_scale_slod4","Texture distance, far 4","Textures & streaming","default","default","Texture detail distance scale, far models, level 4. Native experimental graphics setting; changes take effect on next launch.","default","Game default","8","8","16","16","24","24","32","32","48","48","64","64","128","128"),
+        new ViOptionSpec("VI_NATIVE_texture_upgrades_a_frame","Texture upgrades a frame","Textures & streaming","default","default","Texture detail upgrades the streamer makes a frame at most. Native experimental graphics setting; changes take effect on next launch.","default","Game default","1","1","2","2","5","5","10","10","20","20","40","40"),
+        new ViOptionSpec("VI_NATIVE_people_texture_limit","People texture limit","Textures & streaming","default","default","Highest texture quality of people. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_people_props_texture_limit","People props texture limit","Textures & streaming","default","default","Highest texture quality of people's props. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_vehicle_texture_limit","Vehicle texture limit","Textures & streaming","default","default","Highest texture quality of vehicles. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_weapon_texture_limit","Weapon texture limit","Textures & streaming","default","default","Highest texture quality of weapons. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_all","Texture distance, all","Textures & streaming","default","default","Texture detail distance scale, all textures. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_high_mat","Texture distance, high mat.","Textures & streaming","default","default","Texture detail distance scale, high-detail materials. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.0625","0.0625","0.125","0.125","0.1875","0.1875","0.25","0.25","0.375","0.375","0.5","0.5","1","1"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_medium_mat","Texture distance, medium mat.","Textures & streaming","default","default","Texture detail distance scale, medium-detail materials. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.125","0.125","0.25","0.25","0.375","0.375","0.5","0.5","0.75","0.75","1","1","2","2"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_low_mat","Texture distance, low mat.","Textures & streaming","default","default","Texture detail distance scale, low-detail materials. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_buildings","Texture distance, buildings","Textures & streaming","default","default","Texture detail distance scale, buildings. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_objects","Texture distance, objects","Textures & streaming","default","default","Texture detail distance scale, objects. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_hd_models","Texture distance, HD models","Textures & streaming","default","default","Texture detail distance scale, high-detail models. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_lone_hd","Texture distance, lone HD","Textures & streaming","default","default","Texture detail distance scale, high-detail models without a parent. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_distant","Texture distance, distant","Textures & streaming","default","default","Texture detail distance scale, distant models. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.5","0.5","1","1","1.5","1.5","2","2","3","3","4","4","8","8"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_far_1","Texture distance, far 1","Textures & streaming","default","default","Texture detail distance scale, far models, level 1. Native experimental graphics setting; changes take effect on next launch.","default","Game default","1","1","2","2","3","3","4","4","6","6","8","8","16","16"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_far_2","Texture distance, far 2","Textures & streaming","default","default","Texture detail distance scale, far models, level 2. Native experimental graphics setting; changes take effect on next launch.","default","Game default","2","2","4","4","6","6","8","8","12","12","16","16","32","32"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_far_3","Texture distance, far 3","Textures & streaming","default","default","Texture detail distance scale, far models, level 3. Native experimental graphics setting; changes take effect on next launch.","default","Game default","4","4","8","8","12","12","16","16","24","24","32","32","64","64"),
+        new ViOptionSpec("VI_NATIVE_texture_distance_far_4","Texture distance, far 4","Textures & streaming","default","default","Texture detail distance scale, far models, level 4. Native experimental graphics setting; changes take effect on next launch.","default","Game default","8","8","16","16","24","24","32","32","48","48","64","64","128","128"),
         new ViOptionSpec("VI_NATIVE_tessellation","Tessellation","Geometry & detail","low","default","Tessellation level. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_grass_lod","Grass detail distance","Geometry & detail","0.5","default","Distance scale of grass detail. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
-        new ViOptionSpec("VI_NATIVE_lod_scale","Object detail distance","Geometry & detail","0.5","default","Distance scale of object detail. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
+        new ViOptionSpec("VI_NATIVE_object_detail_distance","Object detail distance","Geometry & detail","0.5","default","Distance scale of object detail. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2","4","4"),
         new ViOptionSpec("VI_NATIVE_small_cull_threshold","Small object cull size","Geometry & detail","2","default","Size under which small objects are not drawn. Native experimental graphics setting; changes take effect on next launch.","default","Game default","0","0","0.5","0.5","1","1","2","2","4","4"),
         new ViOptionSpec("VI_NATIVE_tree_quality","Tree quality","Geometry & detail","low","default","Quality of trees. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_tree_tessellation_enabled","Tree tessellation","Geometry & detail","off","default","Tessellation of trees. Native experimental graphics setting; changes take effect on next launch.","default","Game default","off","off","on","on"),
@@ -105,11 +105,11 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_NATIVE_map_msaa","Map multisampling","Water & effects","off","default","Multisampling of the map. Native experimental graphics setting; changes take effect on next launch.","default","Game default","off","off","on","on"),
         new ViOptionSpec("VI_NATIVE_vrs_enabled","Variable-rate shading","Water & effects","on","default","Variable-rate shading. Native experimental graphics setting; changes take effect on next launch.","default","Game default","off","off","on","on"),
         new ViOptionSpec("VI_NATIVE_gamma","Gamma","Display","default","default","The picture's gamma, 2.4 at the title's default of 15 (gamma x 0.0533 + 1.6).","default","Game default","0","0","1","1","2","2","3","3","4","4","5","5","6","6","7","7","8","8","9","9","10","10","11","11","12","12","13","13","14","14","15","15","16","16","17","17","18","18","19","19","20","20","21","21","22","22","23","23","24","24","25","25","26","26","27","27","28","28","29","29","30","30"),
-        new ViOptionSpec("VI_NATIVE_language","Language","Display","default","default","Display language for the menu, performance overlay and advisor. Takes effect immediately.","default","Game default","en","en","de","de","fr","fr","pl","pl","tr","tr","zh-CN","zh-CN","zh-TW","zh-TW","es","es","pt-BR","pt-BR","ru","ru"),
+        new ViOptionSpec("VI_NATIVE_language","Language","Display","default","default","Display language for the menu, performance overlay and advisor. Takes effect immediately.","default","Game default","en","en","de","de","fr","fr","pl","pl","tr","tr","zh-CN","zh-CN","zh-TW","zh-TW","es","es","pt-BR","pt-BR","ru","ru","it","Italiano"),
         new ViOptionSpec("VI_NATIVE_upscaler_sharpening","Upscaler sharpening","Display","0.2","default","Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.","default","Game default","off","off","0.1","0.1","0.2","0.2","0.3","0.3","0.4","0.4","0.5","0.5","0.6","0.6","0.7","0.7","0.8","0.8","0.9","0.9","1","1"),
         new ViOptionSpec("VI_NATIVE_motion_blur_limit","Motion blur limit","Effects","default","default","Longest blur, the limit of the motion blur's length (the title's default is 16).","default","Game default","4","4","8","8","12","12","16","16","24","24","32","32"),
         new ViOptionSpec("VI_NATIVE_motion_blur_scale","Motion blur scale","Effects","default","default","Strength of the motion blur, a factor on its length (the title's default is 1).","default","Game default","0.25","0.25","0.5","0.5","0.75","0.75","1","1","1.5","1.5","2","2"),
-        new ViOptionSpec("VI_NATIVE_manual_mip_bias","Texture level bias","Textures & streaming","default","default","Texture level bias added by hand (below 0 sharper, above 0 blurrier).","default","Game default","-2","-2","-1","-1","-0.5","-0.5","0","0","0.5","0.5","1","1"),
+        new ViOptionSpec("VI_NATIVE_texture_level_bias","Texture level bias","Textures & streaming","default","default","Texture level bias added by hand (below 0 sharper, above 0 blurrier).","default","Game default","-2","-2","-1","-1","-0.5","-0.5","0","0","0.5","0.5","1","1"),
         new ViOptionSpec("VI_NATIVE_first_person","First-person view","Controller","off","default","The view from the character's eyes, on foot and driving (the title has it, no control of its reaches it). F7 switches it too. Game build 1.0.2.1 only.","default","Game default","off","off","on","on"),
         new ViOptionSpec("VI_NATIVE_async_compute_enabled","Asynchronous compute","Performance","on","default","Lets the title run work on its asynchronous compute queue.","default","Game default","off","off","on","on"),
         new ViOptionSpec("VI_NATIVE_transfer_queues_enabled","Transfer queues","Performance","default","default","Lets the title use its transfer queues.","default","Game default","off","off","on","on"),
@@ -144,7 +144,7 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_NATIVE_mirror_quality","Mirror quality","Restart rendering","low","default","Quality of mirror reflections. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_reflection_quality","Reflection quality","Restart rendering","low","default","Quality of reflections. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_subsurface_scatter_quality","Subsurface scattering","Restart rendering","low","default","Quality of subsurface scattering (skin and the like). Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
-        new ViOptionSpec("VI_NATIVE_decoration_resolution_shift","Decoration texture shift","Restart rendering","default","default","Resolution of decoration textures, as a power-of-two shift down. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","0","0","1","1","2","2","3","3"),
+        new ViOptionSpec("VI_NATIVE_decoration_texture_shift","Decoration texture shift","Restart rendering","default","default","Resolution of decoration textures, as a power-of-two shift down. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","0","0","1","1","2","2","3","3"),
         new ViOptionSpec("VI_NATIVE_deepsurface_quality","Deep surface quality","Restart rendering","low","default","Quality of deep surfaces (snow, mud, sand that deforms). Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_shadow_soft_shadows","Soft shadows","Restart rendering","low","default","Soft shadows. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_volumetrics_lighting_quality","Volumetric lighting quality","Restart rendering","low","default","Quality of the lighting of volumetric effects. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
@@ -173,13 +173,20 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("LARP_PIPELINE_WAIT_MS","Late graphics wait budget","Performance","8","0","Original engine wait policy; 0 uses native default.","0","Native default","2","2 ms","4","4 ms","8","8 ms","16","16 ms"),
         new ViOptionSpec("LARP_PRELOAD_THREADS","Startup compile workers","Performance","default","max","Native prewarm workers; Auto respects installed RAM. Explicit worker counts can consume more RAM.","default","Auto (memory-aware)","low","Low","medium","Medium","high","High","max","Maximum","1","1","2","2","4","4","6","6","8","8","12","12","16","16","20","20","24","24","32","32"),
         new ViOptionSpec("VI_PERF_SIZE","Startup performance panel","Performance","1","1","Change it live using F1, F9 or F10.","0","Off","1","Compact FPS","2","Detailed"),
+        Toggle("LARP_KEEP_WORLD_LOAD","Keep world-load pipelines","Performance",false,false,"Retain up to 256 additional world-load pipelines under the upstream memory guard."),
+        Toggle("LARP_QUAD_PREWARM","Prewarm all quad variants","Performance",false,false,"Optional; can increase first-start compilation and memory use."),
+        new ViOptionSpec("LARP_KEPT_MIPS_MB","Retained mip cache","Memory","default","default","Override unused texture mip cache budget.","default","Auto","0","Off","128","128 MB","256","256 MB","512","512 MB","1024","1 GiB"),
         Toggle("LARP_KEEP_DRAWN_PIPELINES","Keep drawn pipelines","Performance",true,true,"Original hot drawn PSO residency."),
         new ViOptionSpec("LARP_SUBRENDER_WORKERS","Recording threads","Performance","default","default","Original engine option.","default","Default","5","5","6","6","7","7","8","8"),
         new ViOptionSpec("VI_STREAM_BUDGET_MB","Streamed texture/geometry budget","Memory","5000","2500","Native streaming budget, MB.","default","Game default","1000","1000 MB","1500","1500 MB","2000","2000 MB","2500","2500 MB","3000","3000 MB","3500","3500 MB","4000","4000 MB","4500","4500 MB","5000","5000 MB","6000","6000 MB","7000","7000 MB","8000","8000 MB","10000","10000 MB","12000","12000 MB"),
         new ViOptionSpec("VI_CARD_BUDGET_MB","VRAM budget","Memory","default","default","Native host budget, MB.","default","System budget","2048","2 GiB","3072","3 GiB","4096","4 GiB","5120","5 GiB","6144","6 GiB","7168","7 GiB","8192","8 GiB","9216","9 GiB","10240","10 GiB","12288","12 GiB","16384","16 GiB","20480","20 GiB","24576","24 GiB","32768","32 GiB","49152","48 GiB"),
         Toggle("LARP_HDR","HDR10","Compatibility",false,false,"Enable only on compatible displays."),
         new ViOptionSpec("LARP_DS_TRIGGERS","Adaptive triggers (DualSense)","Controller","auto","0","Native HID adaptive trigger effects; Auto also supports a controller connected after launch.","auto","Auto","1","On","0","Off"),
-        new ViOptionSpec("LARP_DS_LIGHTBAR","Controller lightbar","Controller","default","default","Native DualSense/DualShock lightbar.","default","Game color","off","Off","red","Red","amber","Amber","magenta","Magenta","white","White"),
+        new ViOptionSpec("LARP_DS_LIGHTBAR","Controller lightbar","Controller","default","default","Native DualSense/DualShock lightbar.","default","Game color","dynamic","Dynamic","off","Off","blue","Blue","red","Red","amber","Amber","magenta","Magenta","white","White"),
+        new ViOptionSpec("LARP_DS_TRIGGER_STRENGTH","Adaptive trigger strength","Controller","strong","strong","Adjustable in F1.","strong","Strong","medium","Medium","weak","Weak","off","Off"),
+        new ViOptionSpec("LARP_DS_HAPTICS","DualSense USB haptics","Controller","auto","auto","Native USB haptics; hook must be installed before live toggling.","auto","Auto","1","On","0","Off"),
+        new ViOptionSpec("LARP_HAPTICS_GAIN_DB","Haptics gain (dB)","Controller","8","8","USB actuator gain; adjustable in F1.","0","0 dB","4","+4 dB","6","+6 dB","8","+8 dB","10","+10 dB","12","+12 dB","14","+14 dB"),
+        new ViOptionSpec("LARP_DS_TOUCHPAD","Controller touchpad","Controller","auto","auto","Native HID gesture mapping; applies at launch.","auto","Map and swipes","map","Map only","split","Map, swipes and split click","0","Off"),
         new ViOptionSpec("LARP_PROMPTS","Button prompts","Controller","playstation","playstation","PlayStation symbols by default, independent of input device.","auto","Auto","playstation","PlayStation","xbox","Xbox","keyboard","Keyboard"),
         Toggle("LARP_MOUSE_INVERT_Y","Invert mouse Y","Compatibility",false,false,"Native mouse inversion."),
         Toggle("LARP_WHEEL_SCROLL_INVERT","Invert mouse wheel","Compatibility",false,false,"Native wheel inversion.")
@@ -220,28 +227,28 @@ internal static class ViQuality {
         new Row("VI_NATIVE_rt_lod_light_shadows","Shadows & ray tracing","off","off","off","on","on"),
         new Row("VI_NATIVE_rt_dynamic_shadows","Shadows & ray tracing","on","on","on","on","on"),
         new Row("VI_NATIVE_texture_streaming_quality","Textures & streaming","default","low","medium","high","ultra"),
-        new Row("VI_NATIVE_decoration_resolution_shift","Textures & streaming","default","3","2","1","0"),
-        new Row("VI_NATIVE_max_tex_upgrades_per_frame","Textures & streaming","default","2","5","10","20"),
-        new Row("VI_NATIVE_ped_max_texture_quality","Textures & streaming","default","low","medium","high","ultra"),
-        new Row("VI_NATIVE_ped_prop_max_texture_quality","Textures & streaming","default","low","medium","high","ultra"),
-        new Row("VI_NATIVE_vehicle_max_texture_quality","Textures & streaming","default","low","medium","high","ultra"),
-        new Row("VI_NATIVE_weapon_max_texture_quality","Textures & streaming","default","low","medium","high","ultra"),
-        new Row("VI_NATIVE_tex_lod_scale_global","Textures & streaming","default","0.5","0.75","1","2"),
-        new Row("VI_NATIVE_tex_lod_scale_mat_high","Textures & streaming","default","0.125","0.1875","0.25","0.5"),
-        new Row("VI_NATIVE_tex_lod_scale_mat_med","Textures & streaming","default","0.25","0.375","0.5","1"),
-        new Row("VI_NATIVE_tex_lod_scale_mat_low","Textures & streaming","default","0.5","0.75","1","2"),
-        new Row("VI_NATIVE_tex_lod_scale_buildings","Textures & streaming","default","0.5","0.75","1","2"),
-        new Row("VI_NATIVE_tex_lod_scale_objects","Textures & streaming","default","0.5","0.75","1","2"),
-        new Row("VI_NATIVE_tex_lod_scale_hd","Textures & streaming","default","0.5","0.75","1","2"),
-        new Row("VI_NATIVE_tex_lod_scale_orphan_hd","Textures & streaming","default","0.5","0.75","1","2"),
-        new Row("VI_NATIVE_tex_lod_scale_lod","Textures & streaming","default","1","1.5","2","4"),
-        new Row("VI_NATIVE_tex_lod_scale_slod1","Textures & streaming","default","2","3","4","8"),
-        new Row("VI_NATIVE_tex_lod_scale_slod2","Textures & streaming","default","4","6","8","16"),
-        new Row("VI_NATIVE_tex_lod_scale_slod3","Textures & streaming","default","8","12","16","32"),
-        new Row("VI_NATIVE_tex_lod_scale_slod4","Textures & streaming","default","16","24","32","64"),
+        new Row("VI_NATIVE_decoration_texture_shift","Textures & streaming","default","3","2","1","0"),
+        new Row("VI_NATIVE_texture_upgrades_a_frame","Textures & streaming","default","2","5","10","20"),
+        new Row("VI_NATIVE_people_texture_limit","Textures & streaming","default","low","medium","high","ultra"),
+        new Row("VI_NATIVE_people_props_texture_limit","Textures & streaming","default","low","medium","high","ultra"),
+        new Row("VI_NATIVE_vehicle_texture_limit","Textures & streaming","default","low","medium","high","ultra"),
+        new Row("VI_NATIVE_weapon_texture_limit","Textures & streaming","default","low","medium","high","ultra"),
+        new Row("VI_NATIVE_texture_distance_all","Textures & streaming","default","0.5","0.75","1","2"),
+        new Row("VI_NATIVE_texture_distance_high_mat","Textures & streaming","default","0.125","0.1875","0.25","0.5"),
+        new Row("VI_NATIVE_texture_distance_medium_mat","Textures & streaming","default","0.25","0.375","0.5","1"),
+        new Row("VI_NATIVE_texture_distance_low_mat","Textures & streaming","default","0.5","0.75","1","2"),
+        new Row("VI_NATIVE_texture_distance_buildings","Textures & streaming","default","0.5","0.75","1","2"),
+        new Row("VI_NATIVE_texture_distance_objects","Textures & streaming","default","0.5","0.75","1","2"),
+        new Row("VI_NATIVE_texture_distance_hd_models","Textures & streaming","default","0.5","0.75","1","2"),
+        new Row("VI_NATIVE_texture_distance_lone_hd","Textures & streaming","default","0.5","0.75","1","2"),
+        new Row("VI_NATIVE_texture_distance_distant","Textures & streaming","default","1","1.5","2","4"),
+        new Row("VI_NATIVE_texture_distance_far_1","Textures & streaming","default","2","3","4","8"),
+        new Row("VI_NATIVE_texture_distance_far_2","Textures & streaming","default","4","6","8","16"),
+        new Row("VI_NATIVE_texture_distance_far_3","Textures & streaming","default","8","12","16","32"),
+        new Row("VI_NATIVE_texture_distance_far_4","Textures & streaming","default","16","24","32","64"),
         new Row("VI_NATIVE_tessellation","Geometry & detail","low","low","medium","high","ultra"),
         new Row("VI_NATIVE_grass_lod","Geometry & detail","0.5","0.5","0.75","1","2"),
-        new Row("VI_NATIVE_lod_scale","Geometry & detail","0.5","0.5","0.75","1","2"),
+        new Row("VI_NATIVE_object_detail_distance","Geometry & detail","0.5","0.5","0.75","1","2"),
         new Row("VI_NATIVE_small_cull_threshold","Geometry & detail","2","2","1","0.5","0"),
         new Row("VI_NATIVE_tree_quality","Geometry & detail","low","low","medium","high","ultra"),
         new Row("VI_NATIVE_tree_tessellation_enabled","Geometry & detail","off","off","off","on","on"),
@@ -299,19 +306,19 @@ internal static class ViNativeControls {
         internal Row(string key,string label,string help,string initial,params string[] aliases){Key=key;Label=label;Help=help;Default=initial;Aliases=aliases;}
     }
     internal static readonly Row[] Rows={
-        new Row("move_up","Move forward / Gas","Move forward on foot, or accelerate in a vehicle.","W","moveup"),
-        new Row("move_down","Move backward / Brake","Move backward on foot, or brake/reverse in a vehicle.","S","movedown"),
+        new Row("move_up","Move forward / Gas","Move forward on foot. Gas in a vehicle only with Keyboard driving on (Vehicle section; applies after a restart); otherwise LMB.","W","moveup"),
+        new Row("move_down","Move backward / Brake","Move backward on foot. Brake/reverse in a vehicle only with Keyboard driving on (Vehicle section; applies after a restart); otherwise RMB.","S","movedown"),
         new Row("move_left","Move left / Steer left","Strafe left on foot, or steer left in a vehicle.","A","moveleft"),
         new Row("move_right","Move right / Steer right","Strafe right on foot, or steer right in a vehicle.","D","moveright"),
-        new Row("sprint","Sprint / Handbrake (A)","Xbox A: sprint on foot, handbrake in vehicles, confirm in menus.","Shift","a"),
-        new Row("jump","Jump / Melee (X)","Xbox X: jump/climb/melee on foot, switch weapon in vehicles.","Space","x"),
-        new Row("reload","Reload / Cancel (B)","Xbox B: reload weapon, melee/cancel, back in menus.","R","b"),
+        new Row("sprint","Jump / Confirm (A)","Default game layout: jump on foot, confirm in menus, handbrake in vehicles.","Shift","a"),
+        new Row("jump","Melee (X)","Default game layout: melee on foot and contextual actions.","Space","x"),
+        new Row("reload","Crouch / Back (B)","Default game layout: crouch on foot and go back in menus.","R","b"),
         new Row("enter_vehicle","Enter / Hijack (Y)","Xbox Y: enter, hijack, or exit vehicles.","F","y"),
         new Row("interact","Interact (D-pad Right)","Context interact action (also drives D-pad Right).","E"),
         new Row("weapon_wheel","Weapon wheel (LB)","Left bumper: hold to open the weapon/item wheel.","Tab","lb"),
-        new Row("cover","Cover / Car fire (RB)","Right bumper: take cover on foot, fire weapon from vehicle.","Q","rb"),
-        new Row("crouch","Crouch / Horn (LS)","Left stick click: crouch/stealth on foot, horn in vehicles.","Ctrl","ls"),
-        new Row("look_behind","Look behind (RS)","Right stick click: look behind you (MMB also triggers RS).","C","rs"),
+        new Row("cover","Cover / Next inventory (RB)","Take cover on foot, switch inventory panels while holding the wheel key, fire from vehicles.","Q","rb"),
+        new Row("crouch","Sprint / Horn (LS)","Default game layout: sprint on foot, horn in vehicles.","Ctrl","ls"),
+        new Row("look_behind","Look behind (RS)","Right stick click: look behind you. An unassigned middle click also sends this input.","C","rs"),
         new Row("focus","Focus / Special (LS+RS)","Presses LS + RS together in one button (CapsLock, Mouse4, Mouse5, or any key).","CapsLock"),
         new Row("menu","Pause / Menu (Start)","Open the pause menu.","Esc","start"),
         new Row("view","Camera / View (Back)","Cycle camera distance or view mode.","V","back","select"),
@@ -327,8 +334,8 @@ internal static class ViNativeControls {
         new Row("horn","Horn (in vehicle)","Hold to sound the horn while driving (presses LS; needs keyboard_driving). Replaces that key's on-foot action in a vehicle. Unbound by default.","none"),
         new Row("radio_wheel","Radio / vehicle menu (in vehicle)","While driving (keyboard_driving): D-pad Left, which is radio on foot and the indicator / vehicle menu at the wheel. Replaces that key's on-foot action in a vehicle. Unbound by default.","none"),
         new Row("headlights","Headlights (in vehicle)","While driving (keyboard_driving): toggles headlights (presses B; also duck if held). Replaces that key's on-foot action in a vehicle. Unbound by default.","none"),
-        new Row("left_stick_drag","Puzzle drag: left stick (hold)","Hold and move the mouse: the left stick follows the mouse and stays where you leave it (slide / drag / turn puzzles). Released: centered. The camera pauses meanwhile. Unbound by default (Classic PC profile: Mouse4).","none"),
-        new Row("right_stick_drag","Puzzle drag: right stick (hold)","Hold and move the mouse: the right stick follows the mouse and stays where you leave it (dials, lock picks, rotate puzzles). Released: centered. The camera pauses meanwhile. Unbound by default (Classic PC profile: Mouse5).","none"),
+        new Row("left_stick_drag","Puzzle drag: left stick (hold)","For left-stick puzzles, hold the binding and move the mouse. Releasing it centers the stick. Classic PC uses Mouse4.","none"),
+        new Row("right_stick_drag","Puzzle drag: right stick (R icon)","When a puzzle shows the R stick icon, hold R or Mouse5 and move the mouse. Releasing it centers the stick. The binding can be changed here.","none"),
         new Row("flight_throttle_up","Aircraft: throttle up / climb","Pilot seat only: plane throttle, helicopter climb (Right Trigger). Replaces the key's normal action while flying. Unbound by default (Classic PC profile: Num+).","none","flightthrottleup"),
         new Row("flight_throttle_down","Aircraft: throttle down / descend","Pilot seat only: plane brake / reverse, helicopter descend (Left Trigger). Unbound by default (Classic PC profile: Num-).","none","flightthrottledown"),
         new Row("flight_yaw_left","Aircraft: yaw left (X)","Pilot seat only: yaw / rudder left (sends X, the game's aircraft scheme). Unbound by default (Classic PC profile: Q, Num7).","none","flightyawleft"),
@@ -340,7 +347,7 @@ internal static class ViNativeControls {
         new Row("flight_fire","Aircraft: fire (RB)","Pilot seat only: fire the aircraft's weapons (sends RB, the game's aircraft scheme). Unbound by default (Classic PC profile: Space, Num0).","none","flightfire"),
         new Row("flight_gear","Aircraft: landing gear (L3)","Pilot seat only: landing gear (sends Left Stick click). Unbound by default (Classic PC profile: G).","none","flightgear"),
     };
-    private static readonly Dictionary<string,string> Classic=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){{"move_up","W"},{"move_down","S"},{"move_left","A"},{"move_right","D"},{"walk","G"},{"sprint","SPACE"},{"jump","MOUSE3, B"},{"crouch","SHIFT"},{"reload","CTRL"},{"enter_vehicle","F, E"},{"interact","none"},{"weapon_wheel","TAB"},{"cover","Q"},{"look_behind","C"},{"focus","CAPSLOCK"},{"confirm","ENTER"},{"cancel","BACKSPACE"},{"view","V, M"},{"menu","ESC"},{"pause","P"},{"map","none"},{"dpad_up","UP, T"},{"dpad_down","DOWN"},{"dpad_left","LEFT"},{"dpad_right","RIGHT"},{"aim_key","Z"},{"shoot_key","X"},{"handbrake","SPACE"},{"right_stick_mouse","ALT"},{"horn","G"},{"radio_wheel","Q"},{"headlights","H"},{"left_stick_drag","MOUSE4"},{"right_stick_drag","MOUSE5"},{"flight_throttle_up","NUMADD"},{"flight_throttle_down","NUMSUBTRACT"},{"flight_yaw_left","Q, NUM7"},{"flight_yaw_right","E, NUM9"},{"flight_pitch_down","W, NUM8"},{"flight_pitch_up","S, NUM5"},{"flight_roll_left","A, NUM4"},{"flight_roll_right","D, NUM6"},{"flight_fire","SPACE, NUM0"},{"flight_gear","G"}};
+    private static readonly Dictionary<string,string> Classic=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){{"move_up","W"},{"move_down","S"},{"move_left","A"},{"move_right","D"},{"walk","G"},{"sprint","SPACE"},{"jump","B"},{"crouch","SHIFT"},{"reload","CTRL"},{"enter_vehicle","F, E"},{"interact","none"},{"weapon_wheel","TAB"},{"cover","Q, MOUSE3"},{"look_behind","C"},{"focus","CAPSLOCK"},{"confirm","ENTER"},{"cancel","BACKSPACE"},{"view","V, M"},{"menu","ESC"},{"pause","P"},{"map","none"},{"dpad_up","UP, T"},{"dpad_down","DOWN"},{"dpad_left","LEFT"},{"dpad_right","RIGHT"},{"aim_key","Z"},{"shoot_key","X"},{"handbrake","SPACE"},{"right_stick_mouse","ALT"},{"horn","G"},{"radio_wheel","Q"},{"headlights","H"},{"left_stick_drag","MOUSE4"},{"right_stick_drag","R, MOUSE5"},{"flight_throttle_up","NUMADD"},{"flight_throttle_down","NUMSUBTRACT"},{"flight_yaw_left","Q, NUM7"},{"flight_yaw_right","E, NUM9"},{"flight_pitch_down","W, NUM8"},{"flight_pitch_up","S, NUM5"},{"flight_roll_left","A, NUM4"},{"flight_roll_right","D, NUM6"},{"flight_fire","SPACE, NUM0"},{"flight_gear","G"}};
     private static readonly Dictionary<string,string> ExtraDefaults=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){{"melee","none"},{"confirm","Enter"},{"cancel","Backspace"},{"pause","P"},{"map","M"}};
     internal static readonly string[] BindingKeys=Rows.SelectMany(r=>new[]{r.Key}.Concat(r.Aliases)).Concat(ExtraDefaults.Keys).Concat(new[]{"profile"}).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     internal static Dictionary<string,string> Copy(IDictionary<string,string> source){
@@ -357,6 +364,7 @@ internal static class ViNativeControls {
         return row.Default;
     }
     internal static string Profile(IDictionary<string,string> values){
+        if(values==null)return "modern";
         string p;
         if(values.TryGetValue("profile",out p)&&new[]{"modern","classic","custom"}.Contains(p))return p;
         return values.Count==0?"modern":"custom";
@@ -575,11 +583,21 @@ internal static class ViRuntime {
     private static string Cache(ViSettings s){
         return String.IsNullOrWhiteSpace(s.CacheDirectory)?Path.Combine(Root,"cache"):LocalPath(s.CacheDirectory);
     }
+    // Upstream 1.2.4 renamed these fields. Use one canonical name in
+    // JSON, Quality, native INI and F1, while accepting every legacy key.
+    internal static readonly Dictionary<string,string> RenamedNativeKeys=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){{"lod_scale","object_detail_distance"},{"tex_lod_scale_global","texture_distance_all"},{"tex_lod_scale_mat_high","texture_distance_high_mat"},{"tex_lod_scale_mat_med","texture_distance_medium_mat"},{"tex_lod_scale_mat_low","texture_distance_low_mat"},{"tex_lod_scale_buildings","texture_distance_buildings"},{"tex_lod_scale_objects","texture_distance_objects"},{"tex_lod_scale_hd","texture_distance_hd_models"},{"tex_lod_scale_orphan_hd","texture_distance_lone_hd"},{"tex_lod_scale_lod","texture_distance_distant"},{"tex_lod_scale_slod1","texture_distance_far_1"},{"tex_lod_scale_slod2","texture_distance_far_2"},{"tex_lod_scale_slod3","texture_distance_far_3"},{"tex_lod_scale_slod4","texture_distance_far_4"},{"max_tex_upgrades_per_frame","texture_upgrades_a_frame"},{"decoration_resolution_shift","decoration_texture_shift"},{"manual_mip_bias","texture_level_bias"},{"ped_max_texture_quality","people_texture_limit"},{"ped_prop_max_texture_quality","people_props_texture_limit"},{"vehicle_max_texture_quality","vehicle_texture_limit"},{"weapon_max_texture_quality","weapon_texture_limit"}};
+    internal static string NativeKey(string k){
+        string v;return RenamedNativeKeys.TryGetValue(k,out v)?v:k;
+    }
     private static Dictionary<string,string> ReadIni(string path){
         var r=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         if(File.Exists(path))foreach(string line in File.ReadAllLines(path)){
             string t=line.Trim();int i=t.IndexOf('=');
-            if(i>0&&!t.StartsWith("#")&&!t.StartsWith(";"))r[t.Substring(0,i).Trim()]=t.Substring(i+1).Split(';','#')[0].Trim();
+            if(i>0&&!t.StartsWith("#")&&!t.StartsWith(";")){
+                string k=t.Substring(0,i).Trim();
+                if(String.Equals(path,LiveIni,StringComparison.OrdinalIgnoreCase))k=NativeKey(k);
+                r[k]=t.Substring(i+1).Split(';','#')[0].Trim();
+            }
         }
         return r;
     }
@@ -589,8 +607,9 @@ internal static class ViRuntime {
         var next=new List<string>();var done=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(string line in lines){
             string t=line.Trim();int i=t.IndexOf('=');string value;
-            if(i>0&&!t.StartsWith("#")&&!t.StartsWith(";")&&values.TryGetValue(t.Substring(0,i).Trim(),out value)){
-                string key=t.Substring(0,i).Trim();
+            string key=i>0?t.Substring(0,i).Trim():String.Empty;
+            if(String.Equals(path,LiveIni,StringComparison.OrdinalIgnoreCase))key=NativeKey(key);
+            if(i>0&&!t.StartsWith("#")&&!t.StartsWith(";")&&values.TryGetValue(key,out value)){
                 if(done.Add(key)){int c=t.IndexOfAny(new[]{';','#'},i+1);next.Add(key+" = "+value+(c>=0?" "+t.Substring(c):""));}
             }else if(i<=0||t.StartsWith("#")||t.StartsWith(";")||!removing.Contains(t.Substring(0,i).Trim()))next.Add(line);
         }
@@ -604,7 +623,11 @@ internal static class ViRuntime {
         finally{if(File.Exists(tmp))File.Delete(tmp);}
     }
     internal static Dictionary<string,string> NormalizeAdvanced(Dictionary<string,string> a,Dictionary<string,string> legacy=null){
-        var old=a??legacy??new Dictionary<string,string>();
+        var old=new Dictionary<string,string>(a??legacy??new Dictionary<string,string>(),StringComparer.Ordinal);
+        foreach(var pair in RenamedNativeKeys){
+            string value;
+            if(!old.ContainsKey("VI_NATIVE_"+pair.Value)&&old.TryGetValue("VI_NATIVE_"+pair.Key,out value))old["VI_NATIVE_"+pair.Value]=value;
+        }
         var result=new Dictionary<string,string>(StringComparer.Ordinal);
         foreach(var spec in ViOptionSpec.All){
             string value;
@@ -703,6 +726,9 @@ internal static class ViRuntime {
         var menu=Path.Combine(TitleData,"menu_style.ini");
         if(File.Exists(menu)&&File.GetLastWriteTimeUtc(menu)>stamp){
             var live=ReadIni(menu);
+            foreach(var pair in new Dictionary<string,string>{{"ds_trigger_strength","LARP_DS_TRIGGER_STRENGTH"},{"ds_lightbar","LARP_DS_LIGHTBAR"},{"ds_haptics","LARP_DS_HAPTICS"},{"haptics_gain","LARP_HAPTICS_GAIN_DB"}}){
+                string value;if(live.TryGetValue(pair.Key,out value))s.AdvancedOptions[pair.Value]=value;
+            }
             foreach(string k in new[]{"panel_corner","panel_scale","panel_opacity","panel_color","panel_small_detail"}){
                 string value;if(live.TryGetValue(k,out value))s.AdvancedOptions["LARP_"+k.ToUpperInvariant()]=value;
             }
@@ -757,6 +783,7 @@ internal static class ViRuntime {
         }
         WriteIni(LiveIni,native);
         foreach(var kv in ViNativeControls.Copy(s.NativeBindings))controls[kv.Key]=kv.Value;
+        if(!controls.ContainsKey("profile"))controls["profile"]=ViNativeControls.Profile(s.NativeBindings);
         WriteIni(Controls,controls,ViNativeControls.BindingKeys);
         var menu=new Dictionary<string,string>();
         foreach(string k in new[]{"panel_corner","panel_scale","panel_opacity","panel_color","panel_small_detail"}){
@@ -764,6 +791,10 @@ internal static class ViRuntime {
             if(v=="default")v=k=="panel_corner"?"top-left":k=="panel_scale"?"100":k=="panel_opacity"?"50":k=="panel_color"?"black":"1";
             menu[k]=v;
         }
+        menu["ds_trigger_strength"]=a["LARP_DS_TRIGGER_STRENGTH"];
+        menu["ds_lightbar"]=a["LARP_DS_LIGHTBAR"]=="default"?"dynamic":a["LARP_DS_LIGHTBAR"];
+        menu["ds_haptics"]=a["LARP_DS_HAPTICS"];
+        menu["haptics_gain"]=a["LARP_HAPTICS_GAIN_DB"];
         menu["display_mode"]=a["VI_FULLSCREEN"]=="1"?"borderless":"windowed";
         WriteIni(Path.Combine(TitleData,"menu_style.ini"),menu);
         WriteIni(PanelFile,new Dictionary<string,string>{{"VI_MOUSE_PERCENT",s.MouseSensitivity.Value.ToString()},{"VI_AIM_PERCENT",s.MouseAimSensitivity.Value.ToString()},{"VI_FRAMEGEN",s.Framegen.ToString()},{"VI_FPS_HUD",s.FpsHud?"1":"0"},{"VI_PERF_SIZE",a["VI_PERF_SIZE"]},{"VI_MENU_SCHEMA","2"},{"VI_FULLSCREEN",a["VI_FULLSCREEN"]},{"VI_BINDINGS",EncodeMouseBindings(s.MouseBindings)}});

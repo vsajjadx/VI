@@ -68,7 +68,7 @@ pub(super) fn hotkeys(keys:&[super::KeyState]){
 enum Action {
     Native(&'static str), Mouse, Aim, Fg, Enabled, Invert, Wheel, Center,
     Mode, Perf, Panel(&'static str), Profile, NativeBind(&'static str),
-    ViBind(&'static str,usize), ResetControls,
+    ViBind(&'static str,usize), ResetControls, DualSense(&'static str),
 }
 #[derive(Clone)]
 struct LiveRow {
@@ -92,7 +92,7 @@ fn toggle_row(action:Action,tab:usize,label:&str,help:&str,on:bool,editable:bool
 fn tab_for(key:&str)->usize{
     if key.contains("shadow")||key.starts_with("rt_")||key=="bvh_quality"{6}
     else if key.starts_with("water")||key.starts_with("volumetrics"){8}
-    else if key.starts_with("tex_")||key.contains("lod")||key.contains("texture")||key.contains("mip")||key.contains("cull")||key.contains("decoration"){7}
+    else if key.starts_with("texture_")||key=="object_detail_distance"||key.contains("lod")||key.contains("texture")||key.contains("mip")||key.contains("cull")||key.contains("decoration"){7}
     else if matches!(key,"frame_rate"|"frame_generator"|"reflex"|"motion_blur_limit"|"motion_blur_scale"){4}
     else if key.starts_with("hud_"){3}
     else if key=="first_person"{1}
@@ -112,6 +112,22 @@ fn make_rows()->Vec<LiveRow>{
     rows.push(toggle_row(Action::Invert,1,"Invert mouse Y","Invert vertical camera movement.",mouse::look_invert_y(),true));
     rows.push(toggle_row(Action::Wheel,1,"Invert wheel scroll","Reverse the mouse wheel.",mouse::wheel_invert(),true));
     rows.push(LiveRow::choice(Action::Center,1,"Vehicle camera auto-center","Available live only when the camera hook is installed; otherwise change this before launching.",strings(&["on","auto","off"]),mouse::vehicle_auto_center_mode().as_str(),crate::vehicle::auto_center_hook_active()));
+    let triggers=std::env::var("LARP_DS_TRIGGERS").ok().as_deref()!=Some("0");
+    let haptics=super::dualsense_haptics_live();
+    for (key,env,label,values,default,editable) in [
+        ("ds_trigger_strength","LARP_DS_TRIGGER_STRENGTH","Adaptive trigger strength",&["strong","medium","weak","off"][..],"strong",triggers),
+        ("ds_lightbar","LARP_DS_LIGHTBAR","Controller lightbar",&["dynamic","off","blue","red","amber","magenta","white"][..],"dynamic",triggers),
+        ("ds_haptics","LARP_DS_HAPTICS","DualSense USB haptics",&["auto","1","0"][..],"auto",haptics),
+        ("haptics_gain","LARP_HAPTICS_GAIN_DB","Haptics gain (dB)",&["0","4","6","8","10","12","14"][..],"8",haptics),
+    ] {
+        let value=std::env::var(env).ok().filter(|v|v!="default")
+            .or_else(||crate::settings::vi_panel_value(key)).unwrap_or_else(||default.into());
+        // A live edit takes precedence over the startup environment.
+        let value=crate::settings::vi_panel_value(key).filter(|v|v!="default").unwrap_or(value);
+        rows.push(LiveRow::choice(Action::DualSense(key),1,label,
+            if editable{"Applies immediately and persists."}else{"Enable its hook in VI Settings before launching."},
+            strings(values),&value,editable));
+    }
     let mode=crate::settings::vi_panel_value("display_mode").or_else(||std::env::var("LARP_DISPLAY_MODE").ok()).unwrap_or_else(||"borderless".into());
     rows.push(LiveRow::choice(Action::Mode,0,"Window mode","Switch windowed / borderless without recreating the renderer.",strings(&["windowed","borderless"]),&mode,true));
     rows.push(LiveRow::choice(Action::Fg,4,"Frame generation","Uses the prepared backend. Displayed frames and real render FPS are separate.",fg_values().iter().map(|n|if *n==0{"off".into()}else{format!("{n}x")}).collect(),&if dlssfg::vi_requested_multiplier()==0{"off".into()}else{format!("{}x",dlssfg::vi_requested_multiplier())},fg_kind().is_some()));
@@ -223,6 +239,25 @@ fn apply_row(action:Action,v:&str)->Result<String,String>{
         Action::Panel(k)=>{
             crate::settings::vi_set_panel_value(k,v)?;
             if !larp_gpu::overlay::panels::set(k,v){return Err("Unknown panel setting".into());}
+        }
+        Action::DualSense(k)=>{
+            match k {
+                "ds_trigger_strength" if ["strong","medium","weak","off"].contains(&v)=>{
+                    super::set_dualsense_trigger_intensity(v);
+                }
+                "ds_lightbar" if ["dynamic","off","blue","red","amber","magenta","white"].contains(&v)=>{
+                    super::set_dualsense_lightbar(Some(v));
+                }
+                "ds_haptics" if ["auto","1","0"].contains(&v)=>{
+                    if !super::set_dualsense_haptics(v){return Err("Haptics hook requires restart.".into());}
+                }
+                "haptics_gain" if ["0","4","6","8","10","12","14"].contains(&v)=>{
+                    if !super::dualsense_haptics_live(){return Err("Haptics hook requires restart.".into());}
+                    super::set_dualsense_haptics_gain_db(v.parse::<f32>().map_err(|_|"Invalid gain")?);
+                }
+                _=>return Err("Invalid controller setting".into())
+            }
+            crate::settings::vi_set_panel_value(k,v)?;
         }
         Action::Profile=>{mouse::set_profile(mouse::Profile::parse(v).ok_or("Invalid profile")?)?;}
         _=>return Err("Choose a key or confirm the preset".into()),

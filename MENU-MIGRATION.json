@@ -15,7 +15,8 @@
       "zh-TW",
       "es",
       "pt-BR",
-      "ru"
+      "ru",
+      "it"
     ],
     "route": "F1"
   },
@@ -635,7 +636,7 @@
     "route": "F1"
   },
   {
-    "key": "decoration_resolution_shift",
+    "key": "decoration_texture_shift",
     "label": "Decoration texture shift",
     "about": "Resolution of decoration textures, as a power-of-two shift down.",
     "when": "Reset",
@@ -736,7 +737,7 @@
     "route": "F1"
   },
   {
-    "key": "lod_scale",
+    "key": "object_detail_distance",
     "label": "Object detail distance",
     "about": "Distance scale of object detail.",
     "when": "Now",
@@ -753,7 +754,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_global",
+    "key": "texture_distance_all",
     "label": "Texture distance, all",
     "about": "Texture detail distance scale, all textures.",
     "when": "Now",
@@ -770,7 +771,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_mat_high",
+    "key": "texture_distance_high_mat",
     "label": "Texture distance, high mat.",
     "about": "Texture detail distance scale, high-detail materials.",
     "when": "Now",
@@ -787,7 +788,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_mat_med",
+    "key": "texture_distance_medium_mat",
     "label": "Texture distance, medium mat.",
     "about": "Texture detail distance scale, medium-detail materials.",
     "when": "Now",
@@ -804,7 +805,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_mat_low",
+    "key": "texture_distance_low_mat",
     "label": "Texture distance, low mat.",
     "about": "Texture detail distance scale, low-detail materials.",
     "when": "Now",
@@ -821,7 +822,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_buildings",
+    "key": "texture_distance_buildings",
     "label": "Texture distance, buildings",
     "about": "Texture detail distance scale, buildings.",
     "when": "Now",
@@ -838,7 +839,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_objects",
+    "key": "texture_distance_objects",
     "label": "Texture distance, objects",
     "about": "Texture detail distance scale, objects.",
     "when": "Now",
@@ -855,7 +856,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_hd",
+    "key": "texture_distance_hd_models",
     "label": "Texture distance, HD models",
     "about": "Texture detail distance scale, high-detail models.",
     "when": "Now",
@@ -872,7 +873,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_orphan_hd",
+    "key": "texture_distance_lone_hd",
     "label": "Texture distance, lone HD",
     "about": "Texture detail distance scale, high-detail models without a parent.",
     "when": "Now",
@@ -889,7 +890,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_lod",
+    "key": "texture_distance_distant",
     "label": "Texture distance, distant",
     "about": "Texture detail distance scale, distant models.",
     "when": "Now",
@@ -906,7 +907,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_slod1",
+    "key": "texture_distance_far_1",
     "label": "Texture distance, far 1",
     "about": "Texture detail distance scale, far models, level 1.",
     "when": "Now",
@@ -923,7 +924,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_slod2",
+    "key": "texture_distance_far_2",
     "label": "Texture distance, far 2",
     "about": "Texture detail distance scale, far models, level 2.",
     "when": "Now",
@@ -940,7 +941,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_slod3",
+    "key": "texture_distance_far_3",
     "label": "Texture distance, far 3",
     "about": "Texture detail distance scale, far models, level 3.",
     "when": "Now",
@@ -957,7 +958,7 @@
     "route": "F1"
   },
   {
-    "key": "tex_lod_scale_slod4",
+    "key": "texture_distance_far_4",
     "label": "Texture distance, far 4",
     "about": "Texture detail distance scale, far models, level 4.",
     "when": "Now",
@@ -989,7 +990,7 @@
     "route": "F1"
   },
   {
-    "key": "max_tex_upgrades_per_frame",
+    "key": "texture_upgrades_a_frame",
     "label": "Texture upgrades a frame",
     "about": "Texture detail upgrades the streamer makes a frame at most.",
     "when": "Now",
@@ -1034,7 +1035,7 @@
     "route": "F1"
   },
   {
-    "key": "ped_max_texture_quality",
+    "key": "people_texture_limit",
     "label": "People texture limit",
     "about": "Highest texture quality of people.",
     "when": "Now",
@@ -1048,7 +1049,7 @@
     "route": "F1"
   },
   {
-    "key": "ped_prop_max_texture_quality",
+    "key": "people_props_texture_limit",
     "label": "People props texture limit",
     "about": "Highest texture quality of people's props.",
     "when": "Now",
@@ -1305,7 +1306,7 @@
     "route": "F1"
   },
   {
-    "key": "vehicle_max_texture_quality",
+    "key": "vehicle_texture_limit",
     "label": "Vehicle texture limit",
     "about": "Highest texture quality of vehicles.",
     "when": "Now",
@@ -1458,7 +1459,7 @@
     "route": "F1"
   },
   {
-    "key": "weapon_max_texture_quality",
+    "key": "weapon_texture_limit",
     "label": "Weapon texture limit",
     "about": "Highest texture quality of weapons.",
     "when": "Now",
@@ -1524,7 +1525,7 @@
     "route": "F1"
   },
   {
-    "key": "manual_mip_bias",
+    "key": "texture_level_bias",
     "label": "Texture level bias",
     "about": "Texture level bias added by hand (below 0 sharper, above 0 blurrier).",
     "when": "Now",

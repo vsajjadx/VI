@@ -488,7 +488,7 @@
     "help": "Quality of texture streaming. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_decoration_resolution_shift",
+    "key": "VI_NATIVE_decoration_texture_shift",
     "label": "Decoration texture shift",
     "group": "Textures & streaming",
     "choices": [
@@ -508,7 +508,7 @@
     "help": "Resolution of decoration textures, as a power-of-two shift down. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_max_tex_upgrades_per_frame",
+    "key": "VI_NATIVE_texture_upgrades_a_frame",
     "label": "Texture upgrades a frame",
     "group": "Textures & streaming",
     "choices": [
@@ -530,7 +530,7 @@
     "help": "Texture detail upgrades the streamer makes a frame at most. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_ped_max_texture_quality",
+    "key": "VI_NATIVE_people_texture_limit",
     "label": "People texture limit",
     "group": "Textures & streaming",
     "choices": [
@@ -550,7 +550,7 @@
     "help": "Highest texture quality of people. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_ped_prop_max_texture_quality",
+    "key": "VI_NATIVE_people_props_texture_limit",
     "label": "People props texture limit",
     "group": "Textures & streaming",
     "choices": [
@@ -570,7 +570,7 @@
     "help": "Highest texture quality of people's props. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_vehicle_max_texture_quality",
+    "key": "VI_NATIVE_vehicle_texture_limit",
     "label": "Vehicle texture limit",
     "group": "Textures & streaming",
     "choices": [
@@ -590,7 +590,7 @@
     "help": "Highest texture quality of vehicles. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_weapon_max_texture_quality",
+    "key": "VI_NATIVE_weapon_texture_limit",
     "label": "Weapon texture limit",
     "group": "Textures & streaming",
     "choices": [
@@ -610,7 +610,7 @@
     "help": "Highest texture quality of weapons. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_global",
+    "key": "VI_NATIVE_texture_distance_all",
     "label": "Texture distance, all",
     "group": "Textures & streaming",
     "choices": [
@@ -633,7 +633,7 @@
     "help": "Texture detail distance scale, all textures. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_mat_high",
+    "key": "VI_NATIVE_texture_distance_high_mat",
     "label": "Texture distance, high mat.",
     "group": "Textures & streaming",
     "choices": [
@@ -656,7 +656,7 @@
     "help": "Texture detail distance scale, high-detail materials. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_mat_med",
+    "key": "VI_NATIVE_texture_distance_medium_mat",
     "label": "Texture distance, medium mat.",
     "group": "Textures & streaming",
     "choices": [
@@ -679,7 +679,7 @@
     "help": "Texture detail distance scale, medium-detail materials. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_mat_low",
+    "key": "VI_NATIVE_texture_distance_low_mat",
     "label": "Texture distance, low mat.",
     "group": "Textures & streaming",
     "choices": [
@@ -702,7 +702,7 @@
     "help": "Texture detail distance scale, low-detail materials. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_buildings",
+    "key": "VI_NATIVE_texture_distance_buildings",
     "label": "Texture distance, buildings",
     "group": "Textures & streaming",
     "choices": [
@@ -725,7 +725,7 @@
     "help": "Texture detail distance scale, buildings. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_objects",
+    "key": "VI_NATIVE_texture_distance_objects",
     "label": "Texture distance, objects",
     "group": "Textures & streaming",
     "choices": [
@@ -748,7 +748,7 @@
     "help": "Texture detail distance scale, objects. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_hd",
+    "key": "VI_NATIVE_texture_distance_hd_models",
     "label": "Texture distance, HD models",
     "group": "Textures & streaming",
     "choices": [
@@ -771,7 +771,7 @@
     "help": "Texture detail distance scale, high-detail models. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_orphan_hd",
+    "key": "VI_NATIVE_texture_distance_lone_hd",
     "label": "Texture distance, lone HD",
     "group": "Textures & streaming",
     "choices": [
@@ -794,7 +794,7 @@
     "help": "Texture detail distance scale, high-detail models without a parent. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_lod",
+    "key": "VI_NATIVE_texture_distance_distant",
     "label": "Texture distance, distant",
     "group": "Textures & streaming",
     "choices": [
@@ -817,7 +817,7 @@
     "help": "Texture detail distance scale, distant models. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_slod1",
+    "key": "VI_NATIVE_texture_distance_far_1",
     "label": "Texture distance, far 1",
     "group": "Textures & streaming",
     "choices": [
@@ -840,7 +840,7 @@
     "help": "Texture detail distance scale, far models, level 1. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_slod2",
+    "key": "VI_NATIVE_texture_distance_far_2",
     "label": "Texture distance, far 2",
     "group": "Textures & streaming",
     "choices": [
@@ -863,7 +863,7 @@
     "help": "Texture detail distance scale, far models, level 2. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_slod3",
+    "key": "VI_NATIVE_texture_distance_far_3",
     "label": "Texture distance, far 3",
     "group": "Textures & streaming",
     "choices": [
@@ -886,7 +886,7 @@
     "help": "Texture detail distance scale, far models, level 3. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_tex_lod_scale_slod4",
+    "key": "VI_NATIVE_texture_distance_far_4",
     "label": "Texture distance, far 4",
     "group": "Textures & streaming",
     "choices": [
@@ -952,7 +952,7 @@
     "help": "Distance scale of grass detail. Native experimental graphics setting; changes take effect on next launch."
   },
   {
-    "key": "VI_NATIVE_lod_scale",
+    "key": "VI_NATIVE_object_detail_distance",
     "label": "Object detail distance",
     "group": "Geometry & detail",
     "choices": [

@@ -140,6 +140,8 @@ pub(crate) struct Shadow {
     slab: Option<crate::copyslab::Slab>,
     /// Small committed card copy counted by the slab allocator.
     card_small: bool,
+    /// Fresh upstream owned-slab lifetime (exclusive with reusable slab).
+    owned_slab: Option<crate::ownedslab::Placed>,
 }
 
 /// The host heap a copy's buffer is placed in, from [`LEAD`] to its end,
@@ -1993,6 +1995,7 @@ impl Shadow {
             readback: None,
             held: Default::default(),
             slab: None,
+            owned_slab: None,
             card_small: false,
         }
     }
@@ -2029,7 +2032,9 @@ impl Shadow {
     /// A buffer of the title's alias pool is placed in the pool's heap
     /// where its host copies share memory (`crate::poolheap`): its bytes
     /// are then another resource's outside its own passes, as on the
-    /// console, and it is not zeroed.
+    /// console, and it is not zeroed. Another copy of 1 MiB or less is
+    /// placed in a heap shared with other such copies, in a range never
+    /// placed before (`crate::ownedslab`), so it is still zeroed.
     fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
         let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset)| {
@@ -2042,6 +2047,7 @@ impl Shadow {
         let counting = crate::copyslab::card_counting();
         let mut card_made = None;
         let mut slab = None;
+        let mut owned_slab = None;
         let buffer = match pooled {
             Some(buffer) => {
                 if counting {
@@ -2057,10 +2063,25 @@ impl Shadow {
                     buffer
                 }
                 None => {
-                    let at = counting.then(std::time::Instant::now);
-                    let buffer = host()?.owned_title_buffer(size, None)?;
-                    card_made = at.map(|at| at.elapsed().as_nanos() as u64);
-                    buffer
+                    // Upstream fresh placed ranges remain the fallback when
+                    // the VI reusable slab path is not available. Never use
+                    // both allocators to own the same resource.
+                    let placed = (|| {
+                        let (heap, offset, placed) = crate::ownedslab::place(size)?;
+                        let buffer = host()?.owned_title_buffer(size, Some((&heap, offset)))
+                            .filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
+                        owned_slab = Some(placed);
+                        Some(buffer)
+                    })();
+                    if let Some(buffer) = placed {
+                        if counting {crate::copyslab::card_not_served(false);}
+                        buffer
+                    } else {
+                        let at = counting.then(std::time::Instant::now);
+                        let buffer = host()?.owned_title_buffer(size, None)?;
+                        card_made = at.map(|at| at.elapsed().as_nanos() as u64);
+                        buffer
+                    }
                 }
             },
         };
@@ -2072,6 +2093,7 @@ impl Shadow {
         shadow.window = window;
         shadow.owned = true;
         shadow.slab = slab;
+        shadow.owned_slab = owned_slab;
         shadow.taken = !window && crate::regions::in_taken(start as usize, len as usize);
         if let Some(ns) = card_made {
             if window {

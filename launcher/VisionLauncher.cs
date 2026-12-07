@@ -1271,7 +1271,7 @@ internal sealed class VisionLauncher : Form
                 ListExtra(grid,row++,"VI_NATIVE_motion_blur_limit");
                 ListExtra(grid,row++,"VI_NATIVE_motion_blur_scale");
             }
-            if(group=="Textures & streaming")ListExtra(grid,row++,"VI_NATIVE_manual_mip_bias");
+            if(group=="Textures & streaming")ListExtra(grid,row++,"VI_NATIVE_texture_level_bias");
             card.Controls.Add(grid,0,1);outer.Controls.Add(card,0,0);
             if(group=="Textures & streaming"||group=="Geometry & detail"||group=="Water & effects"){
                 var detail=Section("DETAILED QUALITY");
@@ -1293,8 +1293,8 @@ internal sealed class VisionLauncher : Form
     private static bool ShowQualityField(string key){
         // Keep useful player controls; granular per-material/SLod shifts
         // are preset-managed, not dozens of near-identical menu entries.
-        if(key.StartsWith("VI_NATIVE_tex_lod_scale_")&&key!="VI_NATIVE_tex_lod_scale_global")return false;
-        if(key=="VI_NATIVE_max_tex_upgrades_per_frame"||key=="VI_NATIVE_lens_flares_screen_res_div_exponent"||key=="VI_NATIVE_hair_gpu_memory_budget")return false;
+        if(key.StartsWith("VI_NATIVE_texture_distance_")&&key!="VI_NATIVE_texture_distance_all")return false;
+        if(key=="VI_NATIVE_texture_upgrades_a_frame"||key=="VI_NATIVE_lens_flares_screen_res_div_exponent"||key=="VI_NATIVE_hair_gpu_memory_budget")return false;
         return true;
     }
     private void SelectQualityGroup(string group){
@@ -1329,7 +1329,7 @@ internal sealed class VisionLauncher : Form
         mapping.Click+=(o,e)=>select(0);input.Click+=(o,e)=>select(1);native.Click+=(o,e)=>select(2);
         var outer=PageList(inputPage);
         AddGroup(outer,0,"MOUSE & CAMERA","LARP_MOUSE_CAMERA","LARP_MAP_MOUSE","LARP_MOUSE_INVERT_Y","LARP_WHEEL_SCROLL_INVERT","VI_NATIVE_first_person","VI_NATIVE_CONTROL_vehicle_auto_center","VI_NATIVE_CONTROL_keyboard_driving");
-        AddGroup(outer,1,"CONTROLLER","VI_CONTROL_LAYOUT","LARP_PROMPTS","LARP_DS_TRIGGERS","LARP_DS_LIGHTBAR");
+        AddGroup(outer,1,"CONTROLLER","VI_CONTROL_LAYOUT","LARP_PROMPTS","LARP_DS_TRIGGERS","LARP_DS_TRIGGER_STRENGTH","LARP_DS_LIGHTBAR","LARP_DS_HAPTICS","LARP_HAPTICS_GAIN_DB","LARP_DS_TOUCHPAD");
         BuildNativeBindingsPage();
         mousePage.Controls.Add(inputPage);mousePage.Controls.Add(mappingPage);mousePage.Controls.Add(nativeBindingsPage);mousePage.Controls.Add(tabs);select(0);
     }
@@ -1464,7 +1464,7 @@ internal sealed class VisionLauncher : Form
         cache.Controls.Add(tools,0,1);outer.Controls.Add(cache,0,2);
         AddGroup(outer,3,"MEMORY & FRAME PACING","VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB","LARP_PIPELINE_WAIT_MS","LARP_PRELOAD_THREADS","VI_NATIVE_async_compute_enabled","VI_NATIVE_transfer_queues_enabled");
         var perf=Section("ENGINE OPTIMIZATIONS");var grid=SettingsList();int row=0;
-        foreach(string key in new[]{"LARP_HEAP_AHEAD","LARP_COPY_SLABS","LARP_ONE_MAKER","LARP_BUFFER_AHEAD","LARP_TEXTURE_AT_CACHE","LARP_COPY_MEMO","LARP_DYNAMIC_DEPTH_BIAS","LARP_SETTLE_AT_PRESENT","LARP_CULL_FIRST","LARP_KEEP_DRAWN_PIPELINES","LARP_SUBRENDER_WORKERS"})ListExtra(grid,row++,key);
+        foreach(string key in new[]{"LARP_HEAP_AHEAD","LARP_COPY_SLABS","LARP_ONE_MAKER","LARP_BUFFER_AHEAD","LARP_TEXTURE_AT_CACHE","LARP_COPY_MEMO","LARP_DYNAMIC_DEPTH_BIAS","LARP_SETTLE_AT_PRESENT","LARP_CULL_FIRST","LARP_KEEP_DRAWN_PIPELINES","LARP_KEEP_WORLD_LOAD","LARP_QUAD_PREWARM","LARP_KEPT_MIPS_MB","LARP_SUBRENDER_WORKERS"})ListExtra(grid,row++,key);
         if(ViRuntime.HasNvidia)ListExtra(grid,row++,"LARP_DRIVER_CACHE_TRIM");
         if(!ViRuntime.Hardware.Known||ViRuntime.Hardware.Wave32)ListExtra(grid,row++,"LARP_TILE_ALLOC_PATCH");
         if(ViRuntime.HasNvidia&&(!ViRuntime.Hardware.Known||!ViRuntime.Hardware.Upload))ListExtra(grid,row++,"VI_NATIVE_nvapi_cvv");
@@ -1608,6 +1608,8 @@ internal sealed class VisionLauncher : Form
         foreach(string k in new[]{"LARP_PANEL_CORNER","LARP_PANEL_SCALE","LARP_PANEL_OPACITY","LARP_PANEL_COLOR"})ShowOption(k,perf!="0");
         ShowOption("LARP_PANEL_SMALL_DETAIL",perf=="1");
         ShowOption("LARP_DS_LIGHTBAR",SelectedOption("LARP_DS_TRIGGERS")!="0");
+        ShowOption("LARP_DS_TRIGGER_STRENGTH",SelectedOption("LARP_DS_TRIGGERS")!="0");
+        ShowOption("LARP_HAPTICS_GAIN_DB",SelectedOption("LARP_DS_HAPTICS")!="0");
     }
 
     private ViSettings ReadSettings()

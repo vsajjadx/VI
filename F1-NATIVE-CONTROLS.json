@@ -2,7 +2,7 @@
   {
     "key": "move_up",
     "label": "Move forward / Gas",
-    "help": "Move forward on foot, or accelerate in a vehicle.",
+    "help": "Move forward on foot. Gas in a vehicle only with Keyboard driving on (Vehicle section; applies after a restart); otherwise LMB.",
     "default": "W",
     "aliases": [
       "moveup"
@@ -11,7 +11,7 @@
   {
     "key": "move_down",
     "label": "Move backward / Brake",
-    "help": "Move backward on foot, or brake/reverse in a vehicle.",
+    "help": "Move backward on foot. Brake/reverse in a vehicle only with Keyboard driving on (Vehicle section; applies after a restart); otherwise RMB.",
     "default": "S",
     "aliases": [
       "movedown"
@@ -37,8 +37,8 @@
   },
   {
     "key": "sprint",
-    "label": "Sprint / Handbrake (A)",
-    "help": "Xbox A: sprint on foot, handbrake in vehicles, confirm in menus.",
+    "label": "Jump / Confirm (A)",
+    "help": "Default game layout: jump on foot, confirm in menus, handbrake in vehicles.",
     "default": "Shift",
     "aliases": [
       "a"
@@ -46,8 +46,8 @@
   },
   {
     "key": "jump",
-    "label": "Jump / Melee (X)",
-    "help": "Xbox X: jump/climb/melee on foot, switch weapon in vehicles.",
+    "label": "Melee (X)",
+    "help": "Default game layout: melee on foot and contextual actions.",
     "default": "Space",
     "aliases": [
       "x"
@@ -55,8 +55,8 @@
   },
   {
     "key": "reload",
-    "label": "Reload / Cancel (B)",
-    "help": "Xbox B: reload weapon, melee/cancel, back in menus.",
+    "label": "Crouch / Back (B)",
+    "help": "Default game layout: crouch on foot and go back in menus.",
     "default": "R",
     "aliases": [
       "b"
@@ -89,8 +89,8 @@
   },
   {
     "key": "cover",
-    "label": "Cover / Car fire (RB)",
-    "help": "Right bumper: take cover on foot, fire weapon from vehicle.",
+    "label": "Cover / Next inventory (RB)",
+    "help": "Take cover on foot, switch inventory panels while holding the wheel key, fire from vehicles.",
     "default": "Q",
     "aliases": [
       "rb"
@@ -98,8 +98,8 @@
   },
   {
     "key": "crouch",
-    "label": "Crouch / Horn (LS)",
-    "help": "Left stick click: crouch/stealth on foot, horn in vehicles.",
+    "label": "Sprint / Horn (LS)",
+    "help": "Default game layout: sprint on foot, horn in vehicles.",
     "default": "Ctrl",
     "aliases": [
       "ls"
@@ -108,7 +108,7 @@
   {
     "key": "look_behind",
     "label": "Look behind (RS)",
-    "help": "Right stick click: look behind you (MMB also triggers RS).",
+    "help": "Right stick click: look behind you. An unassigned middle click also sends this input.",
     "default": "C",
     "aliases": [
       "rs"
@@ -241,14 +241,14 @@
   {
     "key": "left_stick_drag",
     "label": "Puzzle drag: left stick (hold)",
-    "help": "Hold and move the mouse: the left stick follows the mouse and stays where you leave it (slide / drag / turn puzzles). Released: centered. The camera pauses meanwhile. Unbound by default (Classic PC profile: Mouse4).",
+    "help": "For left-stick puzzles, hold the binding and move the mouse. Releasing it centers the stick. Classic PC uses Mouse4.",
     "default": "none",
     "aliases": []
   },
   {
     "key": "right_stick_drag",
-    "label": "Puzzle drag: right stick (hold)",
-    "help": "Hold and move the mouse: the right stick follows the mouse and stays where you leave it (dials, lock picks, rotate puzzles). Released: centered. The camera pauses meanwhile. Unbound by default (Classic PC profile: Mouse5).",
+    "label": "Puzzle drag: right stick (R icon)",
+    "help": "When a puzzle shows the R stick icon, hold R or Mouse5 and move the mouse. Releasing it centers the stick. The binding can be changed here.",
     "default": "none",
     "aliases": []
   },

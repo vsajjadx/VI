@@ -35,7 +35,7 @@ internal static class QualityPresetTests {
   string ini=Path.Combine(root,"data","7952987A","settings.ini");
   string cfg=Path.Combine(root,"vi-launcher.json");
   string text=File.ReadAllText(ini);
-  Check(text.Contains("global_illumination_quality = low")&&text.Contains("tex_lod_scale_global = default"),"optimized values written to native file");
+  Check(text.Contains("global_illumination_quality = low")&&text.Contains("texture_distance_all = default"),"optimized values written to native file");
   File.AppendAllText(ini,"\r\n# preserve this comment\r\nunknown_custom_setting = 123\r\n");
   ViQuality.Apply(a,"medium");Sync(s);
   text=File.ReadAllText(ini);
