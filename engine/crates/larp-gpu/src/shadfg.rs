@@ -13,7 +13,7 @@
 //! list performs the scene-cut output selection on GPU. Queue-ordered
 //! presentation cannot starve on a CPU readback deadline.
 
-use std::sync::OnceLock;
+use std::sync::{OnceLock,atomic::{AtomicBool,Ordering}};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use crate::host::transition;
@@ -55,8 +55,8 @@ impl Shared {
     fn make() -> Result<Self,String> {
         let device = &crate::host::host().ok_or("no host device")?.device;
         let ranges = [
-            D3D12_DESCRIPTOR_RANGE {RangeType:D3D12_DESCRIPTOR_RANGE_TYPE_SRV, NumDescriptors:3, BaseShaderRegister:0, RegisterSpace:0, OffsetInDescriptorsFromTableStart:0},
-            D3D12_DESCRIPTOR_RANGE {RangeType:D3D12_DESCRIPTOR_RANGE_TYPE_UAV, NumDescriptors:4, BaseShaderRegister:0, RegisterSpace:0, OffsetInDescriptorsFromTableStart:3},
+            D3D12_DESCRIPTOR_RANGE {RangeType:D3D12_DESCRIPTOR_RANGE_TYPE_SRV, NumDescriptors:2, BaseShaderRegister:0, RegisterSpace:0, OffsetInDescriptorsFromTableStart:0},
+            D3D12_DESCRIPTOR_RANGE {RangeType:D3D12_DESCRIPTOR_RANGE_TYPE_UAV, NumDescriptors:5, BaseShaderRegister:0, RegisterSpace:0, OffsetInDescriptorsFromTableStart:2},
         ];
         let params = [
             crate::host::root_param_constants(0,CONSTANTS),
@@ -116,11 +116,11 @@ fn texture(size:[u32;2],format:DXGI_FORMAT,flags:D3D12_RESOURCE_FLAGS,state:D3D1
     };
     crate::dlssfg::texture(&d,state).ok_or_else(||"shadFG texture allocation failed".into())
 }
-fn flag_buffer(heap:D3D12_HEAP_TYPE,flags:D3D12_RESOURCE_FLAGS,state:D3D12_RESOURCE_STATES)->Result<ID3D12Resource,String>{
+fn buffer(bytes:u64,heap:D3D12_HEAP_TYPE,flags:D3D12_RESOURCE_FLAGS,state:D3D12_RESOURCE_STATES)->Result<ID3D12Resource,String>{
     let host=crate::host::host().ok_or("no host device")?;
     let props=D3D12_HEAP_PROPERTIES{Type:heap,..Default::default()};
     let desc=D3D12_RESOURCE_DESC {
-        Dimension:D3D12_RESOURCE_DIMENSION_BUFFER,Width:4,Height:1,DepthOrArraySize:1,MipLevels:1,
+        Dimension:D3D12_RESOURCE_DIMENSION_BUFFER,Width:bytes,Height:1,DepthOrArraySize:1,MipLevels:1,
         SampleDesc:DXGI_SAMPLE_DESC{Count:1,Quality:0},Layout:D3D12_TEXTURE_LAYOUT_ROW_MAJOR,Flags:flags,
         ..Default::default()
     };
@@ -133,7 +133,9 @@ pub(crate) struct Context {
     sdk:crate::fsrfg::Context,
     size:[u32;2],
     color:ID3D12Resource,
-    previous:ID3D12Resource,
+    history:ID3D12Resource,
+    // Becomes true only after successful queue submission, not recording.
+    inputs_submitted:AtomicBool,
     depth:ID3D12Resource,
     motion:ID3D12Resource,
     raw:ID3D12Resource,
@@ -153,16 +155,20 @@ impl Context {
         let sdk=crate::fsrfg::Context::make(crate::ffx::Library::Amd,size,format,size,0)?;
         if sdk.provider!="3.1.6"{return Err(format!("shadFG requires FSR 3.1.6, found {}",sdk.provider));}
         let provider=sdk.provider.clone();
-        let memory=sdk.memory+u64::from(size[0])*u64::from(size[1])*24+8;
+        let signature=signature_size(size);
+        let cells=signature[0]*signature[1];
+        let history_bytes=u64::from(cells)*16;
+        let memory=sdk.memory+u64::from(size[0])*u64::from(size[1])*20+history_bytes+8;
         let uav=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         let color=texture(size,format,uav,READ)?;
-        let previous=texture(size,format,D3D12_RESOURCE_FLAG_NONE,READ)?;
+        let history=buffer(history_bytes,D3D12_HEAP_TYPE_DEFAULT,uav,WRITE)?;
+        let inputs_submitted=AtomicBool::new(false);
         let depth=texture(size,DXGI_FORMAT_R32_FLOAT,uav,READ)?;
         let motion=texture(size,DXGI_FORMAT_R16G16_FLOAT,uav,READ)?;
         let raw=texture(size,format,uav,WRITE)?;
         let opaque=texture(size,format,uav,WRITE)?;
-        let flag=flag_buffer(D3D12_HEAP_TYPE_DEFAULT,uav,WRITE)?;
-        let readback=flag_buffer(D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE,D3D12_RESOURCE_STATE_COPY_DEST)?;
+        let flag=buffer(4,D3D12_HEAP_TYPE_DEFAULT,uav,WRITE)?;
+        let readback=buffer(4,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE,D3D12_RESOURCE_STATE_COPY_DEST)?;
         let device=&crate::host::host().ok_or("no host device")?.device;
         let heap:ID3D12DescriptorHeap=unsafe {
             device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
@@ -176,7 +182,7 @@ impl Context {
             let base=heap.GetCPUDescriptorHandleForHeapStart().ptr;
             let step=device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
             let at=|n:usize|D3D12_CPU_DESCRIPTOR_HANDLE{ptr:base+n*step};
-            for (i,t) in [&color,&previous,&raw].into_iter().enumerate(){
+            for (i,t) in [&color,&raw].into_iter().enumerate(){
                 let desc=D3D12_SHADER_RESOURCE_VIEW_DESC {
                     Format:format,ViewDimension:D3D12_SRV_DIMENSION_TEXTURE2D,
                     Shader4ComponentMapping:D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -184,7 +190,7 @@ impl Context {
                 };
                 device.CreateShaderResourceView(t,Some(&desc),at(i));
             }
-            for (i,t,fmt) in [(3,&depth,DXGI_FORMAT_R32_FLOAT),(4,&motion,DXGI_FORMAT_R16G16_FLOAT),(6,&opaque,format)]{
+            for (i,t,fmt) in [(2,&depth,DXGI_FORMAT_R32_FLOAT),(3,&motion,DXGI_FORMAT_R16G16_FLOAT),(5,&opaque,format)]{
                 let desc=D3D12_UNORDERED_ACCESS_VIEW_DESC {
                     Format:fmt,ViewDimension:D3D12_UAV_DIMENSION_TEXTURE2D,
                     Anonymous:D3D12_UNORDERED_ACCESS_VIEW_DESC_0{Texture2D:D3D12_TEX2D_UAV{MipSlice:0,PlaneSlice:0}},
@@ -195,9 +201,16 @@ impl Context {
                 Format:DXGI_FORMAT_R32_UINT,ViewDimension:D3D12_UAV_DIMENSION_BUFFER,
                 Anonymous:D3D12_UNORDERED_ACCESS_VIEW_DESC_0{Buffer:D3D12_BUFFER_UAV{NumElements:1,..Default::default()}},
             };
-            device.CreateUnorderedAccessView(&flag,None::<&ID3D12Resource>,Some(&desc),at(5));
+            device.CreateUnorderedAccessView(&flag,None::<&ID3D12Resource>,Some(&desc),at(4));
+            let history_desc=D3D12_UNORDERED_ACCESS_VIEW_DESC{
+                Format:DXGI_FORMAT_UNKNOWN,ViewDimension:D3D12_UAV_DIMENSION_BUFFER,
+                Anonymous:D3D12_UNORDERED_ACCESS_VIEW_DESC_0{Buffer:D3D12_BUFFER_UAV{
+                    NumElements:cells,StructureByteStride:16,..Default::default()
+                }},
+            };
+            device.CreateUnorderedAccessView(&history,None::<&ID3D12Resource>,Some(&history_desc),at(6));
         }
-        Ok(Self{sdk,size,color,previous,depth,motion,raw,opaque,flag,readback,heap,provider,memory})
+        Ok(Self{sdk,size,color,history,inputs_submitted,depth,motion,raw,opaque,flag,readback,heap,provider,memory})
     }
     // Called only on the owning presentation queue, and the caller retains
     // this context until its submission fence completes. All copies stay
@@ -207,6 +220,10 @@ impl Context {
         frame_ms:f32,reset:bool)->Result<(),String>{
         let shared=shared()?;
         let signature=signature_size(self.size);
+        let initialize=!self.inputs_submitted.load(Ordering::Acquire);
+        // No uninitialized history reads, even if a failed recording left
+        // the context alive. All successful submissions use the same queue.
+        let reset=reset||initialize;
         let args=[self.size[0],self.size[1],signature[0],signature[1],u32::from(reset)];
         let bind=||unsafe{
             list.SetDescriptorHeaps(&[Some(self.heap.clone())]);
@@ -218,20 +235,30 @@ impl Context {
         unsafe {
             list.ResourceBarrier(&[transition(picture,READ,D3D12_RESOURCE_STATE_COPY_SOURCE),transition(&self.color,READ,D3D12_RESOURCE_STATE_COPY_DEST)]);
             list.CopyResource(&self.color,picture);
-            list.ResourceBarrier(&[transition(picture,D3D12_RESOURCE_STATE_COPY_SOURCE,READ),transition(&self.color,D3D12_RESOURCE_STATE_COPY_DEST,READ),
-                transition(&self.depth,READ,WRITE),transition(&self.motion,READ,WRITE)]);
+            list.ResourceBarrier(&[transition(picture,D3D12_RESOURCE_STATE_COPY_SOURCE,READ),transition(&self.color,D3D12_RESOURCE_STATE_COPY_DEST,READ)]);
             bind();
-            list.SetPipelineState(&shared.clear);
-            list.Dispatch(groups.0,groups.1,1);
-            list.ResourceBarrier(&[transition(&self.depth,WRITE,READ),transition(&self.motion,WRITE,READ)]);
+            if initialize{
+                list.ResourceBarrier(&[transition(&self.depth,READ,WRITE),transition(&self.motion,READ,WRITE)]);
+                list.SetPipelineState(&shared.clear);
+                list.Dispatch(groups.0,groups.1,1);
+                list.ResourceBarrier(&[transition(&self.depth,WRITE,READ),transition(&self.motion,WRITE,READ)]);
+            }
+            // The SDK receives depth and motion as COMPUTE_READ inputs.
+            // Static zeros persist across resets and successful submissions.
             list.SetPipelineState(&shared.signature);
             list.Dispatch(1,1,1);
-            list.ResourceBarrier(&[transition(&self.flag,WRITE,D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            list.ResourceBarrier(&[
+                D3D12_RESOURCE_BARRIER{
+                    Type:D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                    Flags:D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                    Anonymous:D3D12_RESOURCE_BARRIER_0{UAV:std::mem::ManuallyDrop::new(
+                        D3D12_RESOURCE_UAV_BARRIER{pResource:std::mem::transmute_copy(&self.history)}
+                    )},
+                },
+                transition(&self.flag,WRITE,D3D12_RESOURCE_STATE_COPY_SOURCE),
+            ]);
             list.CopyBufferRegion(&self.readback,0,&self.flag,0,4);
-            list.ResourceBarrier(&[transition(&self.flag,D3D12_RESOURCE_STATE_COPY_SOURCE,WRITE),
-                transition(&self.color,READ,D3D12_RESOURCE_STATE_COPY_SOURCE),transition(&self.previous,READ,D3D12_RESOURCE_STATE_COPY_DEST)]);
-            list.CopyResource(&self.previous,&self.color);
-            list.ResourceBarrier(&[transition(&self.previous,D3D12_RESOURCE_STATE_COPY_DEST,READ),transition(&self.color,D3D12_RESOURCE_STATE_COPY_SOURCE,READ)]);
+            list.ResourceBarrier(&[transition(&self.flag,D3D12_RESOURCE_STATE_COPY_SOURCE,WRITE)]);
         }
         let frame=crate::fsrfg::Frame{
             swap_chain,depth:&self.depth,vectors:&self.motion,picture:&self.color,output:&self.raw,
@@ -254,6 +281,14 @@ impl Context {
                 transition(&self.opaque,D3D12_RESOURCE_STATE_COPY_SOURCE,WRITE)]);
         }
         Ok(())
+    }
+    /// Only call after a successful queue submission and SDK generation.
+    /// The initialization command precedes all future reads on that queue;
+    /// no CPU fence wait is necessary, and failed recordings retry it.
+    pub(crate) fn mark_inputs_submitted(&self){
+        if !self.inputs_submitted.swap(true,Ordering::AcqRel){
+            tracing::info!("shadPS4 FG: immutable zero inputs initialized; compact RGB history active");
+        }
     }
     /// Caller checks the exact submission fence before mapping and before
     /// another generation is recorded. This is optional telemetry/history

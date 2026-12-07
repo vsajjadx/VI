@@ -2612,6 +2612,9 @@ fn present_shad(
         p.show(host,Shown::Kept);
         return true;
     }
+    if let Some(Feature{of:Of::ShadFsr(context),..})=feature.as_deref(){
+        context.mark_inputs_submitted();
+    }
     p.failures=0;p.anew=false;p.earlier=None;
     RESETS.fetch_add(u64::from(reset),Relaxed);
     // Source's first/reset frame and interval guard: record history but

@@ -7,12 +7,14 @@ cbuffer Params : register(b0) {
     uint resetHistory;
 };
 Texture2D<float4> currentColor : register(t0);
-Texture2D<float4> previousColor : register(t1);
-Texture2D<float4> rawGenerated : register(t2);
+Texture2D<float4> rawGenerated : register(t1);
 RWTexture2D<float> zeroDepth : register(u0);
 RWTexture2D<float2> zeroMotion : register(u1);
 RWBuffer<uint> cutResult : register(u2);
 RWTexture2D<float4> opaqueGenerated : register(u3);
+// Each lane owns its history cells. Store the exact 4x4 RGB sum,
+// not a reduced-precision or differently filtered previous texture.
+RWStructuredBuffer<float4> signatureHistory : register(u4);
 SamplerState linearClamp : register(s0);
 
 [numthreads(8,8,1)]
@@ -30,23 +32,23 @@ groupshared float differences[256];
 [numthreads(256,1,1)]
 void scene_cut(uint3 id : SV_GroupThreadID) {
     uint lane = id.x;
-    if (resetHistory != 0) {
-        if (lane == 0) cutResult[0] = 1;
-        return;
-    }
+    // A reset still seeds every cell before any subsequent frame reads it.
     uint count = signatureSize.x * signatureSize.y;
     float sum = 0.0;
     for (uint n = lane; n < count; n += 256) {
         uint2 cell = uint2(n % signatureSize.x, n / signatureSize.x);
-        float3 a = 0, b = 0;
+        float3 b = 0;
         [unroll] for (uint y=0;y<4;y++) {
             [unroll] for (uint x=0;x<4;x++) {
                 float2 uv = (float2(cell) + (float2(x,y)+0.5)/4.0)/float2(signatureSize);
-                a += previousColor.SampleLevel(linearClamp,uv,0).rgb;
                 b += currentColor.SampleLevel(linearClamp,uv,0).rgb;
             }
         }
-        sum += dot(abs(a-b), float3(1,1,1)) / (16.0*3.0);
+        [branch] if (resetHistory == 0) {
+            float3 a = signatureHistory[n].rgb;
+            sum += dot(abs(a-b), float3(1,1,1)) / (16.0*3.0);
+        }
+        signatureHistory[n] = float4(b,0);
     }
     differences[lane] = sum;
     GroupMemoryBarrierWithGroupSync();
@@ -54,7 +56,7 @@ void scene_cut(uint3 id : SV_GroupThreadID) {
         if (lane<step) differences[lane] += differences[lane+step];
         GroupMemoryBarrierWithGroupSync();
     }
-    if (lane==0) cutResult[0] = differences[0] > 0.08*float(count) ? 1 : 0;
+    if (lane==0) cutResult[0] = resetHistory != 0 || differences[0] > 0.08*float(count) ? 1 : 0;
 }
 
 [numthreads(8,8,1)]

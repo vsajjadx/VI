@@ -291,10 +291,68 @@ struct Piece {
 // resource that lives as long as it.
 unsafe impl Send for Piece {}
 
+#[derive(Default)]
 struct Class {
     free: Vec<Piece>,
     dirty: Vec<Piece>,
     parked: Vec<Piece>,
+    // Used only by DEFAULT-heap card classes. Keep demand and stock under
+    // the same mutex so an answer cannot erase a newly observed shortage.
+    demand: CardDemand,
+}
+
+#[derive(Default)]
+struct CardDemand {
+    asks: u64,
+    since: u64,
+    making: bool,
+    budget_refused: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CardMake { Made, Bound, Budget, Failed }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CardMiss { Bound, Budget, Rare, Late, Burst }
+
+impl CardDemand {
+    fn eligible(&self,i:usize)->bool {
+        i==0 || self.asks>=CARD_RARE_ASKS
+    }
+    // A request begins only when the class is eligible for a heap. Before
+    // its sixteenth ask a rare class deliberately uses committed copies.
+    fn observe(&mut self,i:usize,stock:u64,now:u64)->bool{
+        if !self.eligible(i)||stock>=card_stock_goal(i){
+            self.since=0;
+            self.budget_refused=false;
+            return false;
+        }
+        if self.since==0 && stock<card_low_water(i){
+            self.since=now;
+            self.budget_refused=false;
+            return true;
+        }
+        false
+    }
+    fn answer(&mut self,i:usize,stock:u64,now:u64,result:CardMake){
+        self.making=false;
+        self.budget_refused=result==CardMake::Budget;
+        if stock>=card_stock_goal(i){
+            self.since=0;
+            self.budget_refused=false;
+        }else if result==CardMake::Made{
+            // Actual replenishment answered the old request. If another
+            // heap is still needed, keep a fresh pending request.
+            self.since=now;
+        }
+    }
+    fn miss(&self,i:usize,over_bound:bool,now:u64)->CardMiss{
+        if over_bound {CardMiss::Bound}
+        else if !self.eligible(i){CardMiss::Rare}
+        else if self.budget_refused {CardMiss::Budget}
+        else if self.since!=0 && now.saturating_sub(self.since)>CARD_LATE_NS && !self.making {CardMiss::Late}
+        else {CardMiss::Burst}
+    }
 }
 
 struct Slabs {
@@ -310,26 +368,15 @@ struct Slabs {
     /// The worker made its first heap of every class (a stock miss before
     /// that is the start's, not counted as must-be-zero).
     ready: AtomicBool,
-    /// The card kinds (`Shadow::uploaded_copy`, `Shadow::owned_copy`): pieces
-    /// in DEFAULT-heap card heaps by class, their bytes, per class whether a
-    /// copy asked for one (the worker grows only those) and whether its
-    /// first heap is made (a miss before is the class's start, not counted
-    /// must-be-zero).
+    /// The DEFAULT-heap card kinds, by class. Rare classes are not grown
+    /// until eligible; the dominant 64 KiB class is prewarmed.
     card_classes: Vec<Mutex<Class>>,
     card_bytes: AtomicU64,
-    card_wanted: [AtomicBool; CLASSES],
-    card_ready: [AtomicBool; CLASSES],
-    /// Asks per class (a class other than 64 KiB gets a heap only once
-    /// asked [`CARD_RARE_ASKS`] times: F7 spent 13 heaps of 16 MiB on
-    /// classes of 1-3 copies and ran the 64 KiB class over the bound).
-    card_asks: [AtomicU64; CLASSES],
-    /// Per class: since when (ns of [`now_ns`], 0 none) the stock is low
-    /// and the worker was asked for another heap and has not answered.
-    card_low_since: [AtomicU64; CLASSES],
-    /// The worker is making a card heap of this class now.
-    card_making: [AtomicBool; CLASSES],
-    /// The card's target refused the last heap asked (`cardmem::may_grow`).
-    card_refused: AtomicBool,
+    // Card replenishment has its own wake and worker. PC heap mapping,
+    // zeroing and retirement must not delay an eligible card request.
+    card_wake: Condvar,
+    card_wake_lock: Mutex<bool>,
+    card_dedicated: AtomicBool,
 }
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Slabs {}
@@ -347,7 +394,7 @@ fn slabs() -> Option<&'static Slabs> {
             return None;
         }
         let s = Slabs {
-            classes: (0..CLASSES).map(|_| Mutex::new(Class { free: Vec::new(), dirty: Vec::new(), parked: Vec::new() })).collect(),
+            classes: (0..CLASSES).map(|_| Mutex::new(Class::default())).collect(),
             live: Mutex::new(Vec::new()),
             bytes: AtomicU64::new(0),
             next_id: AtomicU64::new(0),
@@ -356,15 +403,12 @@ fn slabs() -> Option<&'static Slabs> {
             wake_lock: Mutex::new(false),
             ready: AtomicBool::new(false),
             card_classes: (0..CLASSES)
-                .map(|_| Mutex::new(Class { free: Vec::new(), dirty: Vec::new(), parked: Vec::new() }))
+                .map(|_| Mutex::new(Class::default()))
                 .collect(),
             card_bytes: AtomicU64::new(0),
-            card_wanted: [const { AtomicBool::new(false) }; CLASSES],
-            card_ready: [const { AtomicBool::new(false) }; CLASSES],
-            card_asks: [const { AtomicU64::new(0) }; CLASSES],
-            card_low_since: [const { AtomicU64::new(0) }; CLASSES],
-            card_making: [const { AtomicBool::new(false) }; CLASSES],
-            card_refused: AtomicBool::new(false),
+            card_wake: Condvar::new(),
+            card_wake_lock: Mutex::new(false),
+            card_dedicated: AtomicBool::new(false),
         };
         let spawned = std::thread::Builder::new().name("larp-copy-slabs".into()).spawn(worker);
         if let Err(e) = spawned {
@@ -493,24 +537,19 @@ fn worker() {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    // At start: one heap a class.
+    // Start the independent card worker before creating PC heaps.
+    // If thread creation fails, retain the original one-worker fallback.
+    let dedicated=match std::thread::Builder::new().name("larp-card-slabs".into()).spawn(move || card_worker(s)){
+        Ok(_)=>true,
+        Err(e)=>{tracing::warn!(error=%e,"LARP_COPY_SLABS: dedicated card worker unavailable; using shared worker");false}
+    };
+    s.card_dedicated.store(dedicated,Relaxed);
+    // At start: one PC heap a class.
     for i in 0..CLASSES {
         make_heap(s, i);
     }
     s.ready.store(true, Relaxed);
-    // The card kinds' 64 KiB class (F7: 16,491 of 16,510 card makes) is
-    // stocked at start with two heaps, under bound and the card target: its
-    // first makes come at the load in bursts.
-    s.card_wanted[0].store(true, Relaxed);
-    for _ in 0..2 {
-        s.card_making[0].store(true, Relaxed);
-        let made = make_card_heap(s, 0);
-        s.card_making[0].store(false, Relaxed);
-        if !made {
-            break;
-        }
-        s.card_ready[0].store(true, Relaxed);
-    }
+    if !dedicated{card_turn(s);}
     tracing::info!(
         "LARP_COPY_SLABS: standing heaps made at start: {:.1} MB in {} heaps",
         s.bytes.load(Relaxed) as f64 / 1048576.0,
@@ -555,7 +594,7 @@ fn worker() {
                 make_heap(s, i);
             }
         }
-        card_turn(s);
+        if !dedicated{card_turn(s);}
     }
 }
 
@@ -568,8 +607,6 @@ const CARD_HEAP_TARGET: u64 = 16 << 20;
 const CARD_HEAP_OTHER: u64 = 2 << 20;
 /// Asks before a class other than 64 KiB gets a heap.
 const CARD_RARE_ASKS: u64 = 16;
-/// The worker makes at most this many heaps of a class in one turn.
-const CARD_HEAPS_A_TURN: usize = 4;
 /// A low stock the worker has not answered in this long, then run dry on a
 /// copy: the worker failed (must be zero); sooner, a burst outran it.
 const CARD_LATE_NS: u64 = 250_000_000;
@@ -578,15 +615,44 @@ fn card_pieces_per_heap(i: usize) -> u64 {
     if i == 0 { CARD_HEAP_TARGET / class_bytes(0) } else { (CARD_HEAP_OTHER / class_bytes(i)).max(4) }
 }
 
+// The dominant 64 KiB class receives two heap-equivalents of stock.
+// Request the refill at one heap instead of half a heap. Other eligible
+// classes keep one heap-equivalent. These are stock goals, not new bounds.
+fn card_stock_goal(i:usize)->u64 {
+    card_pieces_per_heap(i)*if i==0{2}else{1}
+}
+fn card_low_water(i:usize)->u64 {
+    if i==0{card_pieces_per_heap(i)}else{card_pieces_per_heap(i)/2+1}
+}
 fn now_ns() -> u64 {
     static T0: OnceLock<Instant> = OnceLock::new();
     T0.get_or_init(Instant::now).elapsed().as_nanos() as u64 + 1
 }
 
-/// The stock of class `i` is low: the worker is asked (the moment kept).
-fn card_low(s: &Slabs, i: usize) {
-    let _ = s.card_low_since[i].compare_exchange(0, now_ns(), Relaxed, Relaxed);
-    nudge(s);
+fn nudge_card(s:&Slabs){
+    *s.card_wake_lock.lock().unwrap_or_else(|e|e.into_inner())=true;
+    s.card_wake.notify_one();
+    if !s.card_dedicated.load(Relaxed){nudge(s);}
+}
+fn card_worker(s:&'static Slabs){
+    // No title thread waits on this worker. Normal priority prevents the
+    // loader/pipeline workers from starving it at startup. The old PC
+    // worker remains below normal. Both keep the same allocation guards.
+    unsafe{
+        use windows::Win32::System::Threading::*;
+        let _=SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_NORMAL);
+    }
+    tracing::info!("LARP_COPY_SLABS: dedicated card refill worker active; urgent stock first");
+    loop{
+        // A successful allocation warrants another turn immediately; do
+        // not wait for a new notification while an eligible class is low.
+        if card_turn(s){continue;}
+        let mut wake=s.card_wake_lock.lock().unwrap_or_else(|e|e.into_inner());
+        if !*wake{
+            wake=s.card_wake.wait_timeout(wake,Duration::from_millis(20)).unwrap_or_else(|e|e.into_inner()).0;
+        }
+        *wake=false;
+    }
 }
 
 /// `LARP_COPY_SLABS_CARD_MB` (default 1024, 16-4096): the card heaps' bytes
@@ -603,48 +669,47 @@ fn card_bound() -> u64 {
     })
 }
 
-/// The worker's turn for the card classes: parked pieces whose other
-/// holders let go are retired once more; a class a copy asked for whose
-/// stock is under half a heap gets another.
-fn card_turn(s: &Slabs) {
-    for i in 0..CLASSES {
-        let free_again: Vec<Piece> = {
-            let mut c = s.card_classes[i].lock().unwrap_or_else(|e| e.into_inner());
-            if c.parked.is_empty() {
-                Vec::new()
-            } else {
-                let (go, stay): (Vec<Piece>, Vec<Piece>) =
-                    std::mem::take(&mut c.parked).into_iter().partition(|p| crate::host::references(&p.resource) == 1);
-                c.parked = stay;
-                go
-            }
+/// Retire parked pieces, then service one heap per eligible class. Empty
+/// classes precede nonempty ones; within each group answer the oldest
+/// demand first. Resource creation is never done while holding stock.
+fn card_turn(s:&Slabs)->bool{
+    let mut pending=Vec::with_capacity(CLASSES);
+    for i in 0..CLASSES{
+        let free_again={
+            let mut c=s.card_classes[i].lock().unwrap_or_else(|e|e.into_inner());
+            let (go,stay):(Vec<Piece>,Vec<Piece>)=std::mem::take(&mut c.parked)
+                .into_iter().partition(|p|crate::host::references(&p.resource)==1);
+            c.parked=stay;
+            go
         };
-        for p in free_again {
-            add(C::Unparked, 1);
-            crate::host::retire(Back { piece: Some(p), class: i, started: crate::host::started(), on_card: true });
+        for p in free_again{
+            add(C::Unparked,1);
+            crate::host::retire(Back{piece:Some(p),class:i,started:crate::host::started(),on_card:true});
         }
-        if !s.card_wanted[i].load(Relaxed) {
-            continue;
+        let mut c=s.card_classes[i].lock().unwrap_or_else(|e|e.into_inner());
+        let stock=c.free.len() as u64;
+        c.demand.observe(i,stock,now_ns());
+        if c.demand.since!=0&&!c.demand.making{
+            pending.push((stock!=0,c.demand.since,i));
         }
-        if i != 0 && s.card_asks[i].load(Relaxed) < CARD_RARE_ASKS {
-            continue;
-        }
-        for _ in 0..CARD_HEAPS_A_TURN {
-            let stock = s.card_classes[i].lock().unwrap_or_else(|e| e.into_inner()).free.len() as u64;
-            if stock >= card_pieces_per_heap(i) / 2 {
-                break;
-            }
-            s.card_making[i].store(true, Relaxed);
-            let made = make_card_heap(s, i);
-            s.card_making[i].store(false, Relaxed);
-            if !made {
-                break;
-            }
-            s.card_ready[i].store(true, Relaxed);
-        }
-        // Answered: made, or bound / target said no (counted at the miss).
-        s.card_low_since[i].store(0, Relaxed);
     }
+    pending.sort_unstable();
+    let mut made_any=false;
+    for (_,_,i) in pending{
+        {
+            let mut c=s.card_classes[i].lock().unwrap_or_else(|e|e.into_inner());
+            let stock=c.free.len() as u64;
+            c.demand.observe(i,stock,now_ns());
+            if c.demand.since==0||c.demand.making{continue;}
+            c.demand.making=true;
+        }
+        let result=make_card_heap(s,i);
+        let mut c=s.card_classes[i].lock().unwrap_or_else(|e|e.into_inner());
+        let stock=c.free.len() as u64;
+        c.demand.answer(i,stock,now_ns(),result);
+        made_any|=result==CardMake::Made;
+    }
+    made_any
 }
 
 /// A card heap of class `i` and its pieces (placed buffers that shaders
@@ -653,19 +718,17 @@ fn card_turn(s: &Slabs) {
 /// (`cardmem::may_grow`), so it never pushes the kept textures out; past
 /// either, copies are committed as today. A heap made without
 /// `CREATE_NOT_ZEROED` starts zeroed: its pieces are fresh.
-fn make_card_heap(s: &Slabs, i: usize) -> bool {
-    let Some(host) = crate::host::host() else { return false };
+fn make_card_heap(s: &Slabs, i: usize) -> CardMake {
+    let Some(host) = crate::host::host() else { return CardMake::Failed };
     let piece = class_bytes(i);
     let n = card_pieces_per_heap(i);
     let size = piece * n;
     if s.card_bytes.load(Relaxed) + size > card_bound() {
-        return false;
+        return CardMake::Bound;
     }
     if !crate::cardmem::may_grow(size) {
-        s.card_refused.store(true, Relaxed);
-        return false;
+        return CardMake::Budget;
     }
-    s.card_refused.store(false, Relaxed);
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: size,
         Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
@@ -678,14 +741,9 @@ fn make_card_heap(s: &Slabs, i: usize) -> bool {
     let Some(heap) = made.as_ref().ok().and(heap) else {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| tracing::warn!(error = ?made.err(), size, "LARP_COPY_SLABS: a card heap could not be made (said once)"));
-        return false;
+        return CardMake::Failed;
     };
     crate::host::name(&heap, || format!("copy slabs, card, class {} KiB", piece >> 10));
-    crate::hostmem::heap(crate::hostmem::Pool::Copies, &heap);
-    s.heaps.lock().unwrap_or_else(|e| e.into_inner()).push(heap.clone());
-    s.card_bytes.fetch_add(size, Relaxed);
-    add(C::CardHeapsMade, 1);
-    add(C::CardHeapBytes, size);
     // Pieces go to the stock in batches as they are placed (F8: a heap of
     // 256 placed pieces took the worker past 250 ms at the load while the
     // class's stock was dry).
@@ -719,8 +777,22 @@ fn make_card_heap(s: &Slabs, i: usize) -> bool {
         let mut r: Option<ID3D12Resource> = None;
         // SAFETY: a heap of ours, a piece of it nothing else lies in.
         let placed = unsafe { host.device.CreatePlacedResource(&heap, k * piece, &rd, D3D12_RESOURCE_STATE_COMMON, None, &mut r) };
-        let Some(r) = placed.ok().and(r) else { break };
+        let Some(r) = placed.as_ref().ok().and(r) else {
+            static SAID: std::sync::Once=std::sync::Once::new();
+            SAID.call_once(||tracing::warn!(error=?placed.err(),class_kib=piece>>10,placed_pieces=k,
+                "LARP_COPY_SLABS: card placement failed; committed fallback remains (said once)"));
+            break;
+        };
         let id = s.next_id.fetch_add(1, Relaxed) as u32;
+        // Keep/account the heap before publishing its first piece. If
+        // placement fails before the first piece, drop the empty heap.
+        if !any{
+            crate::hostmem::heap(crate::hostmem::Pool::Copies,&heap);
+            s.heaps.lock().unwrap_or_else(|e|e.into_inner()).push(heap.clone());
+            s.card_bytes.fetch_add(size,Relaxed);
+            add(C::CardHeapsMade,1);
+            add(C::CardHeapBytes,size);
+        }
         pieces.push(Piece { resource: r, data: std::ptr::null_mut(), id, fresh: true });
         any = true;
         if pieces.len() >= PUBLISH_BATCH {
@@ -728,7 +800,7 @@ fn make_card_heap(s: &Slabs, i: usize) -> bool {
         }
     }
     publish(&mut pieces);
-    any
+    if any {CardMake::Made}else{CardMake::Failed}
 }
 
 /// Pieces placed before they go to the stock together.
@@ -746,20 +818,30 @@ pub(crate) fn take_card(size: u64) -> Option<Slab> {
     }
     let i = class_of(size)?;
     let s = slabs()?;
-    s.card_wanted[i].store(true, Relaxed);
-    s.card_asks[i].fetch_add(1, Relaxed);
     let frame = false;
     let ahead = false;
-    let piece = loop {
-        let p = s.card_classes[i].lock().unwrap_or_else(|e| e.into_inner()).free.pop();
-        let Some(p) = p else { break None };
+    let mut first=true;
+    let (piece,miss) = loop {
+        let (p,miss,wake)={
+            let mut c=s.card_classes[i].lock().unwrap_or_else(|e|e.into_inner());
+            if first{c.demand.asks=c.demand.asks.saturating_add(1);first=false;}
+            let p=c.free.pop();
+            let stock=c.free.len() as u64;
+            let now=now_ns();
+            let wake=c.demand.observe(i,stock,now);
+            let per=class_bytes(i)*card_pieces_per_heap(i);
+            let miss=if p.is_none(){Some(c.demand.miss(i,s.card_bytes.load(Relaxed)+per>card_bound(),now))}else{None};
+            (p,miss,wake)
+        };
+        if wake{nudge_card(s);}
+        let Some(p) = p else { break (None,miss) };
         if crate::host::references(&p.resource) != 1 {
             add(C::StillReferenced, 1);
             said_once(C::StillReferenced, "a copy slab still referenced when handed out (left out of the stock)");
             std::mem::forget(p);
             continue;
         }
-        break Some(p);
+        break (Some(p),None);
     };
     let Some(piece) = piece else {
         // Why it is committed, one reason each.
@@ -769,30 +851,16 @@ pub(crate) fn take_card(size: u64) -> Option<Slab> {
         } else if ahead {
             add(C::CardCommittedAhead, 1);
         }
-        let per = class_bytes(i) * card_pieces_per_heap(i);
-        let low_since = s.card_low_since[i].load(Relaxed);
-        if s.card_bytes.load(Relaxed) + per > card_bound() {
-            add(C::CardOverBound, 1);
-        } else if s.card_refused.load(Relaxed) {
-            add(C::CardBudget, 1);
-        } else if i != 0 && s.card_asks[i].load(Relaxed) < CARD_RARE_ASKS {
-            add(C::CardRare, 1);
-        } else if low_since != 0
-            && now_ns().saturating_sub(low_since) > CARD_LATE_NS
-            && !s.card_making[i].load(Relaxed)
-        {
-            add(C::CardMissStock, 1);
-            said_once(
-                C::CardMissStock,
-                "a card copy committed: its class's stock ran dry and the slab worker, not making a heap of it, had \
-                 not answered the low stock in 250 ms (under bound and target)",
-            );
-        } else {
-            // The stock ran dry before the worker's next heap (a burst, the
-            // class's first heap, or the worker placing a heap's pieces now).
-            add(C::CardBurst, 1);
+        match miss.expect("empty stock has a reason"){
+            CardMiss::Bound=>add(C::CardOverBound,1),
+            CardMiss::Budget=>add(C::CardBudget,1),
+            CardMiss::Rare=>add(C::CardRare,1),
+            CardMiss::Late=>{
+                add(C::CardMissStock,1);
+                said_once(C::CardMissStock,&format!("a card copy committed: class {} KiB ran dry with the worker 250 ms+ late (under bound and target)",class_bytes(i)>>10));
+            }
+            CardMiss::Burst=>add(C::CardBurst,1),
         }
-        card_low(s, i);
         return None;
     };
     {
@@ -813,9 +881,6 @@ pub(crate) fn take_card(size: u64) -> Option<Slab> {
     }
     if piece.fresh {
         add(C::CardServedFresh, 1);
-    }
-    if s.card_classes[i].lock().unwrap_or_else(|e| e.into_inner()).free.len() as u64 <= card_pieces_per_heap(i) / 2 {
-        card_low(s, i);
     }
     Some(Slab { piece: Some(piece), class: i, card: false, on_card: true, compare: AtomicBool::new(false) })
 }
@@ -919,6 +984,10 @@ impl Drop for Back {
             add(C::CardGivenBack, 1);
             p.fresh = false;
             c.free.push(p);
+            let stock=c.free.len() as u64;
+            let wake=c.demand.observe(self.class,stock,now_ns());
+            drop(c);
+            if wake{nudge_card(s);}
         } else {
             add(C::GivenBack, 1);
             c.dirty.push(p);
@@ -1061,8 +1130,14 @@ pub(crate) fn give_back(mut slab: Slab) {
     let Some(piece) = slab.piece.take() else { return };
     let Some(s) = slabs() else { return };
     if slab.on_card {
-        s.card_classes[slab.class].lock().unwrap_or_else(|e| e.into_inner()).parked.push(piece);
+        let first_parked={
+            let mut c=s.card_classes[slab.class].lock().unwrap_or_else(|e|e.into_inner());
+            let empty=c.parked.is_empty();
+            c.parked.push(piece);
+            empty
+        };
         add(C::CardReturned, 1);
+        if first_parked{nudge_card(s);}
         return;
     }
     s.classes[slab.class].lock().unwrap_or_else(|e| e.into_inner()).parked.push(piece);
@@ -1548,5 +1623,56 @@ fn at_exit() {
     line("summary at exit, the whole run", &c, frames, &by, WAIT_LONGEST[1].load(Relaxed), mm);
     if mode() != 0 {
         card_line("summary at exit, the whole run", 1, frames, CARD_FRAME_MADE_MAX[1].load(Relaxed));
+    }
+}
+
+#[cfg(test)]
+mod card_stock_tests {
+    use super::*;
+    #[test]
+    fn rare_class_starts_clock_only_when_eligible(){
+        let mut d=CardDemand::default();
+        for n in 1..CARD_RARE_ASKS{
+            d.asks=n;
+            assert!(!d.observe(1,0,n*CARD_LATE_NS));
+            assert_eq!(d.since,0);
+            assert_eq!(d.miss(1,false,n*CARD_LATE_NS),CardMiss::Rare);
+        }
+        d.asks=CARD_RARE_ASKS;
+        let now=20*CARD_LATE_NS;
+        assert!(d.observe(1,0,now));
+        assert_eq!(d.miss(1,false,now),CardMiss::Burst);
+        assert_eq!(d.miss(1,false,now+CARD_LATE_NS+1),CardMiss::Late);
+    }
+    #[test]
+    fn replenishment_preserves_pending_until_goal(){
+        let mut d=CardDemand::default();
+        let heap=card_pieces_per_heap(0);
+        assert_eq!(card_stock_goal(0),heap*2);
+        assert!(!d.observe(0,heap,10));
+        assert!(d.observe(0,heap-1,11));
+        d.making=true;
+        assert_eq!(d.miss(0,false,11+CARD_LATE_NS*2),CardMiss::Burst);
+        d.answer(0,heap,20,CardMake::Made);
+        assert_eq!(d.since,20);
+        assert!(!d.making);
+        d.answer(0,heap*2,21,CardMake::Made);
+        assert_eq!(d.since,0);
+        assert!(d.observe(0,heap-1,22));
+    }
+    #[test]
+    fn refusal_and_late_diagnosis_are_per_class(){
+        let mut a=CardDemand::default();
+        let mut b=CardDemand{asks:CARD_RARE_ASKS,..Default::default()};
+        a.observe(0,0,1);b.observe(1,0,1);
+        a.answer(0,0,2,CardMake::Budget);
+        assert_eq!(a.miss(0,false,CARD_LATE_NS+2),CardMiss::Budget);
+        assert_eq!(b.miss(1,false,CARD_LATE_NS+2),CardMiss::Late);
+        assert_eq!(b.miss(1,true,CARD_LATE_NS+2),CardMiss::Bound);
+        b.answer(1,0,3,CardMake::Failed);
+        assert_eq!(b.miss(1,false,CARD_LATE_NS+2),CardMiss::Late);
+        a.answer(0,card_stock_goal(0),4,CardMake::Made);
+        assert!(!a.budget_refused);
+        assert_eq!(a.since,0);
     }
 }

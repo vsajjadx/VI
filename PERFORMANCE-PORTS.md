@@ -44,3 +44,20 @@ Additional adaptations:
 - Launcher and F1 use the same generator choices; FSR is SDR 2x, explicit Off remains available. Backend changes clamp and save the multiplier atomically. No optional Streamline/unlocker downloads; release uses bundled NGX.
 
 - Release dependency gate checks the complete local DirectX/SDL/VC++/DLSS/FSR file set and hashes before startup. SDL 3.4.22 official win32-x64 archive digest 274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417. Existing cache and saves are retained. The selected fresh profile uses High lighting and GI; existing preferences keep their values.
+
+## FG static-zero input / compact signature optimization (unreleased)
+
+- Static depth and motion are read-only SDK inputs and remain zero. Clear their UAVs only for the first successful submission of a context, not every frame or scene reset. Mark initialization only after the actual command-list submission and SDK success, so failed recordings retry.
+- Replace the full previous-color texture with a 16-byte structured element per signature cell. Preserve the same 4x4 bilinear samples, RGB sums, 0.08 cutoff and reduction; a reset seeds the compact history, a resource-specific UAV barrier orders every generation. At 1920x1080 this removes an 8,294,400-byte full-size previous texture in favor of 7,680 bytes (not accounting for allocation alignment), one full-frame copy and two full-resolution zero writes per generated frame.
+- This is estimated bandwidth/resource reduction, not a measured native-FPS gain. Keep the published release untouched until real-game tests validate identical artifact behavior and improvement.
+
+- WARP test executed five sequential history/reset/threshold cases against all 512 pixels per case with the exact new compiled CS. All passed. Three HLSL PSOs compiled. Static invariants confirm initialization is marked only after success and midpoint pacing is unchanged.
+
+## Dedicated card slab replenishment (unreleased)
+
+- In the optimized FSR run, actual card stock deadline misses were 1 + 2 during initial world load and 1 later; no card slab bound or budget refusal in those windows. The burst window served 4971 copies, committed 342, including 315 burst misses. The existing diagnostic is retained, not silenced.
+- Previously one below-normal worker completed PC heap/zero/retirement tasks before servicing VRAM stock; rare requests could accumulate a stale timestamp before eligibility and a global budget-refused flag applied to unrelated classes.
+- Separate normal-priority DEFAULT-heap refill worker; original shared worker fallback if spawn fails. Separate wake, empty classes/oldest demand first, one allocation per eligible class per turn, repeat without sleeping on progress. For 64 KiB stock request at one heap and refill to two; rare classes remain gated at 16 asks and use one heap-equivalent goal. Stock and request age are synchronized under their existing class lock. Per-class budget outcome and actual reply timestamps; no waiting in take_card, no removed retirement/fill/reference checks. Heap and VRAM targets unchanged. An entirely failed placement no longer retains an empty allocated heap.
+- These are source corrections, not proof of zero runtime misses. A restarted, matched world-load trace must verify all original error counters and actual committed-copy fallback counts.
+
+- Three exact extracted Rust tests passed for rare-class eligibility timestamps, refill hysteresis/pending demand and isolated budget/late diagnoses. Native D3D12 scheduling behavior still needs a game run.
