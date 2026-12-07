@@ -62,7 +62,7 @@ internal static class F1ParityTests {
   File.AppendAllText(panel,"\r\nVI_PERF_SIZE = 2\r\nVI_FULLSCREEN = 1\r\nVI_BINDINGS = 65:A,66:B\r\n");
   var live=ViRuntime.Load();
   var merged=ViRuntime.MergeLiveSettings(baseline,draft,live);
-  Check(merged.Fps==144&&merged.Framegen==3&&merged.FramegenType=="mvfg","preserve live FPS and FG");
+  Check(merged.Fps==144&&merged.Framegen==2&&merged.FramegenType=="fsr","migrate legacy FG and clamp to repaired 2x");
   Check(merged.MouseSensitivity==375&&merged.MouseAimSensitivity==125,"merge independent sensitivities");
   Check(merged.AdvancedOptions["VI_NATIVE_grass_lod"]=="1"&&merged.AdvancedOptions["VI_NATIVE_lighting_quality"]=="high","merge native graphics changes");
   Check(merged.AdvancedOptions["LARP_PANEL_COLOR"]=="navy"&&merged.AdvancedOptions["LARP_PANEL_SCALE"]=="90"&&merged.AdvancedOptions["VI_PERF_SIZE"]=="2"&&merged.AdvancedOptions["VI_FULLSCREEN"]=="1","merge overlay changes from F1");

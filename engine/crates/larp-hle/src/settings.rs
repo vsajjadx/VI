@@ -1299,8 +1299,14 @@ pub(crate) fn vi_live_options() -> Vec<ViLiveOption> {
     let Some(s) = guard.as_ref() else { return Vec::new(); };
     s.opts.iter().filter(|o| o.def.when == When::Now && o.def.target != Target::FrameGeneration && vi_has_effect(o.def.key))
         .map(|o| {
-            let raw = o.env.as_ref().map(|(v,_)| v.clone())
+            let mut raw = o.env.as_ref().map(|(v,_)| v.clone())
                 .unwrap_or_else(|| o.wanted.map_or("default".to_owned(), |i| o.def.choices[i].text.to_owned()));
+            if o.def.target==Target::FrameGenerator && matches!(raw.as_str(),"mvfg"|"ditto"|"3"|"4"){
+                raw="fsr".into();
+            }
+            if o.def.target==Target::FrameGenerator&&!vi_choice_available(o.def,&raw){
+                raw="default".into();
+            }
             let mut choices = vec!["default".to_owned()];
             choices.extend(o.def.choices.iter().filter(|c|vi_choice_available(o.def,c.text)).map(|c| c.text.to_owned()));
             if o.def.key == "frame_rate" { choices.retain(|v|v!="default"); }
@@ -1308,7 +1314,14 @@ pub(crate) fn vi_live_options() -> Vec<ViLiveOption> {
                 .or_else(||o.written().and_then(|v|o.def.choices.iter().find(|c|(c.value-v).abs()<0.0001)
                     .and_then(|c|choices.iter().position(|x|x==c.text))))
                 .unwrap_or_else(||{choices.push(raw.clone()); choices.len()-1});
-            let shown = if raw=="default" {o.text(None)} else {raw};
+            let shown = if o.def.target==Target::FrameGenerator {
+                match raw.as_str(){
+                    "fsr"|"2"=>"shadPS4 FSR 3.1.6".into(),
+                    "dlss"|"1"=>"Native DLSS FG".into(),
+                    _=>larp_gpu::dlssfg::offered().ok().map_or_else(||"Auto (unavailable)".into(),|(g,_)|
+                        format!("Auto: {}",larp_gpu::dlssfg::vi_generator_label(g))),
+                }
+            }else if raw=="default" {o.text(None)} else {raw};
             ViLiveOption {key:o.def.key,label:o.def.label,about:o.def.about,
                 choices,current,shown,experimental:o.def.page==larp_game::settings::Page::Untested,
                 editable:vi_live_here(o,s.live) && (!o.def.target.in_block() || s.applied)}
@@ -1334,6 +1347,18 @@ pub(crate) fn vi_set_live(key: &str, value: &str) -> Result<String,String> {
     let canonical=to.map_or("default",|n|def.choices[n].text);
     let mut next=file::File::parse(&s.file.text());
     next.set(def.key,canonical,def.page);
+    // Backend changes must atomically clamp the persisted multiplier too.
+    let fg_clamp=if def.target==Target::FrameGenerator {
+        let max=larp_gpu::dlssfg::vi_generator_max(to.map(|n|def.choices[n].value as u32)).unwrap_or(0);
+        let requested=larp_gpu::dlssfg::vi_requested_multiplier().saturating_sub(1);
+        if requested>max {
+            let at=s.opts.iter().position(|o|o.def.target==Target::FrameGeneration).ok_or("Missing multiplier")?;
+            let fg=s.opts[at].def;
+            let pick=fg.choices.iter().position(|c|c.value==f64::from(max)).ok_or("Invalid multiplier")?;
+            next.set(fg.key,fg.choices[pick].text,fg.page);
+            Some((at,pick,max))
+        }else{None}
+    }else{None};
     save(&s.path,&next.text()).map_err(|e|format!("Settings not saved: {e}"))?;
     s.file=next;
     let o=&mut s.opts[i];
@@ -1345,6 +1370,11 @@ pub(crate) fn vi_set_live(key: &str, value: &str) -> Result<String,String> {
     }else{
         o.running=to;
         ours(def.target,to.map(|n|def.choices[n].value));
+    }
+    if let Some((at,pick,count))=fg_clamp {
+        let fg=&mut s.opts[at];
+        fg.env=None;fg.wanted=Some(pick);fg.running=Some(pick);
+        larp_gpu::dlssfg::ask(count);
     }
     tracing::info!(key, value=canonical, "VI F1 live setting saved");
     Ok(if def.target.in_block() {"Saved; queued for the next settings update.".into()} else {"Applied and saved.".into()})

@@ -12,7 +12,7 @@ import zipfile
 
 UPSTREAM = "00af3db58c7dd218888584cac1f94c7232286f49"
 ARCHIVE_HASH = "fedad17e1312dbd43ced5534c3f766c4b52fd7abc42a477ed6ff1cb60e022f67"
-VERSION = "1.2.4.1"
+VERSION = "1.2.4.2"
 
 def sha(p):
     with p.open("rb") as f:
@@ -24,6 +24,7 @@ def main():
     parser.add_argument("--build", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--source", required=True)
+    parser.add_argument("--sdl-archive", required=True, type=Path)
     a = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     out = a.output
@@ -51,6 +52,12 @@ def main():
             dst.write_bytes(data)
             extracted.append({"upstream":rel,"vi":rel,"sha256":hashlib.sha256(data).hexdigest()})
     assert len(list((out/"bin/shader-replace").rglob("*.dxil"))) == 174
+    assert sha(a.sdl_archive)=="274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417"
+    with zipfile.ZipFile(a.sdl_archive) as z:
+        assert z.testzip() is None
+        (out/"bin/SDL3.dll").write_bytes(z.read("SDL3.dll"))
+        (out/"LICENSE-SDL3.txt").write_bytes(z.read("LICENSE.txt"))
+    assert sha(out/"bin/SDL3.dll")=="6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1"
     for name in ("VI-Settings.exe","GTA-VI.exe","bin/VI-Runner.exe","bin/VI-Engine.exe"):
         shutil.copy2(a.build/name,out/name)
     # Legacy entry points, if used, now open the same VI launcher/runtime.
@@ -76,6 +83,8 @@ def main():
         f"Upstream commit: {UPSTREAM}\nVI source commit: {a.source}\n\n"
         "Use VI-Settings.exe or GTA-VI.exe. Both use the same settings.\n"
         "F1 is the only settings menu. F2 toggles frame generation.\n"
+        "shadPS4 FSR 3.1.6 (SDR 2x) and hardware-supported native DLSS are the offered generators.\n"
+        "All required application runtime DLLs are bundled; no runtime download workflow.\n"
         "F3/F6 toggle mouse capture; F9 is performance overlay; F10 is FPS.\n"
         "F11 and the upstream F10 settings popup are retired.\n"
         "Live settings remain in F1. Restart-only settings remain in VI Settings.\n"
@@ -91,7 +100,8 @@ def main():
         "Microsoft DirectX, NVIDIA DLSS and AMD FidelityFX runtime files are\n"
         "unmodified files from the verified upstream Windows release; their own\n"
         "licenses and distribution terms apply independently of the source license.\n"
-        "No third-party endorsement is implied. Local integration candidate only.\n"
+        "SDL 3.4.22 (zlib license): official libsdl-org/SDL release-3.4.22, see LICENSE-SDL3.txt.\n"
+        "No third-party endorsement is implied.\n"
         "See the upstream release and source notices for provenance.\n",
         encoding="utf-8")
     (out/"BUILD.txt").write_text(

@@ -78,7 +78,7 @@ internal sealed class VisionLauncher : Form
         new Option("DittoSR Performance", "ditto-performance"),
         new Option("DittoSR Ultra Performance", "ditto-ultra performance"));
     private readonly ComboBox framegenType = Choice(
-        new Option("Auto (GPU based)", "auto"), new Option("DLSS FG", "dlss"), new Option("shadPS4 FSR 3.1 FG", "fsr"), new Option("MVFG", "mvfg"), new Option("DittoSR FG", "ditto"));
+        new Option("Auto (native DLSS / shadPS4 FSR)", "auto"), new Option("Native DLSS FG", "dlss"), new Option("shadPS4 FSR 3.1.6 (SDR, 2x)", "fsr"));
     private readonly ComboBox framegen = Choice(new Option("Off", "0"), new Option("2×", "2"));
     private readonly ComboBox fps = Choice(
         new Option("Uncapped", "1000"), new Option("Display refresh / VSync", "0"),
@@ -447,12 +447,10 @@ internal sealed class VisionLauncher : Form
         ListExtra(list,4,"VI_NATIVE_taa");
         card.Controls.Add(list,0,1);outer.Controls.Add(card,0,0);
         var gen=Section("FRAME GENERATION");var grid=SettingsList();
-        ListRow(grid,0,"Generator",framegenType,"Only installed and hardware-appropriate backends are offered. The engine verifies actual support on launch.");
+        ListRow(grid,0,"Generator",framegenType,"Repaired standalone shadPS4 FSR is SDR 2x. Native DLSS FG is available only on supported GPUs. All offered runtime files are bundled.");
         ListRow(grid,1,"Multiplier",framegen,"Generated frames improve presentation rate, not native render FPS.");
-        if(ViRuntime.NativeDlssFg)ListExtra(grid,2,"LARP_FG_BACKEND");
         if(ViRuntime.HasNvidia)ListExtra(grid,3,"LARP_REFLEX");
         if(ViRuntime.HasRtx&&ViRuntime.HasRayReconstruction)ListExtra(grid,4,"LARP_DLSS_RR");
-        if(ViRuntime.Hardware.Ada&&ViRuntime.HasDlssFg)ListExtra(grid,5,"LARP_MFG_UNLOCKER");
         gen.Controls.Add(grid,0,1);
         framegenHotkeyPanel=new Panel{AutoSize=true,Dock=DockStyle.Top,BackColor=Color.Transparent};
         framegenReady.Text="Enable F2 frame generation hotkey";
@@ -1556,12 +1554,13 @@ internal sealed class VisionLauncher : Form
         if(updatingFramegen)return;
         updatingFramegen=true;
         try{
-            int max=ViRuntime.MaxFg(Value(framegenType),SelectedOption("LARP_MFG_UNLOCKER")=="1");
+            int max=ViRuntime.MaxFg(Value(framegenType),false);
+            supported=supported&&max>=2;
             int wanted=framegen.SelectedItem==null?0:Number(framegen);
             if(framegen.Items.Count!=max){
                 framegen.Items.Clear();framegen.Items.Add(new Option("Off","0"));
                 for(int n=2;n<=max;n++)framegen.Items.Add(new Option(n+"x",n.ToString(CultureInfo.InvariantCulture)));
-                SelectValue(framegen,Math.Min(wanted,max).ToString(CultureInfo.InvariantCulture));
+                SelectValue(framegen,(max<2?0:Math.Min(wanted,max)).ToString(CultureInfo.InvariantCulture));
             }else if(wanted>max)SelectValue(framegen,max.ToString(CultureInfo.InvariantCulture));
             framegen.Enabled=framegenType.Enabled=framegenReady.Enabled=supported;
             ShowRow(framegen,supported);ShowRow(framegenType,supported);

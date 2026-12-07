@@ -27,7 +27,7 @@ internal static class SelectedProfileTests {
   var ini=Path.Combine(root,"data","7952987A","settings.ini");
   string content=File.ReadAllText(ini);
   Check(content.Contains("upscaler_mode = native")&&content.Contains("frame_generation = 2x")&&content.Contains("reflex = boost"),"selected graphics seeded");
-  Check(content.Contains("global_illumination_quality = low")&&content.Contains("vrs_enabled = on")&&content.Contains("grass_lod = 0.5"),"selected native quality settings seeded");
+  Check(content.Contains("global_illumination_quality = high")&&content.Contains("lighting_quality = high")&&content.Contains("vrs_enabled = on")&&content.Contains("grass_lod = 0.5"),"selected native quality settings seeded");
   File.AppendAllText(ini,"\r\n# test-marker\r\n");
   ViRuntime.Save(s);
   Check(File.ReadAllText(ini).Contains("# test-marker"),"existing native settings preserved");

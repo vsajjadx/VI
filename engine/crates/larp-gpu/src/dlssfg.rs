@@ -205,13 +205,17 @@ const NO_UPSCALER: &str =
 const NO_CAMERA_HOOK: &str = "no hook for this build (the title's viewport records): no camera";
 
 /// `generator` can generate in this run.
+fn release_generator(generator:Generator)->bool {
+    matches!(generator,Generator::Dlss|Generator::Fsr)
+}
 fn can(generator: Generator) -> bool {
-    GAVE_UP[generator.index()].get().is_none() && matches!(OFFERED[generator.index()].get(), Some(Ok(_)))
+    release_generator(generator) && GAVE_UP[generator.index()].get().is_none() && matches!(OFFERED[generator.index()].get(), Some(Ok(_)))
 }
 
 /// The most frames `generator` can generate to one of the title's, or why
 /// it cannot in this run.
 fn offered_by(generator: Generator) -> Result<u32, String> {
+    if !release_generator(generator){return Err("Retired VI frame generator; choose shadPS4 FSR 3.1 or native DLSS".into());}
     if let Some(why) = GAVE_UP[generator.index()].get() {
         return Err(format!("given up for the rest of the run: {why}"));
     }
@@ -228,10 +232,10 @@ fn chosen() -> Generator {
     match ASKED_GENERATOR.load(Relaxed) {
         1 => Generator::Dlss,
         2 => Generator::Fsr,
-        3 => Generator::Mvfg,
-        4 => Generator::Ditto,
-        _ => [Generator::Dlss,Generator::Fsr,Generator::Mvfg,Generator::Ditto]
-            .into_iter().find(|&g|can(g)).unwrap_or(Generator::Dlss),
+        // Old saved IDs migrate to the repaired independent FSR.
+        3|4 => Generator::Fsr,
+        _ => [Generator::Dlss,Generator::Fsr]
+            .into_iter().find(|&g|can(g)).unwrap_or(Generator::Fsr),
     }
 }
 
@@ -253,14 +257,23 @@ pub fn offered() -> Result<(Generator, u32), String> {
 }
 
 /// Validate an F1 choice before switching the running generator.
+pub fn vi_generator_max(which:Option<u32>)->Option<u32>{
+    let generator=match which {
+        Some(1)=>Generator::Dlss,
+        Some(2)=>Generator::Fsr,
+        None=>[Generator::Dlss,Generator::Fsr].into_iter().find(|&g|can(g))?,
+        _=>return None,
+    };
+    offered_by(generator).ok()
+}
 pub fn vi_generator_available(which: Option<u32>) -> bool {
-    match which {
-        Some(1) => offered_by(Generator::Dlss).is_ok(),
-        Some(2) => offered_by(Generator::Fsr).is_ok(),
-        Some(3) => offered_by(Generator::Mvfg).is_ok(),
-        Some(4) => offered_by(Generator::Ditto).is_ok(),
-        None => Generator::ALL.into_iter().any(|g|offered_by(g).is_ok()),
-        _ => false,
+    vi_generator_max(which).is_some()
+}
+pub fn vi_generator_label(generator:Generator)->&'static str{
+    match generator{
+        Generator::Fsr=>"shadPS4 FSR 3.1.6",
+        Generator::Dlss=>"Native DLSS FG",
+        _=>"Retired generator",
     }
 }
 
@@ -278,7 +291,8 @@ pub fn ask(count: u32) -> u32 {
 pub fn ask_generator(which: Option<u32>) {
     ASKED_GENERATOR.store(
         match which {
-            Some(n @ (1..=4)) => n,
+            Some(n @ (1..=2)) => n,
+            Some(3|4)=>2,
             _ => 0,
         },
         Relaxed,
@@ -403,7 +417,7 @@ pub fn set_camera_source(source: fn() -> Option<Camera>) {
 /// each generator's answer, and what frame generation starts with.
 pub fn prepare() -> Vec<String> {
     let mut lines = Vec::new();
-    for generator in Generator::ALL {
+    for generator in [Generator::Dlss,Generator::Fsr] {
         let _ = OFFERED[generator.index()].get_or_init(|| match generator {
             Generator::Dlss => available_dlss(),
             Generator::Fsr => available_fsr(),
@@ -3006,4 +3020,15 @@ mod card_time_tests {
         assert_eq!(ran_in_order(sent.into_iter(), 7), [2, 4, 0, 3]);
         assert_eq!(ran_in_order(sent.into_iter(), 2), [0usize; 0]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn release_generator_policy_excludes_retired_paths(){
+    assert!(release_generator(Generator::Fsr));
+    assert!(release_generator(Generator::Dlss));
+    assert!(!release_generator(Generator::Mvfg));
+    assert!(!release_generator(Generator::Ditto));
+    assert!(!vi_generator_available(Some(3)));
+    assert!(!vi_generator_available(Some(4)));
 }

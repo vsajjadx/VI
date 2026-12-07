@@ -37,3 +37,10 @@ Additional adaptations:
 - Cause in source: standalone FSR schedules its real frame at half the measured native period and then shifts it again by an anchor wait that may be another half period. Under load the real frame is submitted immediately before the next generated frame.
 - Only standalone FSR now uses an absolute midpoint from the generated Present submission start. No additional fence shift; queue ordering and scene-cut GPU fallback remain. No simulation-time, quality, VRAM, launcher, or other FG backend changes.
 - Release telemetry distinguishes pacer real presents, catch-up real presents and max deadline overshoot. Midpoint regression checks the actual scheduling helper across measured frame intervals and the old near-next-frame behavior. Validate with repeat ETW and real gameplay after authorized restart.
+
+## VI 1.2.4.2 release FG policy
+
+- User verified the original moving-vehicle ghosting is gone with the independent shadPS4 FSR and midpoint fix. Preserve that renderer and its pacing logic in this release. Native DLSS remains offered only on supported hardware. Old MVFG and Ditto generation paths are retained as source for development but no longer offered or selected in release; old preferences migrate to FSR. No Lemon FG claim.
+- Launcher and F1 use the same generator choices; FSR is SDR 2x, explicit Off remains available. Backend changes clamp and save the multiplier atomically. No optional Streamline/unlocker downloads; release uses bundled NGX.
+
+- Release dependency gate checks the complete local DirectX/SDL/VC++/DLSS/FSR file set and hashes before startup. SDL 3.4.22 official win32-x64 archive digest 274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417. Existing cache and saves are retained. The selected fresh profile uses High lighting and GI; existing preferences keep their values.

@@ -23,20 +23,28 @@ internal static class UniversalMenuTests {
   foreach(var h in new[]{amp,ada,bw,amd,intel,low,unknown}){
     Check(ViRuntime.UpscalerAllowed(h,"fsr-native",true,true,false),"FSR available "+h.Name);
     Check(ViRuntime.GeneratorAllowed(h,"fsr",true,true,false),"FSR FG available "+h.Name);
-    Check(ViRuntime.GeneratorAllowed(h,"mvfg",false,false,false),"MVFG independent "+h.Name);
+    Check(!ViRuntime.GeneratorAllowed(h,"mvfg",false,false,false),"legacy MVFG retired "+h.Name);
     Check(!ViRuntime.UpscalerAllowed(h,"ditto-native",true,true,false)&&!ViRuntime.GeneratorAllowed(h,"ditto",true,true,false),"missing Ditto hidden "+h.Name);
-    Check(ViRuntime.UpscalerAllowed(h,"ditto-native",true,true,true)&&ViRuntime.GeneratorAllowed(h,"ditto",true,true,true),"installed Ditto offered "+h.Name);
+    Check(ViRuntime.UpscalerAllowed(h,"ditto-native",true,true,true)&&!ViRuntime.GeneratorAllowed(h,"ditto",true,true,true),"Ditto upscaler only, legacy FG retired "+h.Name);
     Check(!ViRuntime.GeneratorAllowed(h,"fsr",true,false,true),"missing FSR FG hidden "+h.Name);
-    Check(ViRuntime.MaxFgFor(h,"fsr",true,true)==2&&ViRuntime.MaxFgFor(h,"mvfg",true,true)==6,"multipliers correct "+h.Name);
+    Check(ViRuntime.MaxFgFor(h,"fsr",true,true)==2&&ViRuntime.MaxFgFor(h,"mvfg",true,true)==2,"multipliers correct "+h.Name);
   }
   Check(ViRuntime.UpscalerAllowed(amp,"dlaa",true,true,false)&&!ViRuntime.GeneratorAllowed(amp,"dlss",true,true,false),"RTX 30 DLAA yes native DLSS FG no");
   Check(ViRuntime.GeneratorAllowed(ada,"dlss",true,true,false)&&ViRuntime.MaxFgFor(ada,"dlss",true,true)==2,"RTX 40 native 2x");
   Check(ViRuntime.GeneratorAllowed(bw,"dlss",true,true,false)&&ViRuntime.MaxFgFor(bw,"dlss",true,true)==6,"RTX 50 multi-frame choices");
   foreach(var h in new[]{amd,intel,low})Check(!ViRuntime.UpscalerAllowed(h,"dlaa",true,true,true)&&!ViRuntime.GeneratorAllowed(h,"dlss",true,true,true),"no unsupported NVIDIA options "+h.Name);
   Check(ViRuntime.UpscalerAllowed(unknown,"dlaa",true,true,true)&&ViRuntime.GeneratorAllowed(unknown,"dlss",true,true,true),"unknown probe does not falsely blacklist a GPU");
-  Check(ViRuntime.MaxFgFor(amd,"auto",true,true)==2&&ViRuntime.MaxFgFor(amd,"auto",false,false)==6,"AMD Auto fallback FSR or MVFG");
+  Check(ViRuntime.MaxFgFor(amd,"auto",true,true)==2&&ViRuntime.MaxFgFor(amd,"auto",false,false)==1,"AMD Auto fallback repaired FSR or Off");
   Check(ViRuntime.MaxFgFor(bw,"auto",true,true)==6,"Blackwell Auto cap");
   Check(ViRuntime.MaxFgFor(amp,"auto",true,true)==2,"Ampere Auto cap");
+  ViRuntime.CheckOfflineEntries(ViRuntime.RequiredOfflineFiles);
+  Check(true,"complete offline dependency manifest");
+  foreach(string missing in ViRuntime.RequiredOfflineFiles){
+    bool rejected=false;try{ViRuntime.CheckOfflineEntries(ViRuntime.RequiredOfflineFiles.Where(x=>x!=missing));}catch(System.IO.IOException){rejected=true;}
+    Check(rejected,"missing dependency rejected "+missing);
+  }
+  Check(ViRuntime.MaxFgFor(amp,"fsr",false,true)==1,"no FSR runtime means Off only");
+  Check(ViRuntime.MaxFgFor(ada,"dlss",true,true,true)==2,"offline native DLSS does not promise external unlocker");
   var a=ViRuntime.NormalizeAdvanced(null);
   Check(a["LARP_PRELOAD_THREADS"]=="default","memory-aware default");
   foreach(string key in new[]{"VI_NATIVE_first_person","VI_NATIVE_async_compute_enabled","VI_NATIVE_transfer_queues_enabled","VI_NATIVE_damage_models_enabled","LARP_HDR","LARP_HDR_PAPER_WHITE","LARP_HDR_MAX_NITS","VI_NATIVE_nvapi_cvv","VI_NATIVE_sync_interval","LARP_STRETCH","LARP_PANEL_CORNER","LARP_PANEL_SCALE","LARP_PANEL_OPACITY","LARP_PANEL_COLOR","LARP_PANEL_SMALL_DETAIL"})Check(a.ContainsKey(key),"complete native option "+key);

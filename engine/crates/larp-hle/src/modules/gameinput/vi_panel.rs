@@ -36,7 +36,7 @@ static SWALLOW: AtomicBool=AtomicBool::new(false);
 static SETTINGS_WRITER:std::sync::Mutex<()>=std::sync::Mutex::new(());
 static LAST_FG:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(1);
 fn settings_file()->Option<std::path::PathBuf>{std::env::var_os("LARP_VI_LIVE_FILE").filter(|p|!p.is_empty()).map(std::path::PathBuf::from)}
-fn fg_kind()->Option<&'static str>{dlssfg::offered().ok().map(|(g,_)|g.name())}
+fn fg_kind()->Option<&'static str>{dlssfg::offered().ok().map(|(g,_)|dlssfg::vi_generator_label(g))}
 fn fg_values()->&'static [u32]{const ALL:[u32;6]=[0,2,3,4,5,6];&ALL[..1+dlssfg::offered().ok().map(|(_,n)|n.min(5)as usize).unwrap_or(0)]}
 pub(super) fn is_open() -> bool { ACTIVE.load(Ordering::Acquire) }
 pub(super) fn blocks_input(anything:bool)->bool{
@@ -130,7 +130,15 @@ fn make_rows()->Vec<LiveRow>{
     }
     let mode=crate::settings::vi_panel_value("display_mode").or_else(||std::env::var("LARP_DISPLAY_MODE").ok()).unwrap_or_else(||"borderless".into());
     rows.push(LiveRow::choice(Action::Mode,0,"Window mode","Switch windowed / borderless without recreating the renderer.",strings(&["windowed","borderless"]),&mode,true));
-    rows.push(LiveRow::choice(Action::Fg,4,"Frame generation","Uses the prepared backend. Displayed frames and real render FPS are separate.",fg_values().iter().map(|n|if *n==0{"off".into()}else{format!("{n}x")}).collect(),&if dlssfg::vi_requested_multiplier()==0{"off".into()}else{format!("{}x",dlssfg::vi_requested_multiplier())},fg_kind().is_some()));
+    let kind=fg_kind().unwrap_or("Unavailable");
+    let requested=dlssfg::vi_requested_multiplier();
+    let multiplier=requested.min(*fg_values().last().unwrap_or(&0));
+    let mut fg=LiveRow::choice(Action::Fg,4,"Frame generation",
+        &format!("{kind}. FSR 3.1.6 is independent optical flow, SDR 2x only. F2 toggles; native FPS is unchanged by the display multiplier."),
+        fg_values().iter().map(|n|if *n==0{"off".into()}else{format!("{n}x")}).collect(),
+        &if multiplier<2{"off".into()}else{format!("{multiplier}x")},fg_kind().is_some());
+    fg.shown=format!("{} / {kind}",fg.choices[fg.value]);
+    rows.push(fg);
     let mode=match perf::size(){perf::Size::Off=>"off",perf::Size::Small=>"mini",perf::Size::Medium=>"medium"};
     rows.push(LiveRow::choice(Action::Perf,3,"Performance panel","Off, compact FPS, or detailed performance metrics.",strings(&["off","mini","medium"]),mode,true));
     for (k,label,choices,default) in [

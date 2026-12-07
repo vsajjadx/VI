@@ -164,7 +164,7 @@
   {
     "key": "frame_generation",
     "label": "Frame generation",
-    "about": "Pictures generated between the title's frames: one to five to each (2x to 6x; FSR and DittoSR make one). Needs DLSS, FSR or DittoSR upscaling.",
+    "about": "Off or supported hardware multiplier. shadPS4 FSR supports 2x only; native DLSS can expose hardware-supported additional multipliers.",
     "when": "Now",
     "page": "Picture",
     "choices": [
@@ -180,14 +180,12 @@
   {
     "key": "frame_generator",
     "label": "Frame generator",
-    "about": "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), or DittoSR's (its ini's frame_gen=1). Each works with each upscaler.",
+    "about": "Auto uses hardware-supported native DLSS FG or independent shadPS4 FSR 3.1.6 (SDR, 2x). Retired legacy FG IDs migrate to fsr.",
     "when": "Now",
     "page": "Picture",
     "choices": [
       "dlss",
-      "fsr",
-      "mvfg",
-      "ditto"
+      "fsr"
     ],
     "route": "F1"
   },

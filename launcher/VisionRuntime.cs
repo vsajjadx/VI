@@ -44,7 +44,7 @@ internal sealed class ViOptionSpec
             "2", "Stage 2 (default)", "1", "Stage 1", "0", "Off");
     }
     internal static readonly ViOptionSpec[] All = {
-        new ViOptionSpec("VI_NATIVE_lighting_quality","Lighting quality","Lighting & reflections","low","default","Quality of the lighting. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_lighting_quality","Lighting quality","Lighting & reflections","high","default","Quality of the lighting. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_alpha_transmission","Light through thin surfaces","Lighting & reflections","low","default","Quality of light through thin surfaces (leaves, cloth). Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_timecycle_quality","Time-of-day quality","Lighting & reflections","low","default","Quality of the time-of-day effects. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_ssro_sample_count","Screen-space samples","Lighting & reflections","1","default","Samples of the screen-space reflection and occlusion. Native experimental graphics setting; changes take effect on next launch.","default","Game default","1","1","2","2","4","4","8","8"),
@@ -139,7 +139,7 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_NATIVE_motion_blur","Motion blur","Restart rendering","on","default","The title's motion blur. Applied on next launch; no in-game frame reset.","default","Game default","off","off","on","on"),
         new ViOptionSpec("VI_NATIVE_sync_interval","Sync interval","Restart rendering","1","default","Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0. Applied on next launch; no in-game frame reset.","default","Game default","1","1","2","2","3","3","4","4"),
         new ViOptionSpec("VI_NATIVE_directional_shadow_quality","Sun shadow quality","Restart rendering","low","default","Quality of the sun's shadows. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
-        new ViOptionSpec("VI_NATIVE_global_illumination_quality","Global illumination quality","Restart rendering","low","default","Quality of the global illumination. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
+        new ViOptionSpec("VI_NATIVE_global_illumination_quality","Global illumination quality","Restart rendering","high","default","Quality of the global illumination. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_local_shadow_quality","Local shadow quality","Restart rendering","low","default","Quality of the shadows of local lights. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_mirror_quality","Mirror quality","Restart rendering","low","default","Quality of mirror reflections. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_reflection_quality","Reflection quality","Restart rendering","low","default","Quality of reflections. Applied on next launch; no in-game frame reset. Experimental native setting.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
@@ -534,7 +534,7 @@ internal static class ViRuntime {
         return mode=="off"||IsDlss(mode)&&dlss&&(!h.Known||h.Rtx)||mode.StartsWith("fsr-")&&fsr||mode.StartsWith("ditto-")&&ditto;
     }
     internal static bool GeneratorAllowed(HardwareCaps h,string mode,bool dlss,bool fsr,bool ditto){
-        return mode=="auto"||mode=="dlss"&&dlss&&(!h.Known||h.CanTryDlssFg)||mode=="fsr"&&fsr||mode=="mvfg"||mode=="ditto"&&ditto;
+        return mode=="auto"||mode=="dlss"&&dlss&&(!h.Known||h.CanTryDlssFg)||mode=="fsr"&&fsr;
     }
     internal static bool UpscalerAvailable(string mode){return UpscalerAllowed(Hardware,mode,HasDlss,HasFsr,HasDitto);}
     internal static bool FgAvailable(string mode){return GeneratorAllowed(Hardware,mode,HasDlssFg,HasFsrFg,HasDitto);}
@@ -542,13 +542,14 @@ internal static class ViRuntime {
     internal static bool NativeDlssFg{get{return HasDlssFg&&(!Hardware.Known||Hardware.CanTryDlssFg);}}
     internal static bool MultiFrameGpu{get{return Hardware.Known&&Hardware.Blackwell;}}
     internal static int MaxFgFor(HardwareCaps h,string backend,bool fsr,bool dlss,bool experimental=false){
-        if(backend=="mvfg")return 6;
+        if(backend=="mvfg"||backend=="ditto")backend="fsr";
         if(backend=="auto"){
             if((!h.Known||h.CanTryDlssFg)&&dlss)backend="dlss";
-            else if(fsr)backend="fsr";else return 6; // automatic MVFG fallback
+            else if(fsr)backend="fsr";else return 1; // Off only, no legacy fallback
         }
-        if(backend=="dlss"&&(!h.Known||h.Blackwell||experimental&&h.Ada))return 6;
-        return 2;
+        if(backend=="fsr")return fsr?2:1;
+        if(backend!="dlss"||!dlss||h.Known&&!h.CanTryDlssFg)return 1;
+        return !h.Known||h.Blackwell?6:2;
     }
     internal static int MaxFg(string backend,bool experimental=false){return MaxFgFor(Hardware,backend,HasFsrFg,HasDlssFg,experimental);}
     internal static bool SupportsFramegen(string res,string upscaler){return upscaler!="off";}
@@ -653,19 +654,25 @@ internal static class ViRuntime {
         s.Profile=s.Profile=="series-x"?"series-x":"series-s";
         s.Resolution=ResolutionKey(s.Resolution);
         if(!new[]{"off","dlaa","ultra quality","quality","balanced","performance","ultra performance","fsr-native","fsr-ultra quality","fsr-quality","fsr-balanced","fsr-performance","fsr-ultra performance","ditto-native","ditto-ultra quality","ditto-quality","ditto-balanced","ditto-performance","ditto-ultra performance"}.Contains(s.Dlss))s.Dlss="quality";
-        if(!new[]{"auto","dlss","fsr","mvfg","ditto"}.Contains(s.FramegenType))s.FramegenType="auto";
+        if(s.FramegenType=="mvfg"||s.FramegenType=="ditto")s.FramegenType="fsr";
+        if(!new[]{"auto","dlss","fsr"}.Contains(s.FramegenType))s.FramegenType="auto";
         if(File.Exists(EnginePath)&&Hardware.Known){
             s.Dlss=CompatibleUpscaler(s.Dlss);
             if(!FgAvailable(s.FramegenType))s.FramegenType="auto";
         }
         bool experimental=s.AdvancedOptions!=null&&s.AdvancedOptions.ContainsKey("LARP_MFG_UNLOCKER")&&s.AdvancedOptions["LARP_MFG_UNLOCKER"]=="1";
-        s.Framegen=s.Framegen<2||s.Dlss=="off"?0:Math.Min(s.Framegen,MaxFg(s.FramegenType,experimental));
+        int fgMax=MaxFg(s.FramegenType,experimental);
+        s.Framegen=s.Framegen<2||s.Dlss=="off"||fgMax<2?0:Math.Min(s.Framegen,fgMax);
         s.Fps=Math.Max(0,Math.Min(1000,s.Fps));
         s.MouseSensitivity=Math.Max(25,Math.Min(650,s.MouseSensitivity??100));
         s.MouseAimSensitivity=Math.Max(10,Math.Min(200,s.MouseAimSensitivity??100));
         if(s.AdvancedOptions==null)s.AdvancedOptions=new Dictionary<string,string>();
         if(!s.AdvancedOptions.ContainsKey("VI_PERF_SIZE"))s.AdvancedOptions["VI_PERF_SIZE"]=s.FpsHud?"1":"0";
         s.AdvancedOptions=NormalizeAdvanced(s.AdvancedOptions);
+        // Full offline release exposes the native NGX route, not external
+        // Streamline plugins or a mod DLL that the package cannot supply.
+        s.AdvancedOptions["LARP_FG_BACKEND"]="ngx";
+        s.AdvancedOptions["LARP_MFG_UNLOCKER"]="0";
         s.FpsHud=s.AdvancedOptions["VI_PERF_SIZE"]!="0";
         s.AdvancedOptions["LARP_VI_FPS_HUD"]=s.FpsHud?"1":"0";
         s.CacheDirectory=Cache(s);s.NightFill=false;
@@ -894,6 +901,7 @@ internal static class ViRuntime {
         env["LARP_SHADER_REPLACE"]=Path.Combine(bin,"shader-replace");
         env["LARP_DLSS_PATH"]=Path.Combine(bin,"dlss");
         env["LARP_FSR_PATH"]=Path.Combine(bin,"fsr");
+        env["LARP_SDL_PATH"]=bin;
         env["LARP_CONTROLS_INI"]=Controls;
         env["LARP_VI_LIVE_FILE"]=PanelFile;
         env["LARP_VI_F2_FG"]=s.FramegenReady||s.Framegen>0?"1":"0";
@@ -920,6 +928,20 @@ internal static class ViRuntime {
     }
     private static string Hash(string p){using(var h=SHA256.Create())using(var f=File.OpenRead(p))return BitConverter.ToString(h.ComputeHash(f)).Replace("-","");}
     internal sealed class Entry {public string path{get;set;}public string sha256{get;set;}public long bytes{get;set;}}
+    internal static readonly string[] RequiredOfflineFiles={
+        "GTA-VI.exe","VI-Settings.exe","bin/VI-Runner.exe","bin/VI-Engine.exe",
+        "bin/msvcp140.dll","bin/vcruntime140.dll","bin/vcruntime140_1.dll",
+        "bin/SDL3.dll","LICENSE-SDL3.txt",
+        "bin/D3D12/D3D12Core.dll","bin/D3D12/d3d12SDKLayers.dll",
+        "bin/dlss/nvngx_dlss.dll","bin/dlss/nvngx_dlssg.dll","bin/dlss/nvngx_dlssd.dll",
+        "bin/fsr/amd_fidelityfx_loader_dx12.dll","bin/fsr/amd_fidelityfx_upscaler_dx12.dll",
+        "bin/fsr/amd_fidelityfx_framegeneration_dx12.dll"
+    };
+    internal static void CheckOfflineEntries(IEnumerable<string> paths){
+        var seen=new HashSet<string>(paths,StringComparer.OrdinalIgnoreCase);
+        foreach(var path in RequiredOfflineFiles)
+            if(!seen.Contains(path))throw new IOException("Incomplete offline VI package: "+path);
+    }
     private static void CheckPackage(Action<string> report){
         if(report!=null)report("Verifying complete offline VI package.");
         var entries=new JavaScriptSerializer().Deserialize<Entry[]>(File.ReadAllText(Path.Combine(Root,"vi-package.json")));
@@ -930,7 +952,8 @@ internal static class ViRuntime {
             var f=LocalPath(Path.Combine(Root,e.path.Replace('/',Path.DirectorySeparatorChar)));
             if(!File.Exists(f)||new FileInfo(f).Length!=e.bytes||!String.Equals(Hash(f),e.sha256,StringComparison.OrdinalIgnoreCase))throw new IOException("VI package verification failed: "+e.path);
         }
-        if(!seen.Contains("bin/VI-Engine.exe")||!seen.Contains("bin/VI-Runner.exe")||!seen.Contains("VI-Settings.exe"))throw new IOException("Core files missing from package manifest.");
+        CheckOfflineEntries(seen);
+        if(report!=null)report("Offline dependencies verified: DirectX, FSR, DLSS, SDL and Visual C++ runtimes.");
     }
     private static string Log(string name){Directory.CreateDirectory(LogsDirectory);return Path.Combine(LogsDirectory,"vi-"+name+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")+".log");}
     private static void WaitForPreparation(Process p,string log,Action<string> progress,bool only,string ack){
