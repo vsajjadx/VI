@@ -33,7 +33,18 @@ jobs:
           $bin = Join-Path $sdk.FullName 'x64'
           $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "DXC=$(Join-Path $bin 'dxc.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $includeRoot = Join-Path (Split-Path $kits -Parent) "Include\$($sdk.Name)"
+          if (-not (Test-Path (Join-Path $includeRoot 'um\windows.h'))) { throw 'Windows SDK header windows.h not found' }
+          $include = (@('um','shared','ucrt','winrt','cppwinrt') | ForEach-Object { Join-Path $includeRoot $_ } | Where-Object { Test-Path $_ }) -join ';'
+          if ($env:INCLUDE) { $include += ";$env:INCLUDE" }
+          "INCLUDE=$include" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $env:INCLUDE = $include
           Write-Host "Using Windows SDK $($sdk.Name)"
+          Push-Location engine/apps/larp
+          try {
+            & (Join-Path $bin 'rc.exe') /nologo /fo (Join-Path $env:RUNNER_TEMP 'VI-preflight.res') VI.rc
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
       - name: Build candidate engine
         shell: pwsh
         working-directory: engine
