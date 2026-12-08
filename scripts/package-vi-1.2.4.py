@@ -83,7 +83,7 @@ def main():
         f"Upstream commit: {UPSTREAM}\nVI source commit: {a.source}\n\n"
         "Use VI-Settings.exe or GTA-VI.exe. Both use the same settings.\n"
         "F1 is the only settings menu. F2 toggles frame generation.\n"
-        "shadPS4 FSR 3.1.6 (SDR 2x) and hardware-supported native DLSS are the offered generators.\n"
+        "Vi Fg X2 (SDR, 2x; shadPS4 FSR 3.1.6-derived implementation) and hardware-supported native DLSS are the offered generators.\n"
         "All required application runtime DLLs are bundled; no runtime download workflow.\n"
         "F3/F6 toggle mouse capture; F9 is performance overlay; F10 is FPS.\n"
         "F11 and the upstream F10 settings popup are retired.\n"
