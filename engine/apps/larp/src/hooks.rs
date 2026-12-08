@@ -2445,33 +2445,74 @@ pub fn settings(blake3_hex: &str, base: usize) {
 /// only written by the title's own settings apply and never clobbered, so
 /// the hold never writes it. Call before the title runs, after
 /// `settings`.
-pub fn lod_scale(blake3_hex: &str, base: usize) {
+pub fn lod_scale(blake3_hex: &str, base: usize) -> Option<LodScaleGuard> {
     const WITHOUT: &str = "the title's LOD start-up wins after it runs";
     let Some(r) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.lod_scale.as_ref()) else {
         tracing::warn!("hook: none for this build (lod scale hold): {WITHOUT}");
-        return;
+        return None;
     };
     larp_hle::settings::lod_scale_at(base + r.scale);
+    let mut guard = LodScaleGuard {
+        stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        worker: None,
+    };
     if larp_hle::settings::live() {
-        return;
+        return Some(guard);
     }
     tracing::info!(
         "settings: the update's condition is not watched: object detail distance held by a thread"
     );
-    let started = std::thread::Builder::new().name("larp-lod".to_owned()).spawn(|| loop {
-        larp_hle::settings::lod_scale_once();
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    });
-    if let Err(error) = started {
-        tracing::warn!(
+    let stop = guard.stop.clone();
+    match std::thread::Builder::new().name("larp-lod".to_owned()).spawn(move || {
+        while !stop.load(Ordering::Acquire) {
+            larp_hle::settings::lod_scale_once();
+            std::thread::park_timeout(std::time::Duration::from_millis(500));
+        }
+    }) {
+        Ok(worker) => guard.worker = Some(worker),
+        Err(error) => tracing::warn!(
             "settings: object detail distance is not held, its thread did not start: {error}"
-        );
+        ),
+    }
+    Some(guard)
+}
+
+/// Stops any fallback worker before the mapped title image is released.
+pub struct LodScaleGuard {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for LodScaleGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
+            let _ = worker.join();
+        }
+        larp_hle::settings::lod_scale_at(0);
     }
 }
 
 #[cfg(test)]
 mod lod_scale_tests {
-    use super::RETAIL_BUILD;
+    use super::{LodScaleGuard, RETAIL_BUILD};
+
+    #[test]
+    fn fallback_worker_is_joined_before_image_release() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (worker_stop, worker_stopped) = (stop.clone(), stopped.clone());
+        let worker = std::thread::spawn(move || {
+            while !worker_stop.load(Ordering::Acquire) {
+                std::thread::park();
+            }
+            worker_stopped.store(true, Ordering::Release);
+        });
+        drop(LodScaleGuard { stop, worker: Some(worker) });
+        assert!(stopped.load(Ordering::Acquire));
+    }
 
     /// The two globals are where T0's sweep found every write and read of
     /// them: the scale the LOD start-up resets and the metres the apply

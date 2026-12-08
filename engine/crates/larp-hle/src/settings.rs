@@ -1047,7 +1047,7 @@ pub unsafe fn applying(block: *mut u8) {
     s.applied = true;
     let mut ours = Vec::new();
     for o in &mut s.opts {
-        if o.def.key == "lod_scale" {
+        if o.def.key == "object_detail_distance" {
             lod_want(o.written());
         }
         // SAFETY: the caller's block.
@@ -1258,6 +1258,8 @@ mod tests {
     /// with nothing asked for are silent, and the log stops at sixteen.
     #[test]
     fn the_lod_hold_corrects_only_a_differing_value_and_says_it_sixteen_times() {
+        assert!(SETTINGS.iter().any(|s| s.key == "object_detail_distance"));
+        assert!(!SETTINGS.iter().any(|s| s.key == "lod_scale"));
         let mut cell = 1.0f32.to_bits();
         let at = std::ptr::addr_of_mut!(cell) as usize;
         let read = || unsafe { (at as *const u32).read_volatile() };
