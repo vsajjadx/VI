@@ -20,6 +20,17 @@ internal static class UniversalMenuTests {
   var unknown=new ViRuntime.HardwareCaps();
   Check(amp.Known&&amp.Nvidia&&amp.Rtx&&amp.OldRtx&&amp.VramMiB==10240&&amp.Dxr&&amp.Upload&&amp.DepthBias&&amp.Hdr==0,"actual probe schema");
   Check(ViRuntime.ParseHardwareInfo("bad")==null,"reject missing probe");
+  var gtx=ViRuntime.ParseHardwareInfo("VI_HW vendor=4318 vram=6144 dxr=0 dxr_tier=10 rt_mode=compat vrs=1 wave32=1 upload=0 depthbias=0 hdr=0\tNVIDIA GeForce GTX 1660 SUPER");
+  var unsupported=ViRuntime.ParseHardwareInfo("VI_HW vendor=4318 vram=4096 dxr=0 dxr_tier=0 rt_mode=unsupported\tNVIDIA GeForce GTX 1050");
+  Check(gtx.DxrTier==10&&ViRuntime.UseGtxEngine(gtx),"confirmed DXR 1.0 only");
+  foreach(var h in new[]{amp,ada,bw,amd,intel,low,unknown,unsupported}){
+    Check(!ViRuntime.UseGtxEngine(h)&&ViRuntime.EngineName(h)=="VI-Engine.exe","original native engine "+h.Name);
+    Check(ViRuntime.ShaderFolder(h)=="shader-replace","native replacement directory "+h.Name);
+    Check(ViRuntime.EngineCacheRoot(@"G:\VI-cache",h)==@"G:\VI-cache","native cache unchanged "+h.Name);
+  }
+  Check(ViRuntime.EngineName(gtx)=="VI-Engine-GTX.exe"&&ViRuntime.ShaderFolder(gtx)=="shader-replace-gtx","separate GTX engine and shader tree");
+  Check(ViRuntime.EngineCacheRoot(@"G:\VI-cache",gtx)==@"G:\VI-cache-dxr10-compat","isolated GTX cache");
+
   foreach(var h in new[]{amp,ada,bw,amd,intel,low,unknown}){
     Check(ViRuntime.UpscalerAllowed(h,"fsr-native",true,true,false),"FSR available "+h.Name);
     Check(ViRuntime.GeneratorAllowed(h,"fsr",true,true,false),"FSR FG available "+h.Name);

@@ -458,14 +458,20 @@ internal static class ViRuntime {
     private static string Controls {get{return Path.Combine(Data,"vi-controls.ini");}}
     private static string PanelFile {get{return Path.Combine(Data,"vi-live-settings.txt");}}
     internal static readonly Regex PreparationProgress=new Regex(@"^\s*(\d+)\s+of\s+(\d+)",RegexOptions.CultureInvariant);
-    public static string EnginePath {get{return Path.Combine(Root,"bin","VI-Engine.exe");}}
+    private static string NativeEnginePath {get{return Path.Combine(Root,"bin","VI-Engine.exe");}}
+    private static string CompatEnginePath {get{return Path.Combine(Root,"bin","VI-Engine-GTX.exe");}}
+    internal static bool UseGtxEngine(HardwareCaps h){return h!=null&&h.Known&&h.Nvidia&&!h.Dxr&&h.DxrTier==10;}
+    internal static string EngineName(HardwareCaps h){return UseGtxEngine(h)?"VI-Engine-GTX.exe":"VI-Engine.exe";}
+    internal static string ShaderFolder(HardwareCaps h){return UseGtxEngine(h)?"shader-replace-gtx":"shader-replace";}
+    internal static string EngineCacheRoot(string root,HardwareCaps h){return UseGtxEngine(h)?root.TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar)+"-dxr10-compat":root;}
+    public static string EnginePath {get{return Path.Combine(Root,"bin",EngineName(Hardware));}}
     public static string LogsDirectory {get{return Path.Combine(Root,"logs");}}
     internal sealed class HardwareCaps {
         internal bool Known;
         internal uint Vendor;
         internal long VramMiB;
         internal bool Dxr, Vrs, Wave32, Upload, DepthBias;
-        internal int Hdr=-1;
+        internal int Hdr=-1, DxrTier=-1;
         internal string Name="Automatic DXGI adapter";
         internal bool Nvidia{get{return Vendor==0x10de;}}
         internal bool Rtx{get{return Nvidia&&Regex.IsMatch(Name,@"\bRTX\b",RegexOptions.IgnoreCase);}}
@@ -480,19 +486,20 @@ internal static class ViRuntime {
         if(String.IsNullOrEmpty(line)||!line.StartsWith("VI_HW ",StringComparison.Ordinal))return null;
         int split=line.IndexOf('\t');if(split<0)return null;
         var fields=line.Substring(6,split-6).Split(' ').Select(x=>x.Split('=')).Where(x=>x.Length==2).ToDictionary(x=>x[0],x=>x[1]);
-        uint vendor;long vram;int hdr;
+        uint vendor;long vram;int hdr,tier;
         if(!fields.ContainsKey("vendor")||!UInt32.TryParse(fields["vendor"],out vendor)||vendor==0||
            !fields.ContainsKey("vram")||!Int64.TryParse(fields["vram"],out vram)||vram<0)return null;
         if(!fields.ContainsKey("hdr")||!Int32.TryParse(fields["hdr"],out hdr))hdr=-1;
+        if(!fields.ContainsKey("dxr_tier")||!Int32.TryParse(fields["dxr_tier"],out tier))tier=-1;
         Func<string,bool> flag=k=>fields.ContainsKey(k)&&fields[k]=="1";
-        return new HardwareCaps{Known=true,Vendor=vendor,VramMiB=vram,Name=line.Substring(split+1).Trim(),Dxr=flag("dxr"),Vrs=flag("vrs"),Wave32=flag("wave32"),Upload=flag("upload"),DepthBias=flag("depthbias"),Hdr=hdr};
+        return new HardwareCaps{Known=true,Vendor=vendor,VramMiB=vram,Name=line.Substring(split+1).Trim(),Dxr=flag("dxr"),DxrTier=tier,Vrs=flag("vrs"),Wave32=flag("wave32"),Upload=flag("upload"),DepthBias=flag("depthbias"),Hdr=hdr};
     }
-    private static HardwareCaps DetectHardware(){
+    private static HardwareCaps ProbeHardware(string engine){
         // This command creates only a temporary host device and queries its
         // features. Never launches a title or touches saves/caches.
-        if(File.Exists(EnginePath)){
+        if(File.Exists(engine)){
             try{
-                var info=new ProcessStartInfo(EnginePath,"hardware-info"){WorkingDirectory=Path.GetDirectoryName(EnginePath),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+                var info=new ProcessStartInfo(engine,"hardware-info"){WorkingDirectory=Path.GetDirectoryName(engine),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
                 foreach(string k in info.EnvironmentVariables.Keys.Cast<string>().Where(k=>k.StartsWith("LARP_",StringComparison.OrdinalIgnoreCase)||k.StartsWith("VI_",StringComparison.OrdinalIgnoreCase)||k.StartsWith("DARNER_",StringComparison.OrdinalIgnoreCase)).ToArray())info.EnvironmentVariables.Remove(k);
                 using(var p=new Process{StartInfo=info}){
                     var found=new List<string>();
@@ -505,6 +512,20 @@ internal static class ViRuntime {
                     }else{try{p.Kill();p.WaitForExit(1000);}catch{}}
                 }
             }catch{}
+        }
+        return null;
+    }
+    private static HardwareCaps DetectHardware(){
+        // Native engine is the authoritative first probe. Do not start the
+        // experimental engine at all when native DXR is available.
+        var native=ProbeHardware(NativeEnginePath);
+        if(native!=null){
+            if(native.Nvidia&&!native.Dxr){
+                var compat=ProbeHardware(CompatEnginePath);
+                if(UseGtxEngine(compat)&&compat.Vendor==native.Vendor&&compat.VramMiB==native.VramMiB&&
+                   String.Equals(compat.Name,native.Name,StringComparison.OrdinalIgnoreCase))return compat;
+            }
+            return native;
         }
         // Unknown does not mean unsupported. WMI is only used for a label.
         var unknown=new HardwareCaps();
@@ -589,6 +610,7 @@ internal static class ViRuntime {
     private static string Cache(ViSettings s){
         return String.IsNullOrWhiteSpace(s.CacheDirectory)?Path.Combine(Root,"cache"):LocalPath(s.CacheDirectory);
     }
+    private static string EngineCache(ViSettings s){return LocalPath(EngineCacheRoot(Cache(s),Hardware));}
     // Upstream 1.2.4 renamed these fields. Use one canonical name in
     // JSON, Quality, native INI and F1, while accepting every legacy key.
     internal static readonly Dictionary<string,string> RenamedNativeKeys=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){{"lod_scale","object_detail_distance"},{"tex_lod_scale_global","texture_distance_all"},{"tex_lod_scale_mat_high","texture_distance_high_mat"},{"tex_lod_scale_mat_med","texture_distance_medium_mat"},{"tex_lod_scale_mat_low","texture_distance_low_mat"},{"tex_lod_scale_buildings","texture_distance_buildings"},{"tex_lod_scale_objects","texture_distance_objects"},{"tex_lod_scale_hd","texture_distance_hd_models"},{"tex_lod_scale_orphan_hd","texture_distance_lone_hd"},{"tex_lod_scale_lod","texture_distance_distant"},{"tex_lod_scale_slod1","texture_distance_far_1"},{"tex_lod_scale_slod2","texture_distance_far_2"},{"tex_lod_scale_slod3","texture_distance_far_3"},{"tex_lod_scale_slod4","texture_distance_far_4"},{"max_tex_upgrades_per_frame","texture_upgrades_a_frame"},{"decoration_resolution_shift","decoration_texture_shift"},{"manual_mip_bias","texture_level_bias"},{"ped_max_texture_quality","people_texture_limit"},{"ped_prop_max_texture_quality","people_props_texture_limit"},{"vehicle_max_texture_quality","vehicle_texture_limit"},{"weapon_max_texture_quality","weapon_texture_limit"}};
@@ -773,7 +795,7 @@ internal static class ViRuntime {
     private static string FgBackend(ViSettings s){return s.FramegenType=="auto"?"default":s.FramegenType;}
     private static string FgValue(ViSettings s){return s.Framegen==0?"off":s.Framegen+"x";}
     private static bool AnyEngine(){
-        foreach(string name in new[]{"larp","VI-Engine","VI-Runner","VIsionEngine"}){var ps=Process.GetProcessesByName(name);bool found=ps.Length>0;foreach(var p in ps)p.Dispose();if(found)return true;}return false;
+        foreach(string name in new[]{"larp","VI-Engine","VI-Engine-GTX","VI-Runner","VIsionEngine"}){var ps=Process.GetProcessesByName(name);bool found=ps.Length>0;foreach(var p in ps)p.Dispose();if(found)return true;}return false;
     }
     private static void WithEngine(Action action){
         using(var m=new Mutex(false,@"Local\VI.Runtime.Launch")){
@@ -890,7 +912,7 @@ internal static class ViRuntime {
     }
     internal static ProcessStartInfo StartInfo(ViSettings s,IEnumerable<string> args,bool capture){
         Normalize(s);
-        string bin=Path.GetDirectoryName(EnginePath);string game=Game(s);string cache=Cache(s);
+        string bin=Path.GetDirectoryName(EnginePath);string game=Game(s);string cache=EngineCache(s);
         var info=new ProcessStartInfo(EnginePath){Arguments=String.Join(" ",args.Select(Quote)),WorkingDirectory=bin,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=capture,RedirectStandardError=capture};
         var env=info.EnvironmentVariables;
         foreach(string k in env.Keys.Cast<string>().Where(k=>k.StartsWith("LARP_",StringComparison.OrdinalIgnoreCase)||k.StartsWith("DARNER_",StringComparison.OrdinalIgnoreCase)||k.StartsWith("VI_",StringComparison.OrdinalIgnoreCase)).ToArray())env.Remove(k);
@@ -898,7 +920,7 @@ internal static class ViRuntime {
         env["LARP_CACHE_DIR"]=cache;
         env["LARP_PIPELINE_CACHE_DIR"]=Path.Combine(cache,"pipelines");
         env["LARP_DATA_DIR"]=Data;
-        env["LARP_SHADER_REPLACE"]=Path.Combine(bin,"shader-replace");
+        env["LARP_SHADER_REPLACE"]=Path.Combine(bin,ShaderFolder(Hardware));
         env["LARP_DLSS_PATH"]=Path.Combine(bin,"dlss");
         env["LARP_FSR_PATH"]=Path.Combine(bin,"fsr");
         env["LARP_SDL_PATH"]=bin;
@@ -929,7 +951,7 @@ internal static class ViRuntime {
     private static string Hash(string p){using(var h=SHA256.Create())using(var f=File.OpenRead(p))return BitConverter.ToString(h.ComputeHash(f)).Replace("-","");}
     internal sealed class Entry {public string path{get;set;}public string sha256{get;set;}public long bytes{get;set;}}
     internal static readonly string[] RequiredOfflineFiles={
-        "GTA-VI.exe","VI-Settings.exe","bin/VI-Runner.exe","bin/VI-Engine.exe",
+        "GTA-VI.exe","VI-Settings.exe","bin/VI-Runner.exe","bin/VI-Engine.exe","bin/VI-Engine-GTX.exe",
         "bin/msvcp140.dll","bin/vcruntime140.dll","bin/vcruntime140_1.dll",
         "bin/SDL3.dll","LICENSE-SDL3.txt",
         "bin/D3D12/D3D12Core.dll","bin/D3D12/d3d12SDKLayers.dll",
@@ -953,6 +975,18 @@ internal static class ViRuntime {
             if(!File.Exists(f)||new FileInfo(f).Length!=e.bytes||!String.Equals(Hash(f),e.sha256,StringComparison.OrdinalIgnoreCase))throw new IOException("VI package verification failed: "+e.path);
         }
         CheckOfflineEntries(seen);
+        // Keep the entire native replacement tree byte-identical and a
+        // separate GTX tree. Require both heap variants for each RT program.
+        var nativeViews=seen.Where(x=>x.StartsWith("bin/shader-replace/",StringComparison.OrdinalIgnoreCase)&&x.EndsWith(".compute.views",StringComparison.OrdinalIgnoreCase)).ToArray();
+        if(nativeViews.Length!=64)throw new IOException("Incomplete VI ray-program catalog.");
+        foreach(string view in nativeViews){
+            string name=Path.GetFileNameWithoutExtension(view)+".dxil";
+            foreach(string prefix in new[]{"bin/shader-replace-gtx/no-dxr/","bin/shader-replace-gtx/no-dxr/heap-2097152/"})
+                if(!seen.Contains(prefix+name))throw new IOException("Incomplete GTX compatibility shader: "+prefix+name);
+        }
+        foreach(string path in seen.Where(x=>x.StartsWith("bin/shader-replace/",StringComparison.OrdinalIgnoreCase)).ToArray())
+            if(!seen.Contains("bin/shader-replace-gtx/"+path.Substring("bin/shader-replace/".Length)))
+                throw new IOException("Incomplete GTX replacement tree: "+path);
         if(report!=null)report("Offline dependencies verified: DirectX, FSR, DLSS, SDL and Visual C++ runtimes.");
     }
     private static string Log(string name){Directory.CreateDirectory(LogsDirectory);return Path.Combine(LogsDirectory,"vi-"+name+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")+".log");}
@@ -998,10 +1032,15 @@ internal static class ViRuntime {
         }finally{if(reader!=null)reader.Dispose();else if(fs!=null)fs.Dispose();}
     }
     private static void LaunchPrepared(ViSettings s,Action<string> progress,bool only){
-        CheckPackage(progress);Sync(s);Directory.CreateDirectory(Cache(s));
+        CheckPackage(progress);Sync(s);Directory.CreateDirectory(EngineCache(s));
         RememberPreviousCaches(s);
-        ViCacheReuse.ImportPrevious(Cache(s),s.PreviousCacheDirectories,progress);
+        if(UseGtxEngine(Hardware)){
+            // Only raw title recipe books may seed a fresh compatibility
+            // cache. Never copy native translated shaders or driver blobs.
+            ViCacheReuse.Import(Cache(s),EngineCache(s),progress,true);
+        }else ViCacheReuse.ImportPrevious(Cache(s),s.PreviousCacheDirectories,progress);
         s.PreviousCacheDirectories=new string[0];
+        if(progress!=null)progress(UseGtxEngine(Hardware)?"VI engine: GTX DXR 1.0 compatibility (experimental).":"VI engine: original v1.2.6.1 native renderer.");
         WriteAtomic(Config,new JavaScriptSerializer().Serialize(s));
         if(!only&&s.BoosterEnabled)ViGameBooster.Run(s.BoosterBrowsers,s.BoosterMedia,s.BoosterLaunchers,LogsDirectory,progress);
         var args=PlayArgs(s).ToArray();var start=StartInfo(s,args,false);
@@ -1037,7 +1076,7 @@ internal static class ViRuntime {
     public static void Play(ViSettings s,Action<string> progress){WithEngine(()=>LaunchPrepared(s,progress,false));}
     public static void PlayDiagnostics(ViSettings s,Action<string> progress){Play(s,progress);}
     public static bool IsPrepared(ViSettings s){
-        string dir=Path.Combine(Cache(s),"pipelines");
+        string dir=Path.Combine(EngineCache(s),"pipelines");
         return File.Exists(Path.Combine(dir,"created-pipelines.bin"))&&File.Exists(Path.Combine(dir,"created-shaders.bin"));
     }
     public static void Prepare(ViSettings s,Action<string> progress,bool refresh){WithEngine(()=>LaunchPrepared(s,progress,true));}
@@ -1194,7 +1233,7 @@ internal static class ViCacheReuse {
         }finally{if(File.Exists(temp))File.Delete(temp);}
     }
     internal sealed class Result {internal long Copied, Existing, Skipped, Books;}
-    internal static Result Import(string source,string target,Action<string> progress){
+    internal static Result Import(string source,string target,Action<string> progress,bool catalogOnly=false){
         var result=new Result();
         if(Sources(target,new[]{source}).Length==0)return result;
         string from=Path.Combine(Canonical(source),"pipelines"),to=Path.Combine(Canonical(target),"pipelines");
@@ -1221,6 +1260,7 @@ internal static class ViCacheReuse {
                 if(SafeExisting(p)&&File.Exists(p))CopyNew(p,Path.Combine(to,n));
             }
         }
+        if(catalogOnly)return result;
         // Preserve the complete driver identity in the directory name.
         // A different adapter/driver has its own scope; only the current
         // scope and exact content key can be selected by the engine.
