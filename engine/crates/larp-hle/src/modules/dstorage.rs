@@ -551,16 +551,36 @@ fn depth_now() -> (usize, usize) {
         .fold((0, 0), |(w, r), l| (w + l.reads.len(), r + l.running.len()))
 }
 
+/// Avoid decompression starvation on smaller CPUs; preserve the old policy
+/// on higher-core-count hosts unless a controlled comparison requests normal.
+#[cfg(windows)]
+fn worker_priority(threads: usize, asked: Option<&str>) -> i32 {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_BELOW_NORMAL};
+    match asked.map(str::trim) {
+        Some("normal") => THREAD_PRIORITY_NORMAL,
+        Some("below-normal") => THREAD_PRIORITY_BELOW_NORMAL,
+        _ if threads <= 12 => THREAD_PRIORITY_NORMAL,
+        _ => THREAD_PRIORITY_BELOW_NORMAL,
+    }
+}
+
+#[cfg(windows)]
+fn init_worker_priority() -> i32 {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, SetThreadPriority};
+    let threads = std::thread::available_parallelism().map_or(20, |n| n.get());
+    let asked = std::env::var("LARP_DSTORAGE_PRIORITY").ok();
+    // SAFETY: the pseudo-handle is for the current thread.
+    unsafe {
+        let t = GetCurrentThread();
+        let _ = SetThreadPriority(t, worker_priority(threads, asked.as_deref()));
+        GetThreadPriority(t)
+    }
+}
+
 /// A worker: runs the next read of the most deserving queue.
 fn work(scheduler: &'static Scheduler) {
     #[cfg(windows)]
-    // SAFETY: pseudo-handle is valid for the current thread; keep decompression below title threads.
-    unsafe {
-        windows_sys::Win32::System::Threading::SetThreadPriority(
-            windows_sys::Win32::System::Threading::GetCurrentThread(),
-            windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
-        );
-    }
+    let _ = init_worker_priority();
     let mut lanes = scheduler.lock();
     loop {
         let Some(mut job) = lanes.start() else {
@@ -1950,5 +1970,20 @@ mod queue_tests {
         );
         larp_gpu::mips::release(handle);
         release(q);
+    }
+}
+
+
+#[cfg(all(test, windows))]
+mod vi_dstorage_priority_tests {
+    #[test]
+    fn vi_dstorage_priority_policy_respects_explicit_override_and_small_cpu() {
+        use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_BELOW_NORMAL};
+        use super::worker_priority;
+        assert_eq!(worker_priority(6, None), THREAD_PRIORITY_NORMAL);
+        assert_eq!(worker_priority(12, None), THREAD_PRIORITY_NORMAL);
+        assert_eq!(worker_priority(20, None), THREAD_PRIORITY_BELOW_NORMAL);
+        assert_eq!(worker_priority(20, Some("normal")), THREAD_PRIORITY_NORMAL);
+        assert_eq!(worker_priority(8, Some("below-normal")), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }
