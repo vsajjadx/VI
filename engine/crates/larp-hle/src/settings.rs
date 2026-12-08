@@ -59,14 +59,14 @@ struct Opt {
     /// The environment's value, when a variable fixes the option: its text
     /// and the number.
     env: Option<(String, f64)>,
+    /// Effective compatibility setting only; never saved in the file.
+    compat: Option<f64>,
 }
 
 impl Opt {
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
-        self.env
-            .as_ref()
-            .map(|e| e.1)
+        self.compat.or_else(|| self.env.as_ref().map(|e| e.1))
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
     }
 
@@ -106,6 +106,7 @@ impl Opt {
 
     /// Display text for the F10 overlay menu (localised, unlike [`Self::text`]).
     fn display_text(&self, pick: Pick) -> String {
+        if let Some(v)=self.compat { return format!("Auto ({})", self.number(v)); }
         match pick {
             Some(i) => display_choice(self.def.target, self.def.choices[i].text),
             None if let Some(ours) = self.def.target.layer_default() => {
@@ -643,6 +644,7 @@ pub fn load(path: PathBuf) {
             queued: None,
             title: None,
             env: env(def),
+            compat: None,
         })
         .collect();
     for line in file.strays() {
@@ -1041,10 +1043,17 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
 /// `block` must be the title's settings block, [`BLOCK_SIZE`] bytes,
 /// writable, and not read by another thread meanwhile.
 pub unsafe fn applying(block: *mut u8) {
+    let compat=larp_gpu::vi_compatibility_rt_active();
     let mut guard = state();
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;
     s.applied = true;
+    if first && compat {
+        for o in &mut s.opts {
+            o.compat = vi_compat_value(o.def.key);
+        }
+        tracing::info!("VI Auto RT: use raster sun shadows and safe minimum ray-shadow/GI settings (GTX only; saved preferences preserved)");
+    }
     let mut ours = Vec::new();
     for o in &mut s.opts {
         if o.def.key == "object_detail_distance" {
@@ -1088,6 +1097,35 @@ pub unsafe fn applying(block: *mut u8) {
             }
         );
     }
+}
+
+// Based on upstream #1918. The launcher often writes explicit medium/high
+// presets rather than "default". Apply only to the running unsupported-GPU
+// instance, never to RTX or to the saved user's settings.
+fn vi_compat_value(key: &str) -> Option<f64> {
+    const SETTINGS: &[(&str,f64)] = &[
+        ("rt_directional_shadows",0.0), ("rt_local_shadows",0.0),
+        ("rt_lod_light_shadows",0.0), ("rt_dynamic_shadows",0.0),
+        ("directional_screen_space_shadow_quality",0.0), ("shadow_soft_shadows",0.0),
+        ("directional_shadow_quality",3.0),
+        ("global_illumination_quality",0.0), ("reflection_quality",0.0),
+    ];
+    SETTINGS.iter().find(|(k,_)| *k==key).map(|(_,v)| *v)
+}
+
+#[cfg(test)]
+#[test]
+fn vi_compat_values_are_valid_and_do_not_change_unrelated_quality() {
+    for s in SETTINGS {
+        if let Some(v)=vi_compat_value(s.key) {
+            assert!(s.choices.iter().any(|c| c.value==v),"{}",s.key);
+        }
+    }
+    for k in ["exposure","output_size","upscaler","frame_generator","object_detail_distance","texture_quality"] {
+        assert_eq!(vi_compat_value(k),None);
+    }
+    assert_eq!(vi_compat_value("rt_dynamic_shadows"),Some(0.0));
+    assert_eq!(vi_compat_value("directional_shadow_quality"),Some(3.0));
 }
 
 /// At the entry of `frame_settings_mgr_update(manager)`, in a diagnostics
@@ -1162,7 +1200,7 @@ pub unsafe fn asking(manager: usize) {
         };
         o.running = pick;
         if o.def.target.in_block()
-            && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
+            && let Some(v) = o.compat.or_else(|| pick.map(|i| o.def.choices[i].value)).or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
@@ -1310,6 +1348,7 @@ mod tests {
                     queued: None,
                     title: None,
                     env: None,
+                    compat: None,
                 }],
                 menu: menu::Menu::default(),
                 manager: None,

@@ -1,0 +1,17 @@
+# LarpCity no-inline-ray compatibility port (experimental)
+Source: larpcity/larp #1918 / kazmc99/larp 44f80191e869dd7b2413f033445cd2a92081040b.
+This branch adds the upstream compiler's defined BVH-node misses, feature-bit
+validation and replacement selection to VI. Five non-translating shadow
+programs use the already validated compatibility sidecars. Other translated
+ray programs retain their console walks with a defined miss, not host queries.
+The full 128-sidecar pack remains validated for conservative startup.
+Automatic runtime GTX settings follow #1918, including raster sun shadows
+and safe minimum ray-shadow/GI settings, without rewriting stored preferences;
+native DXR 1.1+ remains unchanged. The ambient DepthFix is retained.
+No capability bypass, dropped-pipeline success, or exposure boost.
+Translator identity changes: a separate cache is required, including
+a one-time retranslation on RTX; never alias older cache identities.
+Existing sampler priming (#1858) was verified in live VI logs.
+PR #1918 is open and its GTX 1660 Ti test is the author's report.
+SSR #3251 and wave32 shadow #432 are separate visual candidates, not claimed fixed here.
+No physical GTX 1660 Super or matched visual verification yet.

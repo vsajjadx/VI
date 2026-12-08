@@ -169,6 +169,7 @@ struct File {
     /// A separately compiled miss-only variant for adapters below DXR 1.1.
     no_dxr: Option<Box<File>>,
     compatibility: bool,
+    rays: bool,
 }
 
 /// The usable files of the folder, or why the folder was not read.
@@ -194,7 +195,7 @@ static READ_IDENTITY: OnceLock<[u8; 32]> = OnceLock::new();
 pub(crate) fn identity() -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&[u8::from(switched_off())]);
-    if no_dxr_active() { hash.update(b"vi-dxr-miss-only-v1"); }
+    if no_dxr_active() { hash.update(b"vi-dxr-translated-miss-v2"); }
     match FOLDER.get() {
         None => {
             hash.update(b"unopened");
@@ -252,7 +253,7 @@ pub(crate) fn no_dxr_active() -> bool {
 }
 
 fn needs_no_dxr(file: &File) -> bool {
-    !file.views.is_empty() || file.heap || file.bindings.iter().any(|b| b.structure)
+    file.rays || !file.views.is_empty() || file.heap || file.bindings.iter().any(|b| b.structure)
 }
 
 /// Require every one of the pinned release's 64 RT programs in both heap
@@ -293,12 +294,33 @@ struct Interface {
 fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let hash = ReplacementHash::parse(hash)?;
-    let file = files().get(&(hash, stage))?;
-    if no_dxr_active() && needs_no_dxr(file) {
-        file.no_dxr.as_deref()
+    select(files().get(&(hash, stage))?, no_dxr_active(), hash)
+}
+
+// The five programs which cannot translate without their replacement
+// interface (#1918). All other ray-query replacements are suppressed in
+// compatibility mode so the title's defined console-walk miss stays.
+fn required_shadow_sidecar(hash: ReplacementHash) -> bool {
+    matches!(hash.0, 0x002e93a6cc2aa355 | 0x07c93bfb77fecebb |
+        0x0e64f14fae060d04 | 0x96ccb14ef981fd85 | 0xdbdbf36298727135)
+}
+
+fn select(file: &File, compat: bool, hash: ReplacementHash) -> Option<&File> {
+    if compat && needs_no_dxr(file) {
+        if required_shadow_sidecar(hash) {
+            file.no_dxr.as_deref().filter(|f| f.compatibility && !f.rays)
+        } else {
+            None
+        }
     } else {
         Some(file)
     }
+}
+
+/// Feature flag from #1918, D3D_SHADER_REQUIRES_RAYTRACING_TIER_1_1.
+fn needs_rays(c: &Container) -> bool {
+    c.part(FourCC::SFI0).and_then(|p| p.data.get(..8)).is_some_and(|b|
+        u64::from_le_bytes(b.try_into().expect("8 feature bytes")) & 0x10_0000 != 0)
 }
 
 fn pick_heap_variant(file: &File) -> Option<&File> {
@@ -594,7 +616,7 @@ fn no_dxr_binding_allowed(b: &Binding) -> bool {
 
 fn load_no_dxr(path: &Path, base: &File, refused: &mut u64) -> Option<File> {
     let mut variant = load_variant(path, base, "no-DXR", refused)?;
-    if variant.bindings.iter().any(|b| !no_dxr_binding_allowed(b)) {
+    if variant.rays || variant.bindings.iter().any(|b| !no_dxr_binding_allowed(b)) {
         *refused += 1;
         tracing::warn!(file = %path.display(), "no-DXR variant retains a hardware ray-tracing binding");
         return None;
@@ -829,6 +851,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         return Err("it has a root signature of its own (RTS0); the host's is made from the translation".to_owned());
     }
     let bindings = bindings(&c)?;
+    let rays = needs_rays(&c);
     let digest = larp_shader::emit::container_digest(&bytes);
     let digest_set = bytes[4..20] != digest;
     if digest_set {
@@ -846,6 +869,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         od: None,
         no_dxr: None,
         compatibility: false,
+        rays,
     };
     Ok(((hash, stage), file))
 }
@@ -1572,6 +1596,20 @@ mod vi_no_dxr_tests {
         assert_eq!(files.len(), 86);
         let rt: Vec<_> = files.values().filter(|f| needs_no_dxr(f)).collect();
         assert_eq!(rt.len(), 64);
+        let mut selected=0;
+        for (&(hash, _), f) in &files {
+            assert!(std::ptr::eq(select(f,false,hash).unwrap(),f));
+            if needs_no_dxr(f) {
+                assert!(f.rays);
+                if required_shadow_sidecar(hash) {
+                    assert!(select(f,true,hash).is_some_and(|c| c.compatibility && !c.rays));
+                    selected+=1;
+                } else {
+                    assert!(select(f,true,hash).is_none());
+                }
+            }
+        }
+        assert_eq!(selected,5);
         for f in rt {
             let c = f.no_dxr.as_ref().expect("compatibility variant");
             let wide = c.wide.as_ref().expect("wide compatibility variant");

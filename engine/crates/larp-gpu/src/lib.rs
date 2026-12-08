@@ -96,6 +96,8 @@ pub mod hdr;
 pub(crate) mod hudless;
 mod host;
 pub use host::vi_hardware_info;
+/// Runtime-only capability policy; this does not create a device.
+pub fn vi_compatibility_rt_active() -> bool { shader_replace::no_dxr_active() }
 pub mod nvapi;
 mod indirect;
 pub mod list;

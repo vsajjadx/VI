@@ -2896,8 +2896,9 @@ fn require_ray_queries(device: &ID3D12Device) {
     if wants_no_dxr(tier) || probe {
         match crate::shader_replace::activate_no_dxr() {
             Ok(shaders) => {
-                println!("VI_DXR_COMPAT tier={} required=11 variants={} mode=miss-only", tier.unwrap_or(0), shaders);
-                tracing::warn!(shaders, "VI compatibility: inline ray queries use the shaders' miss paths; RT lighting, reflections, shadows and ray-based collision are approximated. Full RT is not available in this mode.");
+                larp_shader::emit::set_host_inline_rt(false);
+                println!("VI_DXR_COMPAT tier={} required=11 variants={} mode=translated-miss", tier.unwrap_or(0), shaders);
+                tracing::warn!(shaders, "VI compatibility: translated BVH node tests return a defined miss; five non-translating shadow programs use no-DXR sidecars. Full RT is not available.");
                 return;
             }
             Err(why) => {
