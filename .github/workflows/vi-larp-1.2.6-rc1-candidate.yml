@@ -1,0 +1,77 @@
+name: VI LARP 1.2.6-rc.1 candidate validation
+on:
+  push:
+    branches: [vi-larp-1.2.6-rc1-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vi-larp-126-rc1-candidate
+  cancel-in-progress: false
+jobs:
+  windows-validation:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+      RUSTFLAGS: "-C target-cpu=x86-64"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build candidate engine
+        shell: pwsh
+        working-directory: engine
+        run: |
+          cargo +1.98.1 build --release --locked --target x86_64-pc-windows-msvc -p larp --bin larp
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Targeted regression tests
+        shell: pwsh
+        working-directory: engine
+        run: |
+          $cases = @(
+            @{Crate='larp-gpu'; Filter='rare_class_starts_clock_only_when_eligible'},
+            @{Crate='larp-gpu'; Filter='replenishment_preserves_pending_until_goal'},
+            @{Crate='larp-gpu'; Filter='refusal_and_late_diagnosis_are_per_class'},
+            @{Crate='larp-gpu'; Filter='shad_midpoint_is_not_shifted_by_busy_graphics_fence'},
+            @{Crate='larp-gpu'; Filter='shad_fg_late_signature_does_not_reset_consecutive_history'},
+            @{Crate='larp-gpu'; Filter='streamline_projection'},
+            @{Crate='larp-gpu'; Filter='release_generator_policy_excludes_retired_paths'},
+            @{Crate='larp-gpu'; Filter='seqlock_'},
+            @{Crate='larp-gpu'; Filter='null_event_'},
+            @{Crate='larp-hle'; Filter='vi_f10_f11_leave_capture_intact_and_f1_releases_it'},
+            @{Crate='larp-hle'; Filter='vi_auto_capture_respects_manual_release_and_ui'},
+            @{Crate='larp-hle'; Filter='raw_input_retarget_and_capture_ownership_policies'},
+            @{Crate='larp-hle'; Filter='f1_releases_mouse_capture_without_releasing_on_other_syskeys'},
+            @{Crate='larp-hle'; Filter='presenter_hwnd_captures_retargets_raw_input_and_handles_f1_focus_and_teardown'},
+            @{Crate='larp-hle'; Filter='flight_claimed_mouse_trigger_and_ijkl_do_not_bleed_into_throttle_or_camera'}
+          )
+          foreach ($case in $cases) {
+            $lines = @(cargo +1.98.1 test --release --locked --target x86_64-pc-windows-msvc -p $case.Crate --lib $case.Filter -- --test-threads=1 2>&1 | ForEach-Object { "$_" })
+            $code = $LASTEXITCODE
+            $lines | Write-Output
+            if ($code -ne 0) { exit $code }
+            if (-not ($lines -match 'test result: ok\. [1-9][0-9]* passed; 0 failed')) {
+              throw "No passing matching tests: $($case.Crate) $($case.Filter)"
+            }
+          }
+      - name: Record candidate binary and provenance
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'VI-candidate'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          Copy-Item 'engine/target/x86_64-pc-windows-msvc/release/larp.exe' "$out/VI-Engine.exe"
+          $hash = (Get-FileHash "$out/VI-Engine.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          @("SOURCE=$env:GITHUB_SHA", "UPSTREAM=6e1c82a249eb1ccbfc7827e426aa54cdb86d12d6", "ENGINE_SHA256=$hash", "STATUS=CI validated engine only; not a public release or gameplay test") | Set-Content "$out/BUILD.txt"
+          Copy-Item 'UPSTREAM-INTEGRATION-1.2.6-RC1.md' "$out/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VI-LARP-1.2.6-rc1-engine-candidate
+          path: ${{ runner.temp }}/VI-candidate/
+          if-no-files-found: error
+          retention-days: 30
