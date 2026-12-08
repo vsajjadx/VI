@@ -31,3 +31,25 @@ feedback. This targets the newly introduced path, not FG or native RT.
 No change to the shader translator, title graphics settings, native
 replacement files, FG, or exposure. Actual causal attribution requires
 same-scene validation of this rebuilt private probe.
+
+
+## Shadow regression follow-up
+User reports no visual improvement after 2c648d2; all shadowed surfaces
+remain unstable. Record it as a negative gameplay result despite the
+synthetic irradiance test passing. Live logs confirm both Radiance and
+Resolve ran, 94,491/94,491 pipelines ready, no missing draws. A local
+census translated 27 recorded CS_ShadowRenderTiled/CS_GenerateShadowMasks
+containers with inline RT on and off: all 27 DXIL byte-identical.
+The shipped Cascades 191ecaed66eea3b1 replacement also retains the
+baseline hash. No evidence that changing these direct shadow programs
+again would address this regression.
+
+The compatibility settings adaptation incorrectly gave its fallback
+values precedence over explicit choices, unlike LarpCity #1918.
+This prevented actual user quality changes even when the file held
+medium/high and could leave GI forced low despite the earlier documented
+VI workaround (#2627). Restore environment > explicit running choice >
+hardware default precedence in startup, live handoff and display.
+No saved settings, FG, translator or RT capability path change. A
+scene-matched A/B with native mode and the original v1.2.6.1 binary is
+still required to determine the cause of the global shadow oscillation.

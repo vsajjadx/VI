@@ -59,15 +59,16 @@ struct Opt {
     /// The environment's value, when a variable fixes the option: its text
     /// and the number.
     env: Option<(String, f64)>,
-    /// Effective compatibility setting only; never saved in the file.
+    /// Hardware-specific fallback for Default only; never saved in the file.
     compat: Option<f64>,
 }
 
 impl Opt {
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
-        self.compat.or_else(|| self.env.as_ref().map(|e| e.1))
+        self.env.as_ref().map(|e| e.1)
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
+            .or(self.compat)
     }
 
     /// When a change takes effect in this run. One of the layer's own
@@ -96,6 +97,7 @@ impl Opt {
     fn text(&self, pick: Pick) -> String {
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
+            None if let Some(v) = self.compat => format!("default ({})", self.number(v)),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
@@ -106,9 +108,9 @@ impl Opt {
 
     /// Display text for the F10 overlay menu (localised, unlike [`Self::text`]).
     fn display_text(&self, pick: Pick) -> String {
-        if let Some(v)=self.compat { return format!("Auto ({})", self.number(v)); }
         match pick {
             Some(i) => display_choice(self.def.target, self.def.choices[i].text),
+            None if let Some(v) = self.compat => format!("Auto ({})", self.number(v)),
             None if let Some(ours) = self.def.target.layer_default() => {
                 let default_word = larp_core::i18n::text("menu.value.default");
                 let ours_label = match self.def.target {
@@ -1052,7 +1054,7 @@ pub unsafe fn applying(block: *mut u8) {
         for o in &mut s.opts {
             o.compat = vi_compat_value(o.def.key);
         }
-        tracing::info!("VI Auto RT: use raster sun shadows and safe minimum ray-shadow/GI settings (GTX only; saved preferences preserved)");
+        tracing::info!("VI Auto RT: compatibility defaults only; explicit environment, saved and live shadow/GI settings take precedence");
     }
     let mut ours = Vec::new();
     for o in &mut s.opts {
@@ -1099,9 +1101,9 @@ pub unsafe fn applying(block: *mut u8) {
     }
 }
 
-// Based on upstream #1918. The launcher often writes explicit medium/high
-// presets rather than "default". Apply only to the running unsupported-GPU
-// instance, never to RTX or to the saved user's settings.
+// Based on upstream #1918. These are defaults, not mandatory overrides.
+// Preserve explicit user choices on the compatibility path as on native RTX.
+// A live switch back to Default immediately restores the hardware fallback.
 fn vi_compat_value(key: &str) -> Option<f64> {
     const SETTINGS: &[(&str,f64)] = &[
         ("rt_directional_shadows",0.0), ("rt_local_shadows",0.0),
@@ -1111,6 +1113,37 @@ fn vi_compat_value(key: &str) -> Option<f64> {
         ("global_illumination_quality",0.0), ("reflection_quality",0.0),
     ];
     SETTINGS.iter().find(|(k,_)| *k==key).map(|(_,v)| *v)
+}
+
+#[cfg(test)]
+#[test]
+fn vi_compat_defaults_never_override_explicit_shadow_or_gi_choices() {
+    for key in ["global_illumination_quality", "directional_shadow_quality",
+        "rt_local_shadows", "shadow_soft_shadows"] {
+        let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+        let fallback = vi_compat_value(key).unwrap();
+        let mut opt = Opt {
+            def, wanted: None, running: None, queued: None, title: None,
+            env: None, compat: Some(fallback),
+        };
+        assert_eq!(opt.written(), Some(fallback), "{key} default");
+        for (i,c) in def.choices.iter().enumerate() {
+            opt.running = Some(i);
+            opt.wanted = Some(i);
+            assert_eq!(opt.written(), Some(c.value), "{key} explicit choice");
+            assert_eq!(opt.display_text(Some(i)), display_choice(def.target,c.text));
+            // The live handoff uses exactly written(), not a separate
+            // priority expression that could override the user's choice.
+        }
+        let env_value = def.choices.iter().find(|c| c.value != fallback).unwrap().value;
+        opt.env = Some(("test".to_owned(),env_value));
+        assert_eq!(opt.written(),Some(env_value),"{key} explicit environment");
+        opt.env = None;
+        opt.running = None;
+        assert_eq!(opt.written(),Some(fallback),"{key} return to default");
+        opt.compat = None;
+        assert_eq!(opt.written(),None,"{key} native default");
+    }
 }
 
 #[cfg(test)]
@@ -1200,7 +1233,7 @@ pub unsafe fn asking(manager: usize) {
         };
         o.running = pick;
         if o.def.target.in_block()
-            && let Some(v) = o.compat.or_else(|| pick.map(|i| o.def.choices[i].value)).or(o.title)
+            && let Some(v) = o.written().or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
