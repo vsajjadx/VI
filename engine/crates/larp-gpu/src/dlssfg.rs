@@ -150,7 +150,7 @@ impl Generator {
     pub fn name(self) -> &'static str {
         match self {
             Generator::Dlss => "DLSS",
-            Generator::Fsr => "FSR",
+            Generator::Fsr => "Vi Fg X2",
             Generator::Mvfg => "MVFG",
             Generator::Ditto => "DittoSR",
         }
@@ -161,7 +161,7 @@ impl Generator {
     fn card_name(self) -> &'static str {
         match self {
             Generator::Dlss => "layer: DLSS frame generation",
-            Generator::Fsr => "layer: shadPS4 FSR 3.1.6 frame generation",
+            Generator::Fsr => "layer: Vi Fg X2 frame generation",
             Generator::Mvfg => "layer: MVFG frame generation",
             Generator::Ditto => "layer: DittoSR frame generation",
         }
@@ -215,7 +215,7 @@ fn can(generator: Generator) -> bool {
 /// The most frames `generator` can generate to one of the title's, or why
 /// it cannot in this run.
 fn offered_by(generator: Generator) -> Result<u32, String> {
-    if !release_generator(generator){return Err("Retired VI frame generator; choose shadPS4 FSR 3.1 or native DLSS".into());}
+    if !release_generator(generator){return Err("Retired VI frame generator; choose Vi Fg X2 or native DLSS".into());}
     if let Some(why) = GAVE_UP[generator.index()].get() {
         return Err(format!("given up for the rest of the run: {why}"));
     }
@@ -249,7 +249,7 @@ pub fn offered() -> Result<(Generator, u32), String> {
     offered_by(generator).map(|most| (generator, most)).map_err(|why| {
         if ASKED_GENERATOR.load(Relaxed) == 0 {
             let fsr = offered_by(Generator::Fsr).err().unwrap_or_default();
-            format!("DLSS: {why}; FSR: {fsr}")
+            format!("DLSS: {why}; Vi Fg X2: {fsr}")
         } else {
             format!("{}: {why}", generator.name())
         }
@@ -271,7 +271,7 @@ pub fn vi_generator_available(which: Option<u32>) -> bool {
 }
 pub fn vi_generator_label(generator:Generator)->&'static str{
     match generator{
-        Generator::Fsr=>"shadPS4 FSR 3.1.6",
+        Generator::Fsr=>Generator::Fsr.name(),
         Generator::Dlss=>"Native DLSS FG",
         _=>"Retired generator",
     }
@@ -756,7 +756,7 @@ fn available_fsr() -> Result<u32, String> {
         return Err("AMD's FidelityFX runtime offers no frame generation on this card".to_owned());
     }
     if versions.first().map(String::as_str)!=Some("3.1.6") {
-        return Err(format!("shadPS4 FG requires the FSR 3.1.6 provider, available: {}",versions.join(", ")));
+        return Err(format!("Vi Fg X2 requires the FSR 3.1.6 provider, available: {}",versions.join(", ")));
     }
     // Compile our small host passes before a live frame can request them.
     crate::shadfg::prepare()?;
@@ -1608,7 +1608,7 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
         Generator::Dlss => make_ngx(list, picture, render).map(Of::Ngx),
         Generator::Fsr => match crate::shadfg::Context::make([picture.0,picture.1],DXGI_FORMAT(picture.2)) {
             Ok(context)=>Some(Of::ShadFsr(context)),
-            Err(why)=>{tracing::warn!("shadPS4 FG: {why}; showing real frames");None}
+            Err(why)=>{tracing::warn!("Vi Fg X2: {why}; showing real frames");None}
         },
         generator @ Generator::Ditto => match crate::fsrfg::Context::make(
             generator.library(),
@@ -1655,7 +1655,7 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
             *held(&FSR_RUNS)=Some(context.provider.clone());
             tracing::info!(version=%context.provider,card_memory_mb=context.memory/(1<<20),
                 picture=format_args!("{}x{}",picture.0,picture.1),
-                "shadPS4 FSR frame generation: independent optical-flow context made; title motion inputs disabled");
+                "Vi Fg X2: independent optical-flow context made; title motion inputs disabled");
         }
         Of::Ditto(context) => {
             tracing::info!(
@@ -1977,7 +1977,7 @@ mod give_up_tests {
     fn the_line_says_the_generator_why_and_what_follows() {
         assert_eq!(
             give_up_line(Generator::Fsr, "no fence", false, None),
-            "FSR frame generation is off for the rest of the run: no fence; the other generator takes over where it can"
+            "Vi Fg X2 frame generation is off for the rest of the run: no fence; the other generator takes over where it can"
         );
         assert_eq!(
             give_up_line(Generator::Dlss, "no fence", true, None),
@@ -2179,7 +2179,7 @@ pub(crate) fn present(
         render: inputs.render,
         flags: match generator {
             Generator::Dlss | Generator::Mvfg => 0,
-            Generator::Fsr => unreachable!("shadPS4 FG has its own presentation path"),
+            Generator::Fsr => unreachable!("Vi Fg X2 has its own presentation path"),
             Generator::Ditto => {
                 crate::fsrfg::flags(inputs.depth_inverted, inputs.vectors_jittered, inputs.vectors_at_output, format)
             }
@@ -2275,7 +2275,7 @@ pub(crate) fn present(
                             }
                         }
                     }
-                    Of::ShadFsr(_)=>unreachable!("shadPS4 FG never uses title motion inputs"),
+                    Of::ShadFsr(_)=>unreachable!("Vi Fg X2 never uses title motion inputs"),
                     Of::Ditto(context) => {
                         // DittoSR's generation ignores the picture without the
                         // interface its configuration names, and moves all it is
@@ -2456,7 +2456,7 @@ fn shad_report(){
         resets=n(&SHAD_RESET),failed=n(&SHAD_FAILED),
         paced_real=n(&SHAD_PACED_REAL),late_real=n(&SHAD_LATE_REAL),
         max_pacer_late_us=n(&SHAD_MAX_PACER_LATE_US),
-        "shadPS4 FG: actual submission/presentation counts (cut fallback may repeat real color)");
+        "Vi Fg X2: actual submission/presentation counts (cut fallback may repeat real color)");
 }
 fn shad_reset_needed(discontinuous:bool,has_feature:bool,frame_ms:f32,previous_cut:bool)->bool{
     discontinuous||!has_feature||!crate::shadfg::interval_valid(frame_ms)||previous_cut
@@ -2606,7 +2606,7 @@ fn present_shad(
         p.failures+=1;
         if let Some(why)=failure{
             static SAID:AtomicBool=AtomicBool::new(false);
-            if !SAID.swap(true,Relaxed){tracing::warn!("shadPS4 FG: {why}; real frames only");}
+            if !SAID.swap(true,Relaxed){tracing::warn!("Vi Fg X2: {why}; real frames only");}
         }
         if gives_up(p.failures){give_up(generator,format_args!("standalone generation failed repeatedly"),||None);}
         p.anew=true;
@@ -2785,6 +2785,7 @@ pub(crate) fn report(frames: f64) {
          next frame was there), {:.2} generated pictures let go; {} inputs of lists never submitted; since the \
          start {} DLSS features and {} FSR contexts made, {} input copy pairs",
         match (running(), generated_each()) {
+            (Some(Generator::Fsr), n) if n != 0 => vi_generator_label(Generator::Fsr).to_owned(),
             (Some(generator), n) if n != 0 => format!("{} {}x", generator.name(), n + 1),
             _ => "off".to_owned(),
         },
@@ -3040,7 +3041,7 @@ mod card_time_tests {
         names.extend([CARD_KEPT, CARD_SHOWN]);
         let wanted = [
             "layer: DLSS frame generation",
-            "layer: shadPS4 FSR 3.1.6 frame generation",
+            "layer: Vi Fg X2 frame generation",
             "layer: MVFG frame generation",
             "layer: DittoSR frame generation",
             "layer: frame generation's copies of the title's picture",
@@ -3058,6 +3059,14 @@ mod card_time_tests {
         assert_eq!(ran_in_order(sent.into_iter(), 7), [2, 4, 0, 3]);
         assert_eq!(ran_in_order(sent.into_iter(), 2), [0usize; 0]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn vi_fg_brand_is_consistent() {
+    assert_eq!(Generator::Fsr.name(), "Vi Fg X2");
+    assert_eq!(vi_generator_label(Generator::Fsr), "Vi Fg X2");
+    assert_eq!(vi_generator_label(Generator::Dlss), "Native DLSS FG");
 }
 
 #[cfg(test)]

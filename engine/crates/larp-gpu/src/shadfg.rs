@@ -104,7 +104,7 @@ impl Shared {
         let clear=pso(windows::core::s!("clear_inputs"))?;
         let signature=pso(windows::core::s!("scene_cut"))?;
         let opaque=pso(windows::core::s!("opaque"))?;
-        tracing::info!("shadPS4 FG: standalone input, scene-cut and opaque PSOs prepared");
+        tracing::info!("Vi Fg X2: standalone input, scene-cut and opaque PSOs prepared");
         Ok(Self{root,clear,signature,opaque})
     }
 }
@@ -148,12 +148,12 @@ pub(crate) struct Context {
 }
 impl Context {
     pub(crate) fn make(size:[u32;2],format:DXGI_FORMAT)->Result<Self,String>{
-        if size.contains(&0)||!supported_format(format){return Err("shadPS4 FG requires SDR RGBA8".into());}
+        if size.contains(&0)||!supported_format(format){return Err("Vi Fg X2 requires SDR RGBA8".into());}
         prepare()?;
         // Same 3.1.6 algorithm as the shadPS4 bridge. Never silently use
         // a different generation provider in this replacement path.
         let sdk=crate::fsrfg::Context::make(crate::ffx::Library::Amd,size,format,size,0)?;
-        if sdk.provider!="3.1.6"{return Err(format!("shadFG requires FSR 3.1.6, found {}",sdk.provider));}
+        if sdk.provider!="3.1.6"{return Err(format!("Vi Fg X2 requires FSR 3.1.6, found {}",sdk.provider));}
         let provider=sdk.provider.clone();
         let signature=signature_size(size);
         let cells=signature[0]*signature[1];
@@ -287,7 +287,7 @@ impl Context {
     /// no CPU fence wait is necessary, and failed recordings retry it.
     pub(crate) fn mark_inputs_submitted(&self){
         if !self.inputs_submitted.swap(true,Ordering::AcqRel){
-            tracing::info!("shadPS4 FG: immutable zero inputs initialized; compact RGB history active");
+            tracing::info!("Vi Fg X2: immutable zero inputs initialized; compact RGB history active");
         }
     }
     /// Caller checks the exact submission fence before mapping and before

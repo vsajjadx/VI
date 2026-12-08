@@ -472,7 +472,7 @@
         "status.exposure_active": "Attivo: {0} EV (luminosità lineare {1}x).",
         "status.fg_ditto_active": "DittoSR genera {0} per ogni frame ({1}x).",
         "status.fg_dlss_active": "DLSS genera {0} per ogni frame ({1}x).",
-        "status.fg_fsr_active": "shadPS4 FSR genera {0} per ogni frame ({1}x), tramite {2}.",
+        "status.fg_fsr_active": "Vi Fg X2 genera {0} per ogni frame ({1}x), tramite {2}.",
         "status.fg_most": "Il massimo è {0}x.",
         "status.fg_mvfg_active": "MVFG genera {0} per ogni frame ({1}x).",
         "status.fg_needs_upscaler": "Richiede l'upscaler del layer (DLSS, FSR o DittoSR) attivo.",

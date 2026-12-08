@@ -164,7 +164,7 @@
   {
     "key": "frame_generation",
     "label": "Frame generation",
-    "about": "Off or supported hardware multiplier. shadPS4 FSR supports 2x only; native DLSS can expose hardware-supported additional multipliers.",
+    "about": "Off or supported hardware multiplier. Vi Fg X2 supports 2x only; native DLSS can expose hardware-supported additional multipliers.",
     "when": "Now",
     "page": "Picture",
     "choices": [
@@ -180,7 +180,7 @@
   {
     "key": "frame_generator",
     "label": "Frame generator",
-    "about": "Auto uses hardware-supported native DLSS FG or independent shadPS4 FSR 3.1.6 (SDR, 2x). Retired legacy FG IDs migrate to fsr.",
+    "about": "Auto uses hardware-supported native DLSS FG or Vi Fg X2 (independent FSR 3.1.6, SDR 2x). Retired legacy FG IDs migrate to fsr.",
     "when": "Now",
     "page": "Picture",
     "choices": [

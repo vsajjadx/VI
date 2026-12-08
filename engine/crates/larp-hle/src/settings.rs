@@ -1449,7 +1449,7 @@ pub(crate) fn vi_live_options() -> Vec<ViLiveOption> {
                 .unwrap_or_else(||{choices.push(raw.clone()); choices.len()-1});
             let shown = if o.def.target==Target::FrameGenerator {
                 match raw.as_str(){
-                    "fsr"|"2"=>"shadPS4 FSR 3.1.6".into(),
+                    "fsr"|"2"=>larp_gpu::dlssfg::vi_generator_label(larp_gpu::dlssfg::Generator::Fsr).into(),
                     "dlss"|"1"=>"Native DLSS FG".into(),
                     _=>larp_gpu::dlssfg::offered().ok().map_or_else(||"Auto (unavailable)".into(),|(g,_)|
                         format!("Auto: {}",larp_gpu::dlssfg::vi_generator_label(g))),

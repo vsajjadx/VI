@@ -134,10 +134,10 @@ fn make_rows()->Vec<LiveRow>{
     let requested=dlssfg::vi_requested_multiplier();
     let multiplier=requested.min(*fg_values().last().unwrap_or(&0));
     let mut fg=LiveRow::choice(Action::Fg,4,"Frame generation",
-        &format!("{kind}. FSR 3.1.6 is independent optical flow, SDR 2x only. F2 toggles; native FPS is unchanged by the display multiplier."),
+        &format!("{kind}. Vi Fg X2 uses independent FSR 3.1.6 optical flow, SDR 2x only. F2 toggles; native FPS is unchanged by the display multiplier."),
         fg_values().iter().map(|n|if *n==0{"off".into()}else{format!("{n}x")}).collect(),
         &if multiplier<2{"off".into()}else{format!("{multiplier}x")},fg_kind().is_some());
-    fg.shown=format!("{} / {kind}",fg.choices[fg.value]);
+    fg.shown=if multiplier==2 && kind==dlssfg::vi_generator_label(dlssfg::Generator::Fsr) {kind.into()} else {format!("{} / {kind}",fg.choices[fg.value])};
     rows.push(fg);
     let mode=match perf::size(){perf::Size::Off=>"off",perf::Size::Small=>"mini",perf::Size::Medium=>"medium"};
     rows.push(LiveRow::choice(Action::Perf,3,"Performance panel","Off, compact FPS, or detailed performance metrics.",strings(&["off","mini","medium"]),mode,true));

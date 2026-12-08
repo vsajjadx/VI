@@ -473,7 +473,7 @@
         "status.exposure_active": "Activa: {0} EV ({1}x de brillo lineal).",
         "status.fg_ditto_active": "DittoSR genera {0} por cada frame ({1}×).",
         "status.fg_dlss_active": "DLSS genera {0} por fotograma ({1}x).",
-        "status.fg_fsr_active": "shadPS4 FSR genera {0} por fotograma ({1}x), con {2}.",
+        "status.fg_fsr_active": "Vi Fg X2 genera {0} por fotograma ({1}x), con {2}.",
         "status.fg_most": "Su máximo es {0}x.",
         "status.fg_mvfg_active": "MVFG genera {0} por cada frame ({1}×).",
         "status.fg_needs_upscaler": "Activa DLSS, FSR o DittoSR como escalador para generar fotogramas.",

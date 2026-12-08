@@ -472,7 +472,7 @@
         "status.exposure_active": "Etkin: {0} EV ({1}x doğrusal parlaklık).",
         "status.fg_ditto_active": "DittoSR her kare için {0} kare üretiyor ({1}x).",
         "status.fg_dlss_active": "DLSS her kare için {0} kare üretiyor ({1}x).",
-        "status.fg_fsr_active": "shadPS4 FSR her kare için {0} kare üretiyor ({1}x), {2} ile.",
+        "status.fg_fsr_active": "Vi Fg X2 her kare için {0} kare üretiyor ({1}x), {2} ile.",
         "status.fg_most": "En fazla {0}x.",
         "status.fg_mvfg_active": "MVFG her kare için {0} kare üretiyor ({1}x).",
         "status.fg_needs_upscaler": "Katman ölçekleyicisi (DLSS veya FSR) açık olmalı.",

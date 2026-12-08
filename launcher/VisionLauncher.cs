@@ -78,7 +78,7 @@ internal sealed class VisionLauncher : Form
         new Option("DittoSR Performance", "ditto-performance"),
         new Option("DittoSR Ultra Performance", "ditto-ultra performance"));
     private readonly ComboBox framegenType = Choice(
-        new Option("Auto (native DLSS / shadPS4 FSR)", "auto"), new Option("Native DLSS FG", "dlss"), new Option("shadPS4 FSR 3.1.6 (SDR, 2x)", "fsr"));
+        new Option("Auto (native DLSS / Vi Fg X2)", "auto"), new Option("Native DLSS FG", "dlss"), new Option("Vi Fg X2", "fsr"));
     private readonly ComboBox framegen = Choice(new Option("Off", "0"), new Option("2×", "2"));
     private readonly ComboBox fps = Choice(
         new Option("Uncapped", "1000"), new Option("Display refresh / VSync", "0"),
@@ -447,7 +447,7 @@ internal sealed class VisionLauncher : Form
         ListExtra(list,4,"VI_NATIVE_taa");
         card.Controls.Add(list,0,1);outer.Controls.Add(card,0,0);
         var gen=Section("FRAME GENERATION");var grid=SettingsList();
-        ListRow(grid,0,"Generator",framegenType,"Repaired standalone shadPS4 FSR is SDR 2x. Native DLSS FG is available only on supported GPUs. All offered runtime files are bundled.");
+        ListRow(grid,0,"Generator",framegenType,"Vi Fg X2 uses independent FSR 3.1.6 optical flow (SDR, 2x). Native DLSS FG is available only on supported GPUs. All offered runtime files are bundled.");
         ListRow(grid,1,"Multiplier",framegen,"Generated frames improve presentation rate, not native render FPS.");
         if(ViRuntime.HasNvidia)ListExtra(grid,3,"LARP_REFLEX");
         if(ViRuntime.HasRtx&&ViRuntime.HasRayReconstruction)ListExtra(grid,4,"LARP_DLSS_RR");
