@@ -24,6 +24,16 @@ jobs:
         run: |
           rustup toolchain install 1.98.1 --profile minimal --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Locate Windows SDK resource compiler
+        shell: pwsh
+        run: |
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $sdk = Get-ChildItem -LiteralPath $kits -Directory | Sort-Object Name -Descending | Where-Object { (Test-Path (Join-Path $_.FullName 'x64\rc.exe')) -and (Test-Path (Join-Path $_.FullName 'x64\dxc.exe')) } | Select-Object -First 1
+          if (-not $sdk) { throw 'Windows SDK with rc.exe and dxc.exe not found' }
+          $bin = Join-Path $sdk.FullName 'x64'
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "DXC=$(Join-Path $bin 'dxc.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Using Windows SDK $($sdk.Name)"
       - name: Build candidate engine
         shell: pwsh
         working-directory: engine
