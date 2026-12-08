@@ -2886,6 +2886,25 @@ fn ray_queries_partial(wine: bool) -> String {
 fn require_ray_queries(device: &ID3D12Device) {
     let tier = raytracing_tier(device);
     let wine = on_wine();
+    // Automatically select the explicit compatibility path for a confirmed
+    // tier-1.0 adapter. A supported device uses the original shaders unless
+    // a developer requests a controlled compatibility-mode test.
+    let forced = std::env::var("LARP_VI_DXR_COMPAT").as_deref() == Ok("1");
+    if wants_no_dxr(tier, forced) {
+        match crate::shader_replace::activate_no_dxr() {
+            Ok(shaders) => {
+                println!("VI_DXR_COMPAT tier={} required=11 variants={} mode=miss-only", tier.unwrap_or(0), shaders);
+                tracing::warn!(shaders, "VI compatibility: inline ray queries use the shaders' miss paths; RT lighting, reflections, shadows and ray-based collision are approximated. Full RT is not available in this mode.");
+                return;
+            }
+            Err(why) => {
+                tracing::error!("VI compatibility pack incomplete: {why}");
+                println!("VI_PRESTART_UNSUPPORTED_GPU tier={} required=11", tier.unwrap_or(0));
+                if cfg!(test) { panic!("incomplete VI compatibility pack: {why}"); }
+                std::process::exit(EXIT_UNSUPPORTED_GPU);
+            }
+        }
+    }
     match ray_queries(tier, larp_core::switch::on("LARP_ALLOW_NO_RT")) {
         RayQueries::Supported => {}
         RayQueries::Partial => tracing::warn!("{}", ray_queries_partial(wine)),
@@ -2907,6 +2926,21 @@ fn require_ray_queries(device: &ID3D12Device) {
             std::process::exit(EXIT_UNSUPPORTED_GPU);
         }
     }
+}
+
+fn wants_no_dxr(tier: Option<i32>, forced: bool) -> bool {
+    tier.is_some_and(|t| t >= 10 && (t < 11 || forced))
+}
+
+#[cfg(test)]
+#[test]
+fn vi_no_dxr_selection_is_automatic_only_on_confirmed_tier_10() {
+    assert!(!wants_no_dxr(None, false));
+    assert!(!wants_no_dxr(Some(0), false));
+    assert!(wants_no_dxr(Some(10), false));
+    assert!(!wants_no_dxr(Some(11), false));
+    assert!(wants_no_dxr(Some(11), true));
+    assert!(!wants_no_dxr(Some(12), false));
 }
 
 /// The process' exit code for a GPU without ray tracing (not 3: that is

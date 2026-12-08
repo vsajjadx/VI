@@ -166,6 +166,9 @@ struct File {
     wide: Option<Box<File>>,
     /// Sidecar `-Od` build for drivers whose compiler OOMs on the `-O3` binary.
     od: Option<Box<File>>,
+    /// A separately compiled miss-only variant for adapters below DXR 1.1.
+    no_dxr: Option<Box<File>>,
+    compatibility: bool,
 }
 
 /// The usable files of the folder, or why the folder was not read.
@@ -191,6 +194,7 @@ static READ_IDENTITY: OnceLock<[u8; 32]> = OnceLock::new();
 pub(crate) fn identity() -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&[u8::from(switched_off())]);
+    if no_dxr_active() { hash.update(b"vi-dxr-miss-only-v1"); }
     match FOLDER.get() {
         None => {
             hash.update(b"unopened");
@@ -217,7 +221,7 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
         hash.update(bytes);
     };
     part(dir.as_os_str().as_encoded_bytes());
-    for sub in ["", "heap-2097152", "nvidia-od", "nvidia-od/heap-2097152"] {
+    for sub in ["", "heap-2097152", "nvidia-od", "nvidia-od/heap-2097152", "no-dxr", "no-dxr/heap-2097152"] {
         let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
             part(format!("{sub}: none").as_bytes());
@@ -240,6 +244,34 @@ fn folder_identity(dir: &Path) -> [u8; 32] {
 
 /// The programs whose replacement in use picks structures from the view heap, by hash.
 static HEAP: std::sync::Mutex<Vec<ReplacementHash>> = std::sync::Mutex::new(Vec::new());
+static NO_DXR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Selected once, from the actual D3D12 device before the title starts.
+pub(crate) fn no_dxr_active() -> bool {
+    NO_DXR.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn needs_no_dxr(file: &File) -> bool {
+    !file.views.is_empty() || file.heap || file.bindings.iter().any(|b| b.structure)
+}
+
+/// Require every one of the pinned release's 64 RT programs in both heap
+/// layouts. No incomplete pack can silently fall back to unsupported DXIL.
+pub(crate) fn activate_no_dxr() -> Result<usize, String> {
+    let files = FOLDER.get().and_then(|f| f.as_ref().ok())
+        .ok_or("shader replacements are not available")?;
+    let required: Vec<_> = files.values().filter(|f| needs_no_dxr(f)).collect();
+    if required.len() != 64 {
+        return Err(format!("expected 64 RT programs, found {}", required.len()));
+    }
+    for f in &required {
+        if !f.no_dxr.as_ref().is_some_and(|c| c.compatibility && c.wide.as_ref().is_some_and(|w| w.compatibility)) {
+            return Err(format!("missing or invalid compatibility variant for {}", f.path.display()));
+        }
+    }
+    NO_DXR.store(true, std::sync::atomic::Ordering::Release);
+    Ok(required.len())
+}
 
 /// What `<hash>.<stage>.interface` declares, one per line (`#` begins a comment):
 /// - `user <index> group-base`: user-data dword `index` is the number of the first thread
@@ -261,7 +293,12 @@ struct Interface {
 fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let hash = ReplacementHash::parse(hash)?;
-    files().get(&(hash, stage))
+    let file = files().get(&(hash, stage))?;
+    if no_dxr_active() && needs_no_dxr(file) {
+        file.no_dxr.as_deref()
+    } else {
+        Some(file)
+    }
 }
 
 fn pick_heap_variant(file: &File) -> Option<&File> {
@@ -501,6 +538,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         usable = files.len(),
         with_structure_views = files.values().filter(|f| !f.views.is_empty()).count(),
         with_interface = files.values().filter(|f| f.interface.is_some()).count(),
+        no_dxr_pairs = files.values().filter(|f| f.no_dxr.as_ref().is_some_and(|c| c.wide.is_some())).count(),
         refused,
         "shader replacements: folder read"
     );
@@ -542,6 +580,31 @@ fn compact(
         .collect()
 }
 
+/// The compatibility shader must have neither hardware structure bindings
+/// nor the host-only RT instance/position/counter UAVs. The offline DXC
+/// generator also inspects the actual bytecode for ray-query instructions.
+fn no_dxr_binding_allowed(b: &Binding) -> bool {
+    if b.structure { return false; }
+    if b.space != ROOT_CBV_SPACE { return true; }
+    let names = |slot: u8| (b.lower..=b.upper).contains(&u32::from(slot));
+    let structure = (SLOT_RTAS..SLOT_RTAS + RTAS_VIEWS).any(names);
+    let rt_uav = structure || names(crate::rt::SLOT_POOL) || names(SLOT_RT_COUNTS);
+    !((3..=5).contains(&b.kind) && structure || (6..=9).contains(&b.kind) && rt_uav)
+}
+
+fn load_no_dxr(path: &Path, base: &File, refused: &mut u64) -> Option<File> {
+    let mut variant = load_variant(path, base, "no-DXR", refused)?;
+    if variant.bindings.iter().any(|b| !no_dxr_binding_allowed(b)) {
+        *refused += 1;
+        tracing::warn!(file = %path.display(), "no-DXR variant retains a hardware ray-tracing binding");
+        return None;
+    }
+    variant.views.clear();
+    variant.heap = false;
+    variant.compatibility = true;
+    Some(variant)
+}
+
 /// A variant inherits the portable file's interface and structure views.
 /// Only installed replacements qualify, so removing one also removes its variant.
 fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
@@ -552,6 +615,12 @@ fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>
             .expect("loaded from the folder")
             .to_owned();
         file.wide = load_variant(&dir.join("heap-2097152").join(&fname), file, "wide", refused).map(Box::new);
+        if needs_no_dxr(file) {
+            if let Some(mut c) = load_no_dxr(&dir.join("no-dxr").join(&fname), file, refused) {
+                c.wide = load_no_dxr(&dir.join("no-dxr").join("heap-2097152").join(&fname), file, refused).map(Box::new);
+                file.no_dxr = Some(Box::new(c));
+            }
+        }
         if let Some(mut od) = load_variant(&dir.join("nvidia-od").join(&fname), file, "-Od", refused) {
             od.wide = load_variant(
                 &dir.join("nvidia-od").join("heap-2097152").join(&fname),
@@ -775,6 +844,8 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         interface: None,
         wide: None,
         od: None,
+        no_dxr: None,
+        compatibility: false,
     };
     Ok(((hash, stage), file))
 }
@@ -894,6 +965,14 @@ fn fnv1(bytes: &[u8]) -> u64 {
 /// dword, at the first dword after the translation's last (so the root
 /// constants, `user_data_dwords`, cover it). A view the translation already
 /// declares must be declared at the same place; why not otherwise.
+fn without_rt_bindings(host: &HostShader) -> HostShader {
+    let mut with = host.clone();
+    with.root_srvs.retain(|&s| !is_rtas_slot(s));
+    with.root_uavs.retain(|&s| !is_rtas_slot(s) && s != crate::rt::SLOT_POOL && s != SLOT_RT_COUNTS);
+    with.user_data.retain(|u| !matches!(u.root, RootType::Other(k) if (USER_RTAS..USER_RTAS + u32::from(RTAS_VIEWS)).contains(&k)));
+    with
+}
+
 fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
     let mut with = host.clone();
     for v in views {
@@ -1042,7 +1121,18 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     } else {
         o3_variant?
     };
-    let with = match with_views(host, &file.views) {
+    // The translated console program may still declare the host's synthetic
+    // structure user data even though the compatibility DXIL never uses it.
+    // Strip only those synthetic bindings; keep ordinary root indices and
+    // all title input/output bindings unchanged.
+    let compatible;
+    let host_for_views = if file.compatibility {
+        compatible = without_rt_bindings(host);
+        &compatible
+    } else {
+        &*host
+    };
+    let with = match with_views(host_for_views, &file.views) {
         Ok(with) => with,
         Err(why) => {
             REFUSED.fetch_add(1, Relaxed);
@@ -1108,6 +1198,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         digest = if file.digest_set { "set (the file's did not match)" } else { "kept" },
         structure_views = %views_text(&file.views),
         heap_structures = file.heap,
+        no_dxr = file.compatibility,
         positions = if reads_positions(file) { "read" } else { "not read" },
         interface = %interface(host),
         "shader replaced"
@@ -1466,5 +1557,65 @@ mod env_tests {
         assert_eq!(named_folder(OsStr::new(r"D:\larp\shader-replace")), Some(PathBuf::from(r"D:\larp\shader-replace")));
         // Only spaces: as if unset, the default folders are looked for.
         assert_eq!(named_folder(OsStr::new("  ")), None);
+    }
+}
+
+
+#[cfg(test)]
+mod vi_no_dxr_tests {
+    use super::*;
+    #[test]
+    fn vi_no_dxr_pack_reads_all_64_pairs() {
+        let path = std::env::var_os("VI_TEST_DXR_PACK").expect("VI_TEST_DXR_PACK must name a complete compiled replacement fixture");
+        let files = read(Path::new(&path)).expect("replacement fixture");
+        assert_eq!(files.len(), 86);
+        let rt: Vec<_> = files.values().filter(|f| needs_no_dxr(f)).collect();
+        assert_eq!(rt.len(), 64);
+        for f in rt {
+            let c = f.no_dxr.as_ref().expect("compatibility variant");
+            let wide = c.wide.as_ref().expect("wide compatibility variant");
+            for variant in [c.as_ref(), wide.as_ref()] {
+                assert!(variant.compatibility);
+                assert!(variant.views.is_empty() && !variant.heap);
+                assert!(variant.bindings.iter().all(no_dxr_binding_allowed));
+            }
+        }
+        assert!(files.values().filter(|f| !needs_no_dxr(f)).all(|f| f.no_dxr.is_none()));
+    }
+
+    #[test]
+    fn vi_no_dxr_removes_only_synthetic_rt_interface() {
+        let host = HostShader {
+            stage: HwStage::Cs, dxil: vec![1,2,3], user_data: vec![
+                UserData { index: 0, slot: 1, root: RootType::Table, dword: 0 },
+                UserData { index: 2, slot: 1, root: RootType::Other(USER_RTAS), dword: 8 },
+                UserData { index: 3, slot: 2, root: RootType::Constants, dword: 0 }
+            ],
+            samplers: Vec::new(), static_samplers: Vec::new(),
+            root_cbvs: vec![2], root_srvs: vec![1, SLOT_RTAS, SLOT_TABLES, SLOT_SHIFTS],
+            root_uavs: vec![3, SLOT_RTAS, SLOT_RT_COUNTS, crate::rt::SLOT_POOL],
+            root_indexed_views: Vec::new(), half_views: Vec::new(),
+            half_accesses: 0, lds_meetings: [0;2], constant_reads: Vec::new(),
+            slot_views: Vec::new()
+        };
+        let c = without_rt_bindings(&host);
+        assert_eq!(c.root_srvs, [1, SLOT_TABLES, SLOT_SHIFTS]);
+        assert_eq!(c.root_uavs, [3]);
+        assert_eq!(c.root_cbvs, [2]);
+        assert_eq!(c.user_data.iter().map(|u| u.index).collect::<Vec<_>>(), [0,3]);
+        assert_eq!(c.dxil, host.dxil);
+        assert!(host.root_srvs.contains(&SLOT_RTAS));
+    }
+
+    #[test]
+    fn vi_no_dxr_refuses_hardware_rt_and_retains_title_bindings() {
+        let binding = |kind, space, lower, upper, structure| Binding {kind, space, lower, upper, structure};
+        assert!(!no_dxr_binding_allowed(&binding(4, ROOT_CBV_SPACE, 248, 248, true)));
+        assert!(!no_dxr_binding_allowed(&binding(4, ROOT_CBV_SPACE, 248, 251, false)));
+        assert!(!no_dxr_binding_allowed(&binding(7, ROOT_CBV_SPACE, 247, 254, false)));
+        assert!(!no_dxr_binding_allowed(&binding(7, ROOT_CBV_SPACE, 252, 252, false)));
+        assert!(no_dxr_binding_allowed(&binding(4, ROOT_CBV_SPACE, 252, 253, false)));
+        assert!(no_dxr_binding_allowed(&binding(7, ROOT_CBV_SPACE, 16, 16, false)));
+        assert!(no_dxr_binding_allowed(&binding(2, USER_DATA_SPACE, 0, 0, false)));
     }
 }

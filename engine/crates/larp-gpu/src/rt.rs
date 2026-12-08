@@ -221,6 +221,7 @@ fn made() -> Option<&'static Ready> {
 }
 
 fn make_ready() -> Option<Ready> {
+    if crate::shader_replace::no_dxr_active() { return None; }
     let _zone = larp_tracy::zone!("ray tracing: set-up");
     let host = host()?;
     let tier = crate::host::raytracing_tier(&host.device).unwrap_or(0);
