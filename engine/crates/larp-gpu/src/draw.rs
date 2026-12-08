@@ -4326,19 +4326,55 @@ impl State {
             if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1
                 || desc.SampleDesc.Count != 1 || desc.Width == 0 || desc.Height == 0
                 || desc.Width > 16384 || desc.Height > 16384 { return None; }
-            Some(([desc.Width as u32,desc.Height],heap.gpu_handle(word)))
+            Some(([desc.Width as u32,desc.Height],heap.gpu_handle(word),desc.Format.0 as u32,resource))
         };
         let result=match role {
-            Role::Radiance => entry(ResourceType::Uav,RADIANCE,&[26]).map(|(size,image)| Views { image, depth:None,size }),
-            Role::Resolve => entry(ResourceType::Uav,LIGHT,&[42]).and_then(|(size,image)| {
-                let depth=entry(ResourceType::Srv,DEPTH,&[41,46,21]).filter(|(other,_)| *other==size)?.1;
-                Some(Views {image,depth:Some(depth),size})
+            Role::Radiance => entry(ResourceType::Uav,RADIANCE,&[26]).map(|(size,image,_,_)| Views { image, depth:None,size }),
+            Role::Resolve => entry(ResourceType::Uav,LIGHT,&[42]).and_then(|(size,image,_,_)| {
+                // In the ReflectiveCaustics variant (34fb51b8a0312e82), (0,464)
+                // is the STENCIL plane, not depth (observed by LCPD upstream).
+                // Never read it as float depth. Use another actually bound,
+                // same-size depth view of a depth-family texture. Do not select
+                // generic R32_FLOAT images or guess among distinct resources.
+                let usual=entry(ResourceType::Srv,DEPTH,&[41,46,21])
+                    .filter(|(other,_,_,_)| *other==size);
+                let found=usual.or_else(|| {
+                    let mut depth=None;
+                    for u in t.used.iter().filter(|u| u.kind==ResourceType::Srv && u.root==RootType::Table) {
+                        let Some(v)=entry(ResourceType::Srv,(u.slot,u.table_offset_dwords),&[41,46,21]) else { continue; };
+                        if v.0!=size || !crate::vi_ambient::depth_family(v.2) { continue; }
+                        if let Some(previous)=depth {
+                            let previous: ([u32;2],D3D12_GPU_DESCRIPTOR_HANDLE,u32,usize)=previous;
+                            if previous.3!=v.3 { return None; }
+                        } else { depth=Some(v); }
+                    }
+                    if depth.is_some() {
+                        static REBOUND: AtomicU64=AtomicU64::new(0);
+                        if REBOUND.fetch_add(1,Ordering::Relaxed)<3 {
+                            tracing::info!(program=%p.name,"VI adaptive light: resolved alternate depth view (stencil excluded)");
+                        }
+                    }
+                    depth
+                })?;
+                Some(Views {image,depth:Some(found.1),size})
             }),
         };
         let Some(views)=result else {
             static SKIPPED: [AtomicU64;2] = [const {AtomicU64::new(0)};2];
             if SKIPPED[usize::from(role==Role::Resolve)].fetch_add(1,Ordering::Relaxed)<3 {
-                tracing::warn!(?role, program=%p.name, "VI adaptive light: expected bound texture not found; no write");
+                let candidates=t.used.iter().filter(|u| u.root==RootType::Table &&
+                    (u.kind==ResourceType::Srv || u.kind==ResourceType::Uav))
+                    .map(|u| {
+                        let at=(u.slot,u.table_offset_dwords);
+                        let view=self.roots_ref(true).get(usize::from(u.slot)).and_then(|root| {
+                            if let Root::Table(table)=root { crate::descriptor::view(table.checked_add(u64::from(u.table_offset_dwords)*4)?) }
+                            else { None }
+                        });
+                        let desc=view.map(|v| crate::descriptor::host::placed_texture(&v).unwrap_or(v));
+                        let matched=entry(u.kind,at,if u.kind==ResourceType::Srv {&[41,46,21]} else {&[26,42]});
+                        format!("{:?}{:?}: view={:?} accepted={:?}",u.kind,at,desc,matched.map(|v|(v.0,v.2)))
+                    }).collect::<Vec<_>>();
+                tracing::warn!(?role, program=%p.name, tables=%candidates.join("; "), "VI adaptive light: expected bound texture not found; no write");
             }
             return false;
         };

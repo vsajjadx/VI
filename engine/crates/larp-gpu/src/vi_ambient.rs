@@ -23,6 +23,11 @@ pub(crate) fn role(bytes: &[u8]) -> Option<Role> {
 pub(crate) const LIGHT: (u8,u32) = (1,176);
 pub(crate) const DEPTH: (u8,u32) = (0,464);
 pub(crate) const RADIANCE: (u8,u32) = (1,16);
+/// DXGI depth resource families (including their typeless allocation).
+/// View formats and plane indices are separately validated in draw.rs.
+pub(crate) fn depth_family(format: u32) -> bool {
+    matches!(format,19|20|39|40|44|45|53|55)
+}
 const CELLS: u64 = 64 * 36;
 const CELL_WORDS: u64 = 2 * CELLS + 1 + 25 * CELLS;
 const POINT_WORDS: u64 = 80 * 45 * 3;
@@ -188,5 +193,7 @@ mod tests {
         assert_eq!(role(b"CS_TemporalResolve"),None);
         assert_eq!(role(b"CS_RayMiss_Volumetrics"),None);
         assert_eq!(POINT_WORDS,10800);
+        for f in [19,20,39,40,44,45,53,55] { assert!(depth_family(f)); }
+        for f in [21,22,26,41,42,46,47,67] { assert!(!depth_family(f)); }
     }
 }
