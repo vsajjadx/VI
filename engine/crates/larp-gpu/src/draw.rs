@@ -5085,8 +5085,7 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
         let ran = self.prepare_for(list, false, true)
-            && match list.list.cast::<ID3D12GraphicsCommandList6>() {
-                Ok(l6) => {
+            && {
                     #[cfg(feature = "diagnostics")]
                     list.note_op(|| self.op_text(format!("mesh {x}"), false));
                     #[cfg(not(feature = "diagnostics"))]
@@ -5098,7 +5097,7 @@ impl State {
                     #[cfg(feature = "diagnostics")]
                     let recorded = self.record_before(list, false, || format!("mesh {x}"));
                     // SAFETY: an open list with everything set.
-                    unsafe { l6.DispatchMesh(x, 1, 1) };
+                    unsafe { list.list7.DispatchMesh(x, 1, 1) };
                     #[cfg(feature = "diagnostics")]
                     crate::passrec::after(list, recorded);
                     #[cfg(feature = "diagnostics")]
@@ -5107,8 +5106,6 @@ impl State {
                     self.note_views(list, false, None);
                     DRAWN.fetch_add(1, Ordering::Relaxed);
                     true
-                }
-                Err(_) => false,
             };
         self.queried(list, ran);
         if !ran {
