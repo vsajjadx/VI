@@ -1,0 +1,11 @@
+# VI multiport review ? 2026-12-08
+
+Baseline: VI v1.2.6.1, c9828b063f83ade214d8ecd628af467c83f5e21d. User-approved prior gameplay; final branding CI passed.
+All sources pinned and reviewed:
+- DekompileDisDih/larp-xmem b30ec2e30e9a686b15095765445600a9355bb7e1 and 67402c72e75cbd59d1401ccae778d64237d9531b: CPU branch imports reusable draw scratch, release-only timer removal, larger memo, two-lane shape hash and AVX2/REP MOVS guarded copies. Added exact-length and protected-page fault tests. Runtime AVX2 detection retains non-AVX2 fallback.
+- iceboerg00/larp-amd amd-4.6.1 (6b5c936a56d376f6b3d24225be9cd855eae73b5a): stability branch adds atomic placed budget reservation b53f699e and adapts be97eb5 to current sparse map/unmap ordering. Descriptor give-back race c7d9aa16 already present; run existing tests. No AMD FG/translator paths imported.
+- MrHuangJser/VIctory-4090 b612b1226e1cbaf65a116d17c7ab06bcb950b155: adapt to VI's mandatory list7 inheritance and existing descriptor seqlock/generation check. Do not copy incompatible shared-scratch COM ownership, shadow generations, giant-stripe defaults, or broad raw descriptor decoding from the divergent architecture.
+- Androtim/MiniXS 2.1.0 (9fb5c96489854e95e05d617fd73fd441a71adc00): adapt 32/64 MiB texture heap size by initial DXGI budget, save FS retries and DirectStorage worker priority; keep current 20-thread host default and support LARP_DSTORAGE_PRIORITY=normal/below-normal for comparison. No automatic mip bias, resolution reduction or quality governor. Do not replace VI's strict PSO startup with synchronous runtime compilation.
+- ReTerryDavis/ReVIctory 1e03410f5286ba485351531a76ae5b0d776b8b9c: divergent HWRT as_map/tlas_map design; VI already uses one map, Arc<Holds>, leases and spans through list reset. Verify existing live_parts lifetime regression; no direct port claimed.
+
+CPU candidate is separate; stability candidate includes CPU changes plus selected memory/storage/GPU fixes. The installed v1.2.6.1 runtime, saves, settings, cache, F1, Vi Fg X2, Copy Slabs, shader translation and offline package remain untouched. No FPS improvement claimed until paired gameplay runs at the same effective quality. New executable readiness manifests must be validated rather than bypassed.
