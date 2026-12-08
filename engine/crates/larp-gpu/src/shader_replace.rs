@@ -1565,6 +1565,7 @@ mod env_tests {
 mod vi_no_dxr_tests {
     use super::*;
     #[test]
+    #[ignore = "requires generated no-DXR fixture; run explicitly with VI_TEST_DXR_PACK"]
     fn vi_no_dxr_pack_reads_all_64_pairs() {
         let path = std::env::var_os("VI_TEST_DXR_PACK").expect("VI_TEST_DXR_PACK must name a complete compiled replacement fixture");
         let files = read(Path::new(&path)).expect("replacement fixture");
