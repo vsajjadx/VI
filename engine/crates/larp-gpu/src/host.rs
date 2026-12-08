@@ -10546,12 +10546,14 @@ impl Host {
     /// goes behind every copy-queue write sent so far and every compute
     /// flight ([`Host::behind_copies`], [`Host::graphics_send`]): a list
     /// that holds nothing of the tiles may still read or write them there.
-    /// New mappings need no wait: nothing sent before them reaches their
-    /// tiles. Either way the send is marked, so that every compute submission
+    /// New geometry mappings also wait for already submitted copies,
+    /// because the copy queue writes other chunks of the same resource.
+    /// Other new mappings do not need that wait. Either way the send is marked, so that every compute submission
     /// from here on goes behind it ([`Host::sends_signal`]).
-    pub(crate) fn tiles_send(&self, unmaps: bool, send: impl FnOnce(&ID3D12CommandQueue)) {
+    pub(crate) fn tiles_send(&self, unmaps: bool, geometry_maps: bool, send: impl FnOnce(&ID3D12CommandQueue)) {
         Self::send_tile_mappings(
             unmaps,
+            geometry_maps,
             || self.behind_copies(crate::queues::GRAPHICS),
             || self.graphics_send(crate::queues::SEND_TILES, |_| false),
             || self.sends_made.store(true, Ordering::Relaxed),
@@ -10561,13 +10563,16 @@ impl Host {
 
     fn send_tile_mappings(
         unmaps: bool,
+        geometry_maps: bool,
         wait_for_copies: impl FnOnce(),
         order_graphics_send: impl FnOnce(),
         mark_graphics_send: impl FnOnce(),
         send: impl FnOnce(),
     ) {
-        if unmaps {
+        if unmaps || geometry_maps {
             wait_for_copies();
+        }
+        if unmaps {
             order_graphics_send();
         } else {
             mark_graphics_send();
@@ -18926,12 +18931,13 @@ mod lazy_touch_and_submit_tests {
     use std::sync::atomic::AtomicUsize;
 
     #[test]
-    fn sparse_tile_mappings_wait_only_before_unmaps() {
-        let operations = |unmaps| {
+    fn sparse_tile_mappings_wait_before_unmaps_and_geometry_maps() {
+        let operations = |unmaps, geometry_maps| {
             let calls = std::cell::RefCell::new(Vec::new());
             let record = |name| calls.borrow_mut().push(name);
             Host::send_tile_mappings(
                 unmaps,
+                geometry_maps,
                 || record("wait for copies"),
                 || record("order graphics after compute"),
                 || record("mark graphics send"),
@@ -18940,13 +18946,15 @@ mod lazy_touch_and_submit_tests {
             calls.into_inner()
         };
         assert_eq!(
-            operations(true),
+            operations(true, false),
             ["wait for copies", "order graphics after compute", "update tile mappings"]
         );
         assert_eq!(
-            operations(false),
+            operations(false, false),
             ["mark graphics send", "update tile mappings"]
         );
+        assert_eq!(operations(false, true), ["wait for copies", "mark graphics send", "update tile mappings"]);
+        assert_eq!(operations(true, true), operations(true, false));
     }
 
     fn linear_push_declared(out: &mut Vec<(usize, Vec<(usize, usize)>)>, key: usize, range: (usize, usize)) {

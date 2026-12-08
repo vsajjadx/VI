@@ -539,10 +539,10 @@ pub(crate) fn send(host: &crate::host::Host) {
         PENDING.store(!to_map.is_empty() || !idle.is_empty() || !dead.is_empty(), Ordering::Release);
     }
     if !unmaps.is_empty() {
-        host.tiles_send(true, |queue| update(queue, &mut unmaps));
+        host.tiles_send(true, false, |queue| update(queue, &mut unmaps));
     }
     if !maps.is_empty() {
-        host.tiles_send(false, |queue| update(queue, &mut maps));
+        host.tiles_send(false, geometry, |queue| update(queue, &mut maps));
     }
     if geometry {
         host.geometry_tiles_sent();
