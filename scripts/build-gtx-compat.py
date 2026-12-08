@@ -64,9 +64,10 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 def compile_one(job):
-    dxc, source, out, heap = job
+    dxc, source, out, heap, original_shadow = job
     out.parent.mkdir(parents=True, exist_ok=True)
-    p = subprocess.run([str(dxc), "-nologo", "-T", "cs_6_6", "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect", "-Qstrip_debug", "-DLARP_VIEW_HEAP_SIZE="+str(heap)+"u", str(source), "-Fo", str(out)],capture_output=True,text=True,errors="replace")
+    defs = ["-DLARP_NO_INLINE_RT=1", "-DRaytracingAccelerationStructure=ByteAddressBuffer"] if original_shadow else []
+    p = subprocess.run([str(dxc), "-nologo", "-T", "cs_6_6", "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect", "-Qstrip_debug", "-DLARP_VIEW_HEAP_SIZE="+str(heap)+"u", *defs, str(source), "-Fo", str(out)],capture_output=True,text=True,errors="replace")
     if p.returncode:
         raise RuntimeError(source.name+" heap="+str(heap)+"\n"+p.stderr[-4000:])
     q = subprocess.run([str(dxc),"-dumpbin",str(out)],capture_output=True,text=True,errors="replace",check=True)
@@ -105,10 +106,14 @@ def main():
     for f in files:
         text=f.read_text(encoding="utf-8")
         assert "RayQuery" in text or "trace_shadow_rays.hlsli" in text, f.name
-        g=generated/f.name
-        g.write_text(rewrite(text),encoding="utf-8")
+        # Five local-light shadow passes use the exact upstream #1918
+        # macro, not the generic miss-query emulation.
+        original_shadow = '#include "trace_shadow_rays.hlsli"' in text
+        g=f if original_shadow else generated/f.name
+        if not original_shadow:
+            g.write_text(rewrite(text),encoding="utf-8")
         for heap,folder in [(1000000,out/"no-dxr"),(2097152,out/"no-dxr"/"heap-2097152")]:
-            jobs.append((args.dxc,g,folder/f.with_suffix(".dxil").name,heap))
+            jobs.append((args.dxc,g,folder/f.with_suffix(".dxil").name,heap,original_shadow))
     records=[]
     failed=[]
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:

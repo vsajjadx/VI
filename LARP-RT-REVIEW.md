@@ -15,3 +15,5 @@ Existing sampler priming (#1858) was verified in live VI logs.
 PR #1918 is open and its GTX 1660 Ti test is the author's report.
 SSR #3251 and wave32 shadow #432 are separate visual candidates, not claimed fixed here.
 No physical GTX 1660 Super or matched visual verification yet.
+
+The shared trace_shadow_rays.hlsli is the exact upstream #1918 conditional patch. Its five programs are built with LARP_NO_INLINE_RT and ByteAddressBuffer macro from the original HLSL, both heap layouts. The remaining 118 unused sidecar files are retained and validated for pack compatibility. GIMZZY 3.0.0 metadata: XSEmu PR #694 reports no public source repository; its Darner soft-edge attribution is not evidence that it fixes this exact GTX issue.

@@ -1,7 +1,7 @@
 name: VI GTX compatibility validation
 on:
   push:
-    branches: [vi-gtx-compat, vi-gtx-auto-rt]
+    branches: [vi-gtx-compat, vi-gtx-auto-rt, vi-gtx-larp-rt]
   workflow_dispatch:
 permissions:
   contents: read
@@ -74,6 +74,22 @@ jobs:
           $lines | Write-Output
           if ($code -ne 0) { exit $code }
           if (-not ($lines -match 'test result: ok\. 1 passed; 0 failed')) { throw 'Actual DXIL fixture test did not pass' }
+      - name: Compatibility shader and settings regressions
+        if: github.ref_name == 'vi-gtx-larp-rt'
+        shell: pwsh
+        working-directory: engine
+        run: |
+          $env:LARP_WARP = '1'
+          $lines = @(cargo +1.98.1 test --release --locked --target x86_64-pc-windows-msvc -p larp-shader --features host --lib bvh_node_test_misses_without_host_inline_rt -- --test-threads=1 2>&1 | ForEach-Object { "$_" })
+          $code = $LASTEXITCODE
+          $lines | Write-Output
+          if ($code -ne 0) { exit $code }
+          if (-not ($lines -match 'test result: ok\. [1-9][0-9]* passed; 0 failed')) { throw 'BVH miss test not run' }
+          $lines = @(cargo +1.98.1 test --release --locked --target x86_64-pc-windows-msvc -p larp-hle --lib vi_compat_values_are_valid_and_do_not_change_unrelated_quality -- --test-threads=1 2>&1 | ForEach-Object { "$_" })
+          $code = $LASTEXITCODE
+          $lines | Write-Output
+          if ($code -ne 0) { exit $code }
+          if (-not ($lines -match 'test result: ok\. [1-9][0-9]* passed; 0 failed')) { throw 'Compatibility settings test not run' }
       - name: Strict launcher receipt regression
         shell: pwsh
         run: |
