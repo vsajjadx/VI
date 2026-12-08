@@ -93,9 +93,16 @@ jobs:
             )
           }
           foreach ($case in $cases) {
-            $targetArgs = if ($case.Crate -eq 'larp') { @('--bin','larp') } else { @('--lib') }
-            $lines = @(cargo +1.98.1 test --release --locked --target x86_64-pc-windows-msvc -p $case.Crate @targetArgs $case.Filter -- --test-threads=1 2>&1 | ForEach-Object { "$_" })
-            $code = $LASTEXITCODE
+            $crate = [string]$case.Crate
+            $filter = [string]$case.Filter
+            Write-Host "Testing $crate : $filter"
+            if ($crate -eq 'larp') {
+              $lines = @(cargo +1.98.1 test --release --locked --target x86_64-pc-windows-msvc -p larp --bin larp $filter -- --test-threads=1 2>&1 | ForEach-Object { "$_" })
+              $code = $LASTEXITCODE
+            } else {
+              $lines = @(cargo +1.98.1 test --release --locked --target x86_64-pc-windows-msvc -p $crate --lib $filter -- --test-threads=1 2>&1 | ForEach-Object { "$_" })
+              $code = $LASTEXITCODE
+            }
             $lines | Write-Output
             if ($code -ne 0) { exit $code }
             if (-not ($lines -match 'test result: ok\. [1-9][0-9]* passed; 0 failed')) {
