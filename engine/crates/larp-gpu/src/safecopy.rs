@@ -9,7 +9,7 @@
 //! 75.9 ms with their bytes, and under Wine each one also takes the lock
 //! over the process's memory map.
 //!
-//! Here the bytes are copied by one `rep movsb`, only where the source is
+//! Here the bytes are copied by a CPU-selected AVX2 or REP MOVS routine, only where the source is
 //! known readable from our own notes, decided before the copy
 //! (`crate::watch::read_only_why`): every 64 KiB block of the range is
 //! view memory we made read-only ourselves and the runtime has not remapped
@@ -35,7 +35,7 @@
 //!   every reader ([`read`] says why such a view is readable).
 //!
 //! A vectored handler stays as a backstop: an access violation or in-page
-//! error at the routine's one copy instruction sends the thread to the
+//! error inside the routine's bounded copy instruction range sends the thread to the
 //! failure return, and the kernel then reads the range. The reads above
 //! expect none; one reader relies on it ([`copy_known`] of memory that
 //! may be gone). Guard pages and stack overflows are not taken.
@@ -442,5 +442,76 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     {
         let _ = (src, dst, len);
         false
+    }
+}
+
+
+#[cfg(all(test, target_arch = "x86_64", windows))]
+mod vi_copy_tests {
+    use super::*;
+    use windows_sys::Win32::System::Memory::{
+        VirtualAlloc, VirtualProtect, VirtualFree, MEM_COMMIT, MEM_RESERVE,
+        MEM_RELEASE, PAGE_READWRITE, PAGE_NOACCESS,
+    };
+    #[test]
+    fn vi_copy_exact_lengths_and_unaligned_tails() {
+        install();
+        let src: Vec<u8> = (0..4096).map(|i| (i * 197 + 13) as u8).collect();
+        for len in (0..=160).chain([255, 256, 511, 1024, 2047, 3072]) {
+            for (a, b) in [(0, 0), (1, 3), (15, 7), (31, 29)] {
+                let mut dst = vec![0xA5; 4096];
+                assert_eq!(unsafe { larp_read_in_place(dst.as_mut_ptr().add(b), src.as_ptr().add(a), len) }, 0);
+                assert_eq!(&dst[b..b + len], &src[a..a + len]);
+                assert!(dst[..b].iter().chain(&dst[b + len..]).all(|x| *x == 0xA5));
+                dst.fill(0xA5);
+                assert!(copy_known(unsafe { src.as_ptr().add(a) }, unsafe { dst.as_mut_ptr().add(b) }, len));
+                assert_eq!(&dst[b..b + len], &src[a..a + len]);
+                assert!(dst[..b].iter().chain(&dst[b + len..]).all(|x| *x == 0xA5));
+            }
+        }
+    }
+
+    #[test]
+    fn vi_copy_fault_recovers_without_touching_bytes_past_length() {
+        install();
+        let mut info = unsafe { std::mem::zeroed::<windows_sys::Win32::System::SystemInformation::SYSTEM_INFO>() };
+        unsafe { windows_sys::Win32::System::SystemInformation::GetSystemInfo(&mut info) };
+        let page = info.dwPageSize as usize;
+        assert!(page >= 4096);
+        let raw = unsafe { VirtualAlloc(std::ptr::null(), page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        assert!(!raw.is_null());
+        struct Region(*mut std::ffi::c_void);
+        impl Drop for Region {
+            fn drop(&mut self) { unsafe { VirtualFree(self.0, 0, MEM_RELEASE); } }
+        }
+        let _region = Region(raw);
+        let src = raw.cast::<u8>();
+        unsafe { std::ptr::write_bytes(src, 0x37, page); }
+        let mut old = 0;
+        assert_ne!(unsafe { VirtualProtect(src.add(page).cast(), page, PAGE_NOACCESS, &mut old) }, 0);
+        let mut dst = vec![0xA5; 256];
+        // Finish at the boundary, then cross it in both copy implementations.
+        for len in [1usize, 7, 8, 31, 32, 63, 64, 65, 127] {
+            dst.fill(0xA5);
+            assert!(copy_known(unsafe { src.add(page - len) }, dst.as_mut_ptr(), len));
+            assert!(dst[..len].iter().all(|x| *x == 0x37));
+            assert!(dst[len..].iter().all(|x| *x == 0xA5));
+        }
+        for before in [1usize, 7, 8, 31, 32, 63] {
+            dst.fill(0xA5);
+            let start = unsafe { src.add(page - before) };
+            assert_eq!(unsafe { larp_read_in_place(dst.as_mut_ptr(), start, 128) }, 1);
+            assert!(dst[128..].iter().all(|x| *x == 0xA5));
+            dst.fill(0xA5);
+            assert!(!copy_known(start, dst.as_mut_ptr(), 128));
+            assert!(dst[128..].iter().all(|x| *x == 0xA5));
+            if std::arch::is_x86_feature_detected!("avx2") {
+                dst.fill(0xA5);
+                assert_eq!(unsafe { larp_read_in_place_avx2(dst.as_mut_ptr(), start, 128) }, 1);
+                assert!(dst[128..].iter().all(|x| *x == 0xA5));
+            }
+        }
+        assert!(copy_known(src, dst.as_mut_ptr(), 128));
+        assert!(dst[..128].iter().all(|x| *x == 0x37));
     }
 }
