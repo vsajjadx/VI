@@ -282,12 +282,23 @@ pub(crate) fn remake(handle: u64, by: host::By) {
 /// names, if a shader-visible heap holds one there.
 pub(crate) fn structure_view_at(handle: u64) -> Option<u64> {
     shader_slot(handle)?;
-    view(handle).as_ref().and_then(structure_address)
+    let [tag, i, generation] = read_record::<3>(handle);
+    if tag != VIEW_TAG || generation >> KIND_SHIFT != 0 {
+        return None;
+    }
+    let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    let (view, current) = views.list.get(i as usize)?;
+    structure_address_current(view, *current, generation)
 }
 
 /// The title address of the top level a structure view (a shader view of
 /// dimension 11, `D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE`)
 /// names: description words 4 and 5.
+fn structure_address_current(view: &View, current: u32, generation: u32) -> Option<u64> {
+    if current != generation { return None; }
+    structure_address(view)
+}
+
 pub(crate) fn structure_address(view: &View) -> Option<u64> {
     match view {
         View::Shader(_, Some(d)) if d[1] == 11 => Some(u64::from(d[4]) | u64::from(d[5]) << 32),
@@ -1954,5 +1965,39 @@ mod tests {
         assert_eq!(norm_uav[10], uav[10]);
         assert_eq!(norm_uav[11], uav[11]);
         assert_eq!(&norm_uav[12..], &[0; 4]);
+    }
+}
+
+
+#[cfg(test)]
+mod vi_descriptor_ports_tests {
+    use super::*;
+    #[test]
+    fn vi_structure_lookup_preserves_generation_and_view_kind() {
+        let mut d = [0u32; 10];
+        d[1] = 11;
+        d[4] = 0x1234;
+        d[5] = 0x5678;
+        let v = View::Shader(0, Some(d));
+        assert_eq!(structure_address_current(&v, 7, 7), Some(0x5678_0000_1234));
+        assert_eq!(structure_address_current(&v, 8, 7), None);
+        assert_eq!(structure_address_current(&View::Constant(0x1234, 256), 7, 7), None);
+        assert_eq!(structure_address_current(&View::Placed(false, [0; 14], [0; 16]), 7, 7), None);
+    }
+    #[test]
+    fn vi_shape_hash_cache_retains_exact_shape_identity() {
+        let mut shapes = Vec::new();
+        let mut numbers = std::collections::BTreeSet::new();
+        for n in 0..256u32 {
+            let shape = (n % 2 == 0, std::array::from_fn(|i| n.wrapping_mul(197).wrapping_add(i as u32)), std::array::from_fn(|i| n.wrapping_mul(911).wrapping_add(i as u32 * 17)));
+            let id = shape_number(shape).expect("shape allocation");
+            assert!(numbers.insert(id));
+            assert_eq!(shape_at(id as usize), Some(&shape));
+            shapes.push((shape, id));
+        }
+        for (shape, id) in shapes.into_iter().rev() {
+            assert_eq!(shape_number(shape), Some(id));
+            assert_eq!(shape_at(id as usize), Some(&shape));
+        }
     }
 }
