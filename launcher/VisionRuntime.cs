@@ -180,6 +180,9 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("LARP_SUBRENDER_WORKERS","Recording threads","Performance","default","default","Original engine option.","default","Default","5","5","6","6","7","7","8","8"),
         new ViOptionSpec("VI_STREAM_BUDGET_MB","Streamed texture/geometry budget","Memory","5000","2500","Native streaming budget, MB.","default","Game default","1000","1000 MB","1500","1500 MB","2000","2000 MB","2500","2500 MB","3000","3000 MB","3500","3500 MB","4000","4000 MB","4500","4500 MB","5000","5000 MB","6000","6000 MB","7000","7000 MB","8000","8000 MB","10000","10000 MB","12000","12000 MB"),
         new ViOptionSpec("VI_CARD_BUDGET_MB","VRAM budget","Memory","default","default","Native host budget, MB.","default","System budget","2048","2 GiB","3072","3 GiB","4096","4 GiB","5120","5 GiB","6144","6 GiB","7168","7 GiB","8192","8 GiB","9216","9 GiB","10240","10 GiB","12288","12 GiB","16384","16 GiB","20480","20 GiB","24576","24 GiB","32768","32 GiB","49152","48 GiB"),
+        Toggle("VI_ADAPTIVE_MEMORY","Automatic NVIDIA memory protection","Memory",true,true,"Select conservative effective memory budgets from detected VRAM and console profile. Lower limits and saved preferences are preserved. Off permits manual tuning."),
+        Toggle("VI_AUTO_CRASH_DIAGNOSTICS","Automatic GPU crash diagnostics","Compatibility",true,true,"Enable DRED on the next launch after a recorded device-removed error. May reduce performance on that diagnostic run."),
+        Toggle("LARP_D3D12_DRED","D3D12 crash diagnostics","Compatibility",false,false,"Collect device-removed breadcrumbs and fault addresses for this launch."),
         Toggle("LARP_HDR","HDR10","Compatibility",false,false,"Enable only on compatible displays."),
         new ViOptionSpec("LARP_DS_TRIGGERS","Adaptive triggers (DualSense)","Controller","auto","0","Native HID adaptive trigger effects; Auto also supports a controller connected after launch.","auto","Auto","1","On","0","Off"),
         new ViOptionSpec("LARP_DS_LIGHTBAR","Controller lightbar","Controller","default","default","Native DualSense/DualShock lightbar.","default","Game color","dynamic","Dynamic","off","Off","blue","Blue","red","Red","amber","Amber","magenta","Magenta","white","White"),
@@ -919,11 +922,93 @@ internal static class ViRuntime {
         env["LARP_LOG"]="info";
         return info;
     }
-    private static IEnumerable<string> PlayArgs(ViSettings s){
-        var a=s.AdvancedOptions;
+    private static string LimitBudget(string selected,int cap,bool capDefault){
+        int value;
+        if(selected=="default"&&!capDefault)return selected;
+        if(Int32.TryParse(selected,NumberStyles.None,CultureInfo.InvariantCulture,out value)&&value>0&&value<=cap)return selected;
+        return cap.ToString(CultureInfo.InvariantCulture);
+    }
+    // Launch-time limits only: do not overwrite the user's requested settings.
+    internal static string[] EffectiveMemoryBudgets(HardwareCaps h,string profile,string stream,string card,bool enabled){
+        if(!enabled)return new[]{stream,card};
+        if(h!=null&&h.Known&&h.Nvidia&&h.VramMiB>=3500&&h.VramMiB<=8192){
+            int streamCap=h.VramMiB<5000?1000:h.VramMiB<=6500?1500:2500;
+            int cardCap=h.VramMiB<5000?2048:h.VramMiB<=6500?4096:6144;
+            return new[]{LimitBudget(stream,streamCap,true),LimitBudget(card,cardCap,true)};
+        }
+        // Values at or above the title's own budget are ignored by the engine.
+        int requested;
+        if(Int32.TryParse(stream,NumberStyles.None,CultureInfo.InvariantCulture,out requested)){
+            if(profile=="series-s"&&requested>=3977)stream="3500";
+            else if(profile=="series-x"&&requested>=6236)stream="6000";
+        }
+        return new[]{stream,card};
+    }
+    internal static int? ParseShaderHeap(string output,string exe){
+        if(String.IsNullOrEmpty(output)||String.IsNullOrEmpty(exe))return null;
+        var line=Regex.Match(output,@"^"+Regex.Escape(exe)+@": [^\r\n]*shader heap (?:(?<mb>[0-9]+) MiB\b|not set\b)",
+            RegexOptions.IgnoreCase|RegexOptions.Multiline);
+        if(!line.Success)return null;
+        int n;
+        return line.Groups["mb"].Success?(Int32.TryParse(line.Groups["mb"].Value,out n)?(int?)n:null):512;
+    }
+    internal static int RecommendedShaderHeap(HardwareCaps h){
+        return h!=null&&h.Known&&h.Nvidia&&h.VramMiB>0?(h.VramMiB<=8192?1024:2048):0;
+    }
+    private static int? ReadShaderHeap(){
+        var info=new ProcessStartInfo(EnginePath,"nv-profile"){WorkingDirectory=Path.GetDirectoryName(EnginePath),
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+        var output=new StringBuilder();
+        using(var p=new Process{StartInfo=info}){
+            p.OutputDataReceived+=(o,e)=>{if(e.Data!=null)lock(output)output.AppendLine(e.Data);};
+            p.ErrorDataReceived+=(o,e)=>{};
+            p.Start();p.BeginOutputReadLine();p.BeginErrorReadLine();
+            if(!p.WaitForExit(6000))return null;
+            p.WaitForExit();
+            if(p.ExitCode!=0)return null;
+            lock(output)return ParseShaderHeap(output.ToString(),Path.GetFileName(EnginePath));
+        }
+    }
+    // Read-only driver check. Driver settings are never changed by this launcher.
+    private static void CheckShaderHeap(Action<string> progress){
+        int recommended=RecommendedShaderHeap(Hardware);
+        if(recommended==0)return;
+        int? current;
+        try{current=ReadShaderHeap();}catch(Exception e){
+            if(progress!=null)progress("NVIDIA shader heap query failed: "+e.Message);
+            return;
+        }
+        if(!current.HasValue){if(progress!=null)progress("NVIDIA shader heap could not be verified.");return;}
+        if(current.Value>=1024){if(progress!=null)progress("NVIDIA shader heap verified: "+current.Value+" MiB.");return;}
+        var command="& '"+EnginePath.Replace("'","''")+"' nv-profile --mb "+recommended.ToString(CultureInfo.InvariantCulture);
+        var answer=System.Windows.Forms.MessageBox.Show(
+            "NVIDIA shader heap is "+current.Value+" MiB. This may contribute to DXGI device-removed errors (0x887A0005).\n"+
+            "Recommended for this GPU: "+recommended+" MiB. To apply, run the following command once in an Administrator PowerShell:\n\n"+
+            command+"\n\nThe launcher does not change driver settings. Continue with the current shader heap?",
+            "VI / NVIDIA driver preflight",System.Windows.Forms.MessageBoxButtons.YesNo,
+            System.Windows.Forms.MessageBoxIcon.Warning,System.Windows.Forms.MessageBoxDefaultButton.Button2);
+        if(answer!=System.Windows.Forms.DialogResult.Yes)throw new IOException("Launch canceled. Apply the recommended NVIDIA profile, then start VI again.");
+        if(progress!=null)progress("Continuing with existing NVIDIA shader heap: "+current.Value+" MiB.");
+    }
+    internal static bool DeviceRemovedInLogTail(string text){
+        return Regex.IsMatch(text??"", @"(?im)^VI exit: [^\r\n]*\(0x887A0005\)\s*$");
+    }
+    internal static bool PreviousPlayDeviceRemoved(string logDirectory){
+        try{
+            if(!Directory.Exists(logDirectory))return false;
+            var latest=new DirectoryInfo(logDirectory).GetFiles("vi-play-*.log")
+                .OrderByDescending(f=>f.LastWriteTimeUtc).ThenByDescending(f=>f.Name,StringComparer.Ordinal).FirstOrDefault();
+            if(latest==null)return false;
+            using(var f=new FileStream(latest.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite)){
+                f.Seek(Math.Max(0,f.Length-8192),SeekOrigin.Begin);
+                using(var reader=new StreamReader(f,Encoding.UTF8))return DeviceRemovedInLogTail(reader.ReadToEnd());
+            }
+        }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
+    }
+    private static IEnumerable<string> PlayArgs(ViSettings s,string[] budgets){
         yield return "run";yield return Game(s);yield return "--execute";yield return "--console";yield return s.Profile;
-        if(a["VI_STREAM_BUDGET_MB"]!="default"){yield return "--stream-budget";yield return a["VI_STREAM_BUDGET_MB"];}
-        if(a["VI_CARD_BUDGET_MB"]!="default"){yield return "--card-budget";yield return a["VI_CARD_BUDGET_MB"];}
+        if(budgets[0]!="default"){yield return "--stream-budget";yield return budgets[0];}
+        if(budgets[1]!="default"){yield return "--card-budget";yield return budgets[1];}
         if(!KeepIntro){yield return "--";yield return "-skipToIIS";}
     }
     private static string Hash(string p){using(var h=SHA256.Create())using(var f=File.OpenRead(p))return BitConverter.ToString(h.ComputeHash(f)).Replace("-","");}
@@ -998,13 +1083,20 @@ internal static class ViRuntime {
         }finally{if(reader!=null)reader.Dispose();else if(fs!=null)fs.Dispose();}
     }
     private static void LaunchPrepared(ViSettings s,Action<string> progress,bool only){
-        CheckPackage(progress);Sync(s);Directory.CreateDirectory(Cache(s));
+        CheckPackage(progress);CheckShaderHeap(progress);Sync(s);Directory.CreateDirectory(Cache(s));
         RememberPreviousCaches(s);
         ViCacheReuse.ImportPrevious(Cache(s),s.PreviousCacheDirectories,progress);
         s.PreviousCacheDirectories=new string[0];
         WriteAtomic(Config,new JavaScriptSerializer().Serialize(s));
         if(!only&&s.BoosterEnabled)ViGameBooster.Run(s.BoosterBrowsers,s.BoosterMedia,s.BoosterLaunchers,LogsDirectory,progress);
-        var args=PlayArgs(s).ToArray();var start=StartInfo(s,args,false);
+        var a=s.AdvancedOptions;
+        var budgets=EffectiveMemoryBudgets(Hardware,s.Profile,a["VI_STREAM_BUDGET_MB"],a["VI_CARD_BUDGET_MB"],a["VI_ADAPTIVE_MEMORY"]=="1");
+        if(progress!=null)progress("Effective stream/card budget (MB): "+budgets[0]+"/"+budgets[1]+". Saved settings preserved.");
+        var args=PlayArgs(s,budgets).ToArray();var start=StartInfo(s,args,false);
+        if(!only&&a["VI_AUTO_CRASH_DIAGNOSTICS"]=="1"&&PreviousPlayDeviceRemoved(LogsDirectory)){
+            start.EnvironmentVariables["LARP_D3D12_DRED"]="1";
+            if(progress!=null)progress("Previous Device Removed detected; DRED enabled for this launch.");
+        }
         string log=Log(only?"precompile":"play");
         string ack=only?null:log+"."+Guid.NewGuid().ToString("N")+".ack";
         string isolated=null;

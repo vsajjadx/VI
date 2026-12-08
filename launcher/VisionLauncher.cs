@@ -1460,7 +1460,7 @@ internal sealed class VisionLauncher : Form
             }catch(Exception e){ShowError(e);}
         });
         cache.Controls.Add(tools,0,1);outer.Controls.Add(cache,0,2);
-        AddGroup(outer,3,"MEMORY & FRAME PACING","VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB","LARP_PIPELINE_WAIT_MS","LARP_PRELOAD_THREADS","VI_NATIVE_async_compute_enabled","VI_NATIVE_transfer_queues_enabled");
+        AddGroup(outer,3,"MEMORY & FRAME PACING","VI_ADAPTIVE_MEMORY","VI_AUTO_CRASH_DIAGNOSTICS","LARP_D3D12_DRED","VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB","LARP_PIPELINE_WAIT_MS","LARP_PRELOAD_THREADS","VI_NATIVE_async_compute_enabled","VI_NATIVE_transfer_queues_enabled");
         var perf=Section("ENGINE OPTIMIZATIONS");var grid=SettingsList();int row=0;
         foreach(string key in new[]{"LARP_HEAP_AHEAD","LARP_COPY_SLABS","LARP_ONE_MAKER","LARP_BUFFER_AHEAD","LARP_TEXTURE_AT_CACHE","LARP_COPY_MEMO","LARP_DYNAMIC_DEPTH_BIAS","LARP_SETTLE_AT_PRESENT","LARP_CULL_FIRST","LARP_KEEP_DRAWN_PIPELINES","LARP_KEEP_WORLD_LOAD","LARP_QUAD_PREWARM","LARP_KEPT_MIPS_MB","LARP_SUBRENDER_WORKERS"})ListExtra(grid,row++,key);
         if(ViRuntime.HasNvidia)ListExtra(grid,row++,"LARP_DRIVER_CACHE_TRIM");
