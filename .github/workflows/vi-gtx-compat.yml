@@ -78,9 +78,9 @@ jobs:
         shell: pwsh
         run: |
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          $src = @('VisionLauncher.cs','VisionRuntime.cs','VisionControllerInput.cs','ViGameBooster.cs','ViPreparation.cs','Version.cs') | ForEach-Object { "launcher/$_" }
+          $src = @('VisionLauncher.cs','VisionRuntime.cs','VisionControllerInput.cs','ViGameBooster.cs','ViPreparation.cs','Version.cs') | ForEach-Object { (Resolve-Path (Join-Path 'launcher' $_)).Path }
           $exe = Join-Path $env:RUNNER_TEMP 'StrictGateTests.exe'
-          & $csc /nologo /target:exe /optimize+ /warnaserror+ /main:StrictGateTests /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Management.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll '/resource:launcher/Controller.png,VI.Controller.png' "/out:$exe" @src 'tests/StrictGateTests.cs'
+          & $csc /nologo /target:exe /optimize+ /warnaserror+ /main:StrictGateTests /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Management.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll ("/resource:"+(Resolve-Path 'launcher/Controller.png').Path+",VI.Controller.png") "/out:$exe" @src (Resolve-Path 'tests/StrictGateTests.cs').Path
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
