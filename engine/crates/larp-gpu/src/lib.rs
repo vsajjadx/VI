@@ -82,6 +82,7 @@ pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
 mod draw;
+mod vi_ambient;
 mod perf_flags;
 pub mod dxgi;
 pub mod fence;

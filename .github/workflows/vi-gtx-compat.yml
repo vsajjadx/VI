@@ -62,7 +62,7 @@ jobs:
         working-directory: engine
         run: |
           $env:VI_TEST_DXR_PACK = (Resolve-Path 'target/shader-replace').Path
-          foreach ($filter in @('vi_no_dxr_selection_is_automatic_only_on_confirmed_tier_10','vi_no_dxr_refuses_hardware_rt_and_retains_title_bindings','vi_no_dxr_removes_only_synthetic_rt_interface','vi_fg_brand_is_consistent')) {
+          foreach ($filter in @('vi_no_dxr_selection_is_automatic_only_on_confirmed_tier_10','vi_no_dxr_refuses_hardware_rt_and_retains_title_bindings','vi_no_dxr_removes_only_synthetic_rt_interface','vi_fg_brand_is_consistent','vi_ambient_roles_are_exactly_scoped','vi_ambient_serializes_only_shared_ambient_work')) {
             $lines = @(cargo +1.98.1 test --release --locked --target x86_64-pc-windows-msvc -p larp-gpu --lib $filter -- --test-threads=1 2>&1 | ForEach-Object { "$_" })
             $code = $LASTEXITCODE
             $lines | Write-Output

@@ -2654,6 +2654,7 @@ mod tests {
     fn pending(stage: &'static str, name: &str) -> Arc<Pending> {
         let shader = Arc::new(Shader {
             cull: false,
+            ambient: OnceLock::new(),
             stage,
             hash: name.to_owned(),
             container: Default::default(),

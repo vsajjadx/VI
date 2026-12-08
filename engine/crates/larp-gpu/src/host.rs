@@ -2538,6 +2538,7 @@ pub(crate) fn host() -> Option<&'static Host> {
         Ok(host) => {
             require_shader_caps(&host.device);
             require_ray_queries(&host.device);
+            crate::vi_ambient::prepare(&host);
             Some(host)
         }
         Err(e) => {
@@ -2888,7 +2889,11 @@ fn require_ray_queries(device: &ID3D12Device) {
     let wine = on_wine();
     // Production selection is based only on the actual device capability.
     // Never force miss-only shaders onto a GPU that supports inline ray queries.
-    if wants_no_dxr(tier) {
+    #[cfg(feature = "vi-ambient-probe")]
+    let probe = tier.is_some_and(|t| t >= 11) && std::env::var("VI_AMBIENT_PROBE").as_deref() == Ok("1");
+    #[cfg(not(feature = "vi-ambient-probe"))]
+    let probe = false;
+    if wants_no_dxr(tier) || probe {
         match crate::shader_replace::activate_no_dxr() {
             Ok(shaders) => {
                 println!("VI_DXR_COMPAT tier={} required=11 variants={} mode=miss-only", tier.unwrap_or(0), shaders);
@@ -3494,6 +3499,7 @@ pub(crate) struct HostList {
     /// [`HostList::skippable_after_steps`] does not skip submitting a list that
     /// carries barriers.
     has_barrier: std::sync::atomic::AtomicBool,
+    vi_ambient: std::sync::atomic::AtomicBool,
     /// True for title-owned command lists created by `crate::list`; false for
     /// internal layer lists (`present`, `rt`, `capture`, `passrec`), which
     /// record commands directly onto the host list without touching `deferred`.
@@ -5655,6 +5661,7 @@ struct TexUse {
 /// by a computed index is not in it.
 #[derive(Default)]
 struct Touch {
+    vi_ambient: bool,
     textures: FastMap<usize, TexUse>,
     /// By host copy (its pointer): title address ranges, sorted and joined.
     reads: FastMap<usize, Vec<(usize, usize)>>,
@@ -5687,6 +5694,7 @@ impl Touch {
             to.entry(shadow).or_default().push((from, end));
         };
         for list in runs {
+            t.vi_ambient |= list.vi_ambient.load(Ordering::Acquire);
             for (&key, n) in list.named.lock().unwrap_or_else(|e| e.into_inner()).iter() {
                 t.textures.entry(key).or_insert(TexUse { write: false, bracket: false }).write |= n.write;
             }
@@ -5785,6 +5793,8 @@ struct Shared {
 /// the console. They are counted.
 fn meet(a: &Touch, b: &Touch) -> Shared {
     let mut s = Shared::default();
+    // The light estimate's persistent buffers are written by both queues.
+    s.order = a.vi_ambient && b.vi_ambient;
     for (k, u) in &a.textures {
         let Some(v) = b.textures.get(k) else { continue };
         if u.write || v.write {
@@ -8038,6 +8048,7 @@ impl Host {
                 away: Mutex::default(),
                 has_away: std::sync::atomic::AtomicBool::new(false),
                 has_barrier: std::sync::atomic::AtomicBool::new(false),
+                vi_ambient: std::sync::atomic::AtomicBool::new(false),
                 title: false,
                 dirty: std::sync::atomic::AtomicBool::new(lease.is_some()),
                 twins: Mutex::default(),
@@ -12148,6 +12159,7 @@ impl HostList {
         self.away.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.has_away.store(false, Ordering::Relaxed);
         self.has_barrier.store(false, Ordering::Relaxed);
+        self.vi_ambient.store(false, Ordering::Relaxed);
         self.dirty.store(false, Ordering::Relaxed);
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.pass_state.store(false, Ordering::Relaxed);
@@ -12677,6 +12689,10 @@ impl HostList {
     }
 
     /// Notes that a buffer or global barrier was recorded on this list.
+    pub(crate) fn mark_vi_ambient(&self) {
+        self.vi_ambient.store(true, Ordering::Release);
+    }
+
     pub(crate) fn noted_barrier(&self) {
         self.has_barrier.store(true, Ordering::Relaxed);
     }
@@ -19445,6 +19461,7 @@ pub(crate) mod pix_test_support {
             away: Mutex::default(),
             has_away: std::sync::atomic::AtomicBool::new(false),
             has_barrier: std::sync::atomic::AtomicBool::new(false),
+                vi_ambient: std::sync::atomic::AtomicBool::new(false),
             title: false,
             dirty: std::sync::atomic::AtomicBool::new(false),
             twins: Mutex::default(),
@@ -19615,4 +19632,16 @@ mod fault_address_tests {
         let va = sign_extended_fault(raw).unwrap_or(raw);
         assert_eq!(fault_in(va, source), " (fault at source +0x40000)");
     }
+}
+
+
+#[cfg(test)]
+#[test]
+fn vi_ambient_serializes_only_shared_ambient_work() {
+    let normal=Touch::default();
+    let a=Touch {vi_ambient:true,..Touch::default()};
+    let b=Touch {vi_ambient:true,..Touch::default()};
+    assert!(meet(&a,&b).order);
+    assert!(!meet(&a,&normal).order);
+    assert!(!meet(&normal,&b).order);
 }

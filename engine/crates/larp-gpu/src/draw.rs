@@ -4285,6 +4285,64 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        if x != 0 && y != 0 && z != 0 && crate::vi_ambient::active()
+            && let Some(role) = p.stages.first().and_then(|s| s.shader.ambient_role())
+            && self.vi_ambient(list, p, role)
+        {
+            self.host_compute_lost();
+        }
+    }
+
+    /// The ambient pass consumes the exact host slots of the just-bound
+    /// stage. Decline any unexpected view format, dimension, null or
+    /// missing list instead of guessing at a texture.
+    fn vi_ambient(&self, list: &HostList, p: &HostPipeline, role: crate::vi_ambient::Role) -> bool {
+        use crate::vi_ambient::{Role, Views, LIGHT, DEPTH, RADIANCE};
+        let Some(t) = p.stages.first().map(|s| s.translated()) else { return false; };
+        let Some(heap) = (self.heaps[0] != 0).then(|| crate::descriptor::heap(self.heaps[0] as This).host()).flatten() else { return false; };
+        let count = unsafe { heap.heap.GetDesc().NumDescriptors };
+        let entry = |kind: ResourceType, (slot, offset): (u8,u32), formats: &[u32]| {
+            if offset % 8 != 0 { return None; }
+            t.used.iter().find(|u| u.kind == kind && u.root == RootType::Table && (u.slot,u.table_offset_dwords)==(slot,offset))?;
+            let Some(&Root::Table(table))=self.roots_ref(true).get(usize::from(slot)) else { return None; };
+            let placed=self.scratch.starts.iter().find(|s| s.slot == slot)?;
+            let index=(offset/8) as usize;
+            if index >= placed.len { return None; }
+            let word=match placed.source {
+                Source::Table(at) => *self.built_ref(true,at).words.get(index)?,
+                Source::Own(at) => *self.scratch.words.get(at.checked_add(index)?)?,
+            };
+            if word >= count || word == heap.title_null() { return None; }
+            let view=crate::descriptor::view(table.checked_add(u64::from(offset)*4)?)?;
+            let view=crate::descriptor::host::placed_texture(&view).unwrap_or(view);
+            let (resource, desc)=match (kind,view) {
+                (ResourceType::Srv,View::Shader(r,Some(d))) if d[1]==4 && d[4]==0 && d[6]==0 => (r,d),
+                (ResourceType::Uav,View::Unordered(r,_,Some(d))) if d[1]==4 && d[2]==0 && d[3]==0 => (r,d),
+                _ => return None,
+            };
+            if !formats.contains(&crate::resource::pc_format(desc[0])) { return None; }
+            let host=crate::resource::host_resource(resource as This)?;
+            let desc=unsafe { host.GetDesc() };
+            if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1
+                || desc.SampleDesc.Count != 1 || desc.Width == 0 || desc.Height == 0
+                || desc.Width > 16384 || desc.Height > 16384 { return None; }
+            Some(([desc.Width as u32,desc.Height],heap.gpu_handle(word)))
+        };
+        let result=match role {
+            Role::Radiance => entry(ResourceType::Uav,RADIANCE,&[26]).map(|(size,image)| Views { image, depth:None,size }),
+            Role::Resolve => entry(ResourceType::Uav,LIGHT,&[42]).and_then(|(size,image)| {
+                let depth=entry(ResourceType::Srv,DEPTH,&[41,46,21]).filter(|(other,_)| *other==size)?.1;
+                Some(Views {image,depth:Some(depth),size})
+            }),
+        };
+        let Some(views)=result else {
+            static SKIPPED: [AtomicU64;2] = [const {AtomicU64::new(0)};2];
+            if SKIPPED[usize::from(role==Role::Resolve)].fetch_add(1,Ordering::Relaxed)<3 {
+                tracing::warn!(?role, program=%p.name, "VI adaptive light: expected bound texture not found; no write");
+            }
+            return false;
+        };
+        crate::vi_ambient::after(list,role,views)
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
