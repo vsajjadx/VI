@@ -1597,7 +1597,8 @@ mod vi_no_dxr_tests {
         let rt: Vec<_> = files.values().filter(|f| needs_no_dxr(f)).collect();
         assert_eq!(rt.len(), 64);
         let mut selected=0;
-        for (&(hash, _), f) in &files {
+        for ((hash, _), f) in &files {
+            let hash = ReplacementHash::parse(hash).expect("valid fixture hash");
             assert!(std::ptr::eq(select(f,false,hash).unwrap(),f));
             if needs_no_dxr(f) {
                 assert!(f.rays);
