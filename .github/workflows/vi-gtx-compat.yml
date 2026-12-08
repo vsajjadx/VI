@@ -1,7 +1,7 @@
 name: VI GTX compatibility validation
 on:
   push:
-    branches: [vi-gtx-compat]
+    branches: [vi-gtx-compat, vi-gtx-auto-rt]
   workflow_dispatch:
 permissions:
   contents: read

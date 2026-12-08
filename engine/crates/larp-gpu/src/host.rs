@@ -2886,11 +2886,9 @@ fn ray_queries_partial(wine: bool) -> String {
 fn require_ray_queries(device: &ID3D12Device) {
     let tier = raytracing_tier(device);
     let wine = on_wine();
-    // Automatically select the explicit compatibility path for a confirmed
-    // tier-1.0 adapter. A supported device uses the original shaders unless
-    // a developer requests a controlled compatibility-mode test.
-    let forced = std::env::var("LARP_VI_DXR_COMPAT").as_deref() == Ok("1");
-    if wants_no_dxr(tier, forced) {
+    // Production selection is based only on the actual device capability.
+    // Never force miss-only shaders onto a GPU that supports inline ray queries.
+    if wants_no_dxr(tier) {
         match crate::shader_replace::activate_no_dxr() {
             Ok(shaders) => {
                 println!("VI_DXR_COMPAT tier={} required=11 variants={} mode=miss-only", tier.unwrap_or(0), shaders);
@@ -2906,7 +2904,10 @@ fn require_ray_queries(device: &ID3D12Device) {
         }
     }
     match ray_queries(tier, larp_core::switch::on("LARP_ALLOW_NO_RT")) {
-        RayQueries::Supported => {}
+        RayQueries::Supported => {
+            println!("VI_RT_MODE tier={} mode=native", tier.unwrap_or(0));
+            tracing::info!("VI Auto Ray Tracing: original DXR shaders enabled");
+        }
         RayQueries::Partial => tracing::warn!("{}", ray_queries_partial(wine)),
         RayQueries::Unknown => {
             tracing::warn!("host device: the ray-tracing tier could not be read; host ray tracing stays off")
@@ -2928,19 +2929,20 @@ fn require_ray_queries(device: &ID3D12Device) {
     }
 }
 
-fn wants_no_dxr(tier: Option<i32>, forced: bool) -> bool {
-    tier.is_some_and(|t| t >= 10 && (t < 11 || forced))
+fn wants_no_dxr(tier: Option<i32>) -> bool {
+    tier.is_some_and(|t| (10..11).contains(&t))
 }
 
 #[cfg(test)]
 #[test]
 fn vi_no_dxr_selection_is_automatic_only_on_confirmed_tier_10() {
-    assert!(!wants_no_dxr(None, false));
-    assert!(!wants_no_dxr(Some(0), false));
-    assert!(wants_no_dxr(Some(10), false));
-    assert!(!wants_no_dxr(Some(11), false));
-    assert!(wants_no_dxr(Some(11), true));
-    assert!(!wants_no_dxr(Some(12), false));
+    assert!(!wants_no_dxr(None));
+    assert!(!wants_no_dxr(Some(-1)));
+    assert!(!wants_no_dxr(Some(0)));
+    assert!(wants_no_dxr(Some(10)));
+    for tier in [11, 12, 13, 20, i32::MAX] {
+        assert!(!wants_no_dxr(Some(tier)));
+    }
 }
 
 /// The process' exit code for a GPU without ray tracing (not 3: that is
@@ -3380,9 +3382,11 @@ pub fn vi_hardware_info() -> windows::core::Result<String> {
         && crate::allocators::closed_list(crate::allocators::DIRECT,&device).ok()
            .and_then(|list|list.cast::<ID3D12GraphicsCommandList9>().ok()).is_some();
     let hdr=crate::hdr::output_desc().map_or(-1,|d|i32::from(d.ColorSpace==DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020));
-    Ok(format!("VI_HW vendor={} vram={} dxr={} vrs={} wave32={} upload={} depthbias={} hdr={}\t{}",
+    let tier = q5.then_some(o5.RaytracingTier.0);
+    let rt_mode = if wants_no_dxr(tier) { "compat" } else if tier.is_some_and(|t| t >= 11) { "native" } else { "unsupported" };
+    Ok(format!("VI_HW vendor={} vram={} dxr={} dxr_tier={} rt_mode={} vrs={} wave32={} upload={} depthbias={} hdr={}\t{}",
         desc.VendorId,desc.DedicatedVideoMemory>>20,
-        u8::from(q5&&o5.RaytracingTier.0>=D3D12_RAYTRACING_TIER_1_1.0),
+        u8::from(q5&&o5.RaytracingTier.0>=D3D12_RAYTRACING_TIER_1_1.0), tier.unwrap_or(-1), rt_mode,
         u8::from(q6&&o6.VariableShadingRateTier.0>0),
         u8::from(q1&&o1.WaveOps.as_bool()&&o1.WaveLaneCountMin<=32&&o1.WaveLaneCountMax>=32),
         u8::from(q16&&o16.GPUUploadHeapSupported.as_bool()),u8::from(dynamic),hdr,name))
