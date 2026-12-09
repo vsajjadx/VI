@@ -1,0 +1,189 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+// Historical names are accepted only at this boundary when reading an existing installation.
+// New settings, process environments and package filenames use the Vi names.
+internal static class ViCompatibility {
+    private static readonly string[] OldPrefixes = {
+        "LARP_VI_", "LARP_", "DARNER_", "VICTORY_", "GIMZZY_", "CNF_"
+    };
+
+    internal static readonly string[] EngineProcessNames = {
+        "VI-Engine", "VI-Runner", "vi", "larp", "VIsionEngine"
+    };
+
+    private static string CanonicalOptionKey(string key) {
+        if (key == "LARP_SKODAR_PATH") return "VI_FG_PATH";
+        foreach (string prefix in OldPrefixes) {
+            if (key.StartsWith(prefix, StringComparison.Ordinal))
+                return "VI_" + key.Substring(prefix.Length);
+        }
+        return key;
+    }
+
+    internal static Dictionary<string, string> NormalizeOptions(IDictionary<string, string> options) {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (options == null) return result;
+        foreach (var pair in options) {
+            if (CanonicalOptionKey(pair.Key) == pair.Key) result[pair.Key] = pair.Value;
+        }
+        foreach (string prefix in OldPrefixes) {
+            foreach (var pair in options) {
+                if (!pair.Key.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                string canonical = CanonicalOptionKey(pair.Key);
+                if (!result.ContainsKey(canonical)) result[canonical] = pair.Value;
+            }
+        }
+        return result;
+    }
+
+    internal static bool IsEngineEnvironmentVariable(string name) {
+        return name.StartsWith("VI_", StringComparison.OrdinalIgnoreCase)
+            || OldPrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static bool HasNativeMetadata(string root) {
+        return File.Exists(Path.Combine(root, "VI-Native.json"))
+            || File.Exists(Path.Combine(root, "VI-Gimzzy.json"));
+    }
+
+    internal static bool HasOfficialMetadata(string root) {
+        return File.Exists(Path.Combine(root, "VI-Official.json"))
+            || File.Exists(Path.Combine(root, "VI-Larp-Official.json"));
+    }
+
+    internal static bool HasAttribution(ISet<string> files) {
+        return files.Contains("COPYING-NOTICES.txt") || files.Contains("COPYRIGHT-GIMZZY.txt");
+    }
+
+    internal static string NativeCacheDirectory(string configured, bool prepared) {
+        string selected = Path.GetFullPath(configured);
+        string root = Path.GetPathRoot(selected);
+        selected = selected.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string parent = Path.GetDirectoryName(selected);
+        if (String.IsNullOrEmpty(parent)) parent = root;
+        string canonical = Path.Combine(parent, prepared ? "cache-native" : "cache-official");
+        if (Directory.Exists(canonical)) return canonical;
+        string previous = Path.Combine(parent, prepared ? "cache-gimzzy-v4" : "cache-larpcity-1.2.6-rc.2");
+        return ViCacheReuse.HasCatalog(previous) ? previous : canonical;
+    }
+
+    internal static string BindingsForRead(string data, string fallback = null) {
+        string canonical = Path.Combine(data, "vi-bindings.ini");
+        if (File.Exists(canonical)) return canonical;
+        string previous = Path.Combine(data, "gimzzy-bindings.ini");
+        if (File.Exists(previous)) return previous;
+        return fallback ?? canonical;
+    }
+
+    private static readonly string[] OldEnvironmentNames = {
+        "DARNER_HDR","DARNER_HDR_MAX_NITS","DARNER_HDR_PAPER_WHITE","LARP_AFTERMATH",
+        "LARP_AFTERMATH_PATH","LARP_ALIAS_POOL_DUMP","LARP_ALIAS_SHARE","LARP_AMD_GLASS_PREPASS",
+        "LARP_ASK_WHY","LARP_ASYNC_COMPUTE","LARP_AUDIO_BUFFER_MS","LARP_AUDIO_DEVICE_MS",
+        "LARP_AUDIO_LOCK","LARP_AUDIO_LOCK_MB","LARP_AUDIO_PRIORITY","LARP_AUDIO_REPORT",
+        "LARP_BCPACK_FIX","LARP_BCPACK_SCALAR","LARP_BENCH_CSV","LARP_BORDERLESS_COMPOSED",
+        "LARP_BORDERLESS_EXACT","LARP_BUCKET_CANARY","LARP_BUFFER_AHEAD","LARP_BUFFER_AHEAD_FRAME_MB",
+        "LARP_BUFFER_AHEAD_FRAME_N","LARP_BUFFER_AHEAD_IDLE_MB","LARP_BUFFER_AHEAD_LEAD_MS","LARP_BULK_CORES",
+        "LARP_BURY_LAG","LARP_BUS_ACCOUNT","LARP_BVH_FENCES","LARP_BYPASS_GAME_TAA",
+        "LARP_CACHE_DIR","LARP_CAPTURE","LARP_CAPTURE_FRAMES","LARP_CAPTURE_WORLD",
+        "LARP_CAPTURE_WORLD_EVERY","LARP_CAP_GUARD","LARP_CARD_FRAME_MS","LARP_CARD_RESERVE_MB",
+        "LARP_CARD_TIMES","LARP_CARD_TIMES_CSV","LARP_CARD_WAIT","LARP_CARD_WAIT_BOUND_S",
+        "LARP_COMPILE_ASYNC","LARP_COMPUTE_LIST_GATE","LARP_COMPUTE_QUEUE","LARP_COMPUTE_WAITS",
+        "LARP_CONTROLS","LARP_CONTROLS_INI","LARP_COPY_MEMO","LARP_COPY_SLABS",
+        "LARP_COPY_SLABS_CARD_MB","LARP_COPY_SLABS_MB","LARP_COPY_SLABS_MEM","LARP_CORES",
+        "LARP_CRASH_DIR","LARP_CRASH_DUMP","LARP_CULL_FIRST","LARP_D3D12_DEBUG",
+        "LARP_D3D12_DRED","LARP_D3D12_GBV","LARP_DATA_DIR","LARP_DEFAULTS",
+        "LARP_DENORMALS","LARP_DISPLAY_MODE","LARP_DISPLAY_REPORT","LARP_DLSSG_UNLOCK",
+        "LARP_DLSS_JITTER","LARP_DLSS_LOG","LARP_DLSS_PATH","LARP_DLSS_PRESET",
+        "LARP_DLSS_RR","LARP_DLSS_RR_PRESET","LARP_DRIVER_CACHE_TRIM","LARP_DRIVE_BENCH",
+        "LARP_DRIVE_BOOT","LARP_DRIVE_DIR","LARP_DRIVE_GOD","LARP_DRIVE_LAPS",
+        "LARP_DRIVE_SETTLE","LARP_DRIVE_SPEED","LARP_DRIVE_STEP","LARP_DRIVE_TAPS",
+        "LARP_DRIVE_UP","LARP_DSTORAGE_CACHE_CHECK","LARP_DSTORAGE_CACHE_GB","LARP_DSTORAGE_PREFETCH_MB",
+        "LARP_DSTORAGE_PREFETCH_MIN_FREE_MB","LARP_DSTORAGE_PREFETCH_RECORD","LARP_DS_HAPTICS","LARP_DS_LIGHTBAR",
+        "LARP_DS_TOUCHPAD","LARP_DS_TRIGGERS","LARP_DS_TRIGGER_RUMBLE","LARP_DS_TRIGGER_STRENGTH",
+        "LARP_DUALSENSE","LARP_DUMP_DRAW_BYTES","LARP_DUMP_TARGETS","LARP_DXIL",
+        "LARP_DYNAMIC_DEPTH_BIAS","LARP_EMIT_DUMP","LARP_EVEN_PACING","LARP_EXIT_AFTER",
+        "LARP_EXIT_AFTER_S","LARP_EXIT_WHEN","LARP_EXIT_WHEN_FILE","LARP_EXPOSURE",
+        "LARP_F16_NATIVE","LARP_FAST_HEAP_TABLES","LARP_FEED_MERGE","LARP_FEED_ON_STALL",
+        "LARP_FG_BACKEND","LARP_FG_PACE_MADE","LARP_FILES_BUFFERED","LARP_FILLED_LEVELS",
+        "LARP_FIRST_DRAW","LARP_FIRST_PERSON","LARP_FRAME_AHEAD","LARP_FRAME_CSV",
+        "LARP_FRAME_GENERATION","LARP_FRAME_GENERATOR","LARP_FRAME_RATE","LARP_FRAME_TIMES",
+        "LARP_FSR_PATH","LARP_FULLSCREEN","LARP_GAME_DIR","LARP_GPU_TIMING",
+        "LARP_GRAPHICS","LARP_GRAPH_NODES","LARP_GRAPH_NODES_EACH","LARP_GRAPH_NODES_MS",
+        "LARP_HAPTICS_GAIN_DB","LARP_HAPTICS_LOG","LARP_HDR","LARP_HDR_MAX_NITS",
+        "LARP_HDR_PAPER_WHITE","LARP_HEAPL_KEEP","LARP_HEAPL_KEEP_MB","LARP_HEAPL_KEEP_REGIONS",
+        "LARP_HEAP_AHEAD","LARP_HEAP_AHEAD_UPLOAD_HEAPS","LARP_HEAP_AHEAD_UPLOAD_MB","LARP_HEAP_BOUND",
+        "LARP_HEAP_CHECK","LARP_HEAP_FEED_CUT","LARP_HEAP_TRACK","LARP_HOOK_CATCH",
+        "LARP_HOST_MAX_WAVE","LARP_HOST_RAM_FLOOR_MB","LARP_HOST_STALL","LARP_INDIRECT_GUARD",
+        "LARP_INPUT_SCRIPT","LARP_INTERP_HIGH_HALF","LARP_INTRO","LARP_JOIN_EDGES",
+        "LARP_JOIN_WAKE","LARP_JOIN_WAKE_MS","LARP_KEEP_DRAWN","LARP_KEEP_DRAWN_PIPELINES",
+        "LARP_KEEP_MB","LARP_KEEP_SIBLINGS","LARP_KEEP_WORLD_LOAD","LARP_KEPT_CAP_MB",
+        "LARP_KEPT_CHECK","LARP_KEPT_MIPS_MB","LARP_KEPT_ORDER","LARP_KEYBOARD",
+        "LARP_KEY_ICONS","LARP_LEAVE_OUT","LARP_LOG","LARP_LOOP_EXIT",
+        "LARP_LOOP_REPORT","LARP_LUMASHARPEN","LARP_LUMASHARPEN_CLAMP","LARP_MAD64_CARRY_DWORDS",
+        "LARP_MAP_MOUSE","LARP_MEM","LARP_MEMORY_ORPHANS","LARP_MEMORY_SAVER",
+        "LARP_MEM_LINES","LARP_MEM_SPILL","LARP_MESH_EDGE_FLAGS","LARP_MESH_EXACT",
+        "LARP_MFG_UNLOCKER","LARP_MFG_UNLOCKER_DLL","LARP_MNK_BINDINGS","LARP_MOUSE_CAMERA",
+        "LARP_MOUSE_CAPTURE","LARP_MOUSE_INVERT_Y","LARP_MOUSE_SENS","LARP_NAME_OBJECTS",
+        "LARP_NOTE_BUFFERS","LARP_NO_ADVISOR","LARP_NO_AIM_VIGNETTE","LARP_NO_LENS_FLARE",
+        "LARP_NO_TEARING","LARP_NO_VIGNETTE","LARP_NVPROFILE","LARP_ONE_MAKER",
+        "LARP_ONE_QUEUE","LARP_OPT_LIST_REUSE","LARP_OPT_RELEASE_HELD","LARP_OPT_VIEW_MIRROR",
+        "LARP_OWNED","LARP_OWNERLESS_VIEWS","LARP_PAD_EFFECTS_LOG","LARP_PAD_HIDES_CURSOR",
+        "LARP_PANEL_COLOR","LARP_PANEL_CORNER","LARP_PANEL_OPACITY","LARP_PANEL_SCALE",
+        "LARP_PANEL_SMALL_DETAIL","LARP_PATCH_CLZERO","LARP_PATCH_WAITS","LARP_PERF_OVERLAY",
+        "LARP_PHOTO_DIR","LARP_PIPELINE_CACHE_DIR","LARP_PIPELINE_HOLD_PRIORITY","LARP_PIPELINE_STARTUP_WAIT",
+        "LARP_PIPELINE_THREADS","LARP_PIPELINE_WAIT_MS","LARP_PIX","LARP_PLACED_PADDING",
+        "LARP_PLACE_LINE","LARP_PLACE_MOVE","LARP_PLACE_MOVE_MB","LARP_PRELOAD",
+        "LARP_PRELOAD_THREADS","LARP_PRESENT_QUEUE","LARP_PRESENT_QUEUE_PARTS","LARP_PRESENT_SIZE",
+        "LARP_PRETEND_GPU","LARP_PRIORITY_BOOST","LARP_PROMPTS","LARP_QUAD_PREWARM",
+        "LARP_RAM_ACCOUNT","LARP_RAM_KEEP_FREE_MB","LARP_RAM_TRIM","LARP_RANGE_LOCK",
+        "LARP_RANGE_PATCH","LARP_RAY_TRACING","LARP_READBACK_LOCK","LARP_RECORD",
+        "LARP_RECORD_BACKLOG_MB","LARP_RECORD_CHUNK_MB","LARP_RECORD_CONSTANTS","LARP_RECORD_COPIES",
+        "LARP_RECORD_CROP","LARP_RECORD_DEPTH","LARP_RECORD_FIRST","LARP_RECORD_FLASH",
+        "LARP_RECORD_POOL_MB","LARP_RECORD_RING_MB","LARP_RECORD_SIDE","LARP_RECORD_SIDE_BOOST",
+        "LARP_RECORD_SIDE_CYCLE","LARP_RECORD_SIDE_PARTS","LARP_RECORD_SIDE_POOLS","LARP_RECORD_SIDE_RESERVE",
+        "LARP_RECORD_TOGGLE_GB","LARP_RECSET_CHECK","LARP_RECSET_GUARD","LARP_REFLEX",
+        "LARP_REFLEX_LATENCY","LARP_REFLEX_LIMIT","LARP_REFLEX_SLEEP","LARP_RELAUNCHED_FROM",
+        "LARP_RENDER_LOCKS","LARP_RESOLUTION","LARP_ROWS_KEEP","LARP_RR_ROOT",
+        "LARP_RT_BUILD_QUEUE","LARP_RT_FAST_TRACE","LARP_RT_POSITIONS_MB","LARP_RT_STRUCT_CACHE",
+        "LARP_RT_STRUCT_CACHE_MB","LARP_RT_STRUCT_CACHE_SECS","LARP_RT_WHOLE","LARP_SAMPLER_ORDER",
+        "LARP_SAVE_NEWEST","LARP_SDL_PATH","LARP_SEND_AS_PREPARED","LARP_SEND_AS_PREPARED_PARTS",
+        "LARP_SETTLE_AT_PRESENT","LARP_SHADER_LOOP_LIMIT","LARP_SHADER_NAMES","LARP_SHADER_OPT",
+        "LARP_SHADER_REPLACE","LARP_SHADER_SAVE","LARP_SHADER_SAVE_ONLY","LARP_SHAPE_CAP",
+        "LARP_SHARPENING","LARP_SIMD","LARP_SIMD_AUDIO","LARP_SIMD_FMA",
+        "LARP_SIMD_MEMORY","LARP_SIMD_VERIFY","LARP_SKIP_PIPELINES","LARP_SKODAR_PATH",
+        "LARP_SLFG_CAMERA","LARP_SLFG_DILATED","LARP_SLFG_JITTERED","LARP_SLFG_MATRICES",
+        "LARP_SPECKLE_FILTER","LARP_STACKS","LARP_STACKS_AT_KILL","LARP_STALL_S",
+        "LARP_STALL_STACKS","LARP_STALL_STACKS_MS","LARP_STORAGE_WORKERS","LARP_STREAMED_FINAL_CHECK",
+        "LARP_STREAMLINE_DIR","LARP_STREAMLINE_LOG","LARP_STREAMLINE_PATH","LARP_STRETCH",
+        "LARP_SUBMIT_PHASES","LARP_SUBMIT_SPLIT","LARP_SUBRENDER_WORKERS","LARP_SWEEP",
+        "LARP_TEXTURE_AT_CACHE","LARP_TEXTURE_DETAIL","LARP_TEX_BEFORE_LOCK","LARP_TEX_MAKE",
+        "LARP_TEX_RECYCLE_MB","LARP_TEX_SPARES","LARP_TEX_SPARES_MB","LARP_TEX_SPARES_N",
+        "LARP_TILE_ALLOC_PATCH","LARP_TITLE_STALL_HOLD","LARP_TITLE_WATCHDOG","LARP_TITLE_WRITES",
+        "LARP_TRACY_FINE","LARP_TRACY_WAIT","LARP_UPSCALER","LARP_UPSCALER_SCALE",
+        "LARP_URGENT_THREADS","LARP_VEHICLE_AUTO_CENTER","LARP_VIBRANCE","LARP_VIBRANCE_BALANCE",
+        "LARP_VIEW_FINISH_GUARD","LARP_VIEW_HOLD","LARP_VIEW_LIMIT","LARP_VIEW_OUTSIDE_LOCK",
+        "LARP_VIEW_OUTSIDE_LOCK_SEEN","LARP_VIEW_PADDING","LARP_VIEW_SHAPES","LARP_VIEW_SHAPES_FRAMES",
+        "LARP_VIEW_STRIPES","LARP_VI_BINDINGS","LARP_VI_DISCOVERY_ONLY","LARP_VI_F2_FG",
+        "LARP_VI_FG_HOTKEY","LARP_VI_FPS_HUD","LARP_VI_LIVE_FILE","LARP_VI_PREPARE_ONLY",
+        "LARP_VI_PRESTART","LARP_VI_START_ACK","LARP_VI_WHEEL_MODE","LARP_WALK_KEY",
+        "LARP_WALK_SCALE","LARP_WARM","LARP_WARM_LATER","LARP_WARM_LATER_IN_PLAY",
+        "LARP_WARM_START_S","LARP_WARP","LARP_WATCH_PICKS","LARP_WATER_CLEAR",
+        "LARP_WCHEAP_FINAL_CHECK","LARP_WC_KEEP","LARP_WC_KEEP_MB","LARP_WEATHER_FIX",
+        "LARP_WHEEL_SCROLL_INVERT","LARP_WRITERS","LARP_XMA_HOLD_MS","LARP_XMA_LEAD_MS",
+        "LARP_XMA_REFILL","VICTORY_BENCH_CSV","VICTORY_DLSS_PRESET","VICTORY_FULLSCREEN",
+        "VICTORY_HEAPL_KEEP","VICTORY_MOUSE_CAPTURE",
+    };
+
+    internal static void PrepareLegacyEnvironment(System.Diagnostics.ProcessStartInfo start, string root) {
+        if (File.Exists(Path.Combine(root, "VI-Native.json"))
+            || File.Exists(Path.Combine(root, "VI-Official.json"))) return;
+        if (!HasNativeMetadata(root) && !HasOfficialMetadata(root)) return;
+        foreach (string previous in OldEnvironmentNames) {
+            string value = start.EnvironmentVariables[CanonicalOptionKey(previous)];
+            if (value != null) start.EnvironmentVariables[previous] = value;
+        }
+    }
+}

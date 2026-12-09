@@ -51,7 +51,7 @@
 // from the heap typed as the translation's handles. [numthreads(256, 1, 1)] as the translation; no
 // [WaveSize]: nothing depends on it.
 //
-// Arithmetic as the translation does it (larp-shader emit/lower.rs): v_mul_legacy_f32 is mul_legacy
+// Arithmetic as the translation does it (vi-shader emit/lower.rs): v_mul_legacy_f32 is mul_legacy
 // (0 times anything is +0); v_fma_f32, v_fmac_f32, v_fmaak_f32 are mad; v_mad_f32 and v_madak_f32 a
 // multiply then an add; v_max_f32 / v_min_f32 order -0 below +0 (vmax, vmin); v_med3_f32 gives the least
 // of three with a NaN among them; v_rcp_f32 is 1 / x; v_fract_f32 never reaches 1.0; v_sin_f32 and
@@ -142,7 +142,7 @@ uint list_word(uint t, uint b) { return table_lists.Load(((table_base(t) + b) >>
 uint view_shift(uint e) { return view_shifts.Load(min(e, 2097151u) << 2u); }
 
 ByteAddressBuffer heap_bab(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
-Buffer<float4> heap_buffer(uint i) { Buffer<float4> r = ResourceDescriptorHeap[i]; return r; }
+Buffer<uint> heap_buffer(uint i) { Buffer<uint> r = ResourceDescriptorHeap[i]; return r; }
 RWBuffer<float4> heap_rwbuffer(uint i) { RWBuffer<float4> r = ResourceDescriptorHeap[i]; return r; }
 Texture2D<float4> heap_texture(uint i) { Texture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
 Texture2DArray<float4> heap_texture_array(uint i) { Texture2DArray<float4> r = ResourceDescriptorHeap[i]; return r; }
@@ -181,7 +181,7 @@ uint view_dword(uint2 w, uint k) { return heap_bab(w.x).Load((w.y + k) << 2u); }
 static const uint STRIDE_0_260 = 48u, STRIDE_0_60 = 32u, STRIDE_0_1e0 = 32u, STRIDE_0_220 = 4u, STRIDE_1_e0 = 16u;
 
 // Typed views: table 0 +0xa0 (read), +0x780 (read and written).
-uint typed_x(uint e, uint i) { return asuint(heap_buffer(min(e, NULL_SLOT)).Load(min(i, MAX_INDEX)).x); }
+uint typed_x(uint e, uint i) { return heap_buffer(min(e, NULL_SLOT)).Load(min(i, MAX_INDEX)); }
 uint typed_rw_x(uint e, uint i) { return asuint(heap_rwbuffer(min(e, NULL_SLOT))[min(i, MAX_INDEX)].x); }
 void typed_rw_store(uint e, uint i, uint w) { heap_rwbuffer(min(e, NULL_SLOT))[min(i, MAX_INDEX)] = asfloat(uint4(w, w, w, w)); }
 
@@ -193,7 +193,7 @@ RWTexture2D<float4> rwtex(uint e) { return heap_rwtexture(min(e, NULL_SLOT)); }
 Texture2D<float4> heap_tex(uint x) { return heap_texture(min(x >> 5u, TITLE_SLOTS_END)); }
 
 // ---------------------------------------------------------------------------------------------------
-// The console's operations, as the translation computes them (larp-shader emit/lower.rs).
+// The console's operations, as the translation computes them (vi-shader emit/lower.rs).
 
 float fadd(float a, float b) { precise float r = a + b; return r; }
 float fsub(float a, float b) { precise float r = a - b; return r; }

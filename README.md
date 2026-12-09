@@ -1,24 +1,66 @@
-# Corresponding source for VI v0.2.16.34
+# Vi 1.2.6.2
 
-The engine directory contains the corresponding source for the distributed engine and catalog scanner. The engine retains the upstream GPL-3.0 license and notices from https://github.com/gamingwithhomie/larp (base v1.0.11 with selective v1.1.12 integration and subsequent PR adaptations). No build output directory is included.
+Vi is a modified build of the [Larp-derived engine](https://github.com/gamingwithhomie/larp), with subsequent contributors and source provenance credited in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt). Original copyright and license notices are preserved unchanged.
 
-Build tools: Windows, Rust 1.98.1, MSVC x64 and Windows SDK resource compiler. Use DXC from Windows SDK 10.0.26100.0 x64. From an x64 Visual Studio developer command prompt:
+This repository contains the corresponding engine and launcher source for the Vi 1.2.6.2 Windows distribution. The release includes the verified native window identity, compact performance display, frame-generation exposure correction, and scoped rendering fixes.
+
+Download the complete runtime from [Releases](https://github.com/vsajjadx/VI/releases). The runtime ZIP contains the launcher, engine, required graphics libraries, and shader replacement assets. It does not contain the game, save data, a personal configuration, or a compiled personal shader/pipeline cache.
+
+## Source and release identity
+
+- **engine/** is the exact verified native engine source.
+- **launcher/** is the exact verified Settings, Play, and Runner source.
+- **SOURCE-IDENTITY.json** records the source snapshot, Git subtree identities, and tested engine checksum.
+- The package version is **1.2.6.2**. The unchanged native component version is **0.1.0**, and the unchanged launcher assembly version is **1.2.4.2**. These identify different components; the release does not rebuild tested binaries merely to alter a version string.
+- **.gitattributes** preserves source bytes, including existing line endings. Shader cache identities depend on these bytes. Do not normalize the engine files when reproducing this source.
+
+The tested engine SHA256 is:
+
+    6f138076c55406ddd36ce569108e3b71ab8dde3223a5e8c028408e54b56da4d7
+
+See [RELEASE-NOTES.md](RELEASE-NOTES.md) for changes and verification scope.
+
+## Build the engine
+
+Use Windows x64, Rust **1.98.1**, the **x86_64-pc-windows-msvc** target, Visual Studio C++ x64 tools, and the Windows SDK. The verified build uses the SDK **10.0.26100.0 x64** DXC and resource compiler. DXC may point to that installed compiler; VI_RC may specify rc.exe if it is not on the developer environment's path.
+
+From PowerShell in this repository:
+
+    .\Build-VI-Portable.ps1 -TargetDirectory C:\ViBuild\engine -Offline
+
+The Offline switch requires the Rust toolchain and locked Cargo dependencies to be cached already. Omit it only when fetching missing build dependencies is intended. VisualStudioPath can select an existing Visual Studio installation.
+
+The equivalent engine command from an x64 Visual Studio developer command prompt is:
 
     set RUSTFLAGS=-C target-cpu=x86-64
-    set VI_PUBLIC_BUILD=1
-    set DXC=<Windows SDK dxc.exe path>
+    set DXC=C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe
     cd engine
-    cargo +1.98.1 build --release --locked --target x86_64-pc-windows-msvc -p larp --bin larp
-    set RUSTFLAGS=-C target-cpu=x86-64 -C target-feature=+crt-static
-    cargo +1.98.1 build --release --locked --target x86_64-pc-windows-msvc -p vi-catalog-portable --bin vi-catalog-scan
+    cargo +1.98.1 build --offline --release --locked --target x86_64-pc-windows-msvc -p vi --bin vi
 
-For offline source builds the toolchain and Cargo dependencies must already be cached; use --offline. Rename larp.exe to VI-Engine.exe and vi-catalog-scan.exe to VI-CatalogScan.exe. Build launcher executables with launcher/Build-VI-Launchers.ps1.
+The output is **vi.exe**. The distribution names it **bin/VI-Engine.exe**. Resource compilation embeds the exact apps/vi/VI.ico used by Settings and adds truthful native version metadata. No separate catalog-scanner executable is part of this release.
 
-The portable catalog is an optional seed. Import only recipes whose required shader hashes match local content. If the scanner cannot run or no matching recipes are available, the title discovers its own pipelines locally; preparation-only discovery isolates title data from personal saves. The engine uses strict readiness checks for actual startup pipelines and records diagnostic logs.
+Building can regenerate replacement shader outputs. The published runtime retains its independently verified set of **156** distributed replacement assets; do not silently substitute newly generated files when reproducing the tested package.
 
-The separate binary package includes stable compiled replacement shaders and an alternate DXC19 set. The fourteen updated replacement programs use SDK DXC 1.9 in both sets; untouched binaries are retained. No vendor proprietary DLLs are relicensed under GPL.
+## Build the launchers
 
-Engine SHA-256: 45915BBDE471F47A8FCF88878F1948646DDC5E3FC19752AE8FFB9FF386DAF2B3
-Scanner SHA-256: 110B1977B73E87BA8D5BD155A7DF431BF7F310970FB68622C7C63345883CAA9D
+The launcher build uses the Windows .NET Framework C# compiler, available Windows desktop framework libraries, and its tracked assets:
 
-See RELEASE-NOTES.md and the integration notes for changes, provenance, tests and remaining visual issues.
+    .\launcher\Build-VI-Launchers.ps1 -Output C:\ViBuild\launcher
+
+This produces GTA-VI.exe, VI-Settings.exe, and bin/VI-Runner.exe. The script verifies that the launcher and native icon sources match.
+
+## Package validation
+
+Validate-VI-OfflinePackage.ps1 verifies the manifest, file sizes, checksums, and safe package paths. Its StrictPayload switch additionally rejects unlisted files in a pristine release staging directory. Normal validation leaves unrelated user files alone.
+
+Build-VI-OfflineRelease.ps1 validates and archives an already prepared runtime directory named VI, preserving the top-level VI/ folder. It does not download components, run the game, publish a release, or replace gameplay verification. The published artifacts are associated with their runtime and package validation evidence and SHA256SUMS.txt.
+
+Installation and in-game controls are documented in the runtime package and in [launcher/Vi-README.md](launcher/Vi-README.md). Preserve existing personal data and compatible caches when updating.
+
+## License and provenance
+
+The engine retains [GPL-3.0-or-later](engine/LICENSE) and the original copyright, contributor, and upstream references in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt). Launcher notices are in [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt). Embedded third-party source retains its own accompanying license and notice files.
+
+Proprietary graphics libraries in the binary distribution keep their respective vendor terms; they are not relicensed under the engine's GPL.
+
+Earlier integration notes and the old package-layout validation scripts are retained in [docs/history/v0.2.16.34](docs/history/v0.2.16.34). They document their historical build and are not the current release instructions.

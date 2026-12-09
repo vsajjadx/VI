@@ -180,7 +180,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
     precise float rh = 1.0f / float(cb1.y);
     uint px = tx << 4u, py = ty << 4u;
     float fx0 = float(px), fy0 = float(py);
-    float fx1 = float(min(px | 15u, cb1.x - 1u)), fy1 = float(min(py | 15u, cb1.y - 1u));
+    float fx1 = float(px | 15u), fy1 = float(py | 15u);
     float xl = mad(legacy(fx0, rw), 2.0f, -1.0f);
     float yt = mad(legacy(fy0, rh), -2.0f, 1.0f);
     precise float sx1 = fx1 * rw, sy1 = fy1 * rh;               // 0x184, 0x188: legacy multiplies, see the header
@@ -188,12 +188,12 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
     float yb = mad(sy1, -2.0f, 1.0f);
 
     uint me = table_entry(0x80u);                                // 0xac
-    ByteAddressBuffer matrix = ResourceDescriptorHeap[cbv_slot(me)];
+    ByteAddressBuffer mat_buf = ResourceDescriptorHeap[cbv_slot(me)];
     uint mb = cbv_byte(me);
-    float3 r0 = asfloat(matrix.Load3(min(mb, MAX_BYTE)));        // 0xd8
-    float3 r1 = asfloat(matrix.Load3(min(mb + 16u, MAX_BYTE)));
-    float3 r2 = asfloat(matrix.Load3(min(mb + 32u, MAX_BYTE)));
-    float4 r3 = asfloat(matrix.Load4(min(mb + 48u, MAX_BYTE)));
+    float3 r0 = asfloat(mat_buf.Load3(min(mb, MAX_BYTE)));        // 0xd8
+    float3 r1 = asfloat(mat_buf.Load3(min(mb + 16u, MAX_BYTE)));
+    float3 r2 = asfloat(mat_buf.Load3(min(mb + 32u, MAX_BYTE)));
+    float4 r3 = asfloat(mat_buf.Load4(min(mb + 48u, MAX_BYTE)));
     float3 lt = to_world(xl, yt, r0, r1, r2, r3);
     float3 rt = to_world(xr, yt, r0, r1, r2, r3);
     float3 rb = to_world(xr, yb, r0, r1, r2, r3);

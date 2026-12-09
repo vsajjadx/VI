@@ -52,7 +52,7 @@ cbuffer UserData : register(b0, space0) { uint4 ud[2]; };
 // The lists of host view slots view tables are read through (README "Descriptors").
 ByteAddressBuffer table_lists : register(t252, space1);
 // The bytes (0, 4, 8 or 12) by which the raw view at each host view heap slot begins before the
-// console's view (larp_shader::emit::SLOT_SHIFTS): added to every byte offset through a view from
+// console's view (vi_shader::emit::SLOT_SHIFTS): added to every byte offset through a view from
 // the heap, except where the sum passes 2^32, as the translation does.
 ByteAddressBuffer view_shifts : register(t253, space1);
 
@@ -167,7 +167,8 @@ float3 octahedral(precise float x, precise float y)
     precise float y2 = ((0.0f <= y) ? -t : t) + y;
     precise float x2 = ((0.0f <= x) ? -t : t) + x;
     precise float l = mad(z, z, mad(x2, x2, mul_legacy(y2, y2)));
-    precise float r = rsqrt(l);
+    precise float r = (l > 0.0f && isfinite(l)) ? rsqrt(l) : 0.0f;
+    if (!isfinite(r)) r = 0.0f;
     return float3(mul_legacy(x2, r), mul_legacy(y2, r), mul_legacy(r, z));
 }
 
@@ -195,20 +196,20 @@ bool pixel_hit(Bindings g, uint px, uint py, uint tile_texture)
     // 0xec: the visibility texel: x the triangle (19 bits), y the instance (high 16) and object + 1
     // (low 16), z and w two barycentrics (24 bits each).
     uint4 vis = asuint(tex(tile_texture).Load(int3(px, py, 0)));
-    if (vis.y == 0u) return false;
+    bool has_obj = (vis.y & 0xffffu) != 0u;
+    if (vis.y == 0u || !has_obj) return false;
 
     // 0x110-0x1b8.
-    bool has_obj = (vis.y & 0xffffu) != 0u;
-    uint obj = has_obj ? ((vis.y & 0xffffu) - 1u) : 0u;
+    uint obj = (vis.y & 0xffffu) - 1u;
     uint key = srv(g.instances).Load(at(g.instances, (vis.y >> 16u) * 48u + 32u)) & 0xffffu;
-    uint fields = has_obj ? uav(g.objects).Load(at(g.objects, obj * 12u + 8u)) : 0u;
+    uint fields = uav(g.objects).Load(at(g.objects, obj * 12u + 8u));
     uint view = srv(g.key_views).Load(at(g.key_views, key * 8u));
     uint mask_set = (fields & g.c1.x) >> (firstbitlow(g.c1.x) & 31u);
     if (!(key != 0u && view != 0xffffffffu && mask_set < 64u)) return false;
 
     // 0x1bc-0x238.
-    uint w0 = has_obj ? uav(g.objects).Load(at(g.objects, obj * 12u)) : 0u;
-    uint w1 = has_obj ? uav(g.objects).Load(at(g.objects, obj * 12u + 4u)) : 0u;
+    uint w0 = uav(g.objects).Load(at(g.objects, obj * 12u));
+    uint w1 = uav(g.objects).Load(at(g.objects, obj * 12u + 4u));
     const float k24 = asfloat(0x33800001u);
     precise float bz = float(vis.z & 0xffffffu);
     precise float bw = float(vis.w & 0xffffffu);
@@ -266,7 +267,8 @@ bool pixel_hit(Bindings g, uint px, uint py, uint tile_texture)
             int bx = int(asfloat(decals.Load(at(g.decals, r))));
             uint half_word = decals.Load(at(g.decals, r + part));
             precise float scale = asfloat(decals.Load(at(g.decals, r + 12u)));
-            precise float inv = 1.0f / mad(f16tof32(half_word), scale, 0.0f);   // v_fma_mix_f32, v_rcp_f32
+            precise float rad = mad(f16tof32(half_word), scale, 0.0f);
+            precise float inv = (rad == 0.0f) ? asfloat(0x7f800000u) : (1.0f / rad);   // v_fma_mix_f32, v_rcp_f32
             uint box = asuint(boxes.Load(int3(bx, view, 0)).x);
             precise float dy = mul_legacy(mad(float((box >> 11u) & 0x3ffu) + 0.5f, -cell.y, rel.y), inv);
             precise float dx = mul_legacy(mad(float(box >> 21u) + 0.5f, -cell.x, rel.x), inv);

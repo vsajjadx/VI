@@ -1,0 +1,35 @@
+// Vi native executable identity. The icon is byte-identical to VI-Settings.
+#include <winver.h>
+#include "vi-resource-version.h"
+
+LANGUAGE 0, 0
+32512 ICON "VI.ico"
+
+1 VERSIONINFO
+FILEVERSION VI_RESOURCE_VERSION
+PRODUCTVERSION VI_RESOURCE_VERSION
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Vi\0"
+            VALUE "FileDescription", "Vi\0"
+            VALUE "FileVersion", VI_RESOURCE_VERSION_STRING
+            VALUE "InternalName", "Vi\0"
+            VALUE "OriginalFilename", "VI-Engine.exe\0"
+            VALUE "ProductName", "Vi\0"
+            VALUE "ProductVersion", VI_RESOURCE_VERSION_STRING
+            VALUE "Comments", "Attribution: COPYING-NOTICES.txt\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

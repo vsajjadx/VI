@@ -18,10 +18,9 @@ $dx=if($env:DXC){$env:DXC}else{Join-Path ([Environment]::GetFolderPath('ProgramF
 if(!(Test-Path $dx)){throw 'DXC is missing; set DXC to an installed SDK compiler'}
 foreach($n in @('CARGO_ENCODED_RUSTFLAGS','CARGO_BUILD_RUSTFLAGS','CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS','RUSTC_WRAPPER','RUSTC_WORKSPACE_WRAPPER','RUSTC','CFLAGS','CXXFLAGS','CL','_CL_')){Remove-Item "Env:$n" -ErrorAction SilentlyContinue}
 $env:RUSTFLAGS='-C target-cpu=x86-64'
-$env:VI_PUBLIC_BUILD='1'
 $env:CARGO_TARGET_DIR=$target
 $env:DXC=$dx
-$env:CARGO_BUILD_JOBS='6'
+$env:CARGO_BUILD_JOBS='4'
 $cfg=& rustc.exe +1.98.1 --print cfg --target x86_64-pc-windows-msvc -C target-cpu=x86-64
 if($LASTEXITCODE){throw 'Rust target query failed'}
 $allowed=@('cmpxchg16b','fxsr','sse','sse2','sse3')
@@ -31,11 +30,11 @@ New-Item -ItemType Directory -Force $target|Out-Null
 $cfg|Set-Content -Encoding ASCII (Join-Path $target 'portable-target-cfg.txt')
 $batch=Join-Path $target 'build-portable.cmd'
 $offlineFlag=if($Offline){' --offline'}else{''}
-$lines=@('@echo off',('call "'+$vc+'"'),'if errorlevel 1 exit /b 1',('cd /d "'+(Join-Path $root 'engine')+'"'),('cargo +1.98.1 build --release --locked --target x86_64-pc-windows-msvc -p larp --bin larp'+$offlineFlag),'exit /b %errorlevel%')
+$lines=@('@echo off',('call "'+$vc+'"'),'if errorlevel 1 exit /b 1',('cd /d "'+(Join-Path $root 'engine')+'"'),('cargo +1.98.1 build --release --locked --target x86_64-pc-windows-msvc -p vi --bin vi'+$offlineFlag),'exit /b %errorlevel%')
 [IO.File]::WriteAllLines($batch,$lines,[Text.Encoding]::ASCII)
 & cmd.exe /d /c $batch
 if($LASTEXITCODE){throw "Portable build failed: $LASTEXITCODE"}
-$exe=Join-Path $target 'x86_64-pc-windows-msvc\release\larp.exe'
+$exe=Join-Path $target 'x86_64-pc-windows-msvc\release\vi.exe'
 if(!(Test-Path $exe)){throw 'Engine output not found'}
 & $exe --version
 if($LASTEXITCODE){throw 'Engine version smoke test failed'}

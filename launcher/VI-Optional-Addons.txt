@@ -1,0 +1,5 @@
+Vi optional add-ons
+
+Optional add-ons are not required to start Vi. The launcher does not automatically download, install or execute optional third-party DLLs.
+
+Compatibility of separately installed add-ons with the current engine and controllers has not been verified. Source and license references for the previously documented optional package are preserved in COPYING-NOTICES.txt.

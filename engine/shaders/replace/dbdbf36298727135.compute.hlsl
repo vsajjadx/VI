@@ -554,7 +554,8 @@ void comp_main()
         uint _946 = asuint(asfloat(table_lists.Load<uint>((_117 >> 2u) * 4 + 0)));
         bool _948 = (_946 >> 31u) != 0u;
         uint _952 = min((_948 ? 606783u : _946), 999999u);
-        uint _963 = asuint(asfloat(uint2(_141, heap_ByteAddressBuffer(_952).Load<uint>(((min(((_948 ? (_946 << 4u) : 0u) + 80u), 2147483584u) >> 2u) + 1u) * 4 + 0))).y);
+        uint _963_c = asuint(asfloat(uint2(_141, heap_ByteAddressBuffer(_952).Load<uint>(((min(((_948 ? (_946 << 4u) : 0u) + 80u), 2147483584u) >> 2u) + 1u) * 4 + 0))).y);
+        uint _963 = _963_c;
         uint _968 = min((((_110 + 3488u) >> 5u) << 2u), 2147483584u);
         uint _978 = (int(_940) < int(0u)) ? _940 : 0u;
         uint _980 = (int(_940) > int(0u)) ? _940 : 0u;
@@ -3358,7 +3359,7 @@ void comp_main()
                         // site 1: trace 1, the heap copy (console view 0x1DC0; root load 0x1E0C, root skip 0x7468, E 0x1E88, X 0x7480),
                         // replaced by a host ray query (trace_shadow_rays.hlsli) on the structure in the view-heap slot of light
                         // record +0x60 bits 0-23; title slot i is host slot i. Departure: a slot past the title's area (606782,
-                        // where the translation clamps view slots) is not traced: the ray misses.
+                        // where the translation clamps view slots), or one that shows no host structure (shows_structure), is not traced: the ray misses.
                         ShadowRaysPass _rp1;
                         _rp1.records = min(asuint(asfloat(table_lists.Load<uint>((min((((_110 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u);
                         _rp1.palette = min(asuint(asfloat(table_lists.Load<uint>((min((((_110 + 448u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u);
@@ -3368,7 +3369,7 @@ void comp_main()
                         _rp1.zero_term = float3(asfloat(_3261), asfloat(_3262), asfloat(_3263));
                         uint _rs1 = asuint(asfloat(heap_ByteAddressBuffer(_2245).Load<uint>((min(((_2294 < _2254) ? _2256 : _2294), 2147483584u) >> 2u) * 4 + 0))) & 16777215u;
                         ShadowRaysHit _rh1 = shadow_rays_miss(asfloat(_3328));
-                        if (_rs1 < 606782u)
+                        if (shows_structure(_rs1))
                         {
                             RaytracingAccelerationStructure _rs1S = ResourceDescriptorHeap[_rs1];
                             _rh1 = shadow_rays_trace(_rs1S, float3(asfloat(_3261), asfloat(_3262), asfloat(_3263)), _3306, float3(_3107, _3101, _3103), asfloat(_3328), _rp1, _72);
@@ -7028,7 +7029,7 @@ void comp_main()
                                     _rp3.lod_scale = _20614;
                                     _rp3.zero_term = float3(asfloat(_20789), asfloat(_20790), asfloat(_20791));
                                     uint _rs3 = asuint(asfloat(heap_ByteAddressBuffer(_19690).Load<uint>((min(((_19734 < _19699) ? _19701 : _19734), 2147483584u) >> 2u) * 4 + 0))) & 16777215u;
-                                    if (_rs3 < 606782u)
+                                    if (shows_structure(_rs3))
                                     {
                                         RaytracingAccelerationStructure _rs3S = ResourceDescriptorHeap[_rs3];
                                         _rh3 = shadow_rays_trace_at(_rs3S, float3(asfloat(_20789), asfloat(_20790), asfloat(_20791)), _20832, float3(_20608, _20610, _20612), asfloat(_20853), _rp3, _72, _17453, _20854);
@@ -7267,7 +7268,7 @@ void comp_main()
                 uint _33230;
                 uint _33231;
                 uint _33232;
-                if (_17624 || (_17688 ? (!(_30645 < 511u)) : true))
+                if ((_17688 ? (!(_30645 < 511u)) : true)) /* vi: frozen tiles take the branch unfrozen ones would, the history path where it is valid, rather than the console's neighbour-only fill, which is coarse at low trace rates; a fast occluder may leave a slight trail (was _17624 || ..) */
                 {
                     bool _32638 = 0u == _457;
                     uint _32642 = asuint(heap_Texture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_517 >> 2u) * 4 + 0))), 999999u)).Load(int3(uint2(_430, _415), 0u)).y);
@@ -7685,8 +7686,8 @@ void comp_main()
                                 precise float _31245 = 0.01587301678955554962158203125f * _31241;
                                 float _31248 = (_31241 == 0.0f) ? 0.0f : _31245;
                                 precise float _31249 = _31248 * _31248;
-                                _35451 = asuint((_31248 == 0.0f) ? 0.0f : _31249);
-                                _35452 = asuint(float(((_31236 >> 6u) & 3u) & 255u));
+                                _35451 = asuint(0.0039215688593685626983642578125f * float(_31236 & 255u)); // vi: plain visibility round(255 v)
+                                _35452 = asuint(3.0f); // vi: the atlas the light draws read holds plain visibility, no class: a settled history
                             }
                             else
                             {
@@ -8009,8 +8010,8 @@ void comp_main()
                                 precise float _32114 = 0.01587301678955554962158203125f * _32110;
                                 float _32116 = (_32110 == 0.0f) ? 0.0f : _32114;
                                 precise float _32117 = _32116 * _32116;
-                                _35449 = asuint(float(((_32105 >> 6u) & 3u) & 255u));
-                                _35450 = asuint((_32116 == 0.0f) ? 0.0f : _32117);
+                                _35449 = asuint(3.0f); // vi: the atlas the light draws read holds plain visibility, no class: a settled history
+                                _35450 = asuint(0.0039215688593685626983642578125f * float(_32105 & 255u)); // vi: plain visibility round(255 v)
                             }
                             else
                             {
@@ -8250,13 +8251,15 @@ void comp_main()
                 uint4 _33325 = WaveActiveBallot(_33317 ? false : (4.0f < float(uint(_33319))));
                 bool _33330 = uint(countbits(_33325.x) != 0u) != 0u;
                 precise float _33343 = 1.0f / float((_33291 > 1u) ? _33291 : 1u);
-                float _33344 = asfloat(_17624 ? asuint((((1077936128u | _33318) & 2147483647u) == 0u) ? asfloat(1077936128u & _33318) : max(3.0f, _33319)) : _33318);
+                float _33344 = asfloat(_17624 ? asuint(((((1077936128u | _33318) & 2147483647u) == 0u) ? asfloat(1077936128u & _33318) : max(3.0f, asfloat(_33318)))) : _33318);
                 precise float _33345 = _33343 * _33344;
                 uint _33351 = _33317 ? 0u : asuint(((_33343 == 0.0f) || (_33344 == 0.0f)) ? 0.0f : _33345);
                 float _33352 = asfloat(_33351);
                 float _33353 = min(_33352, 0.0f);
-                uint _33362 = uint(((_33351 & 2147483647u) > 2139095040u) ? min(_33353, 64.0f) : max(_33353, min(max(_33352, 0.0f), 64.0f)));
+                uint _33362_c = uint(((_33351 & 2147483647u) > 2139095040u) ? min(_33353, 64.0f) : max(_33353, min(max(_33352, 0.0f), 64.0f)));
+                uint _33362 = _33362_c;
                 heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 512u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_33362).xxxx;
+                uint tile_word_w = 0u; // vi: lane-local copy of the tile word (see below)
                 if (0u == ((_104 << 2u) + _101))
                 {
                     uint _33379 = min((((_106 + 384u) >> 5u) << 2u), 2147483584u);
@@ -8405,18 +8408,23 @@ void comp_main()
                     uint _33647 = 256u + _33607;
                     uint _33649 = _33646 ? _33647 : _33228;
                     _77[512u] = _33649;
+                    tile_word_w = _33649;
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_33649).xxxx;
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 544u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_33646 ? _33647 : _33231).xxxx;
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_330).xxxx;
                 }
+                // vi: the tile's word above is written by one lane and read by all with no barrier between,
+                // a race on the host (the console's wave ran in lockstep). Take it from the writing lane instead.
+                uint4 tile_writer = WaveActiveBallot(0u == ((_104 << 2u) + _101));
+                uint tile_word = (tile_writer.x != 0u) ? WaveReadLaneAt(tile_word_w, firstbitlow(tile_writer.x)) : _77[512u];
                 float _33660 = float(_33228);
                 uint _33665 = min((((_106 + 576u) >> 5u) << 2u), 2147483584u);
                 precise float _33668 = 0.0039215688593685626983642578125f * _33660;
                 uint _33675 = min((((_106 + 608u) >> 5u) << 2u), 2147483584u);
                 precise float _33676 = 0.5f + float(_33231);
                 uint _33678 = uint(_33676);
-                uint _33683 = 4294967040u + _77[512u];
-                bool _33689 = (255u < _77[512u]) ? (!(_963 > _33683)) : true;
+                uint _33683 = 4294967040u + tile_word;
+                bool _33689 = (255u < tile_word) ? (!(_963 > _33683)) : true;
                 if (!_33689)
                 {
                     uint _33694 = asuint(asfloat(table_lists.Load<uint>((_117 >> 2u) * 4 + 0)));
@@ -8435,7 +8443,7 @@ void comp_main()
                     uint _33750 = (((4u & (~(_149 << 2u))) + 4u) * (_33683 - (_33744 * _33708))) + _409;
                     float _33751 = asfloat((((3u < _33678) ? 3u : _33678) << 6u) | uint(mad(63.0f, sqrt((_33660 == 0.0f) ? 0.0f : _33668), 0.5f)));
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_33665 >> 2u) * 4 + 0))), 999999u))[uint2(_33750, _33747)] = _33751.xxxx;
-                    heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_33675 >> 2u) * 4 + 0))), 999999u))[uint2(_33750, _33747)] = _33751.xxxx;
+                    heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_33675 >> 2u) * 4 + 0))), 999999u))[uint2(_33750, _33747)] = asfloat(uint(mad(255.0f, ((float(asuint(_33751) & 63u) * 0.015873016f) * (float(asuint(_33751) & 63u) * 0.015873016f)), 0.5f))).xxxx; // vi: the light draws' copy as plain visibility round(255 v), as they read it (and as flat tiles are)
                 }
                 float _33772 = float(_33229);
                 precise float _33774 = 0.0039215688593685626983642578125f * _33772;
@@ -8459,7 +8467,7 @@ void comp_main()
                     uint _33847 = (((4u & (~(_149 << 2u))) + 4u) * (_33683 - (_33841 * _33805))) + (1u | _409);
                     float _33848 = asfloat((((3u < _33779) ? 3u : _33779) << 6u) | uint(mad(63.0f, sqrt((_33772 == 0.0f) ? 0.0f : _33774), 0.5f)));
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_33665 >> 2u) * 4 + 0))), 999999u))[uint2(_33847, _33844)] = _33848.xxxx;
-                    heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_33675 >> 2u) * 4 + 0))), 999999u))[uint2(_33847, _33844)] = _33848.xxxx;
+                    heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_33675 >> 2u) * 4 + 0))), 999999u))[uint2(_33847, _33844)] = asfloat(uint(mad(255.0f, ((float(asuint(_33848) & 63u) * 0.015873016f) * (float(asuint(_33848) & 63u) * 0.015873016f)), 0.5f))).xxxx; // vi: the light draws' copy as plain visibility round(255 v), as they read it (and as flat tiles are)
                 }
             }
             _35267 = _36554;

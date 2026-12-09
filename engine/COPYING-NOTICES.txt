@@ -1,0 +1,511 @@
+Vi source and compatibility notices
+
+Vi retains the following original authorship, license, and provenance notices.
+Product, module and interface names were changed for this build. Copyright remains with the original authors.
+
+larp - GIMZZY build
+
+Modifications Copyright (C) 2026 GIMZZY.
+GIMZZY's modifications are licensed under the GNU General Public License,
+version 3 or (at your option) any later version, the same license as larp.
+
+This program is based on larp. Copyright in larp stays with its authors and
+contributors (see README.md in the source). Parts are ported from Darner
+(GPL-3.0): frame generation through NVIDIA Streamline, keyboard button
+prompts and mouse look. Files carry notes where this applies.
+
+Modified 2026-12-05: audio fix, 1440p and water fixes, Streamline frame
+generation, MFG Unlocker loading, keyboard prompts and mouse look, a pass that
+keeps unmoved pixels in generated frames, window title, logging.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License (LICENSE).
+
+No game files are included. This project is not affiliated with or endorsed by
+the game's publisher, Microsoft, NVIDIA, AMD or Intel.
+
+Third-party components (not covered by GIMZZY's copyright; each keeps its own license)
+
+In the source:
+- D3D12 Memory Allocator: crates/vi-gpu/d3d12ma/LICENSE.txt and NOTICES.txt
+- NVIDIA Image Scaling: crates/vi-gpu/src/nis/LICENSE.txt
+- Rust crates listed in Cargo.lock, under their own licenses
+
+Beside the program in packaged builds:
+- NVIDIA Streamline, DLSS and Reflex: bin/streamline/*license.txt
+- AMD FidelityFX runtime (bin/fsr): AMD's license
+- SDL3 (bin/SDL3.dll): zlib license
+- Microsoft D3D12 Agility SDK (bin/D3D12) and Visual C++ runtime: Microsoft's terms
+- MFG Unlocker by dashdogy, if added: MIT for its own code; it also holds Intel
+  XeSS data under Intel's license. Ship its LICENSE and NOTICE.md with it.
+
+Original project credits
+- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its
+  contributors is the base of everything here. Licensed GPL-3.0-or-later; so
+  is this fork.
+- **[XCL](https://github.com/ivall/xcl)** by ivall and its contributors
+  (GPL-2.0-only) was used as a reference for how the same title behaves under
+  another layer. Fixes inspired by it were written anew in VIctory's code.
+- **[Darner](https://git.gtahub.st/TrustNo1/Darner)** by TrustNo1 and its
+  contributors (GPL-3.0) is the source of the mouse and keyboard support:
+  the bindings, the 1:1 look hook and the map and menu hooks were ported
+  from its v2026.12.04.01 release.
+- Also: larpcity/larp and its pull request authors, CNF (Oryx89),
+  larp-dilih (RicerBoy), DelusionFix (DelusionalWizard), SAS CNF launcher
+  (SASKOMANDO), larp-amd (iceboerg00) and larp-weather-fix (sov87).
+
+Per-file source history
+Cargo.toml:1  # GIMZZY - modified build, 2026-12-05
+Cargo.toml:70  # Across crates: every title call enters `larp-hle` and crosses into
+Cargo.toml:71  # `larp-gpu`, and without this nothing is inlined over that line.
+Cargo.toml:75  # feature (`cargo build --profile diag -p larp --features diagnostics`),
+Cargo.toml:81  # (`cargo build --profile tracy -p larp --features tracy`), in its own
+README.md:1  # GIMZZY larp V4
+.cargo\config.toml:2  # Tracy's client (`larp-tracy`, feature `tracy`) without call stacks: the
+shaders\replace\002e93a6cc2aa355.compute.hlsl:4447          // larp: the tile's word above is written by one lane and read by all with no barrier between,
+shaders\replace\08e50a381bf0a55d.compute.hlsl:97  // The layer's copies of its bottom levels' triangle positions (crates/larp-gpu/src/rt.rs, Range):
+shaders\replace\0e64f14fae060d04.compute.hlsl:5767          // larp: the tile's word is written to group memory by one lane of each tile (two or more tiles a group here)
+shaders\replace\0fa0a1fcb90a8d21.compute.hlsl:95  // The layer's copies of its bottom levels' triangle positions (crates/larp-gpu/src/rt.rs, Range):
+shaders\replace\136986812880cead.compute.hlsl:36  // list does not change within a dispatch (larp-gpu draw.rs, table_lists), and the console reloads the
+shaders\replace\191ecaed66eea3b1.compute.hlsl:54  // Arithmetic as the translation does it (larp-shader emit/lower.rs): v_mul_legacy_f32 is mul_legacy
+shaders\replace\191ecaed66eea3b1.compute.hlsl:196  // The console's operations, as the translation computes them (larp-shader emit/lower.rs).
+shaders\replace\2561af9577c47289.compute.hlsl:84  //   s[4:5] or s[68:69] + K); the list does not change within a dispatch (larp-gpu draw.rs, table_lists);
+shaders\replace\2561af9577c47289.compute.hlsl:201      // Each entry of a table's list read once (the list does not change within a dispatch: larp-gpu draw.rs,
+shaders\replace\2561af9577c47289.compute.hlsl:235          // Each entry of a table's list read once (the list does not change within a dispatch: larp-gpu draw.rs,
+shaders\replace\3592426e3e9142d8.compute.hlsl:21  // shifts 12. The lists do not change within a dispatch (larp-gpu draw.rs, table_lists).
+shaders\replace\3592426e3e9142d8.compute.hlsl:50  // Bounds, by kind of access (the translation's, larp-shader emit/shader.rs heap_handle, op; emit/lower.rs heap_slot):
+shaders\replace\36f04a4ed0ad1d9b.compute.hlsl:21  // shifts 7. The lists do not change within a dispatch (larp-gpu draw.rs, table_lists).
+shaders\replace\36f04a4ed0ad1d9b.compute.hlsl:43  // Bounds, by kind of access (the translation's, larp-shader emit/shader.rs heap_handle, op; emit/lower.rs heap_slot):
+shaders\replace\381ef16494cc782d.compute.hlsl:138  // The layer's copies of its bottom levels' triangle positions (crates/larp-gpu/src/rt.rs, Range):
+shaders\replace\41d9434155880e8a.compute.hlsl:160  // The layer's copies of its bottom levels' triangle positions (crates/larp-gpu/src/rt.rs, Range):
+shaders\replace\559d9f0184e15fe3.compute.hlsl:2098      // larp: the tile's word above is written by the _189 lane alone and read by all with no barrier between,
+shaders\replace\6871d6e4b3ac9a10.compute.hlsl:47  // at 0x4b4). When it is not, nothing writes them; the translator's by_hash (larp-shader emit/by_hash/code.rs)
+shaders\replace\6d7fe7745ab9c6d8.compute.hlsl:137  // The layer's copies of its bottom levels' triangle positions (crates/larp-gpu/src/rt.rs, Range):
+shaders\replace\7c1419b5888b6d38.compute.hlsl:66  // within a dispatch (larp-gpu draw.rs, table_lists) and the program writes no buffer (its stores are image
+shaders\replace\7c1419b5888b6d38.compute.hlsl:75  // Arithmetic as the translation does it (larp-shader emit/lower.rs): v_mul_legacy_f32 a multiply under a
+shaders\replace\7c649c422f6208e4.pixel.hlsl:49  // offset and dominates every use; the tables' lists do not change within a draw (larp-gpu draw.rs,
+shaders\replace\7c649c422f6208e4.pixel.hlsl:79  // Arithmetic as the translation does it (larp-shader emit/lower.rs): v_mul_legacy_f32 a multiply under a
+shaders\replace\8e5d070d8d4793ea.compute.hlsl:144  // The layer's copies of its bottom levels' triangle positions (crates/larp-gpu/src/rt.rs, Range):
+shaders\replace\96ccb14ef981fd85.compute.hlsl:7298          // larp: the tile's word is written to group memory by one lane of each tile (two or more tiles a group here)
+shaders\replace\9ac4b1d124bf5473.compute.hlsl:35  //   does not change within a dispatch (larp-gpu draw.rs, table_lists): 15 entries (slot_T<n>_<k>, the descriptor
+shaders\replace\a10179ab7eda0dc3.compute.hlsl:55  // at 0x40c). When it is not, nothing writes them; the translator's by_hash (larp-shader emit/by_hash/code.rs)
+shaders\replace\b1eb5db361c10621.compute.hlsl:73  //   the program's start, and table 0 +0x1240 once); the list does not change within a dispatch (larp-gpu
+shaders\replace\b1eb5db361c10621.compute.hlsl:128      // Each entry of table 1's list read once (the list does not change within a dispatch: larp-gpu
+shaders\replace\b1eb5db361c10621.compute.hlsl:153      // Each entry of table 0's list read once (the list does not change within a dispatch: larp-gpu
+shaders\replace\b58eb3ca6ee46427.compute.hlsl:21  // shifts 12. The lists do not change within a dispatch (larp-gpu draw.rs, table_lists).
+shaders\replace\b58eb3ca6ee46427.compute.hlsl:50  // Bounds, by kind of access (the translation's, larp-shader emit/shader.rs heap_handle, op; emit/lower.rs heap_slot):
+shaders\replace\c07823591d4c66c0.compute.hlsl:75  //   the program's start, and table 0 +0x1240 once); the list does not change within a dispatch (larp-gpu
+shaders\replace\c07823591d4c66c0.compute.hlsl:130      // Each entry of table 1's list read once (the list does not change within a dispatch: larp-gpu
+shaders\replace\c07823591d4c66c0.compute.hlsl:156      // Each entry of table 0's list read once (the list does not change within a dispatch: larp-gpu
+shaders\replace\dbdbf36298727135.compute.hlsl:8416                  // larp: the tile's word above is written by one lane and read by all with no barrier between,
+shaders\replace\e4a9f58e3acfcf7b.compute.hlsl:121  // change within a dispatch: larp-gpu draw.rs, table_lists); the console loads the descriptors again at
+shaders\replace\f22a76fcb967ee59.compute.hlsl:42  //   does not change within a dispatch (larp-gpu draw.rs, table_lists): 15 entries (slot_T<n>_<k>, the descriptor
+crates\vi-game\Cargo.toml:1  # GIMZZY - modified build, 2026-12-05. SPDX-License-Identifier: GPL-3.0-or-later
+crates\vi-gpu\Cargo.toml:1  # GIMZZY - modified build, 2026-12-05
+crates\vi-hle\Cargo.toml:1  # GIMZZY - modified build, 2026-12-05
+crates\vi-hle\Cargo.toml:56  # NVIDIA's Aftermath (`larp-gpu` `aftermath.rs`).
+crates\vi-simd\Cargo.toml:1  # GIMZZY - modified build, 2026-12-05
+crates\vi-tracy\src\lib.rs:3  //! With the `tracy` feature (`larp`'s `tracy`, which turns this crate's
+crates\vi-simd\src\dispatch.rs:1  // GIMZZY - modified build, 2026-12-05
+crates\vi-simd\src\dispatch.rs:9  //! off only the kernels here; larp itself still requires AVX2 (the
+crates\vi-simd\src\dispatch.rs:10  //! existing assembly and intrinsics in `larp-gpu` are not switched).
+crates\vi-simd\src\dispatch.rs:13  //! `toggled!` switches of `larp-gpu` are (read the same way here,
+crates\vi-simd\src\features.rs:1  // GIMZZY - modified build, 2026-12-05
+crates\vi-simd\src\float.rs:1  // GIMZZY - modified build, 2026-12-05
+crates\vi-simd\src\float.rs:4  //! The convolution (`larp-hle`'s `dsp::convolve`) keeps spectra as
+crates\vi-simd\src\lib.rs:1  // GIMZZY - modified build, 2026-12-05
+crates\vi-simd\src\lib.rs:4  //! larp already required AVX2 (the title's own code uses it), and the
+crates\vi-simd\src\lib.rs:22  //! holds still. Fault-safe copies stay in `larp-gpu`'s assembly.
+crates\vi-simd\src\memory.rs:1  // GIMZZY - modified build, 2026-12-05
+crates\vi-shader\src\ir.rs:251  /// to the lanes on the way ([`site_pairs`]; ported from our VIctory commit 077f9da, Bruno
+crates\vi-shader\src\ir.rs:1304  /// left out and the code goes on there. The far jump form is ported from our VIctory commit
+crates\vi-shader\src\ir.rs:1394      // Stall guard, ported by hand from gamingwithhomie/larp (ir.rs at #432's head, which needs
+crates\vi-shader\src\ir.rs:1398      // Port of Darner water mosaic fix (`water_shading:CS_TransmissionVolumetrics_Tiled`):
+crates\vi-shader\src\ir.rs:1722  /// added, for a phi may pass through the ones before it. Ported from our VIctory commit 077f9da
+crates\vi-shader\src\lib.rs:41  /// whether this translator made them (`larp-gpu` `shader_cache`): a
+crates\vi-shader\src\lib.rs:42  /// rebuild that changed no file here keeps them (the fork larp-amd,
+crates\vi-shader\src\emit\by_hash.rs:563  /// each translation on it (`larp-gpu` `shader_cache`), and the tables' data files
+crates\vi-shader\src\emit\by_hash.rs:792      /// The nine tiled shadow programs (gamingwithhomie/larp#432). They keep the whole stall
+crates\vi-shader\src\emit\f16native.rs:16  //! is not emitted (see `LARP-BUILD-NOTES.md`, 6 Dec, for what would prove it
+crates\vi-shader\src\emit\f16native.rs:48  //!   full count comes from `larp translate` over the pipeline cache's shaders.
+crates\vi-shader\src\emit\f16native.rs:50  //!   cache's key (`larp-gpu` `shader_cache::build`), with this value only.
+crates\vi-shader\src\emit\f16native.rs:310  /// (`larp translate` prints them with the switch set).
+crates\vi-shader\src\emit\f16native.rs:646      /// Every f32 bit pattern, both roundings: `cargo test --release -p larp-shader
+crates\vi-shader\src\emit\interphigh.rs:17  //!   printed by `larp-gpu`'s shader cache every 20 s while it changes and
+crates\vi-shader\src\emit\lower.rs:6568      /// [from larp/main 9d5ce7a8] `v_readfirstlane_b32`'s result `first` of `own` in a pixel
+crates\vi-shader\src\emit\lower.rs:12516      /// GIMZZY (Darner's fix, VIctory e29391f): `x` as the low half of VGPR
+crates\vi-shader\src\emit\meshexact.rs:15  //!   prints them (`larp-gpu`'s `meshreport`); programs are tallied by class
+crates\vi-shader\src\emit\mod.rs:153  /// translation, so the shader cache must key on it (`larp-gpu`'s does).
+crates\vi-shader\src\emit\mod.rs:170  /// each loop once (`larp-gpu`'s `loopreport`). So one run names every
+crates\vi-shader\src\emit\mod.rs:199  /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
+crates\vi-shader\src\emit\mod.rs:229  /// `larp-gpu` when the host device is made, before the first translation.
+crates\vi-shader\src\emit\mod.rs:238  /// where the host GPU is AMD's on Windows (`larp-gpu` says vendor 0 under Wine), off elsewhere.
+crates\vi-shader\src\emit\mod.rs:293  /// default on AMD cards ([`amd_default`]; Belobug's AMD fork 72e748ea, Darner
+crates\vi-shader\src\emit\rayquery.rs:36  /// `larp-gpu::rt` contain triangle geometry only (no procedural AABBs), so
+crates\vi-shader\src\emit\shader.rs:54  /// (`shaders/replace/trace_shadow_rays.hlsli` `shows_structure`). From larp-amd.
+crates\vi-shader\src\emit\shader.rs:242  /// (objects drawn black or flashing; larp #433, #2811, by cafeoh).
+crates\vi-shader\src\emit\sites.rs:6  //! structure the layer builds (`larp-gpu` `rt`). Everything else of the program is
+crates\vi-shader\src\ir\tests.rs:1  //! The tiled cascade shadow programs' three cases (our VIctory commit 077f9da, Bruno Magalhães),
+crates\vi-shader\src\emit\by_hash\code.rs:1  // GIMZZY - modified build, 2026-12-05
+crates\vi-shader\src\emit\by_hash\whole.rs:262      // See-through tiled shadow programs, larpcity/larp#2586.
+crates\vi-pe\src\lib.rs:6  //! `larp-loader`, which uses the raw offsets exported from [`layout`].
+crates\vi-loader\src\callhook.rs:1  //! Ported from Darner (darner-loader `callhook.rs`, v2026.12.04.01).
+crates\vi-loader\src\console_insn.rs:25  //! public larp-dilih package's `console_insn.rs`, which credits
+crates\vi-loader\src\console_insn.rs:491  /// Told of each question to Windows about memory (diagnostics: `larp-gpu`'s
+crates\vi-loader\src\console_insn.rs:896  // larp-dilih package's console_insn.rs, which credits DropItLikeItsHot).
+crates\vi-loader\src\crash_dump.rs:14  //! The dump is written by a thread of its own, `larp-crash-dump`, made when
+crates\vi-loader\src\hooks.rs:30  /// its thread leaves before it counts (found in VIctory-NVIDIA #1428).
+crates\vi-loader\src\lib.rs:1  // GIMZZY - modified build, 2026-12-05. SPDX-License-Identifier: GPL-3.0-or-later
+crates\vi-loader\src\lib.rs:18  //!    runtime (`larp-hle`), the host or the title's DLLs, and route
+crates\vi-loader\src\tls.rs:1  // GIMZZY - modified build, 2026-12-05. SPDX-License-Identifier: GPL-3.0-or-later
+crates\vi-loader\src\windows.rs:1  // GIMZZY - modified build, 2026-12-05. SPDX-License-Identifier: GPL-3.0-or-later
+crates\vi-hle\src\firstperson.rs:10  //! The hook: `apps/larp` `hooks.rs` `first_person`.
+crates\vi-hle\src\mouselook.rs:1  //! Native 1:1 mouse aiming for retail b99f876b, ported from Darner's
+crates\vi-hle\src\mouselook.rs:16  //! globals, as Darner reads them). The weapon wheel gives the mouse back to
+crates\vi-hle\src\mouselook.rs:19  //! On the title's menus and map the cursor shows and points (Darner's map
+crates\vi-hle\src\mouselook.rs:52  /// Radians per mouse count at a zoom scale of 1 (Darner's default).
+crates\vi-hle\src\mouselook.rs:230      // GIMZZY: F2 frees the pointer; no capture or clip while it is free.
+crates\vi-hle\src\mouselook.rs:454  // ---- The map and the menus (Darner's map and fwui hooks) ----
+crates\vi-hle\src\mouselook.rs:492  /// Map drag: Darner's default 2.5, at which the map follows the cursor 1:1.
+crates\vi-hle\src\rainrange.rs:19  //! ([`read`]). The hooks: `apps/larp` `hooks.rs` `rain_height_range`;
+crates\vi-hle\src\rangelock.rs:6  //! Credit: found and fixed in VIctory-xmem (issues 57 and 142, pull request
+crates\vi-hle\src\rangelock.rs:7  //! 466) and carried in the public fork "larp-dilih" 1.2 (DropItLikeItsHot,
+crates\vi-hle\src\rangelock.rs:9  //! larp-game hooks.rs). Our own implementation; the addresses were checked
+crates\vi-hle\src\rangelock.rs:232  /// Credit: VIctory-xmem pull request 466 (issue 395), carried in the
+crates\vi-hle\src\rangelock.rs:233  /// cnf-source-2026-12-06e drop (larp-dilih, GPL-3.0-or-later,
+crates\vi-hle\src\runtime.rs:22  /// The `SizeOfImage` of the image mapped at `base` (larp 1.2.0).
+crates\vi-hle\src\settings.rs:1  // GIMZZY - modified build, 2026-12-05
+crates\vi-hle\src\settings.rs:186          // GIMZZY: 3.0 wrote "on" for keyboard icons.
+crates\vi-hle\src\settings.rs:220  /// GIMZZY: set once the file was read: the menu's later changes wait for the next start.
+crates\vi-hle\src\settings.rs:688          // GIMZZY (DelusionFix's switch): the title's own TAA off while DLSS or FSR upscales, unless
+crates\vi-hle\src\settings.rs:751  /// before the title makes its back buffers (`apps/larp` hooks'
+crates\vi-hle\src\settings.rs:762  /// that output expects (`apps/larp` hooks' `backbuffer_budget`); at 4K it is
+crates\vi-hle\src\settings.rs:918  /// GIMZZY `graphics = ultra` (options.ini, `LARP_GRAPHICS=ultra`): every one of the title's quality
+crates\vi-hle\src\settings.rs:935      // GIMZZY ray tracing (F10, `ray_tracing`, LARP_RAY_TRACING): reduced turns the title's ray-traced
+crates\vi-hle\src\vehicle.rs:3  //! the bytes of the one call hooked). GIMZZY: `auto` by default, set live in F10.
+crates\vi-hle\src\vehicle.rs:12  //! gamingwithhomie/larp (`crates/larp-hle/src/vehicle.rs`, GPL-3.0-or-later,
+crates\vi-hle\src\vehicle.rs:13  //! main at 459db13), itself from Darner (`darner-hle/src/mousehook.rs`,
+crates\vi-hle\src\vehicle.rs:65  /// folder above `larp.exe`'s, else `larp.exe`'s own), else
+crates\vi-hle\src\vehicle.rs:66  /// `LARP_VEHICLE_AUTO_CENTER`; `auto` (GIMZZY) when neither is set; F10 changes it live.
+crates\vi-hle\src\modules\apu.rs:134  /// few milliseconds: nothing on their way allocates or frees (homie larp PR
+crates\vi-hle\src\modules\audio.rs:754  /// (homie larp PR #763, DavidDsz). Voices are enabled and disabled by the
+crates\vi-hle\src\modules\d3d12x.rs:3  //! `larp-gpu`.
+crates\vi-hle\src\modules\display.rs:166  /// Where screenshots go: `LARP_PHOTO_DIR`, else `larp photos` in the user's
+crates\vi-hle\src\modules\dstorage.rs:726      // larp #2231: dropped mip reads are told they failed, so their buffers are freed.
+crates\vi-hle\src\modules\dstorage.rs:759  /// A command that will never run: a mip read's buffer is released (larp
+crates\vi-hle\src\modules\dstorage.rs:1200  /// The tables larp ships with.
+crates\vi-hle\src\modules\heapkeep.rs:2  //! mapped. A port of the old layer's bounded keep (`victory-hle`
+crates\vi-hle\src\modules\lifecycle.rs:1  // GIMZZY - modified build, 2026-12-05. SPDX-License-Identifier: GPL-3.0-or-later
+crates\vi-hle\src\modules\lifecycle.rs:6  //! `larp` again, which waits for this process to be gone.
+crates\vi-hle\src\modules\lifecycle.rs:93  /// larpcity/larp#2514: closing the console window ends the process without [`end_with`], so the
+crates\vi-hle\src\modules\lifecycle.rs:269  /// Set in the environment of a relaunched `larp`: an inherited handle
+crates\vi-hle\src\modules\lifecycle.rs:273  /// Starts `larp` again with `args` (after the title has suspended); the
+crates\vi-hle\src\modules\lifecycle.rs:304  /// In a relaunched `larp`: waits (30 s at most) for the process it
+crates\vi-hle\src\modules\lifecycle.rs:325  /// GIMZZY: F10 > Misc > Restart now. The launcher (`bin\launch.ps1`) starts the game again
+crates\vi-hle\src\modules\mod.rs:1  // GIMZZY - modified build, 2026-12-05. SPDX-License-Identifier: GPL-3.0-or-later
+crates\vi-hle\src\modules\mod.rs:6  //! Run `larp census` over your titles to see what is still missing.
+crates\vi-hle\src\modules\mouselook.rs:1  // Ported from Darner (GPL-3.0); GIMZZY - modified build, 2026-12-05
+crates\vi-hle\src\modules\mouselook.rs:5  //! The camera part is Darner's native mouse hook (`mousehook.rs`), reduced to
+crates\vi-hle\src\modules\mouselook.rs:31  /// same executable hash as larp's hooks).
+crates\vi-hle\src\modules\mouselook.rs:148      // are the ones Darner's hook writes on this build, and the clock lies in
+crates\vi-hle\src\modules\placement.rs:461  /// decode here; the pipeline makers and the blob writer in `larp-gpu`, which
+crates\vi-hle\src\modules\xgame.rs:68  /// arguments from its configuration. The new `larp run` gets the same
+crates\vi-hle\src\modules\xgamesave.rs:456      // larpcity/larp#2293: a crash during a migration can leave both folders; report it once.
+crates\vi-hle\src\settings\file.rs:208  /// GIMZZY's own F10 choices: what a new settings.ini starts with. A file
+crates\vi-hle\src\settings\menu.rs:66      /// GIMZZY: the Keybinds tab is taking a key for this action.
+crates\vi-hle\src\settings\menu.rs:68      /// GIMZZY: the cursor is on the header's Restart button; true once it was pressed and waits
+crates\vi-hle\src\modules\dstorage\prefetch.rs:8  //! first line `larp-prefetch 2 <scene_ms>` (`-1` if the heavy scene was not
+crates\vi-hle\src\modules\gameinput\default-bindings.ini:7  # Darner's layout (TrustNo1/Darner, its bindings.ini and the stand-in keys it keeps).
+crates\vi-hle\src\modules\gameinput\haptics.rs:3  //! played on the controller's actuators. Ported from lobomfz/VIctory-xmem#273
+crates\vi-hle\src\modules\gameinput\haptics.rs:4  //! (`crates/victory-loader/src/haptics.rs`, f9b5585), Windows only.
+crates\vi-hle\src\modules\gameinput\menumouse.rs:1  //! The mouse on the title's menus and map, ported from Darner's
+crates\vi-hle\src\modules\gameinput\mnk.rs:3  //! Darner's `mnk.rs` (v2026.12.04.01): keys and mouse buttons press the
+crates\vi-hle\src\modules\gameinput\mnk.rs:321  /// GIMZZY (from Darner): the keys bound to each gamepad control, first choice first, for the
+crates\vi-hle\src\modules\gameinput\mnk.rs:623      // GIMZZY: F2 freed the pointer: the mouse is not the game's at all.
+crates\vi-hle\src\modules\gameinput\playstation.rs:3  //! from CNF's larp (`playstation.rs`; from lobomfz/VIctory-xmem#273, GPL-3.0); the pad itself is
+crates\vi-hle\src\modules\gameinput\playstation.rs:325  /// like). From lobomfz/VIctory-xmem#273 (`pad_effects.rs`). `None`: the pad's
+crates\vi-hle\src\modules\gameinput\playstation.rs:497          // already), 2 L2, 3 R2, 4 the light bar (lobomfz/VIctory-xmem#273).
+crates\vi-hle\src\modules\gameinput\ps5_trigger.rs:4  //! Ported from lobomfz/VIctory-xmem#273 (`pad_effects.rs`, `dualsense.rs`).
+crates\vi-hle\src\modules\gameinput\sdl.rs:145  /// GIMZZY: DualSense extras, `LARP_DS_LIGHTBAR=RRGGBB` sets the
+crates\vi-gpu\d3d12ma\D3D12MemAlloc.cpp:35  #include <atomic> // larp: LARP_TEX_SPARES
+crates\vi-gpu\d3d12ma\D3D12MemAlloc.cpp:37  // larp patch (LARP_TEX_SPARES, 7 Dec 2026; the layer's, not AMD's): a pool keeps empty heaps as
+crates\vi-gpu\d3d12ma\D3D12MemAlloc.cpp:39  // the next one back at once. Idea credit: the public fork "larp-dilih" 1.2 (DropItLikeItsHot,
+crates\vi-gpu\d3d12ma\D3D12MemAlloc.cpp:5883      // larp (LARP_TEX_SPARES): gives back this pool's spare heaps (live) or forgets the simulated
+crates\vi-gpu\d3d12ma\D3D12MemAlloc.cpp:5888      // larp (LARP_TEX_SPARES): empty heaps held (live; stock's one included), spares simulated
+crates\vi-gpu\d3d12ma\D3D12MemAlloc.cpp:8768          // larp (LARP_TEX_SPARES live): an empty heap stock gives back is kept while the bound allows.
+crates\vi-gpu\d3d12ma\D3D12MemAlloc.cpp:8838          // larp (LARP_TEX_SPARES report): a heap stock gives back that the bound would keep.
+crates\vi-gpu\d3d12ma\D3D12MemAlloc.cpp:9218          // larp (LARP_TEX_SPARES live): an empty heap held is taken; one beyond stock's one is a
+crates\vi-gpu\d3d12ma\D3D12MemAlloc.cpp:9267      // larp (LARP_TEX_SPARES): a heap made for an allocation (not a pool's minimum), timed; in
+crates\vi-gpu\d3d12ma\D3D12MemAlloc.cpp:10883  // larp (LARP_TEX_SPARES): the switch, the card's pressure and the counts, for `d3d12ma/shim.cpp`
+crates\vi-gpu\d3d12ma\D3D12MemAlloc.h:1052      /// larp patch (LARP_TEX_SPARES): gives back the pool's spare empty heaps (D3D12MemAlloc.cpp,
+crates\vi-gpu\src\aftermath.rs:15  //! - `larp-<pid>-<date>_<time>.nv-gpudmp`: the dump, as Nsight Graphics
+crates\vi-gpu\src\audiocsv.rs:1  //! `LARP_AUDIO_REPORT=gaps` (`larp-hle` audio, `modules/audio/gaps.rs`):
+crates\vi-gpu\src\audiocsv.rs:3  //! other column). `larp-hle` adds into the counters as audio gaps close; the
+crates\vi-gpu\src\bufahead.rs:16  //!   (`larp-bufahead`, below normal priority) that calls `crate::shadow::find`
+crates\vi-gpu\src\bvh.rs:2  //! the title's calls into it, hooked at the title's imports (`apps/larp` places them), and
+crates\vi-gpu\src\bvh.rs:15  //! or not at all (`apps/larp` `bvh_builder`); without them nothing builds the title's
+crates\vi-gpu\src\bvh.rs:162  /// The hooks are in place (`apps/larp` detoured the two memory functions, then wrote the
+crates\vi-gpu\src\bvh.rs:268  /// The title's programs that walk structures (`image_bvh*`): larp hash,
+crates\vi-gpu\src\byteviews.rs:19  //! (`apps/larp` names it to the loader) and a driver that reports
+crates\vi-gpu\src\capture.rs:248  /// screen shows, larp's own panel left out) is saved whole as
+crates\vi-gpu\src\capture.rs:250  /// set. For the title's own photos, which larp cannot hand to the
+crates\vi-gpu\src\cardmem.rs:17  //! may name a lower budget (`larp run --card-budget`, [`ask`]): for a
+crates\vi-gpu\src\cardmem.rs:102  /// The launch names a budget of the card's memory (`larp run
+crates\vi-gpu\src\cardmem.rs:331  /// (`apps/larp` `hooks.rs` `stream_band`); the title then drops the
+crates\vi-gpu\src\copyslab.rs:6  //! Why (RESEARCH-SUBMIT-STALL-6DEC.md 0, 4; RESEARCH-CNF-ARCHITECTURE-6DEC.md
+crates\vi-gpu\src\copyslab.rs:36  //!   thread `larp-copy-slabs`: one per class at start, more when a class's
+crates\vi-gpu\src\descriptor.rs:534  /// out of use. Darner's fix. `LARP_OWNERLESS_VIEWS=<n>` keeps `n` (0: all).
+crates\vi-gpu\src\dlss.rs:5  //! `amd_fidelityfx_loader_xbox.dll`; `apps/larp` puts [`create_context`],
+crates\vi-gpu\src\dlss.rs:14  //! only on a Series S; `apps/larp` detours its pick, after [`prepare`]
+crates\vi-gpu\src\dlssfg.rs:28  //!   (through what `apps/larp` set with [`set_camera_source`]);
+crates\vi-gpu\src\dlssfg.rs:151      /// DLSS through Streamline, whose swap chain shows the frames ([`crate::skodar`]).
+crates\vi-gpu\src\dlssfg.rs:233  /// Skodar is the generator asked for (read when the host device is made).
+crates\vi-gpu\src\dlssfg.rs:238  /// The swap chain's back buffers: one more with Skodar where Streamline is in.
+crates\vi-gpu\src\dlssfg.rs:243  /// The most frames Skodar makes to one of the title's, or why it is not there.
+crates\vi-gpu\src\dlssfg.rs:298  /// GIMZZY: what to look for when DLSS frame generation is not offered: Streamline's folder, and
+crates\vi-gpu\src\dlssfg.rs:1339      // Skodar: Streamline's swap chain makes, shows and paces the frames at the caller's own present.
+crates\vi-gpu\src\dlssfg.rs:1347          // Away from Skodar: its generation off, another may take over.
+crates\vi-gpu\src\dlssfg.rs:1471  /// Independent shadPS4 FSR presentation. This is the only FSR path;
+crates\vi-gpu\src\dlssfg.rs:1658  /// The camera given to Streamline as one that does not move (as Darner gives it): identity
+crates\vi-gpu\src\dlssfg.rs:1764      // as Darner gives it.
+crates\vi-gpu\src\dlssfg.rs:1778      // GIMZZY: ghosting guesses, switchable without a rebuild (LARP_SLFG_CAMERA, _DILATED, _JITTERED = 0 or 1).
+crates\vi-gpu\src\dlssfg.rs:1785      // larpcity/larp#554: the motion vectors carry the camera's motion, so real camera matrices
+crates\vi-gpu\src\dlssfg.rs:1862      // status is said at once, the rest every ten seconds or so. As Darner
+crates\vi-gpu\src\dlssfg.rs:1865      // next frame). GIMZZY: after SL_STUCK_TRIES quick tries it is still tried,
+crates\vi-gpu\src\dlssfg.rs:1921  /// Presents a pair of copies is kept for after Skodar gave it to Streamline.
+crates\vi-gpu\src\dlssfg.rs:1925  /// Copies taken in turn for Skodar: Streamline reads a pair later than the present.
+crates\vi-gpu\src\draw.rs:2951      /// final composites, larp's picture pass on its first target
+crates\vi-gpu\src\frame.rs:42  /// [`wait`]). Off unless set. (Zelbrad/VIda-LARP 6426a77, as larp-frontier v2026.12.07.03 ports it.)
+crates\vi-gpu\src\framewaits.rs:297  /// (`LARP_SUBMIT_SPLIT`) `larp-loader`'s console-instruction handler asked
+crates\vi-gpu\src\hdr.rs:5  //! Ported from Darner (`host/hdr.rs`, GPL-3.0-or-later); the PQ helpers,
+crates\vi-gpu\src\hdr.rs:6  //! their ST 2084 tests and the HDR display pick (#129) also from Darner.
+crates\vi-gpu\src\hdr.rs:289          // `set LARP_HDR=1 && larp.exe ...` in cmd leaves `1 `.
+crates\vi-gpu\src\heapfeed.rs:262  /// GIMZZY: lets go of the feed's idle upload arenas (once a second, `host::sweep`).
+crates\vi-gpu\src\heaps.rs:633  // free in all and no empty heap, the worker `larp-heap-ahead` (below
+crates\vi-gpu\src\heaptrack.rs:348  /// Module and offset of a return address ("larp.exe+0x1234").
+crates\vi-gpu\src\host.rs:563      // GIMZZY: idle upload arenas go back (from DelusionFix).
+crates\vi-gpu\src\host.rs:570  /// GIMZZY: the memory in use, once a minute in the log: what a report of a crash after a long
+crates\vi-gpu\src\host.rs:1488  /// lines (`larp-hle`: the storage module's counts, the settings
+crates\vi-gpu\src\host.rs:1498  /// (`larp-hle` gameinput's line).
+crates\vi-gpu\src\host.rs:1507  /// title's threads calls first (`larp-hle`'s placement: binds it where
+crates\vi-gpu\src\host.rs:1641      // And Skodar (Streamline), where its frame generation was chosen.
+crates\vi-gpu\src\host.rs:1705          // Through Skodar's (Streamline's) proxy of the device where its frame generation runs.
+crates\vi-gpu\src\host.rs:9333              // GIMZZY: no settle (it waited for every flight, a hitch every few seconds): what the
+crates\vi-gpu\src\host.rs:12811  /// The swap chain's back buffers: one more where Skodar's Streamline presents through it.
+crates\vi-gpu\src\host.rs:13747              // Through Skodar's (Streamline's) proxies where its frame generation runs.
+crates\vi-gpu\src\host.rs:14504  /// What the input side (`larp-hle` gameinput's mouse and keyboard) does
+crates\vi-gpu\src\host.rs:14516  /// For the procedure of a window (the title's, through `larp-hle`, or
+crates\vi-gpu\src\host.rs:14558  /// For the procedure of a window (the title's, through `larp-hle`, or
+crates\vi-gpu\src\host.rs:14567      // GIMZZY: F2 frees the mouse pointer and shows it over the picture; F2 again leaves it to the window.
+crates\vi-gpu\src\host.rs:14581      // GIMZZY: the menu's fullscreen setting, handed to the window's own thread.
+crates\vi-gpu\src\host.rs:14634  // GIMZZY: the mouse pointer, freed with F2.
+crates\vi-gpu\src\host.rs:14637  /// GIMZZY: F2 has freed the mouse pointer: the title is to get nothing from the mouse.
+crates\vi-gpu\src\host.rs:14675  /// GIMZZY: the window's title bar black with white text (Windows 11; older systems ignore it).
+crates\vi-gpu\src\host.rs:14694  // GIMZZY: fullscreen from the settings menu.
+crates\vi-gpu\src\host.rs:14700      *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("larp.gimzzy.fullscreen")) })
+crates\vi-gpu\src\host.rs:14759          // GIMZZY: a maximized or minimized window is put to its normal place first, or the monitor-sized
+crates\vi-gpu\src\lib.rs:85  /// prefetch list, larpcity/larp#2582).
+crates\vi-gpu\src\lib.rs:93  /// `LARP_AUDIO_REPORT=gaps` (`larp-hle` audio): audio gap columns at the end of frames.csv.
+crates\vi-gpu\src\lib.rs:187  /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call
+crates\vi-gpu\src\memman.rs:5  //! The worker ("larp mem", below normal priority; never a frame, submit or
+crates\vi-gpu\src\memman.rs:55  //! temporary folder), in `larp-mem-<process id>`, removed at exit.
+crates\vi-gpu\src\mfg_unlocker.rs:2  //! not part of larp and not shipped with it): DLSS multi frame generation on
+crates\vi-gpu\src\mfg_unlocker.rs:10  //! Loaded, it does what [`crate::mfg_unlock`] (larp's own RTX 40 unlock)
+crates\vi-gpu\src\mfg_unlocker.rs:14  //! It keeps its settings and logs beside `larp.exe` (`RTX40MFG-UI.ini`,
+crates\vi-gpu\src\mips.rs:6  //! so are replaced whole (`apps/larp` `mips.rs`) and ask this module for a
+crates\vi-gpu\src\mips.rs:233  /// GIMZZY: the F10 menu's cap on kept mip textures, in megabytes (0: none).
+crates\vi-gpu\src\mips.rs:1799          // GIMZZY: an optional cap on what is kept (LARP_KEPT_MIPS_MB; unset or 0: none, the card's
+crates\vi-gpu\src\mips.rs:2311  /// at it already. Port after the cnf-source-2026-12-06e drop (larp-dilih,
+crates\vi-gpu\src\mips.rs:2665  /// reads a texture's memory itself, with no layout object (`apps/larp`
+crates\vi-gpu\src\nvprofile.rs:29  //!   command `larp nvprofile` ([`command`]), whose exit code says whether
+crates\vi-gpu\src\nvprofile.rs:39  //! command `larp nvprofile` is asked for by name and is not gated.
+crates\vi-gpu\src\nvprofile.rs:500  /// `larp nvprofile`: [`ensure`], said in one line on standard output. The
+crates\vi-gpu\src\overlay.rs:68      /// GIMZZY: a row of tab names, a filled pill under the one `width` columns from `column`.
+crates\vi-gpu\src\overlay.rs:70      /// GIMZZY: a title row with a button's pill `width` columns from `column`, filled when `lit`.
+crates\vi-gpu\src\overlay.rs:225  /// magenta (GIMZZY's), blue, cyan, green, red, orange, purple, white.
+crates\vi-gpu\src\overlay.rs:674  /// GIMZZY: where the middle panel was last copied: its left and top in the back buffer, its scale,
+crates\vi-gpu\src\pager.rs:9  //! front end replaces the pager's entry points whole (`apps/larp`
+crates\vi-gpu\src\pager.rs:168  /// The budget the launch asked for (`larp run --stream-budget`) takes
+crates\vi-gpu\src\pieces.rs:15  //! (`apps/larp` `pieces.rs`): a buffer whose memory lies in the arena
+crates\vi-gpu\src\pipeline.rs:1040  /// GIMZZY: the driver's version, for what a full warm was made with.
+crates\vi-gpu\src\pipeline.rs:1102  /// larpcity/larp#2514: [`save_pipeline_cache`] with at most `drain` for the queued blobs (a
+crates\vi-gpu\src\planes.rs:165  /// GIMZZY: the speckle filter, from the F10 menu.
+crates\vi-gpu\src\postfx.rs:1  //! larp's picture pass after the title's final composite: luma sharpening
+crates\vi-gpu\src\postfx.rs:7  //! variants, the programs `LARP_NO_VIGNETTE` changes: `larp-shader`'s
+crates\vi-gpu\src\queue.rs:999  /// Present has returned (`larp-hle` gameinput: the time from a change of
+crates\vi-gpu\src\reflex.rs:260      /// Streamline's Reflex and PCL as Skodar loaded them.
+crates\vi-gpu\src\reflex.rs:335          // Skodar's frame generation sees only its own sleep and markers: given with the mode off too.
+crates\vi-gpu\src\resource.rs:160  /// gives it (`larp-hle`'s `xg` serves the same): the description's
+crates\vi-gpu\src\rootsize.rs:7  //! the bind. The front end replaces those setters (`apps/larp`
+crates\vi-gpu\src\shader_cache.rs:9  //! `larp-pipeline`'s content-addressed cache, which writes them
+crates\vi-gpu\src\shader_cache.rs:197  /// is `larp translate` over the pipeline cache's shaders.
+crates\vi-gpu\src\shader_replace.rs:7  //! build tree: the executable is `target\<target>\<profile>\larp.exe`,
+crates\vi-gpu\src\shader_replace.rs:9  //! `larp run` and `translate` stop at their start, with the folders
+crates\vi-gpu\src\shader_replace.rs:189  /// Reads the folder, once. Called at the start of `larp run` and
+crates\vi-gpu\src\shader_replace.rs:855  // Ported by hand from gamingwithhomie/larp#521 (its third commit adds this to a `mod tests`
+crates\vi-gpu\src\vi_fg.hlsl:2  // D3D12 adaptation of shadPS4 FrameGenerator's zero inputs, scene-cut
+crates\vi-gpu\src\vi_fg.rs:1  // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+crates\vi-gpu\src\vi_fg.rs:3  //! Independent shadPS4 FSR 3.1.6 frame generation, adapted to the VI D3D12
+crates\vi-gpu\src\vi_fg.rs:4  //! presentation queue from vsajjadx/shadPS4 40db8606767f442a09cba544f3c3595374bea8a3,
+crates\vi-gpu\src\vi_fg.rs:153          // Same 3.1.6 algorithm as the shadPS4 bridge. Never silently use
+crates\vi-gpu\src\shadow.rs:3982  /// GIMZZY: lets go of the idle upload arenas of buffer objects (once a second, `host::sweep`).
+crates\vi-gpu\src\vi_streamline.rs:1  //! Skodar: NVIDIA DLSS frame generation through NVIDIA Streamline, as its
+crates\vi-gpu\src\vi_streamline.rs:3  //! the way Darner (a fork of the same base, GPL-3.0) drives it. Ported from
+crates\vi-gpu\src\vi_streamline.rs:4  //! the larp-framegen build; apart from this tree's own Streamline
+crates\vi-gpu\src\vi_streamline.rs:16  //! Chosen at the start (`frame_generator = skodar` in the settings, or
+crates\vi-gpu\src\vi_streamline.rs:17  //! `LARP_FRAME_GENERATOR=skodar`): Streamline has to be in before the
+crates\vi-gpu\src\vi_streamline.rs:59  /// Skodar is the frame generator chosen at the start (`frame_generator =
+crates\vi-gpu\src\vi_streamline.rs:60  /// skodar`).
+crates\vi-gpu\src\vi_streamline.rs:129  /// The most to ask for: what the driver says, or up to 5 where larp's RTX 40
+crates\vi-gpu\src\vi_streamline.rs:386      // first where larp's RTX 40 unlock is on (`crate::mfg_unlock`), as the
+crates\vi-gpu\src\vi_streamline.rs:583  /// vectors): depth 0 at `near` and 1 at `far`, or reversed (Darner's).
+crates\vi-gpu\src\vi_streamline.rs:609  /// A frame's constants, as Darner makes them: no camera matrices of the
+crates\vi-gpu\src\slotfree.rs:80  /// `desc_view_pool_free` as it was (`apps/larp` `hooks`), as an address;
+crates\vi-gpu\src\staging.rs:63  /// GIMZZY: a spare arena is let go after this long unused (from DelusionFix).
+crates\vi-gpu\src\stall.rs:273  /// watchdog feed (`larp-hle` stallfeed, `LARP_FEED_ON_STALL`): relaxed
+crates\vi-gpu\src\stallstacks.rs:20  //! - what a title thread waits on where the layer's hooks see it (`larp-hle`
+crates\vi-gpu\src\stallstacks.rs:1255  // Safe for the title: a thread of ours (`larp-stall-short`) does it; it
+crates\vi-gpu\src\streamline.rs:382          // Skodar (`crate::skodar`) loads Streamline itself: only one of them can.
+crates\vi-gpu\src\texevents.rs:2530      // larpcity/larp#2457: one lock for a drain's due slots.
+crates\vi-gpu\src\texevents.rs:3071      /// none): the detour in `apps/larp` `hooks.rs` leaves it for the
+crates\vi-gpu\src\texevents.rs:4730  /// stream-memory state, from the detours in `apps/larp` `hooks.rs`
+crates\vi-gpu\src\titleviews.rs:240      /// block and by range (`cargo test --release -p larp-gpu -- --ignored
+crates\vi-gpu\src\titlewatch.rs:9  //! when it trips. Sites covered (larp-gpu): the readback landing (whole span
+crates\vi-gpu\src\titlewatch.rs:18  //! of 6 Dec (the larp-hle kernel and audio out-parameters, start-up feature
+crates\vi-gpu\src\titlewatch.rs:66      /// The runtime's storage read into title memory (larp-hle dstorage).
+crates\vi-gpu\src\titlewatch.rs:68      /// The runtime's file read into title memory (larp-hle files).
+crates\vi-gpu\src\vmcalls.rs:35      /// The runtime's changes of mapping (`larp-hle` xmem): mapping a view
+crates\vi-gpu\src\watch.rs:3  //! with write watching (`larp-hle` xmem), so the kernel keeps a dirty bit
+crates\vi-gpu\src\watch.rs:430  // physical pages are told at every address they show at (`larp-hle`
+crates\vi-gpu\src\watch.rs:438  /// copy took alone (the fork larp-amd's bound, c6dc4d8c:
+crates\vi-gpu\src\watch.rs:1046      // `LARP_TITLE_WRITES`: by the caller's file (larp-hle `dstorage.rs` or
+crates\vi-gpu\src\wcdemand.rs:256  // ---- thread classes (these lines, and `larp-hle` heapkeep's) ------------------
+crates\vi-gpu\src\wcdemand.rs:259  // here. A thread's class is a thread-local byte set by `larp-hle` heapkeep
+crates\vi-gpu\src\descriptor\host.rs:144      /// larpcity/larp#2457: `draw`'s scan of changed buffer slots: as [`By::Draw`], but the
+crates\vi-gpu\src\descriptor\host.rs:2695  /// channels (`larp-shader` `emit/lower.rs`, `buffer_load_format_*`),
+crates\vi-gpu\src\descriptor\viewpad.rs:5  //! Idea credit: the public fork "larp-dilih" 1.2 (DropItLikeItsHot, commit
+crates\vi-gpu\src\host\frame_log.rs:22  //!   window the picture is shown in, whose procedure (`larp-hle` lifecycle)
+crates\vi-gpu\src\host\sweepfree.rs:41  //! ends by TerminateProcess in larp-hle, past any hook of this crate).
+crates\vi-gpu\src\memman\spill.rs:275  /// folder, then `larp-mem-<process id>`; removed at exit.
+crates\vi-gpu\src\mips\keptorder.rs:44  //! counted lost) and replayed on a thread of their own ("larp-kept-order",
+crates\vi-gpu\src\mips\keptorder.rs:175  /// The front end's install (`apps/larp` `mips::install`, after its table
+crates\vi-gpu\src\mips\rowskeep.rs:3  //! in `apps/larp` `mips.rs` `rows_from_memory`) reads the first rows of a
+crates\vi-gpu\src\mips\rowskeep.rs:17  //! Port after the cnf-source-2026-12-06e drop (larp-dilih 1.1,
+crates\vi-gpu\src\overlay\picture.rs:1  //! GIMZZY: the user's own picture behind every panel: `background.png` or
+crates\vi-gpu\src\overlay\picture.rs:2  //! `.jpg` next to `larp.exe` or one folder up, decoded by Windows (WIC).
+crates\vi-gpu\src\overlay\vi_look.rs:1  //! VI plum settings design, using the native Gimzzy panel model and RGB copy path.
+crates\vi-gpu\src\pipeline\blobs.rs:678  /// GIMZZY: the most blob bytes waiting for the writer (from DelusionFix); past it a blob is not kept
+crates\vi-gpu\src\pipeline\make.rs:151          // GIMZZY (from CNF): the breakable-glass alpha prepass crashes AMD's shader compiler
+crates\vi-gpu\src\pipeline\make.rs:430          // GIMZZY: off unless asked (`=1`): skipped draws show as flicker while a cold cache compiles.
+crates\vi-gpu\src\pipeline\make.rs:825  /// without its main thread advancing, `larp-loader` `hooks`). A compute
+crates\vi-gpu\src\pipeline\make.rs:1102          // larpcity/larp#2056: with a list from an earlier run, `LARP_PIPELINE_STARTUP_WAIT=0`
+crates\vi-gpu\src\pipeline\make.rs:1138  /// larpcity/larp#2072: whether the workers run at normal priority while the title is held at
+crates\vi-gpu\src\pipeline\make.rs:1539      // GIMZZY: `LARP_PIPELINE_THREADS=<n>` asks for another count (2 to the logical processors).
+crates\vi-gpu\src\pipeline\make.rs:1821  /// `larp-hle`'s `placement::bulk_thread`, which binds the storage workers:
+crates\vi-gpu\src\pipeline\make.rs:1824  /// of one class binds nothing. (This crate cannot call `larp-hle`, and the
+crates\vi-gpu\src\pipeline\samplers.rs:10  //! skin (gamingwithhomie/larp #1554, #1607; Linux: #1007).
+crates\vi-gpu\src\pipeline\samplers.rs:20  //! The same idea as Darner's static sampler order (TrustNo1/Darner,
+crates\vi-gpu\src\pipeline\samplers.rs:21  //! GPL-3.0-or-later) and its Wine version in larpcity/larp #1008.
+crates\vi-gpu\src\pipeline\samplers.rs:61      // Additional pixel-shader samplers from the complete census (larpcity/larp #3431).
+crates\vi-gpu\src\reflex\split.rs:34  //!   `AcquireSRWLockExclusive` (`larp-hle` waits module) of 1 ms or more, by
+crates\vi-gpu\src\reflex\split.rs:298  /// The render thread's queries in `larp-loader`'s console-instruction
+crates\vi-gpu\src\reflex\split.rs:646  /// `XMemVirtualQuery` (`larp-hle` xmem) and the layer's own.
+crates\vi-gpu\src\reflex\split.rs:658      /// `larp-hle` xmem's fault handler for reserved pages of the pool.
+crates\vi-gpu\src\reflex\split.rs:674  /// `larp-loader`'s console-instruction handler's queries by why they were
+crates\vi-gpu\src\reflex\split.rs:693  /// `larp-loader`'s console-instruction handler asked Windows about memory
+crates\vi-gpu\src\reflex\split.rs:832  /// `larp` for the layer exe), for lines.
+crates\vi-gpu\src\reflex\split.rs:968  /// The title's waits counted by place (`larp-hle` waits module).
+crates\vi-gpu\src\reflex\split.rs:1279  /// cannot see. One thread, `larp-split-sampler`, wakes every [`PERIOD_US`]
+crates\vi-gpu\src\reflex\split.rs:1799          /// A title image (the loader's `larp-image-*` copies).
+crates\vi-gpu\src\vi_streamline\abi.rs:1  //! Taken from Darner (`crates/darner-gpu/src/streamline/abi.rs`, GPL-3.0-or-later),
+crates\vi-gpu\src\texheap\spares.rs:5  //! Idea credit: the public fork "larp-dilih" 1.2 (DropItLikeItsHot, commit
+crates\vi-gpu\src\pipeline\make\first.rs:20  //!   Two threads `larp-pipelines-urgent-N` (normal priority, not bound to
+crates\vi-gpu\src\pipeline\make\first.rs:30  //!   as the layer's frame threads, and a third, `larp-pipelines-urgent-blob`,
+crates\vi-gpu\src\pipeline\make\first.rs:52  //! table of `larp-game`'s hooks handed over by the app's hooks, and the
+crates\vi-gpu\src\pipeline\make\first.rs:710          // under `LARP_CORES=fast`, larp-hle's placement.)
+crates\vi-gpu\src\pipeline\make\warm.rs:63              // GIMZZY: every pipeline once; after that only what is used, the
+crates\vi-gpu\src\pipeline\make\warm.rs:104  /// GIMZZY: the card's driver version, from `crate::vendor` at the device.
+crates\vi-game\src\hooks.rs:20  /// (`larp_gpu` `pieces`, `apps/larp` `pieces.rs`): the title functions
+crates\vi-game\src\hooks.rs:373  /// `apps/larp` `copyback.rs` replaces whole (each with its first
+crates\vi-game\src\hooks.rs:1103  /// sound's prepare result (`apps/larp` `hooks.rs` `speech`).
+crates\vi-game\src\hooks.rs:1124      /// GIMZZY: weather and season fixes (sov87/larp-weather-fix).
+crates\vi-game\src\hooks.rs:1191      /// Replaced whole (`apps/larp` `hooks.rs`
+crates\vi-game\src\hooks.rs:1217  /// Dynamic weather progression and seasonal schedule fixes (`apps/larp` `weather.rs`).
+crates\vi-game\src\lib.rs:1  // GIMZZY - modified build, 2026-12-05. SPDX-License-Identifier: GPL-3.0-or-later
+crates\vi-game\src\mips.rs:2  //! functions `apps/larp` `mips.rs` replaces whole (each with its first
+crates\vi-game\src\prompts.rs:1  // Ported from Darner (GPL-3.0); GIMZZY - modified build, 2026-12-05
+crates\vi-game\src\settings.rs:1  // GIMZZY - modified build, 2026-12-05
+crates\vi-game\src\settings.rs:32      /// a part of the output size (`apps/larp` `fsr_render_size`).
+crates\vi-game\src\settings.rs:52      /// GIMZZY: the title's ray-traced shadows and lighting: 0 off, 1 reduced (shadows off), 2 full.
+crates\vi-game\src\settings.rs:54      /// GIMZZY: every quality setting of the title at its highest: 0 default, 1 ultra.
+crates\vi-game\src\settings.rs:56      /// GIMZZY: borderless fullscreen window.
+crates\vi-game\src\settings.rs:58      /// GIMZZY: DLSS multi frame generation unlock on RTX 40.
+crates\vi-game\src\settings.rs:60      /// GIMZZY: load bin/mfg/MFGUnlocker.dll.
+crates\vi-game\src\settings.rs:62      /// GIMZZY: lone bright or dark pixels cleaned from the picture (`larp_gpu::planes`): 0 off, 1 on.
+crates\vi-game\src\settings.rs:68      /// GIMZZY: release unused system memory sooner: 0 auto, 1 off, 2 on.
+crates\vi-game\src\settings.rs:70      /// GIMZZY: keyboard key caps in place of the gamepad button pictures (0 off, 1 on).
+crates\vi-game\src\settings.rs:72      /// GIMZZY: the driving camera's re-centring: 0 title's own, 1 auto, 2 off.
+crates\vi-game\src\settings.rs:74      /// GIMZZY: a `LARP_*` switch set for this run from the file (read at start): the variable, and
+crates\vi-game\src\settings.rs:189      /// GIMZZY: keyboard, controller and driving options.
+crates\vi-game\src\settings.rs:191      /// GIMZZY: switches that are off unless turned on here; read at the next start.
+crates\vi-game\src\settings.rs:193      /// GIMZZY: odds and ends.
+crates\vi-game\src\settings.rs:195      /// GIMZZY: the keys of bindings.ini; no settings of its own.
+crates\vi-game\src\subrender.rs:3  //! in `apps/larp` `subrender.rs`.
+crates\vi-game\src\early_pipelines\b99f876b74d4a77f.txt:3  # (larp_game::early_pipelines). One key per line: the key larp-gpu
+crates\vi-game\src\prompts\font.rs:1  // Ported from Darner (GPL-3.0); GIMZZY - modified build, 2026-12-05
+crates\vi-game\src\prompts\hook.rs:1  // Ported from Darner (GPL-3.0); GIMZZY - modified build, 2026-12-05
+crates\vi-game\src\prompts\hook.rs:93  /// GIMZZY: whether the redrawn icon movie is served (F10 > Keyboard icons); on until said otherwise.
+crates\vi-game\src\prompts\hook.rs:102  /// GIMZZY: whether PlayStation symbols are asked for (read where the hook is placed).
+crates\vi-game\src\prompts\playstation.rs:1  // Ported from Darner (GPL-3.0); GIMZZY - modified build, 2026-12-05
+crates\vi-formats\src\bcpack.rs:37  /// The tables larp ships with (see [`Tables::parse`]).
+crates\vi-formats\src\bcpack.rs:138      /// The tables larp ships with.
+crates\vi-formats\src\bcpack.rs:1618      /// `cargo test --release -p larp-formats bcpack_avx2_speedup -- --ignored --nocapture`.
+crates\vi-formats\src\gfx.rs:1  // Ported from Darner (GPL-3.0); GIMZZY - modified build, 2026-12-05
+crates\vi-formats\src\lib.rs:1  // GIMZZY - modified build, 2026-12-05. SPDX-License-Identifier: GPL-3.0-or-later
+crates\vi-formats\tests\detile_bench.rs:6  //! cargo test --release -p larp-formats --test detile_bench -- --ignored --nocapture
+crates\vi-formats\src\bcpack\avx2.rs:9  //! larp from DropItLikeItsHot e4d8ad75c (`dilih-formats` `bcpack/avx2.rs`).
+crates\vi-core\src\config.rs:50  /// `%LOCALAPPDATA%/larp/<name>` (elsewhere the XDG or home cache).
+crates\vi-core\src\lib.rs:1  // GIMZZY - modified build, 2026-12-05. SPDX-License-Identifier: GPL-3.0-or-later
+crates\vi-core\src\lib.rs:2  //! Shared plumbing for every larp crate and tool.
+crates\vi-core\src\logging.rs:1  // GIMZZY - modified build, 2026-12-05. SPDX-License-Identifier: GPL-3.0-or-later
+crates\vi-core\src\logging.rs:53  /// debug lines of the layer's own crates (every target starting `larp`).
+crates\vi-core\src\pad.rs:1  // Ported from Darner (GPL-3.0); GIMZZY - modified build, 2026-12-05
+crates\vi-core\src\policy.rs:3  //! Everything larp produces from the user's files (converted assets,
+crates\vi-core\src\policy.rs:15      // crates/larp-core -> workspace root
+crates\vi-core\src\policy.rs:33  /// Returns `Ok` only if `path` is outside every larp source tree.
+apps\vi\Cargo.toml:34  # A Tracy profiler client (`larp-tracy`): zones, frame marks, plots and
+apps\vi\Cargo.toml:38  # NVIDIA's Aftermath on Windows (`larp-gpu` `aftermath.rs`, `LARP_AFTERMATH`): built only
+apps\vi\src\agility.rs:14  //! `larp.exe`. vkd3d-proton reads neither export.
+apps\vi\src\defaults.rs:1  //! The proven switch set, on by default for `larp run` (7 Dec).
+apps\vi\src\defaults.rs:30  // GIMZZY: BULK_CORES and the record side's core reserve are opt-in (on a 13900KF they
+apps\vi\src\defaults.rs:42      // GIMZZY: the menu waits only for what earlier runs drew; the rest is made later.
+apps\vi\src\defaults.rs:72      // GIMZZY 3.1: only the priority half of the record side (DILIH 55b60ca); no cores are reserved.
+apps\vi\src\display_mode.rs:4  //! Ported from Darner (`apps/darner/src/native_1440p.rs`, `display_mode`,
+apps\vi\src\display_mode.rs:108          // `hooks` `backbuffer_budget_for` (larp's): two buffers of the
+apps\vi\src\effects.rs:1  //! Two of ZiZc3's VI-Patch effects (github.com/ZiZc3/VI-Patch), as Darner ports them
+apps\vi\src\effects.rs:2  //! (`darner-loader`'s `vi_patch`, GPL-3.0): no vignette when aiming or moving fast
+apps\vi\src\main.rs:1  // GIMZZY - modified build, 2026-12-05. SPDX-License-Identifier: GPL-3.0-or-later
+apps\vi\src\main.rs:2  //! `larp`: the command-line front end.
+apps\vi\src\main.rs:135      /// (`larp-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2 needs
+apps\vi\src\main.rs:247  /// Parses the diagnostic null-slot override. Trim shell-added whitespace, as other LARP switches do.
+apps\vi\src\mips.rs:1695              // object can be asked for (after the cnf-source-2026-12-06e
+apps\vi\src\mips.rs:1696              // drop, larp-dilih, GPL-3.0-or-later; our own code).
+apps\vi\src\mips.rs:2427      // After the cnf-source-2026-12-06e drop (larp-dilih, GPL-3.0-or-later;
+apps\vi\src\run.rs:1  // GIMZZY - modified build, 2026-12-05
+apps\vi\src\run.rs:136      // GIMZZY: F10 > Misc > Intro video keeps the intro the launcher would skip. After the settings,
+apps\vi\src\run.rs:206      // the join's entry hook (larp-hle joinwake.rs).
+apps\vi\src\run.rs:215      // nothing (sov87/larp-weather-fix).
+apps\vi\src\run.rs:277  /// the title's gamepad button prompts (both ported from Darner).
+apps\vi\src\run.rs:281      // GIMZZY: the keyboard bindings of bindings.ini (the newer path), else the older LARP_KEYBOARD=1 one.
+apps\vi\src\run.rs:599  /// by writing to address 0 (`+0x23cf683`, which reads as a crash); larp
+apps\vi\src\run.rs:602  /// VIctory-NVIDIA every run on an RTX 5060 Laptop that ended at
+apps\vi\src\weather.rs:1  // GIMZZY: taken from github.com/sov87/larp-weather-fix (commit 4a675df, GPL-3.0-or-later), replacing
+
+Serialized compatibility identities
+Existing caches retain their byte-level format signatures and identity labels.
+VSH1, VICBLOB1, VICPSHD1, VICPIPE1 and LDSR remain format identifiers.
+The DirectStorage header, unavailable-pipeline sentinel, BCPack correction identity and virtual gamepad prefix retain their original bytes.
+Legacy environment names are accepted only at the compatibility boundary.
+The shader cache compatibility table restores original fingerprint input only when the current source exactly matches the reviewed Vi rename.
+Any later edit of a participating source falls back to its own bytes, invalidating affected translations normally.

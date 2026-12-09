@@ -1,3 +1,4 @@
+# Prior modification notice in COPYING-NOTICES.txt.
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*"]
@@ -11,16 +12,17 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-larp-core = { path = "crates/larp-core" }
-larp-pe = { path = "crates/larp-pe" }
-larp-loader = { path = "crates/larp-loader" }
-larp-hle = { path = "crates/larp-hle" }
-larp-gpu = { path = "crates/larp-gpu" }
-larp-shader = { path = "crates/larp-shader" }
-larp-formats = { path = "crates/larp-formats" }
-larp-pipeline = { path = "crates/larp-pipeline" }
-larp-game = { path = "crates/larp-game" }
-larp-tracy = { path = "crates/larp-tracy" }
+vi-core = { path = "crates/vi-core" }
+vi-pe = { path = "crates/vi-pe" }
+vi-loader = { path = "crates/vi-loader" }
+vi-hle = { path = "crates/vi-hle" }
+vi-gpu = { path = "crates/vi-gpu" }
+vi-shader = { path = "crates/vi-shader" }
+vi-formats = { path = "crates/vi-formats" }
+vi-pipeline = { path = "crates/vi-pipeline" }
+vi-game = { path = "crates/vi-game" }
+vi-tracy = { path = "crates/vi-tracy" }
+vi-simd = { path = "crates/vi-simd" }
 
 # External crates
 anyhow = "1.0.104"
@@ -65,18 +67,18 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
-# Across crates: every title call enters `larp-hle` and crosses into
-# `larp-gpu`, and without this nothing is inlined over that line.
+# Across crates: every title call enters `vi-hle` and crosses into
+# `vi-gpu`, and without this nothing is inlined over that line.
 lto = "thin"
 
 # The development build: release code generation plus the `diagnostics`
-# feature (`cargo build --profile diag -p larp --features diagnostics`),
+# feature (`cargo build --profile diag -p vi --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"
 
 # The profiling build: release code generation plus the `tracy` feature
-# (`cargo build --profile tracy -p larp --features tracy`), in its own
+# (`cargo build --profile tracy -p vi --features tracy`), in its own
 # folder beside release and diag.
 [profile.tracy]
 inherits = "release"

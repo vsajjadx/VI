@@ -1,0 +1,43 @@
+[package]
+name = "vi"
+description = "Command-line front end: inspect, census, convert, run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vi-core.workspace = true
+vi-pe.workspace = true
+vi-loader.workspace = true
+vi-hle.workspace = true
+vi-shader = { workspace = true, features = ["host"] }
+vi-game.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+memchr.workspace = true
+clap.workspace = true
+walkdir.workspace = true
+vi-tracy.workspace = true
+tracing.workspace = true
+
+[features]
+# Debug-level logs and the debugging switches (frame capture, stack dumps,
+# the host debug layer, scripted keys). Off in a plain release build.
+diagnostics = [
+    "vi-core/diagnostics",
+    "vi-hle/diagnostics",
+    "vi-loader/diagnostics",
+    "vi-shader/diagnostics",
+]
+# A Tracy profiler client (`vi-tracy`): zones, frame marks, plots and
+# thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
+# release and diag builds.
+tracy = ["vi-tracy/tracy"]
+# NVIDIA's Aftermath on Windows (`vi-gpu` `aftermath.rs`, `VI_AFTERMATH`): built only
+# when asked for (`--features aftermath`).
+aftermath = ["vi-hle/aftermath"]
+
+[lints]
+workspace = true

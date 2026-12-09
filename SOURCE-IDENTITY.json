@@ -1,0 +1,16 @@
+{
+  "distribution_version": "1.2.6.2",
+  "distribution_tag": "v1.2.6.2",
+  "engine_source_tree": "6047d988939b711551e28fb09bdd5c6730a7c84c",
+  "launcher_source_tree": "a50355f177c9eb13f78c101a7785ce6c74f272e2",
+  "source_files": 585,
+  "source_bytes_preserved": true,
+  "engine_sha256": "6f138076c55406ddd36ce569108e3b71ab8dde3223a5e8c028408e54b56da4d7",
+  "engine_component_version": "0.1.0",
+  "launcher_component_version": "1.2.4.2",
+  "canonical_icon_sha256": "53d2a45bdc8581e5c91d7b3e6099ed4f7701a3f2afb706bc597d408b6dd014a6",
+  "note": "The source snapshots record the verified local development lineage; the public release commit integrates them onto the existing repository history. Each engine/launcher subtree matches its respective verified source snapshot.",
+  "canonical_source_snapshot": "b7aa9033b3c0fde2b447c19bfeed4344fd261cf1",
+  "engine_build_source_snapshot": "434c2d5fa22e4748ba0e3109dcf673fe14d48b4d",
+  "launcher_build_source_snapshot": "b7aa9033b3c0fde2b447c19bfeed4344fd261cf1"
+}

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -102,7 +102,7 @@ internal static class ViGameBooster
         var samples=new List<Sample>();
         var requested=new List<Sample>();
         try {
-            if(progress!=null)progress("VI Game Booster: checking background CPU and RAM...");
+            if(progress!=null)progress("Vi Game Booster: checking background CPU and RAM...");
             samples=Snapshot(browsers,media,stores);
             Thread.Sleep(350);
             double elapsed=Math.Max(1.0,timer.Elapsed.TotalMilliseconds);
@@ -130,14 +130,14 @@ internal static class ViGameBooster
             var wait=Stopwatch.StartNew();
             while(requested.Any(Same)&&wait.ElapsedMilliseconds<2500)Thread.Sleep(100);
             foreach(var s in requested)messages.Add(s.Name+" PID "+s.Process.Id+": "+(Same(s)?"still running; no forced close":"closed"));
-            if(progress!=null)progress("VI Game Booster: "+requested.Count+" close request(s); continuing with pipeline preparation.");
+            if(progress!=null)progress("Vi Game Booster: "+requested.Count+" close request(s); continuing with pipeline preparation.");
         }catch(Exception e){messages.Add("Booster skipped remaining work: "+e.GetType().Name+": "+e.Message);}
         finally{
             foreach(var s in samples)s.Process.Dispose();
             try{
                 Directory.CreateDirectory(logDirectory);
                 File.WriteAllLines(Path.Combine(logDirectory,"vi-booster-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")+".log"),
-                    new[]{"VI Game Booster (normal close only)","Selected: "+String.Join(", ",Plan(browsers,media,stores))}.Concat(messages),Encoding.UTF8);
+                    new[]{"Vi Game Booster (normal close only)","Selected: "+String.Join(", ",Plan(browsers,media,stores))}.Concat(messages),Encoding.UTF8);
             }catch{}
         }
     }

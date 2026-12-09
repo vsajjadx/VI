@@ -70,7 +70,7 @@
 // Slots, bounds and dead writes:
 // - each entry of a table's list (t252, at ((ud + K) >> 5) << 2) is read once, at the start (tl_<table>_<K>), with
 //   no bound: the offset is below 2^29. The console loads each descriptor once into scalar registers (s_load at
-//   the program's start, and table 0 +0x1240 once); the list does not change within a dispatch (larp-gpu
+//   the program's start, and table 0 +0x1240 once); the list does not change within a dispatch (vi-gpu
 //   draw.rs, table_lists);
 // - each shift of a slot (t253) keeps min(e, 2097151) (a root view of the layer's); the min(.., 2147483584) after
 //   it goes: min(e, 2097151) << 2 is at most 8388604;
@@ -125,7 +125,7 @@ void comp_main()
     uint _73 = _76 % 8u;
     uint _78 = (_76 / 8u) % 8u;
     uint _79 = _55.y;
-    // Each entry of table 1's list read once (the list does not change within a dispatch: larp-gpu
+    // Each entry of table 1's list read once (the list does not change within a dispatch: vi-gpu
     // draw.rs, table_lists): tl_<table>_<byte offset of the descriptor>.
     uint tl_1_0 = table_lists.Load((_79 >> 5u) << 2u);
     uint tl_1_32 = table_lists.Load(((_79 + 32u) >> 5u) << 2u);
@@ -150,7 +150,7 @@ void comp_main()
     uint _132 = asuint(_130.x);
     uint _134 = asuint(_130.y);
     uint _135 = _55.x;
-    // Each entry of table 0's list read once (the list does not change within a dispatch: larp-gpu
+    // Each entry of table 0's list read once (the list does not change within a dispatch: vi-gpu
     // draw.rs, table_lists): tl_<table>_<byte offset of the descriptor>.
     uint tl_0_768 = table_lists.Load(((_135 + 768u) >> 5u) << 2u);
     uint tl_0_3520 = table_lists.Load(((_135 + 3520u) >> 5u) << 2u);
@@ -405,7 +405,8 @@ void comp_main()
     uint _1050 = ((((_1008 > 2139095040u) ? (((_1008 >> 13u) & 1023u) | 32256u) : ((_1008 < 947912704u) ? (_1027 + (((_1026 >> _1028) & 1u) & (uint((_1026 & ((1u << _1028) - 1u)) != 0u) | (_1027 & 1u)))) : ((_1008 == 2139095040u) ? 31744u : ((_1014 >= 31744u) ? 31744u : _1014)))) | ((_924 >> 16u) & 32768u)) & 65535u) << 16u;
     uint _1052 = _925 ? (((_925 ? ((_938 & 4294901760u) | ((((_951 > 2139095040u) ? (((_951 >> 13u) & 1023u) | 32256u) : ((_951 < 947912704u) ? (_978 + (((_977 >> _979) & 1u) & (uint((_977 & ((1u << _979) - 1u)) != 0u) | (_978 & 1u)))) : ((_951 == 2139095040u) ? 31744u : ((_959 >= 31744u) ? 31744u : _959)))) | ((_938 >> 16u) & 32768u)) & 65535u)) : _938) & 65535u) | _1050) : _938;
     uint _1055 = _925 ? uint(asfloat(_925 ? asuint(_943) : _177)) : _177;
-    uint _1068 = ((_925 ? ((3u < _1055) ? 3u : _1055) : _177) << 6u) | (_925 ? uint(asfloat(_925 ? asuint(mad(63.0f, asfloat(_925 ? asuint(sqrt(asfloat(_938))) : _928), 0.5f)) : _928)) : _928);
+    uint _1068 = ((_925 ? 0u /* vi: class 0 (was min(3, _1055)): the light draws read the output as plain visibility; the tracers' writes keep theirs */ : _177) << 6u) | (_925 ? uint(asfloat(_925 ? asuint(mad(63.0f, asfloat(_925 ? asuint(sqrt(asfloat(_938))) : _928), 0.5f)) : _928)) : _928);
+    _1068 = uint(mad(255.0f, saturate(asfloat(_938)), 0.5f)); // vi: the output as plain visibility round(255 v) from the linear value (v may pass 1 where the eight reads sum; the packed code would carry into the class bits): the light draws read it so, and so the tracers' history
     uint _1069 = _925 ? _1068 : _73;
     uint _1072 = _925 ? ((_78 + (_925 ? (_73 << 3u) : _482)) << 2u) : _928;
     uint _1074 = _925 ? (_327 + _78) : _482;
@@ -1550,7 +1551,8 @@ void comp_main()
     uint _5349 = _4913 ? asuint(_5347) : _4852;
     precise float _5355 = 0.5f + asfloat(_1102 ? (_4850 ? _1074 : (_1102 ? asuint((_4837 || (_4843 == 0.0f)) ? 0.0f : _4844) : _4805)) : _4805);
     uint _5369 = _1102 ? ((_925 ? false : (0.0f == asfloat(_4824))) ? 0u : (_1102 ? uint(asfloat(_1102 ? asuint(_5355) : _5349)) : _5349)) : _5349;
-    uint _5377 = ((_1102 ? ((3u < _5369) ? 3u : _5369) : _5349) << 6u) | (_1102 ? uint(asfloat(_1102 ? asuint(mad(63.0f, asfloat(_1102 ? asuint(sqrt(asfloat(_5349))) : _5303), 0.5f)) : _5303)) : _5303);
+    uint _5377 = ((_1102 ? 0u /* vi: class 0 (was min(3, _5369)): the light draws read the output as plain visibility; the tracers' writes keep theirs */ : _5349) << 6u) | (_1102 ? uint(asfloat(_1102 ? asuint(mad(63.0f, asfloat(_1102 ? asuint(sqrt(asfloat(_5349))) : _5303), 0.5f)) : _5303)) : _5303);
+    _5377 = uint(mad(255.0f, saturate(asfloat(_5349)), 0.5f)); // vi: the output as plain visibility round(255 v) from the linear value (v may pass 1 where the eight reads sum; the packed code would carry into the class bits): the light draws read it so, and so the tracers' history
     if (_1102)
     {
         heap_RWTexture2D_float4(min(tl_1_288, 999999u))[uint2(_1102 ? (_328 + _1078) : _328, _1102 ? (_1077 + _1079) : _5349)] = float4(asfloat(_1102 ? _5377 : _5303), asfloat(_1102 ? _5377 : _1079), asfloat(_1102 ? _5377 : _1078), asfloat(_1102 ? _5377 : _1077));
