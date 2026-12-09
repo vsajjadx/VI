@@ -83,7 +83,7 @@ pub(crate) struct HeapDesc {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ResourceDesc {
     dimension: u32,
     alignment: u64,
@@ -159,7 +159,55 @@ pub(crate) fn element(format: u32) -> Option<(u64, u64)> {
 /// A texture's layout in console memory, as the console's layout library
 /// gives it (`vi-hle`'s `xg` serves the same): the description's
 /// layout field is `0x100 | swizzle mode`, 1 linear, 0 the library's pick.
-pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
+// OceanDrive v0.9.23's bounded immutable descriptor-keyed layout cache,
+// adapted to VI's existing layout calculator. Never cache pixels, addresses,
+// GPU resources or fences. The typed key compares every field, not padding.
+type LayoutValue = Option<std::sync::Arc<texture::Texture>>;
+const LAYOUT_SLOTS: usize = 64;
+
+struct TextureLayoutCache {
+    entries: [Option<(ResourceDesc, LayoutValue)>; LAYOUT_SLOTS],
+}
+
+impl TextureLayoutCache {
+    const fn new() -> Self {
+        Self { entries: [const { None }; LAYOUT_SLOTS] }
+    }
+
+    fn slot(desc: &ResourceDesc) -> usize {
+        use std::hash::BuildHasher;
+        // A collision only replaces an entry: a full descriptor comparison
+        // is always required before reuse.
+        (crate::host::FastHash::default().hash_one(desc) as usize) & (LAYOUT_SLOTS - 1)
+    }
+
+    fn get(&mut self, desc: &ResourceDesc) -> LayoutValue {
+        let slot = Self::slot(desc);
+        if let Some((key, value)) = &self.entries[slot]
+            && key == desc
+        {
+            return value.clone();
+        }
+        let value = texture_layout_uncached(desc).map(std::sync::Arc::new);
+        self.entries[slot] = Some((*desc, value.clone()));
+        value
+    }
+}
+
+pub(crate) fn texture_layout(desc: &ResourceDesc) -> LayoutValue {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("VI_TEXTURE_LAYOUT_CACHE").map_or(true, |v| v.trim() != "0")) {
+        return texture_layout_uncached(desc).map(std::sync::Arc::new);
+    }
+    thread_local! {
+        static CACHE: std::cell::RefCell<TextureLayoutCache> = const {
+            std::cell::RefCell::new(TextureLayoutCache::new())
+        };
+    }
+    CACHE.with(|cache| cache.borrow_mut().get(desc))
+}
+
+fn texture_layout_uncached(desc: &ResourceDesc) -> Option<texture::Texture> {
     use texture::{Dimension, Swizzle, TextureDesc};
     const TEXTURE_1D: u32 = 2;
     const TEXTURE_2D: u32 = 3;
@@ -3401,3 +3449,50 @@ static RESOURCE_FUNCTIONS: Table<32> = {
     f[14] = heap_properties as *const (); // 0x70
     Table(f)
 };
+
+#[cfg(test)]
+mod texture_layout_cache_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn desc() -> ResourceDesc {
+        ResourceDesc {
+            dimension: 3, alignment: 0, width: 512, height: 256, depth_or_array_size: 1,
+            mip_levels: 8, format: 28, sample_count: 1, sample_quality: 0, layout: 0, flags: 0,
+        }
+    }
+
+    #[test]
+    fn layout_cache_matches_uncached_for_formats_planes_swizzles_and_eviction() {
+        let mut cache = TextureLayoutCache::new();
+        for width in [1, 17, 128, 512, 1024] {
+            for format in [28, 45, 70, 77, 95, 98, 118, 999] {
+                for flags in [0, 1, 2, 4] {
+                    for layout in [0, 1, 0x104, 0x119, 999] {
+                        let d = ResourceDesc { width, format, flags, layout, mip_levels: 1, ..desc() };
+                        let expected = texture_layout_uncached(&d);
+                        assert_eq!(cache.get(&d).as_deref(), expected.as_ref(), "{d:?}");
+                        assert_eq!(cache.get(&d).as_deref(), expected.as_ref(), "{d:?}");
+                    }
+                }
+            }
+        }
+        assert!(cache.entries.iter().flatten().count() <= LAYOUT_SLOTS);
+    }
+
+    #[test]
+    fn identical_layout_reuses_arc_and_collision_never_reuses_wrong_descriptor() {
+        let mut cache = TextureLayoutCache::new();
+        let d = desc();
+        let a = cache.get(&d).unwrap();
+        assert!(Arc::ptr_eq(&a, &cache.get(&d).unwrap()));
+        let collision = (513..5000).map(|width| ResourceDesc { width, ..d })
+            .find(|other| TextureLayoutCache::slot(other) == TextureLayoutCache::slot(&d)).unwrap();
+        assert_eq!(cache.get(&collision).as_deref(), texture_layout_uncached(&collision).as_ref());
+        assert_eq!(cache.get(&d).as_deref(), Some(a.as_ref()));
+        let invalid = ResourceDesc { dimension: 1, ..d };
+        assert!(cache.get(&invalid).is_none());
+        assert!(cache.get(&invalid).is_none());
+        assert!(cache.entries[TextureLayoutCache::slot(&invalid)].as_ref().is_some_and(|(key, value)| *key == invalid && value.is_none()));
+    }
+}
