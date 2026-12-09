@@ -561,6 +561,10 @@ fn lay_out(
             return Err(Why::NoHeap);
         };
         crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
+        // A placed resource inherits the heap priority. Keep only heaps
+        // containing hot render targets/depth surfaces at HIGH priority.
+        let hot = there.iter().any(|p| crate::residency::hot_texture(ones[p.2].desc.Flags.0 as u32));
+        crate::residency::alias_pool(&host.device, &heap, hot);
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
         held += desc.SizeInBytes;
         heaps.push(heap);

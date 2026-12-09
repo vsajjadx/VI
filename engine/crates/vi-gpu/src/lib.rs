@@ -44,6 +44,7 @@ mod memman;
 // `VI_HEAP_TRACK=report`: the release build's global allocator, counted when on.
 mod heaptrack;
 mod poolheap;
+mod residency;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
