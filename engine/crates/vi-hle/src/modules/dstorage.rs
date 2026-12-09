@@ -27,7 +27,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
@@ -157,11 +157,13 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         tracing::warn!(path = name, %error, "dstorage: opening a file failed");
         return from_win32(&error);
     }
-    tracing::debug!(path = name, iid = iid_text(iid), "dstorage: file opened");
+
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let id = store::FileId::of(&name, &file);
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, id, name: name.into() });
+    let seeks = if parallel_reads_enabled() { seek_penalty(&file) } else { None };
+    tracing::debug!(path = name, iid = iid_text(iid), seek_penalty = ?seeks, "dstorage: file opened");
+    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(file, seeks, id, name.into()));
     put(out, file)
 }
 
@@ -275,11 +277,121 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 struct File {
     file: std::fs::File,
+    // Independent synchronous handles avoid serializing SSD archive reads.
+    // The original handle remains the fallback for rotating/unknown drives.
+    readers: Mutex<Vec<std::fs::File>>,
+    no_readers: AtomicBool,
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
     /// The path as the title gave it (the prefetch list's key).
     name: Box<str>,
+}
+
+const MAX_IDLE_READERS: usize = 8;
+
+fn parallel_reads_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VI_STORAGE_PARALLEL_READS").map_or(true, |v| v.trim() != "0"))
+}
+
+impl File {
+    fn new(file: std::fs::File, seeks: Option<bool>, id: Option<store::FileId>, name: Box<str>) -> Self {
+        Self {
+            file,
+            readers: Mutex::new(Vec::new()),
+            no_readers: AtomicBool::new(seeks != Some(false)),
+            id,
+            name,
+        }
+    }
+
+    fn reader(&self) -> Option<std::fs::File> {
+        if let Some(reader) = self.readers.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+            return Some(reader);
+        }
+        if self.no_readers.load(Ordering::Relaxed) {
+            return None;
+        }
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, ReOpenFile};
+        const GENERIC_READ: u32 = 0x8000_0000;
+        // SAFETY: the live read-only handle identifies the same underlying file;
+        // the newly opened handle belongs exclusively to this caller.
+        let handle = unsafe { ReOpenFile(self.file.as_raw_handle(), GENERIC_READ, FILE_SHARE_READ, 0) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            if !self.no_readers.swap(true, Ordering::Relaxed) {
+                tracing::debug!(error = %std::io::Error::last_os_error(), "dstorage: independent read handle unavailable; using original");
+            }
+            return None;
+        }
+        // SAFETY: successful ReOpenFile returned a separately owned handle.
+        Some(unsafe { std::fs::File::from_raw_handle(handle) })
+    }
+
+    fn return_reader(&self, reader: std::fs::File) {
+        let mut readers = self.readers.lock().unwrap_or_else(|e| e.into_inner());
+        if readers.len() < MAX_IDLE_READERS {
+            readers.push(reader);
+        }
+    }
+}
+
+// Adapted from LARP #3951 via MiniXS v2.1.1-rc.2.
+// Only a positively identified non-seeking volume enables parallel reads.
+fn seek_penalty(file: &std::fs::File) -> Option<bool> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW, OPEN_EXISTING, VOLUME_NAME_GUID,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{
+        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+        STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+    };
+    let mut path = vec![0u16; 512];
+    loop {
+        // SAFETY: the live handle and a writable UTF-16 buffer of the supplied length.
+        let n = unsafe {
+            GetFinalPathNameByHandleW(file.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, VOLUME_NAME_GUID)
+        } as usize;
+        match n {
+            0 => return None,
+            n if n >= path.len() && n < 32768 => path.resize(n + 1, 0),
+            n if n >= path.len() => return None,
+            n => break path.truncate(n),
+        }
+    }
+    // The prefix is \\?\Volume{...}\; open the volume without the last slash.
+    let end = path.iter().enumerate().filter(|&(_, &c)| c == u16::from(b'\\')).nth(3)?.0;
+    path.truncate(end);
+    path.push(0);
+    // SAFETY: NUL-terminated volume name, no read or write access requested.
+    let handle = unsafe {
+        CreateFileW(path.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
+    };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: the returned volume handle is newly owned.
+    let volume = unsafe { std::fs::File::from_raw_handle(handle) };
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut answer = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+    let mut size = 0u32;
+    // SAFETY: synchronous query; the input and output buffers are correctly sized.
+    let ok = unsafe {
+        DeviceIoControl(
+            volume.as_raw_handle(), IOCTL_STORAGE_QUERY_PROPERTY,
+            (&raw const query).cast(), size_of_val(&query) as u32,
+            (&raw mut answer).cast(), size_of_val(&answer) as u32,
+            &mut size, std::ptr::null_mut(),
+        )
+    };
+    (ok != 0 && size as usize >= size_of_val(&answer)).then_some(answer.IncursSeekPenalty)
 }
 
 static FILE_VTABLE: Methods<8> = Methods([
@@ -1280,7 +1392,8 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     }
     // SAFETY: a file object we created; the title keeps it open.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
-    let file = &state.file;
+    let reader = state.reader();
+    let file = reader.as_ref().unwrap_or(&state.file);
     let mut done = 0;
     let result = loop {
         if done == out.len() {
@@ -1292,6 +1405,9 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
             Err(error) => break Err(from_win32(&error)),
         }
     };
+    if let Some(reader) = reader {
+        state.return_reader(reader);
+    }
     if result.is_ok() && prefetch::active() {
         prefetch::on_read(&state.name, request.offset, out.len() as u64);
     }
@@ -1419,5 +1535,45 @@ mod priority_tests {
         lanes.finish(&realtime, Ok(()));
         let remaining = lanes.start().expect("remaining high-priority read");
         assert_eq!(remaining.lane, 2);
+    }
+}
+
+#[cfg(test)]
+mod reader_pool_tests {
+    use super::*;
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn known_ssd_reopens_independent_handles_and_preserves_bytes() {
+        let path = std::env::temp_dir().join(format!("vi-readers-{}.bin", std::process::id()));
+        let mut writer = OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+        let data: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+        writer.write_all(&data).unwrap();
+        drop(writer);
+        let file = OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        let archive = File::new(file, Some(false), None, "test".into());
+        let a = archive.reader().expect("first independent handle");
+        let b = archive.reader().expect("second independent handle");
+        assert_ne!(a.as_raw_handle(), b.as_raw_handle());
+        let (left, right) = std::thread::scope(|s| {
+            let one = s.spawn(|| { let mut buf = [0u8; 128]; a.seek_read(&mut buf, 19).unwrap(); buf });
+            let two = s.spawn(|| { let mut buf = [0u8; 128]; b.seek_read(&mut buf, 2001).unwrap(); buf });
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        assert_eq!(&left[..], &data[19..147]);
+        assert_eq!(&right[..], &data[2001..2129]);
+        let reused = a.as_raw_handle();
+        archive.return_reader(b);
+        archive.return_reader(a);
+        assert_eq!(archive.reader().unwrap().as_raw_handle(), reused);
+        drop(archive);
+        for seeks in [Some(true), None] {
+            let file = OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+            let archive = File::new(file, seeks, None, "test".into());
+            assert!(archive.reader().is_none());
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }
