@@ -9599,6 +9599,13 @@ impl Host {
         // close that would send them up has not come or comes later. Its
         // bytes as they are now go up ahead of this submission, as the
         // console's GPU reads them when the list runs.
+        // Port of LARP's a7b86188: identical objects need only one upload
+        // ahead of all lists in this submission. Hold Arc identities until
+        // the pass ends, and retry objects whose first use had no copy yet.
+        // VI_SUBMIT_DEDUP=0 restores the previous behavior for A/B tests.
+        static DEDUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let dedup = *DEDUP.get_or_init(|| std::env::var("VI_SUBMIT_DEDUP").map_or(true, |v| v.trim() != "0"));
+        let mut sent_objects = std::collections::HashMap::new();
         for l in runs.iter() {
             // Diagnostics: the list's uses of textures against the title's
             // barriers, in the order of submission.
@@ -9606,9 +9613,16 @@ impl Host {
             crate::barriers::submitted(l);
             let used = l.take_open_uses();
             for object in used.iter().filter(|o| o.in_class()) {
+                let key = std::sync::Arc::as_ptr(object);
+                if dedup && sent_objects.contains_key(&key) {
+                    continue;
+                }
                 crate::bufobj::lock_event(object);
                 if matches!(crate::shadow::object_written(object), crate::bufobj::Closed::Sent) {
                     crate::bufobj::sent_at_submission(object.len as u64);
+                    if dedup {
+                        let _ = sent_objects.insert(key, object.clone());
+                    }
                 }
             }
             #[cfg(feature = "diagnostics")]
