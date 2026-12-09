@@ -1480,7 +1480,7 @@ internal sealed class ViLauncher : Form
         cache.Controls.Add(tools,0,1);outer.Controls.Add(cache,0,2);
         AddGroup(outer,3,"MEMORY & FRAME PACING","VI_NO_TEARING","VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB","VI_PIPELINE_WAIT_MS","VI_PRELOAD_THREADS","VI_NATIVE_async_compute_enabled","VI_NATIVE_transfer_queues_enabled");
         var perf=Section("ENGINE OPTIMIZATIONS");var grid=SettingsList();int row=0;
-        foreach(string key in new[]{"VI_HEAP_AHEAD","VI_COPY_SLABS","VI_ONE_MAKER","VI_BUFFER_AHEAD","VI_TEXTURE_AT_CACHE","VI_COPY_MEMO","VI_DYNAMIC_DEPTH_BIAS","VI_SETTLE_AT_PRESENT","VI_CULL_FIRST","VI_KEEP_DRAWN_PIPELINES","VI_KEEP_WORLD_LOAD","VI_QUAD_PREWARM","VI_KEPT_MIPS_MB","VI_SUBRENDER_WORKERS","VI_COMPUTE_QUEUE","VI_CARD_TIMES"})ListExtra(grid,row++,key);
+        foreach(string key in new[]{"VI_HEAP_AHEAD","VI_COPY_SLABS","VI_ONE_MAKER","VI_BUFFER_AHEAD","VI_TEXTURE_AT_CACHE","VI_COPY_MEMO","VI_DYNAMIC_DEPTH_BIAS","VI_SETTLE_AT_PRESENT","VI_CULL_FIRST","VI_KEEP_DRAWN_PIPELINES","VI_KEEP_WORLD_LOAD","VI_QUAD_PREWARM","VI_KEPT_MIPS_MB","VI_SUBRENDER_WORKERS","VI_COMPUTE_QUEUE","VI_COMPUTE_WAITS","VI_CARD_TIMES"})ListExtra(grid,row++,key);
         if(ViRuntime.HasNvidia)ListExtra(grid,row++,"VI_DRIVER_CACHE_TRIM");
         if(!ViRuntime.Hardware.Known||ViRuntime.Hardware.Wave32)ListExtra(grid,row++,"VI_TILE_ALLOC_PATCH");
         if(ViRuntime.HasNvidia&&(!ViRuntime.Hardware.Known||!ViRuntime.Hardware.Upload))ListExtra(grid,row++,"VI_NATIVE_nvapi_cvv");
