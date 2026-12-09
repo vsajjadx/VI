@@ -124,7 +124,7 @@ internal sealed class ViOptionSpec
         Toggle("VI_FULLSCREEN","Borderless fullscreen","Display",true,false,"Native display mode."),
         new ViOptionSpec("VI_DLSS_PRESET","DLSS model","Display","default","default","Native NGX preset.","default","Default","k","K","j","J","m","M","l","L"),
         new ViOptionSpec("VI_MOUSE_CAPTURE","Input source","Input","auto","auto","Select native automatic input, mouse and keyboard, or controller.","auto","Auto","1","Mouse + keyboard","0","Controller"),
-        new ViOptionSpec("VI_WHEEL_MODE","Mouse wheel","Input","weapon","weapon","Vi scroll opens the weapon wheel; Native uses original cycling.","weapon","Vi weapon wheel","native","Native cycling"),
+        new ViOptionSpec("VI_WHEEL_MODE","Mouse wheel","Input","weapon","weapon","Vi scroll opens the weapon wheel; Native uses configured wheel bindings.","weapon","Vi weapon wheel","native","Native bindings"),
         new ViOptionSpec("VI_EXPOSURE","Exposure","Lighting","0.0","0.0","Native exposure; no extra lighting effect.","-2.0","-2 EV","-1.5","-1.5 EV","-1.0","-1 EV","-0.75","-0.75 EV","-0.5","-0.5 EV","-0.25","-0.25 EV","0.0","Default","+0.25","+0.25 EV","+0.5","+0.5 EV","+0.75","+0.75 EV","+1.0","+1 EV","+1.5","+1.5 EV","+2.0","+2 EV","default","Game default"),
         new ViOptionSpec("VI_TEXTURE_DETAIL","Texture detail","Lighting","full","full","Native streamed texture detail.","full","Full","1 level down","One level down","2 levels down","Two levels down","default","Game default"),
         new ViOptionSpec("VI_REFLEX","NVIDIA Reflex","Performance","boost","on","Native NVIDIA latency mode.","off","Off","on","On","boost","Boost","default","Game default"),
@@ -447,6 +447,7 @@ internal sealed class ViSettings
 
 
 internal static class ViRuntime {
+    internal const int MouseBindingSlots=4;
     private const string TitleExe="game_scarlett_master.exe";
     private static readonly string Root=AppDomain.CurrentDomain.BaseDirectory;
     internal static string ProfileOverride;
@@ -888,7 +889,7 @@ internal static class ViRuntime {
             var parts=item.Split(':');int k;int[] keys;
             if(parts.Length!=2||!Int32.TryParse(parts[0],NumberStyles.None,CultureInfo.InvariantCulture,out k)||k<=0||k>255||
                new[]{0x70,0x71,0x72,0x74,0x75,0x76,0x77,0x78,0x79,0x7a}.Contains(k)||!seen.Add(k)||
-               !result.TryGetValue(parts[1],out keys)||keys.Length>=3)return null;
+               !result.TryGetValue(parts[1],out keys)||keys.Length>=MouseBindingSlots)return null;
             result[parts[1]]=keys.Concat(new[]{k}).ToArray();
         }
         return result;
@@ -1045,7 +1046,7 @@ internal static class ViRuntime {
     }
 
     private static readonly HashSet<string> NativeSettingsKeys=new HashSet<string>(new[]{"aim_vignette","alpha_transmission","async_compute_enabled","bulk_cores","bvh_quality","compile_async","core_reserve","damage_models_enabled","decal_quality","decoration_texture_shift","deepsurface_quality","desired_fps","directional_screen_space_shadow_quality","directional_shadow_quality","dlss_mfg_unlock","dlss_model","ds_lightbar","ds_triggers","even_pacing","exposure","fg_dilated","fg_jittered","first_person","frame_generation","frame_generator","frame_rate","fullscreen","fur_display_quality","gamma","global_illumination_quality","graphics","graphics_quality_preset","grass_lod","hair_gpu_memory_budget","hair_simulation_quality","hdr","heap_ahead","imposter_quality","intro_video","kept_mips","key_icons","lens_flare","lens_flares_screen_res_div_exponent","lighting_quality","local_shadow_quality","luma_sharpen","map_msaa","memory_saver","menu_background","menu_color","mfg_unlocker","mirror_quality","motion_blur","motion_blur_limit","motion_blur_scale","mouse_capture","no_vignette","object_detail_distance","particle_quality","people_props_texture_limit","people_texture_limit","pom_quality","ray_tracing","reflection_quality","reflex","reflex_limit","resolution","rt_directional_shadows","rt_dynamic_shadows","rt_fast_trace","rt_local_shadows","rt_lod_light_shadows","rt_struct_cache","scaling_mode","shadow_alpha_shadow_quality","shadow_alpha_tinted_shadows","shadow_grass_shadows","shadow_long_shadows","shadow_particle_shadows","shadow_soft_shadows","sharpen_intensity","skip_game_taa","small_cull_threshold","speckle_filter","ssro_sample_count","subsurface_scatter_quality","sync_interval","taa","tessellation","texture_cache","texture_detail","texture_distance_all","texture_distance_buildings","texture_distance_distant","texture_distance_far_1","texture_distance_far_2","texture_distance_far_3","texture_distance_far_4","texture_distance_hd_models","texture_distance_high_mat","texture_distance_lone_hd","texture_distance_low_mat","texture_distance_medium_mat","texture_distance_objects","texture_level_bias","texture_quality","texture_streaming_quality","texture_upgrades_a_frame","timecycle_quality","transfer_queues_enabled","tree_quality","tree_tessellation_enabled","upscaler","upscaler_mode","upscaler_sharpening","vehicle_camera","vehicle_hd_count","vehicle_lod_bias","vehicle_texture_limit","vibrance","volumetrics_lighting_quality","volumetrics_quality","volumetrics_raymarch_resolution_unclamped","vrs_enabled","water_lighting_quality","water_quality","water_reflection_res_x","water_reflection_res_y","water_reflection_ssr","water_simulation_quality","water_surface_wave_sim_quality","water_tessellation_quality","weapon_texture_limit","weather_fix","world_height_shadow_quality"},StringComparer.Ordinal);
-    private static readonly HashSet<string> NativeAdapterKeys=new HashSet<string>(new[]{"VI_FULLSCREEN","VI_DLSS_PRESET","VI_MOUSE_CAPTURE","VI_CONTROL_LAYOUT","VI_PERF_SIZE","VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB","VI_NATIVE_CONTROL_vehicle_auto_center","VI_EXPOSURE","VI_TEXTURE_DETAIL","VI_REFLEX","VI_MOUSE_CAMERA","VI_MOUSE_INVERT_Y","VI_WHEEL_SCROLL_INVERT","VI_PROMPTS","VI_HEAP_AHEAD","VI_COPY_SLABS","VI_ONE_MAKER","VI_BUFFER_AHEAD","VI_DRIVER_CACHE_TRIM","VI_CULL_FIRST","VI_PRELOAD_THREADS","VI_KEEP_DRAWN_PIPELINES","VI_HDR","VI_HDR_PAPER_WHITE","VI_HDR_MAX_NITS","VI_DS_TRIGGERS","VI_DS_LIGHTBAR","VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_NO_TEARING","VI_KEPT_MIPS_MB","VI_GPU_TIMING"},StringComparer.Ordinal);
+    private static readonly HashSet<string> NativeAdapterKeys=new HashSet<string>(new[]{"VI_FULLSCREEN","VI_DLSS_PRESET","VI_MOUSE_CAPTURE","VI_CONTROL_LAYOUT","VI_PERF_SIZE","VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB","VI_NATIVE_CONTROL_vehicle_auto_center","VI_EXPOSURE","VI_TEXTURE_DETAIL","VI_REFLEX","VI_MOUSE_CAMERA","VI_MOUSE_INVERT_Y","VI_WHEEL_SCROLL_INVERT","VI_WHEEL_MODE","VI_PROMPTS","VI_HEAP_AHEAD","VI_COPY_SLABS","VI_ONE_MAKER","VI_BUFFER_AHEAD","VI_DRIVER_CACHE_TRIM","VI_CULL_FIRST","VI_PRELOAD_THREADS","VI_KEEP_DRAWN_PIPELINES","VI_HDR","VI_HDR_PAPER_WHITE","VI_HDR_MAX_NITS","VI_DS_TRIGGERS","VI_DS_LIGHTBAR","VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_NO_TEARING","VI_KEPT_MIPS_MB","VI_GPU_TIMING"},StringComparer.Ordinal);
     internal static bool NativeOptionSupported(string key){
         return NativeAdapterKeys.Contains(key)||(key.StartsWith("VI_NATIVE_",StringComparison.Ordinal)&&NativeSettingsKeys.Contains(key.Substring(10)));
     }
@@ -1069,7 +1070,7 @@ internal static class ViRuntime {
     }
     internal static Dictionary<string,string> NativeAdvancedEnvironment(ViSettings s){
         var a=s.AdvancedOptions;var d=new Dictionary<string,string>();
-        foreach(string key in new[]{"VI_COPY_SLABS","VI_ONE_MAKER","VI_BUFFER_AHEAD","VI_DRIVER_CACHE_TRIM","VI_CULL_FIRST","VI_HDR_PAPER_WHITE","VI_HDR_MAX_NITS","VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_NO_TEARING","VI_WHEEL_SCROLL_INVERT"}){
+        foreach(string key in new[]{"VI_COPY_SLABS","VI_ONE_MAKER","VI_BUFFER_AHEAD","VI_DRIVER_CACHE_TRIM","VI_CULL_FIRST","VI_HDR_PAPER_WHITE","VI_HDR_MAX_NITS","VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_NO_TEARING","VI_WHEEL_SCROLL_INVERT","VI_WHEEL_MODE"}){
             string v=a[key];if(v!="default"&&v!="auto")d[key]=v;
         }
         d["VI_KEEP_DRAWN"]=a["VI_KEEP_DRAWN_PIPELINES"];
@@ -1376,7 +1377,7 @@ internal static class ViRuntime {
         return new Dictionary<string, int[]> {
             { "A", new[] { 32, 13, 71 } }, { "B", new[] { 8 } },
             { "X", new[] { 70 } }, { "Y", new[] { 89, 69 } },
-            { "LB", new[] { 9, 67 } }, { "RB", new[] { 4, 82 } },
+            { "LB", new[] { 9, 67, 14, 15 } }, { "RB", new[] { 4, 82 } },
             { "LT", new[] { 2, 90 } }, { "RT", new[] { 1, 81 } },
             { "L3", new[] { 160, 161, 162 } }, { "R3", new[] { 72 } },
             { "Menu", new[] { 27 } }, { "View", new[] { 86 } },

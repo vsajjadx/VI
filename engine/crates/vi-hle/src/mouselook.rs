@@ -199,7 +199,11 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
 fn take_delta(block: usize) -> (i32, i32) {
     let now = now_us();
     let last = LAST_LOOK_US.swap(now, Ordering::Relaxed);
-    if !CAPTURED.load(Ordering::Relaxed) || radial_wheel_active() || now.saturating_sub(last) > STALE_US {
+    if !CAPTURED.load(Ordering::Relaxed)
+        || crate::modules::gameinput::mnk::weapon_wheel_open()
+        || radial_wheel_active()
+        || now.saturating_sub(last) > STALE_US
+    {
         RAW_DX.store(0, Ordering::Relaxed);
         RAW_DY.store(0, Ordering::Relaxed);
         return (0, 0);
@@ -213,6 +217,16 @@ fn take_delta(block: usize) -> (i32, i32) {
     let dy = RAW_DY.swap(0, Ordering::AcqRel);
     *latch = (block, now, dx, dy);
     (dx, dy)
+}
+
+/// A mouse-wheel gesture changed ownership of the look. Drop both raw
+/// motion and the blended-camera latch so no old movement escapes when
+/// the gesture opens or closes. The camera only reads mnk's atomic flag;
+/// it never locks the gesture state while holding this latch.
+pub(crate) fn clear_motion() {
+    RAW_DX.store(0, Ordering::Relaxed);
+    RAW_DY.store(0, Ordering::Relaxed);
+    *LATCH.lock().unwrap_or_else(|e| e.into_inner()) = (0, 0, 0, 0);
 }
 
 /// Whether the mouse is captured for the look now.

@@ -3,8 +3,10 @@
 //! Vi's `mnk.rs` (v2026.12.04.01): keys and mouse buttons press the
 //! pad's buttons, triggers and left stick as the file binds them; the
 //! mouse's motion is the right stick (the cursor kept at the window's
-//! centre and hidden while the game window has the focus); each wheel notch
-//! is a short press of `WheelUp` or `WheelDown`.
+//! centre and hidden while the game window has the focus). In
+//! `VI_WHEEL_MODE=weapon`, scroll opens and selects the weapon wheel until
+//! a click confirms. Native mode makes each wheel notch a short press of
+//! the bound `WheelUp` or `WheelDown` pseudo key.
 //!
 //! Keys are read from the keyboard state the poll already has, so the F10
 //! menu, which takes the keys while open, takes these too; the mouse's look
@@ -20,6 +22,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
 use super::menumouse::UiMode;
+use super::weapon_wheel;
 use super::{
     A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK, UP,
     VIEW, X, Y,
@@ -40,13 +43,18 @@ fn is_mouse_button(vk: u8) -> bool {
 /// release is the real button-up.
 static LATCHED: AtomicU32 = AtomicU32::new(0);
 
-fn latched(vk: u8) -> bool {
-    LATCHED.load(Relaxed) & (1 << vk) != 0
+fn physical_buttons() -> u32 {
+    // SAFETY: plain Win32 queries. Mouse3 is VK_MBUTTON (4).
+    [1u8, 2, 4, 5, 6]
+        .into_iter()
+        .filter(|vk| unsafe { GetAsyncKeyState((*vk).into()) } < 0)
+        .fold(0u32, |v, vk| v | 1 << vk)
 }
 
 /// Forgets every button: the focus is gone, so no button-up is coming.
 pub(crate) fn forget_buttons() {
-    LATCHED.store(0, Relaxed);
+    let latched = LATCHED.swap(0, Relaxed);
+    let _ = sample_weapon_wheel(physical_buttons(), latched, false, true, input_us());
 }
 
 /// A mouse message from the window's loop. Returns whether it was a button's.
@@ -159,15 +167,89 @@ fn wheel() -> MutexGuard<'static, Wheel> {
     WHEEL.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn weapon_wheel_mode() -> bool {
+    static WEAPON: OnceLock<bool> = OnceLock::new();
+    *WEAPON.get_or_init(|| {
+        std::env::var("VI_WHEEL_MODE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("weapon"))
+    })
+}
+
+fn capture_disabled() -> bool {
+    static NEVER: OnceLock<bool> = OnceLock::new();
+    *NEVER.get_or_init(|| std::env::var("VI_MOUSE_CAPTURE").is_ok_and(|v| v == "0"))
+}
+
+fn input_us() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros().min(u128::from(u64::MAX)) as u64
+}
+
+fn weapon_input() -> MutexGuard<'static, weapon_wheel::Input> {
+    static INPUT: OnceLock<Mutex<weapon_wheel::Input>> = OnceLock::new();
+    INPUT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// The native camera reads only this flag, never the wheel's mutex. The
+// game's HUD flag arrives after LB's opening delay, so it cannot cover
+// the whole gesture on its own.
+static WEAPON_WHEEL_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn weapon_wheel_open() -> bool {
+    WEAPON_WHEEL_OPEN.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn sample_weapon_wheel(
+    physical: u32,
+    latched: u32,
+    allowed: bool,
+    cancel: bool,
+    now: u64,
+) -> (u32, Option<PadState>) {
+    if !weapon_wheel_mode() {
+        return (physical | latched, None);
+    }
+    let mut input = weapon_input();
+    let before = input.is_open();
+    let result = input.sample(physical, latched, allowed, cancel, now);
+    let open = input.is_open();
+    if before != open {
+        // Keep the camera blocked while clearing both raw counts and the
+        // blended-camera latch, including the frame that closes the wheel.
+        WEAPON_WHEEL_OPEN.store(true, std::sync::atomic::Ordering::Release);
+        crate::mouselook::clear_motion();
+        tracing::info!(open, "Vi mouse weapon wheel changed");
+    }
+    WEAPON_WHEEL_OPEN.store(open, std::sync::atomic::Ordering::Release);
+    result
+}
+
 /// A `WM_MOUSEWHEEL` delta from the window procedure: counted while mouse
 /// and keyboard is on, the window has the focus and F10 is closed.
 pub(crate) fn wheel_scroll(hwnd: HWND, delta: i32) {
+    if delta == 0 {
+        return;
+    }
     if MENU_OPEN.load(Relaxed) {
         CAPTURE_WHEEL.store(u32::from(if delta > 0 { WHEEL_UP } else { WHEEL_DOWN }), Relaxed);
         return;
     }
     if enabled() && unsafe { wm::GetForegroundWindow() } == hwnd {
-        wheel().scroll(if std::env::var("VI_WHEEL_SCROLL_INVERT").as_deref()==Ok("1"){delta.saturating_neg()}else{delta});
+        let delta = if std::env::var("VI_WHEEL_SCROLL_INVERT").as_deref() == Ok("1") {
+            delta.saturating_neg()
+        } else {
+            delta
+        };
+        if weapon_wheel_mode() {
+            if !vi_gpu::cursor_free()
+                && !capture_disabled()
+                && !vi_gpu::pipeline::holding_input()
+                && !vi_gpu::vi_window::gate_active()
+            {
+                weapon_input().scroll(delta);
+            }
+        } else {
+            wheel().scroll(delta);
+        }
     }
 }
 
@@ -603,16 +685,19 @@ impl Mouse {
 }
 
 /// The pad mouse and keyboard make now, `keys` the keyboard's held keys as
-/// the poll has them; `None` while off.
-pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
+/// the poll has them; `None` while off. Current controller activity cancels
+/// the scroll gesture without changing the ordinary mouse/key bindings.
+pub(super) fn sample(keys: &[KeyState], controller_active: bool) -> Option<PadState> {
     let b = config()?;
     let mut m = mouse();
+    let physical = physical_buttons();
     // SAFETY: plain Win32 queries.
     let hwnd = unsafe { wm::GetForegroundWindow() };
     let mut pid = 0;
     unsafe { wm::GetWindowThreadProcessId(hwnd, &mut pid) };
     if MENU_OPEN.load(Relaxed) || hwnd.is_null() || pid != std::process::id() {
         crate::mouselook::set_captured(hwnd, false);
+        let _ = sample_weapon_wheel(physical, LATCHED.load(Relaxed), false, true, input_us());
         *m = Mouse::default();
         *wheel() = Wheel::default();
         return Some(PadState::default());
@@ -634,7 +719,18 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let native = native && !crate::mouselook::radial_wheel_active();
     let now = Instant::now();
     let elapsed = m.last.map_or(Duration::from_millis(8), |last| now.duration_since(last));
-    if native {
+    let wheel_was_open = weapon_wheel_open();
+    if wheel_was_open && !free {
+        // The scroll gesture supplies the right stick. Keep the fallback
+        // cursor centred, but never turn its motion into a selection.
+        if !crate::mouselook::installed() {
+            m.centered = recenter(hwnd, m.centered).is_some();
+        }
+        m.velocity = [0.0; 2];
+        m.stick = [0.0; 2];
+        m.last_motion = None;
+        m.last = Some(now);
+    } else if native {
         m.velocity = [0.0; 2];
         m.stick = [0.0; 2];
         m.centered = false;
@@ -649,12 +745,6 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         m.update_look(delta, now, elapsed, b.sensitivity);
         m.last = Some(now);
     }
-    // The mouse buttons held now, a bit per virtual key.
-    // SAFETY: plain Win32 queries.
-    let physical = [1u8, 2, 4, 5, 6]
-        .into_iter()
-        .filter(|vk| unsafe { GetAsyncKeyState((*vk).into()) } < 0)
-        .fold(0u32, |v, vk| v | 1 << vk);
     // On the title's menus and map the mouse is theirs (`menumouse`): its
     // buttons and wheel are not the bindings'. Back in the world, a button
     // still held from a menu's click does nothing until let go.
@@ -671,18 +761,33 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let ui_pad = super::menumouse::pad(ui, physical);
     static START: OnceLock<Instant> = OnceLock::new();
     let ms = now.duration_since(*START.get_or_init(|| now)).as_millis() as u64;
-    let wheel_key = wheel().poll(ms);
+    let latched = LATCHED.load(Relaxed);
+    let cancel = manual_wheel_cancel(b, keys, physical | latched);
+    let wheel_allowed = !free
+        && !controller_active
+        && !capture_disabled()
+        && ui == UiMode::None
+        && !vi_gpu::pipeline::holding_input()
+        && !vi_gpu::vi_window::gate_active()
+        && (crate::mouselook::captured() || (!crate::mouselook::installed() && m.centered));
+    let (buttons, wheel_pad) = sample_weapon_wheel(physical, latched, wheel_allowed, cancel, input_us());
+    if wheel_was_open || weapon_wheel_open() {
+        m.velocity = [0.0; 2];
+        m.stick = [0.0; 2];
+        m.last_motion = None;
+    }
+    let wheel_key = if weapon_wheel_mode() { None } else { wheel().poll(ms) };
     let held = |vk: u8| match vk {
         _ if ui != UiMode::None && (is_mouse_button(vk) || vk == WHEEL_UP || vk == WHEEL_DOWN) => false,
         WHEEL_UP | WHEEL_DOWN => wheel_key == Some(vk),
-        _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && (latched(vk) || physical & (1 << vk) != 0),
+        _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && buttons & (1 << vk) != 0,
         _ => key_held(keys, vk),
     };
     let axes = b.axes.each_ref().map(|keys| u8::from(keys.iter().copied().any(held)) as f32);
     let moving = axes[2..6].iter().any(|a| *a != 0.0);
     let sprint_wanted = ui == UiMode::None && moving && b.sprint.iter().copied().any(held);
     let sprint_buttons = lock_sprint().step(sprint_wanted, now, b.sprint_mode);
-    Some(PadState {
+    let mut pad = PadState {
         buttons: b.buttons.iter().filter(|(vk, _)| held(*vk)).fold(ui_pad.buttons, |v, (_, bit)| v | bit)
             | sprint_buttons,
         left_trigger: axes[0].max(ui_pad.left_trigger),
@@ -692,9 +797,21 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         // The look keys over the mouse while one is held.
         right_x: if axes[7] - axes[6] != 0.0 { axes[7] - axes[6] } else { m.stick[0] },
         right_y: if axes[9] - axes[8] != 0.0 { axes[9] - axes[8] } else { m.stick[1] },
-    })
+    };
+    weapon_wheel::apply(&mut pad, wheel_pad);
+    Some(pad)
 }
 
+/// A real LB or pause binding takes over from the scroll gesture. The
+/// wheel pseudo keys must not cancel the gesture they just opened.
+fn manual_wheel_cancel(b: &Bindings, keys: &[KeyState], buttons: u32) -> bool {
+    key_held(keys, 0x1B)
+        || b.buttons.iter().any(|&(vk, bit)| {
+            matches!(bit, LEFT_SHOULDER | MENU)
+                && !matches!(vk, WHEEL_UP | WHEEL_DOWN)
+                && if is_mouse_button(vk) { buttons & (1 << vk) != 0 } else { key_held(keys, vk) }
+        })
+}
 
 /// Whether `vk` is held in `keys`. The poll reports Shift, Ctrl and Alt by
 /// side only (`0xA0`..=`0xA5`, as devices do), so their generic keys
@@ -843,6 +960,23 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
 #[cfg(test)]
 mod bind_tests {
     use super::*;
+
+    #[test]
+    fn manual_wheel_cancel_honors_real_bindings_and_ignores_scroll_keys() {
+        let b = parse("LB=Tab,C,WheelUp,WheelDown\nMenu=Esc\n");
+        assert!(!manual_wheel_cancel(&b, &[], 0));
+        for vk in [0x09, b'C', 0x1B] {
+            let keys = [KeyState { virtual_key: vk, ..KeyState::default() }];
+            assert!(manual_wheel_cancel(&b, &keys, 0));
+        }
+        for vk in [WHEEL_UP, WHEEL_DOWN] {
+            let keys = [KeyState { virtual_key: vk, ..KeyState::default() }];
+            assert!(!manual_wheel_cancel(&b, &keys, 0));
+        }
+        let mouse_lb = parse("LB=Mouse4\n");
+        assert!(manual_wheel_cancel(&mouse_lb, &[], 1 << 5));
+        assert!(!manual_wheel_cancel(&mouse_lb, &[], 1 << 1));
+    }
 
     #[test]
     fn a_bad_line_is_skipped_and_the_rest_bound() {

@@ -48,7 +48,7 @@ internal sealed class ViLauncher : Form
         new Option("Right stick up", "RightUp"), new Option("Right stick down", "RightDown"),
         new Option("Right stick left", "RightLeft"), new Option("Right stick right", "RightRight")
     };
-    private const int BindingSlots = 3;
+    private const int BindingSlots = ViRuntime.MouseBindingSlots;
     private static readonly int[] NoBindings = new int[0];
 
     private readonly TextBox game = new TextBox();
@@ -593,9 +593,9 @@ internal sealed class ViLauncher : Form
             Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Surface,
             Margin = new Padding(0, 0, 0, 8), Padding = new Padding(6)
         };
-        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 202));
+        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 82 + BindingSlots * 48));
         editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 202));
+        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 82 + BindingSlots * 48));
         editor.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         controller.Dock = DockStyle.Fill;
         controller.Margin = Padding.Empty;
@@ -877,6 +877,8 @@ internal sealed class ViLauncher : Form
     private static string BindingName(int value)
     {
         switch ((Keys)value) {
+            case (Keys)0x0E: return "Wheel up";
+            case (Keys)0x0F: return "Wheel down";
             case Keys.LButton: return "Left mouse";
             case Keys.RButton: return "Right mouse";
             case Keys.MButton: return "Middle mouse";
@@ -904,6 +906,8 @@ internal sealed class ViLauncher : Form
     private static string MapBindingName(int value)
     {
         switch ((Keys)value) {
+            case (Keys)0x0E: return "MW↑";
+            case (Keys)0x0F: return "MW↓";
             case Keys.LButton: return "M1";
             case Keys.RButton: return "M2";
             case Keys.MButton: return "M3";
@@ -931,7 +935,7 @@ internal sealed class ViLauncher : Form
         }) {
             var input = new BindingCapture {
                 Dock = DockStyle.Fill, BackColor = Field, ForeColor = Foreground,
-                AccessibleName = "Press a key or click here to bind a mouse button"
+                AccessibleName = "Press a key, click a mouse button, or scroll here"
             };
             var footer = ButtonRow();
             footer.Dock = DockStyle.Bottom;
@@ -1169,7 +1173,7 @@ internal sealed class ViLauncher : Form
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            TextRenderer.DrawText(e.Graphics, "Press a key or click here", Font, ClientRectangle,
+            TextRenderer.DrawText(e.Graphics, "Press a key, click, or scroll here", Font, ClientRectangle,
                 ForeColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
 
@@ -1183,6 +1187,13 @@ internal sealed class ViLauncher : Form
                 case MouseButtons.XButton1: Complete((int)Keys.XButton1); break;
                 case MouseButtons.XButton2: Complete((int)Keys.XButton2); break;
             }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            // Match the native mapper's unassigned wheel virtual keys.
+            if (e.Delta != 0) Complete(e.Delta > 0 ? 0x0E : 0x0F);
         }
 
         private void Complete(int key)

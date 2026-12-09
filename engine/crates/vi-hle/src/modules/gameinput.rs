@@ -37,6 +37,7 @@ mod haptics;
 mod playstation;
 mod ps5_trigger;
 pub mod mnk;
+mod weapon_wheel;
 pub(crate) use mnk::aim_settings;
 
 /// The F10 settings menu has the input.
@@ -272,6 +273,17 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
         right_x: or(pad.right_x, keys.right_x),
         right_y: or(pad.right_y, keys.right_y),
     }
+}
+
+/// The wheel owns both right-stick axes, including zero, and suppresses
+/// triggers. Apply that ownership after the ordinary merge so an idle
+/// controller's small drift cannot replace a zero wheel component.
+fn with_keys_and_wheel(pad: PadState, keys: &PadState, wheel_open: bool) -> PadState {
+    let mut combined = with_keys(pad, keys);
+    if wheel_open {
+        weapon_wheel::apply(&mut combined, Some(*keys));
+    }
+    combined
 }
 
 /// The performance panel's key, F9 (`vi_gpu::overlay::perf`): each
@@ -741,12 +753,13 @@ impl State {
         // when it is on (`mnk`), with a host pad or without; else the fixed
         // table's keys until a host pad has pressed something (with a pad
         // in the user's hands the keyboard is a keyboard).
-        let typed = match mnk::sample(&keys) {
+        let typed = match mnk::sample(&keys, pad.pressed()) {
             Some(pad) => pad,
             None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
             None => fallback(&keys),
         };
-        self.update(devices, PAD, Some(Value::Pad(with_keys(pad, &typed))), now, &mut events);
+        let combined = with_keys_and_wheel(pad, &typed, mnk::weapon_wheel_open());
+        self.update(devices, PAD, Some(Value::Pad(combined)), now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
     }
