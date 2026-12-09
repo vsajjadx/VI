@@ -176,6 +176,32 @@ fn parse_cap_bytes(raw: Option<&str>) -> u64 {
         .saturating_mul(1 << 30)
 }
 
+// The queue lock orders producers against shutdown: failed opening must
+// release the decoded bytes reserved while the store was still loading.
+fn stop_writing_with(store: &Store, writing: &AtomicBool) {
+    let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
+    writing.store(false, Release);
+    queue.clear();
+    drop(queue);
+    store.wake.notify_all();
+}
+
+fn fail_open_with(store: &Store, state: &AtomicU8, writing: &AtomicBool) {
+    state.store(FAILED, Release);
+    stop_writing_with(store, writing);
+}
+
+fn enqueue_entry(store: &Store, writing: &AtomicBool, entry: Entry) -> bool {
+    let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
+    if !writing.load(Acquire) {
+        return false;
+    }
+    queue.push_back(entry);
+    drop(queue);
+    store.wake.notify_one();
+    true
+}
+
 /// Keeps decoded results in `dir` (a folder of the cache) across runs. The
 /// store is read on a thread of its own; until it is, nothing is served.
 pub(crate) fn open(dir: PathBuf) {
@@ -195,13 +221,18 @@ pub(crate) fn open(dir: PathBuf) {
                     write(store, files);
                 }
                 Err(error) => {
-                    STATE.store(FAILED, Release);
+                    fail_open_with(store, &STATE, &WRITING);
                     tracing::warn!(dir = %dir.display(), %error, "dstorage store: cannot be opened; nothing is stored or served");
                 }
             }
         });
     if started.is_err() {
-        STATE.store(FAILED, Release);
+        if let Some(store) = STORE.get() {
+            fail_open_with(store, &STATE, &WRITING);
+        } else {
+            STATE.store(FAILED, Release);
+            WRITING.store(false, Release);
+        }
     }
 }
 
@@ -477,9 +508,7 @@ fn write(store: &Store, mut files: Files) {
             }
             Err(error) => {
                 tracing::warn!(%error, "dstorage store: a write failed; nothing more is stored in this run");
-                let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
-                WRITING.store(false, Release);
-                queue.clear();
+                stop_writing_with(store, &WRITING);
                 return;
             }
         }
@@ -756,13 +785,7 @@ impl Wanted<'_> {
             path: self.file.path.clone(),
             bytes,
         };
-        let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if !WRITING.load(Acquire) {
-            return;
-        }
-        queue.push_back(entry);
-        drop(queue);
-        store.wake.notify_one();
+        let _ = enqueue_entry(store, &WRITING, entry);
     }
 
     /// The check's result: the stored bytes against a decode of the same
@@ -1677,5 +1700,57 @@ mod upstream_tests {
         );
         run_write_bench("4K", 1000, 4 << 10);
         run_write_bench("64K", 500, 64 << 10);
+    }
+}
+
+#[cfg(test)]
+mod failed_open_queue_tests {
+    use super::*;
+
+    fn entry(offset: u8) -> Entry {
+        let bytes = vec![offset; 128];
+        PENDING.fetch_add(bytes.len() as u64, Relaxed);
+        Entry { key: Key([offset; KEY]), path: "test.rpf".into(), bytes: Kept(bytes) }
+    }
+
+    #[test]
+    fn fail_open_drops_waiting_results_and_refuses_new_entries() {
+        let store = Store::new(Path::new("unused"), 64 << 20);
+        let state = AtomicU8::new(LOADING);
+        let writing = AtomicBool::new(true);
+        assert!(enqueue_entry(&store, &writing, entry(1)));
+        assert!(enqueue_entry(&store, &writing, entry(2)));
+        fail_open_with(&store, &state, &writing);
+        assert_eq!(state.load(Acquire), FAILED);
+        assert!(!writing.load(Acquire));
+        assert!(store.queue.lock().unwrap().is_empty());
+        assert!(!enqueue_entry(&store, &writing, entry(3)));
+        assert!(store.queue.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn concurrent_producers_cannot_enqueue_after_failed_open() {
+        for _ in 0..32 {
+            let store = Store::new(Path::new("unused"), 64 << 20);
+            let state = AtomicU8::new(LOADING);
+            let writing = AtomicBool::new(true);
+            let barrier = std::sync::Barrier::new(5);
+            std::thread::scope(|s| {
+                for t in 0..4 {
+                    let (store, writing, barrier) = (&store, &writing, &barrier);
+                    s.spawn(move || {
+                        barrier.wait();
+                        for i in 0..64 {
+                            let _ = enqueue_entry(store, writing, entry((t * 64 + i) as u8));
+                        }
+                    });
+                }
+                barrier.wait();
+                fail_open_with(&store, &state, &writing);
+            });
+            assert_eq!(state.load(Acquire), FAILED);
+            assert!(!writing.load(Acquire));
+            assert!(store.queue.lock().unwrap().is_empty());
+        }
     }
 }
