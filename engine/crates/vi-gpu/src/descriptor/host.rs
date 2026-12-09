@@ -1370,25 +1370,15 @@ impl HostHeap {
         let Some(at) = first.checked_sub(self.dynamic_base) else {
             return;
         };
-        let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        let end = (at + n).min(self.dynamic) as usize;
-        if let Some(slots) = guard.1.get_mut(at as usize..end) {
-            let given = slots.iter().filter(|taken| **taken).count() as u32;
+        // Take old references while the slots are still owned. Once marked
+        // free, another recorder may reuse a slot and attach its own resource.
+        let old = give_back(&self.next, &self.kept, self.dynamic_base, self.dynamic, at, n, |given| {
             self.free.fetch_add(given, std::sync::atomic::Ordering::Relaxed);
             self.too_long.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
-            slots.fill(false);
-        }
-        drop(guard);
-        // A list's slots keep nothing (the list holds what they show): what
-        // another user of the slots kept goes here, not when the slot is
-        // next written.
-        let from = (self.dynamic_base + at) as usize;
-        let to = from + end.saturating_sub(at as usize);
-        for slot in self.kept.get(from..to).into_iter().flatten() {
-            let old = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if let Some(old) = old {
-                crate::host::retire(old);
-            }
+        });
+        // Do not call the retirement path while holding the allocation lock.
+        for old in old {
+            crate::host::retire(old);
         }
     }
 
@@ -4091,4 +4081,93 @@ pub(super) fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
             .CreateShaderResourceView(None::<&ID3D12Resource>, Some(&desc), at)
     };
     crate::shows::wrote(at, None, "null");
+}
+
+// Adapted from iceboerg00/larp-amd c7d9aa164: retire only resources that
+// belonged to allocated slots, before publishing those slots as free.
+fn give_back<T>(
+    next: &Mutex<(u32, Vec<bool>)>,
+    kept: &[Mutex<Option<T>>],
+    base: u32,
+    dynamic: u32,
+    at: u32,
+    n: u32,
+    given: impl FnOnce(u32),
+) -> Vec<T> {
+    let mut old = Vec::new();
+    let mut guard = next.lock().unwrap_or_else(|e| e.into_inner());
+    let end = at.saturating_add(n).min(dynamic) as usize;
+    if let Some(slots) = guard.1.get_mut(at as usize..end) {
+        let mut count = 0;
+        for (i, taken) in slots.iter_mut().enumerate() {
+            if !*taken {
+                continue;
+            }
+            count += 1;
+            let index = (base as usize).saturating_add(at as usize + i);
+            if let Some(slot) = kept.get(index)
+                && let Some(resource) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+            {
+                old.push(resource);
+            }
+            *taken = false;
+        }
+        given(count);
+    }
+    old
+}
+
+#[cfg(test)]
+mod descriptor_release_race_tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn old_release_cannot_retire_a_new_takers_reference() {
+        let next = Arc::new(Mutex::new((0u32, vec![true])));
+        let kept = Arc::new(vec![Mutex::new(None::<usize>)]);
+        let barrier = Arc::new(Barrier::new(2));
+        let rounds = 2000;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for round in 0..rounds {
+                    *kept[0].lock().unwrap() = Some(round * 2);
+                    next.lock().unwrap().1[0] = true;
+                    barrier.wait();
+                    let old = give_back(&next, &kept, 0, 1, 0, 1, |n| assert_eq!(n, 1));
+                    assert_eq!(old, vec![round * 2]);
+                    barrier.wait();
+                    barrier.wait();
+                }
+            });
+            for round in 0..rounds {
+                barrier.wait();
+                loop {
+                    let mut guard = next.lock().unwrap();
+                    if !guard.1[0] {
+                        guard.1[0] = true;
+                        break;
+                    }
+                    drop(guard);
+                    std::thread::yield_now();
+                }
+                *kept[0].lock().unwrap() = Some(round * 2 + 1);
+                barrier.wait();
+                assert_eq!(*kept[0].lock().unwrap(), Some(round * 2 + 1));
+                barrier.wait();
+            }
+        });
+    }
+
+    #[test]
+    fn only_allocated_slots_are_released_and_range_saturates() {
+        let next = Mutex::new((0u32, vec![true, false, true, true]));
+        let kept: Vec<_> = (0..6).map(|i| Mutex::new(Some(i))).collect();
+        let mut count = 0;
+        assert_eq!(give_back(&next, &kept, 2, 4, 0, 3, |n| count = n), vec![2, 4]);
+        assert_eq!(count, 2);
+        assert_eq!(*kept[3].lock().unwrap(), Some(3));
+        assert_eq!(give_back(&next, &kept, 2, 4, 3, u32::MAX, |n| assert_eq!(n, 1)), vec![5]);
+        assert!(give_back(&next, &kept, 2, 4, 9, 1, |_| panic!("invalid range")).is_empty());
+    }
 }
