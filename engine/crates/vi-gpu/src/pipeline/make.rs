@@ -29,7 +29,7 @@
 //! made makes it itself, and a dispatch dropped meanwhile loses what later
 //! passes and frames read ([`Pending::lasting`]).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -258,6 +258,12 @@ impl Pending {
     /// Whether it is a compute pipeline.
     fn computes(&self) -> bool {
         matches!(self.shaders.as_slice(), [only] if only.stage == "compute")
+    }
+
+    /// Shared shader identity; a quad variant's pixel shader is separate.
+    fn stage_keys(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
+        let quad = self.base.is_some();
+        self.shaders.iter().map(move |s| (Arc::as_ptr(s) as usize, quad && s.stage == "pixel"))
     }
 
     /// Whether what a draw or dispatch with it would have written can be
@@ -1427,7 +1433,14 @@ const QUEUED: u8 = 1;
 const REQUESTED: u8 = 2;
 const MAKING: u8 = 3;
 
+// Only reorder ordinary queued graphics variants, never requested or
+// urgent work, and never jump across a queued compute pipeline.
+const GRAPHICS_SCAN: usize = 256;
+type StageKey = (usize, bool);
+
 struct Queue {
+    started: BTreeSet<StageKey>,
+    compiling: Vec<(usize, StageKey)>,
     queued: VecDeque<Arc<Pending>>,
     requested: VecDeque<Arc<Pending>>,
     /// Handed to the urgent threads ([`start_urgent`]), in state
@@ -1438,6 +1451,8 @@ struct Queue {
 impl Queue {
     const fn new() -> Self {
         Self {
+            started: BTreeSet::new(),
+            compiling: Vec::new(),
             queued: VecDeque::new(),
             requested: VecDeque::new(),
             urgent: VecDeque::new(),
@@ -1473,16 +1488,43 @@ impl Queue {
         Some(prev == NOT_QUEUED)
     }
 
-    fn pop(&mut self) -> Option<Arc<Pending>> {
+    fn pop(&mut self, worker: usize, dedup: bool) -> Option<Arc<Pending>> {
+        self.compiling.retain(|(w, _)| *w != worker);
         // A requested entry can have been claimed by a title thread ([`claim`]).
         let requested = std::iter::from_fn(|| self.requested.pop_front())
             .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED);
         // A queued entry can have been asked for since, and claimed.
-        let p = requested.or_else(|| {
-            std::iter::from_fn(|| self.queued.pop_front()).find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
-        })?;
+        let p = requested.or_else(|| self.pop_queued(dedup))?;
+        if dedup {
+            for key in p.stage_keys() {
+                if self.started.insert(key) {
+                    self.compiling.push((worker, key));
+                }
+            }
+        }
         p.queue_state.store(MAKING, Ordering::Relaxed);
         Some(p)
+    }
+
+    fn pop_queued(&mut self, dedup: bool) -> Option<Arc<Pending>> {
+        // Preserve the exact pending set and every requested/compute priority.
+        while self.queued.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != QUEUED) {
+            self.queued.pop_front();
+        }
+        let front = self.queued.front()?;
+        if !dedup || self.compiling.is_empty() || front.computes() {
+            return self.queued.pop_front();
+        }
+        let busy = |p: &Pending| p.stage_keys().any(|key| self.compiling.iter().any(|(_, k)| *k == key));
+        if !busy(front) {
+            return self.queued.pop_front();
+        }
+        let at = self.queued.iter().take(GRAPHICS_SCAN)
+            .take_while(|p| !p.computes())
+            .position(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED && !busy(p))
+            .unwrap_or(0);
+        // If no independent graphics variant exists, take the first as before.
+        self.queued.remove(at)
     }
 }
 
@@ -1512,10 +1554,12 @@ fn start(p: &Arc<Pending>, priority: u8) {
     }
 }
 
-fn next() -> Arc<Pending> {
+fn next(worker: usize) -> Arc<Pending> {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let dedup = *ON.get_or_init(|| std::env::var("VI_PIPELINE_STAGE_DEDUP").map_or(true, |v| v.trim() != "0"));
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        if let Some(p) = queue.pop() {
+        if let Some(p) = queue.pop(worker, dedup) {
             return p;
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -1992,7 +2036,7 @@ fn workers() -> bool {
         for i in 0..workers {
             let spawned = std::thread::Builder::new()
                 .name(format!("vi-pipelines-{i}"))
-                .spawn(|| {
+                .spawn(move || {
                     // Below the title's own threads (loading, recording), except while
                     // the title is held at its menu ([`raise_in_hold`]).
                     let set_raised = |raised: bool| {
@@ -2008,7 +2052,7 @@ fn workers() -> bool {
                     bulk::thread("pipeline makers");
                     loop {
                         let asked = Instant::now();
-                        let p = next();
+                        let p = next(i);
                         let now = HOLD.load(Ordering::Relaxed) && raise_in_hold();
                         if now != raised {
                             raised = now;
@@ -2075,5 +2119,66 @@ fn say_drained() {
                 super::TRANSLATION_NS[1].load(Ordering::Relaxed) / 1_000_000_000,
             "host pipelines: all made"
         );
+    }
+}
+
+#[cfg(test)]
+mod stage_dedup_tests {
+    use super::*;
+    fn shader(stage: &'static str, hash: &str) -> Arc<Shader> {
+        Arc::new(Shader {
+            stage, hash: hash.into(), cull: false, composite: false,
+            container: crate::memman::Spillable::new(Vec::new()),
+            translated: OnceLock::new(), quad: OnceLock::new(),
+        })
+    }
+
+    fn pending(stages: &[&Arc<Shader>]) -> Arc<Pending> {
+        Arc::new(Pending::new(stages.iter().map(|s| (*s).clone()).collect(), None))
+    }
+
+    #[test]
+    fn workers_choose_independent_shader_without_losing_pipelines() {
+        let m = shader("mesh", "m");
+        let p1 = shader("pixel", "p1");
+        let p2 = shader("pixel", "p2");
+        let independent = shader("mesh", "independent");
+        let a = pending(&[&m, &p1]);
+        let b = pending(&[&m, &p2]);
+        let c = pending(&[&independent]);
+        let mut q = Queue::new();
+        for p in [&a, &b, &c] { assert_eq!(q.push(p, QUEUED), Some(true)); }
+        assert!(Arc::ptr_eq(&q.pop(0, true).unwrap(), &a));
+        assert!(Arc::ptr_eq(&q.pop(1, true).unwrap(), &c));
+        assert!(Arc::ptr_eq(&q.pop(0, true).unwrap(), &b));
+        assert!(q.pop(1, true).is_none());
+    }
+
+    #[test]
+    fn requested_and_compute_priority_and_fallback_are_preserved() {
+        let mesh = shader("mesh", "mesh");
+        let other = shader("mesh", "other");
+        let compute = shader("compute", "compute");
+        let a = pending(&[&mesh]);
+        let b = pending(&[&mesh]);
+        let c = pending(&[&other]);
+        let d = pending(&[&compute]);
+        let requested = pending(&[&mesh]);
+        let mut q = Queue::new();
+        for p in [&a, &b, &d, &c] { let _ = q.push(p, QUEUED); }
+        assert!(Arc::ptr_eq(&q.pop(0, true).unwrap(), &a));
+        let _ = q.push(&requested, REQUESTED);
+        assert!(Arc::ptr_eq(&q.pop(1, true).unwrap(), &requested));
+        assert!(Arc::ptr_eq(&q.pop(2, true).unwrap(), &b)); // never jump across compute
+        assert!(Arc::ptr_eq(&q.pop(3, true).unwrap(), &d));
+        assert!(Arc::ptr_eq(&q.pop(4, true).unwrap(), &c));
+        assert!(q.pop(0, true).is_none());
+        let p = shader("pixel", "p");
+        let base = pending(&[&mesh, &p]);
+        let quad = Pending::quad_of(&base);
+        let b: Vec<_> = base.stage_keys().collect();
+        let q: Vec<_> = quad.stage_keys().collect();
+        assert_eq!(b[0], q[0]);
+        assert_ne!(b[1], q[1]);
     }
 }
