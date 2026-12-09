@@ -1,72 +1,44 @@
-# Vi 1.2.6.3
+# Vi 1.2.6.4 - Performance and guarded Async Compute
 
-Vi is a modified build of the [Larp-derived engine](https://github.com/gamingwithhomie/larp), with subsequent contributors and source provenance credited in [engine/COPYING-NOTICES.txt](https://github.com/vsajjadx/VI/blob/v1.2.6.3/engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](https://github.com/vsajjadx/VI/blob/v1.2.6.3/launcher/COPYING-NOTICES.txt). Original copyright and license notices are preserved unchanged.
+Vi is a modified Larp-derived engine. Original authors, copyright, licenses and notices are retained in the corresponding source and runtime. See the [previous release](https://github.com/vsajjadx/VI/releases/tag/v1.2.6.3) for the validated mouse wheel and historical visual fixes.
 
-This release restores the scroll-controlled weapon wheel and fixes the launcher's wheel binding support. The distribution version is **1.2.6.3**, the native component version remains **0.1.0**, and all three launcher components identify themselves as **1.2.6.3**.
+## Engine improvements
+- Preserve the four DirectStorage priority classes, including real-time.
+- Deduplicate successful open-buffer uploads within a submission.
+- Reserve placement budget atomically; avoid over-reservation under contention.
+- Pool independent archive read handles on confirmed SSDs; retain the original path for rotating or unknown storage.
+- Cache exact heap span metadata and avoid unchanged-slot churn without omitting refreshes.
+- Correct descriptor reference lifetime before slots are returned for reuse.
+- Apply non-forcing WDDM residency hints to hot committed render targets and alias heaps containing them.
+- Cache immutable texture layout metadata, with a bounded full-descriptor key.
+- Drain decoded cache write queues after startup failure.
+- Schedule independent graphics variants to reduce simultaneous first-use shader compilation.
 
-## Mouse-wheel controls
+## Optional Async Compute
+The launcher now actually forwards Recording threads (5-8), and exposes Host compute queue, Compute wait optimization, and GPU pass profiling. The original 8-recorder default remains unchanged. Async Compute is experimental and requires five recorders; the original title context tables do not support eight recorders with async enabled. In Settings, choose Recording threads = 5, Asynchronous compute = on, Host compute queue = Compute (experimental), and Compute wait optimization = On (optimized). Restart is required. The compute-list verification gate is mandatory in that mode. Direct is the comparison/fallback. Set Recording threads back to Default and Host compute queue to Direct to restore the earlier scheduling path. GPU pass profiling is off by default; turn it off for ordinary performance measurements.
 
-Select **Vi weapon wheel** in Settings to use the restored gesture:
+The ungated compute experiment crashed in the NVIDIA driver while recording a compute descriptor table. The guarded version subsequently passed that point and ran gameplay. This release uses the guarded configuration logic; the new wait option also preserves real dependencies. No graphics-only command is deliberately dropped to improve FPS.
 
-| Input | Action while using the scroll-controlled wheel |
-| --- | --- |
-| Scroll up or down | Open the wheel and move between its eight sectors |
-| Left click | Confirm the selected sector after the opening and selection steps complete |
-| Right click | Cycle items within the selected sector |
-| Middle click | Send the wheel's RB action |
-| A normal LB binding, such as Tab or C | End the scroll-controlled gesture and return to the manual binding |
-| Escape or a pause binding | End the scroll-controlled gesture and perform the normal pause action |
+## Runtime verification
+The exact engine and launcher binaries were built offline. The final regression run passed 26 targeted native tests (one hardware sampler test ignored) and 27 launcher harness checks. A separate D3D12 residency hardware test passed earlier on the test PC. These are targeted checks, not a full test matrix.
 
-**Idle time does not close or confirm the wheel.** It remains open until confirmation or cancellation.
+On an RTX 3080 10 GB at 1080p with DLSS Native and FSR 2x configured, the previous guarded run exited normally. The new optimized run prepared all 107,596 recorded startup pipelines with zero failures, pending work or new compilation. Sampled queue/context guards remained zero. The owner accepted this candidate for release.
 
-The gesture also ends when the game loses focus, F1 opens, a title menu or map takes input, the cursor is released, or a physical controller becomes active. Held selection clicks remain consumed until released, so confirming a weapon does not immediately fire or aim.
+Measured per-frame report windows (not a paired benchmark):
 
-**Native bindings** uses the configured WheelUp and WheelDown actions as short button pulses. The resulting action depends on the saved bindings. The mode value remains `native`, preserving existing saved choices.
+| Counter | Guarded, waits off | Guarded, waits on |
+|---|---:|---:|
+| Total cross-queue waits | 112.65 | 83.60 |
+| Layer-made waits (send, unknown dependency, split) | 37.19 | 7.16 |
+| Direct copy-back lists | 15.00 | 0.00 |
+| Compute copy-back lists | 0.00 | 15.00 |
 
-## Launcher changes
+These are counter reductions, not an FPS percentage gain. The sampled gameplay windows had variable workload; no controlled FPS improvement, universal stability, cross-GPU certification, or long-term image-quality matrix is claimed. The approved 156 shader replacement assets, previous shadow and exposure-aware FG fixes, wheel logic, and existing dependencies are retained. The source translator was not changed in this update.
 
-- New profiles and **Restore defaults** retain Tab and C on LB and add both wheel directions.
-- Settings now displays four binding slots per action. The panel decoder uses the same limit, so editing an LB slot no longer drops the fourth binding.
-- Binding capture accepts wheel rotation. Full labels identify **Wheel up** and **Wheel down**, with compact **MW up/down arrows** in the controller mapping.
-- Existing custom mappings are preserved. The release does not automatically reset them.
-- The selected `VI_WHEEL_MODE` reaches the native engine. The mode label and help now describe **Native bindings** accurately.
+## Source and credits
+Adaptations are credited in the individual commits: LARP (DirectStorage priority, submission upload deduplication, heap snapshots, residency and pipeline scheduling); [MiniXS](https://github.com/Androtim/MiniXS) (independent SSD reads and cache failure handling); [larp-amd](https://github.com/iceboerg00/larp-amd) (atomic placement and descriptor lifetime); [OceanDrive](https://oceanport.site/SpaYco/OceanDrive) (bounded immutable layout-cache design). Original source and third-party notices remain applicable. Source archive and exact build identities accompany the runtime.
 
-The wheel gesture routes scroll directly in weapon mode. Native mode uses the saved wheel-key assignments.
+## Installation
+Close the application normally before replacing runtime files. Extract the complete Windows NVIDIA Offline FULL ZIP and copy the VI directory contents as described in INSTALL.md. Preserve game files, personal saves, settings and compatible caches. No game files, personal configuration, compiled personal cache or machine-specific installer is included. Compatible Windows, .NET Framework and graphics driver are host prerequisites. The native startup gate is retained; a fresh installation may require offline preparation.
 
-## Source provenance and implementation handoff
-
-The gesture was restored from [commit 0265eb3f898d8deb3b54ead63f62995a9f7bd8f9](https://github.com/vsajjadx/VI/commit/0265eb3f898d8deb3b54ead63f62995a9f7bd8f9), specifically the historical [weapon_wheel.rs](https://github.com/vsajjadx/VI/blob/0265eb3f898d8deb3b54ead63f62995a9f7bd8f9/engine/crates/larp-hle/src/modules/gameinput/weapon_wheel.rs) and [mouse.rs](https://github.com/vsajjadx/VI/blob/0265eb3f898d8deb3b54ead63f62995a9f7bd8f9/engine/crates/larp-hle/src/modules/gameinput/mouse.rs) integration. It is adapted to the current native input path based on release commit `27576fe80a4ffc48ffa1b7bdf6f95902a8345504`.
-
-Future changes should preserve these relationships:
-
-- `engine/crates/vi-hle/src/modules/gameinput/weapon_wheel.rs` owns the gesture. Its opening delay is 220 ms, the selection settling interval is 100 ms, and cycle/RB pulses last 80 ms. There is no idle-confirm timer.
-- `mnk.rs` feeds WM_MOUSEWHEEL once, adapts the physical and latched mouse-button masks, and applies focus, menu, capture, manual-binding, and current-controller cancellation. Wheel pseudo keys must not cancel the gesture they opened.
-- Current controller activity uses the existing `PadState::pressed()` predicate. The integration does not add a timed or sticky input-ownership system.
-- `gameinput.rs` reapplies exact wheel right-stick axes, including zero components, and zero triggers after ordinary input merging while the gesture is open. This prevents a resting controller's small drift from changing the selection or leaking a trigger.
-- `mouselook.rs` uses the atomic wheel-open flag and clears pending raw/blended motion on transitions. The camera must not acquire the gesture mutex while holding its camera latch.
-- `ViRuntime.MouseBindingSlots` is shared with the launcher UI and serialized panel decoder. WheelUp and WheelDown remain pseudo virtual keys `0x0E` and `0x0F`; middle click remains `0x04`.
-
-The existing rendering, shader-translation, cache-compatibility, exposure, and startup-preparation code paths are retained. The approved runtime replacement assets and source line endings must remain intact when packaging.
-
-## Verification status
-
-Focused checks have passed:
-
-- **15 launcher checks**, covering four-binding defaults and round trips, native import, custom-map preservation, labels, real capture-control wheel events, middle click, and mode environment propagation.
-- **18 native-input checks**, covering the restored state machine and integration helpers, held-click consumption, cancellation, controller takeover, and exact final wheel axes/triggers.
-
-The full Windows native-engine build completed successfully, and **37 native tests passed**. The 37 native tests, 18 focused input checks, and 15 launcher checks have overlapping coverage and must not be added together as a count of unique tests.
-
-The installed candidate was checked in gameplay, and the user confirmed that it fixed the issue. `vi-play-20261209-153455658.log` records **107596 of 107596 pipelines ready, zero failures, and zero pending**, followed by two wheel openings. The first selection sequence was **6 → 7 → 0 → 1 → 0**, confirmed at sector **0** and closed. The next was **1 → 2 → 3 → 2**, confirmed at sector **2** and closed. This demonstrates scrolling in both directions, confirmation, closing, and reopening on the running candidate.
-
-The verified build snapshot is `9438cc8ff59656c965b1d63543b500b54883eb8e`; exact build-tree and engine identities are recorded in SOURCE-IDENTITY.json. The installed engine and all three launcher binaries matched their build receipts.
-
-This live session did not separately verify absence of unintended firing/aiming, HDR behavior, controller takeover, idle hold, right/middle-click actions, focus/menu/cursor cancellation, native-binding mode, or launcher layout. The corresponding input behavior has focused automated coverage where described above; the gameplay observations do not establish those additional live results or validation on every GPU.
-
-Earlier image, frame-generation, icon, and title observations belong to the previous verified build. Carry their source protections forward and record observations of this release's binary separately.
-
-## Updating
-
-Close the game and launcher before replacing runtime files. Keep the existing game content, data directory, launcher preferences, and compatible cache. Package installation must preserve personal saves and settings.
-
-The runtime package includes application binaries, required offline libraries, and the approved 156 replacement assets. Game content, personal saves, personal configuration, and personal compiled caches remain outside the distributable package. Final release checksums and runtime evidence must identify the files actually shipped.
+Distribution version: 1.2.6.4. Component versions remain 0.1.0 (engine) and 1.2.6.3 (launchers) to ship the exact tested binaries. SHA256SUMS.txt and runtime-verification.json identify the packaged artifacts.

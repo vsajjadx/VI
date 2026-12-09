@@ -1,22 +1,19 @@
-# Vi 1.2.6.3
+# Vi 1.2.6.4
 
-Vi is a modified build of the [Larp-derived engine](https://github.com/gamingwithhomie/larp), with subsequent contributors and source provenance credited in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt). Original copyright and license notices are preserved unchanged.
+Vi is a modified build of the [Larp-derived engine](https://github.com/gamingwithhomie/larp). Original copyright, license and provenance notices remain in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt).
 
-This repository contains the engine and launcher source for the Vi 1.2.6.3 Windows distribution. This release restores scroll-controlled weapon selection and fixes wheel binding capture and persistence in Settings. It retains the existing native window identity, compact performance display, frame-generation exposure correction, and scoped rendering fixes.
+This distribution adds ten selected native improvements and exposes guarded experimental Async Compute, Compute wait optimization and profiling in the launcher. Default scheduling is unchanged. The prior mouse wheel and rendering corrections are retained.
 
-Download the complete runtime from [Releases](https://github.com/vsajjadx/VI/releases). The runtime ZIP contains the launcher, engine, required graphics libraries, and shader replacement assets. It does not contain the game, save data, a personal configuration, or a compiled personal shader/pipeline cache.
+Download the complete offline application runtime from [Releases](https://github.com/vsajjadx/VI/releases). No game data, personal saves, personal configuration or personal compiled cache is included.
 
 ## Source and release identity
 
-- **engine/** contains the native engine source and restored weapon-wheel adapter.
-- **launcher/** contains the Settings, Play, and Runner source.
-- **SOURCE-IDENTITY.json** records finalized source snapshots, Git subtree identities, and binary checksums for the release.
-- The distribution version is **1.2.6.3**. The native component version remains **0.1.0**; the three launcher component versions are **1.2.6.3**. Distribution and component versions identify different parts of the package.
-- **.gitattributes** preserves source bytes, including existing line endings. Shader cache identities depend on these bytes. Do not normalize the engine files when reproducing this source.
+- **engine/** contains the native source; **launcher/** contains Settings, Play and Runner sources.
+- **SOURCE-IDENTITY.json** identifies the exact tested build snapshots and checksums.
+- Distribution version **1.2.6.4** is separate from unchanged native component version **0.1.0** and launcher component version **1.2.6.3**.
+- **.gitattributes** preserves source bytes. Do not normalize line endings when reproducing cache identities.
 
-The full Windows native-engine build and 37 native tests passed, alongside 15 launcher checks and 18 focused input checks. These suites overlap and are not an additive test total. The installed candidate was tested in gameplay: the log recorded two open/select/confirm/close cycles, scrolling in both directions, and reopening. The user confirmed that the running candidate fixed the issue. See the release notes for the exact observations and limits; SOURCE-IDENTITY.json records the verified build snapshot and engine checksum.
-
-See [RELEASE-NOTES.md](RELEASE-NOTES.md) for controls, provenance, implementation handoff, and the current verification scope.
+See [RELEASE-NOTES.md](RELEASE-NOTES.md) for all changes, opt-in instructions, provenance, measured counters and verification limits. No controlled FPS gain is claimed.
 
 ## Build the engine
 
@@ -37,7 +34,7 @@ The equivalent engine command from an x64 Visual Studio developer command prompt
 
 The output is **vi.exe**. The distribution names it **bin/VI-Engine.exe**. Resource compilation embeds the exact apps/vi/VI.ico used by Settings and adds truthful native version metadata. No separate catalog-scanner executable is part of this release.
 
-Building can regenerate replacement shader outputs. Release packaging retains the independently approved set of **156** runtime replacement assets. Keep that asset set intact when preparing this input-focused release.
+Building can regenerate replacement shader outputs. Release packaging retains the independently approved set of **156** runtime replacement assets. Keep that asset set intact when packaging this release.
 
 ## Build the launchers
 

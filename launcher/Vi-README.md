@@ -1,4 +1,4 @@
-# Vi 1.2.6.3
+# Vi 1.2.6.4
 
 ## Start and configure
 
@@ -33,6 +33,10 @@ Idle time never confirms or closes the wheel. A manual LB or pause binding, F1, 
 
 Settings provides four binding slots per action and can capture scrolling directly. New profiles and **Restore defaults** assign Tab, C, WheelUp, and WheelDown to LB. Existing custom mappings are preserved. Wheel direction and middle click are separate inputs.
 
+## Experimental Async Compute
+
+The default eight recording threads retain the previous scheduling mode. To try the real compute queue, select five recording threads, Asynchronous compute On, Host compute queue Compute (experimental), and Compute wait optimization On (optimized). The command-list gate is mandatory and incompatible layouts retain their direct path. Restart after changing these options. Direct is the comparison/fallback, and the GPU pass profiling switch is off by default. See RELEASE-NOTES.md for measurements and limits.
+
 ## Settings and personal data
 
 The launcher preferences are stored in vi-launcher.json. Native title settings are stored in data/7952987A/settings.ini, and the launcher preserves the current native choices when migrating an existing installation. VI-Selected-Profile.ini is a starting template for an installation without native settings; it does not replace an existing settings.ini during migration.
@@ -45,7 +49,7 @@ The existing shader and pipeline cache is reused when compatible. The prepared n
 
 The runtime is bin/VI-Engine.exe and the process supervisor is bin/VI-Runner.exe. The package includes the required offline graphics dependencies and the approved 156 shader replacement files. Keep the complete package together; the launcher checks its file inventory before starting.
 
-The full Windows native-engine build and 37 native tests passed, together with 15 launcher checks and 18 focused input checks; the suites overlap. The running candidate was observed opening, scrolling in both directions, confirming, closing, and reopening, and the user confirmed the fix. See the current release notes for the precise gameplay evidence, remaining live-test limits, and source provenance.
+The offline engine build, 26 targeted native regression tests and 27 launcher checks passed. Earlier hardware residency validation also passed. See the current release notes for exact runtime observations and limits.
 
 New internal options use the VI_ prefix. Existing settings with earlier option names are read through a dedicated compatibility boundary; an explicitly saved VI_ option takes priority.
 

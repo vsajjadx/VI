@@ -1,87 +1,40 @@
 {
-  "distribution_version": "1.2.6.3",
-  "distribution_tag": "v1.2.6.3",
-  "canonical_source_snapshot": "9438cc8ff59656c965b1d63543b500b54883eb8e",
-  "engine_build_source_snapshot": "9438cc8ff59656c965b1d63543b500b54883eb8e",
-  "launcher_build_source_snapshot": "9438cc8ff59656c965b1d63543b500b54883eb8e",
-  "engine_source_tree": "84b0a31a2d882da71e7551bed0cb34fc6595772e",
-  "launcher_source_tree": "36991c44ef07cb60dd5b3c8098f6af9019a0c522",
-  "source_tree_scope": "These are the engine and launcher subtrees of the verified build snapshot. Launcher documentation and release metadata were finalized afterward; functional build inputs are unchanged. The final release commit is recorded by the publisher.",
-  "engine_sha256": "80c4bb14905d8566e35992cc0f4de4db190a711017c13305d709025714aca026",
-  "engine_bytes": 21615616,
+  "distribution_version": "1.2.6.4",
+  "distribution_tag": "v1.2.6.4",
+  "canonical_source_snapshot": "77addb92b481c22e553cad1eded8a7953cba605b",
+  "engine_build_source_snapshot": "a216f8a37e7134f2e9c73912c8b394f9d715b419",
+  "launcher_build_source_snapshot": "77addb92b481c22e553cad1eded8a7953cba605b",
+  "engine_source_tree": "19c0e88bcdfc1a5aa42916412d5fb46aaf944815",
+  "launcher_source_tree": "50b07e6b2f914c60e16900310bbc7d9ccfb39f83",
+  "source_tree_scope": "Final release commit updates documentation and metadata only. Exact runtime binaries retained; launcher guide finalized afterward.",
+  "engine_sha256": "2868772321b2de3c8ee221afac271c9c3cf1813a4babf151c954d16e3d14210d",
+  "engine_bytes": 21637120,
   "engine_component_version": "0.1.0",
   "launcher_component_version": "1.2.6.3",
-  "canonical_icon_sha256": "53d2a45bdc8581e5c91d7b3e6099ed4f7701a3f2afb706bc597d408b6dd014a6",
-  "wheel_restore_source_commit": "0265eb3f898d8deb3b54ead63f62995a9f7bd8f9",
-  "baseline_release_commit": "27576fe80a4ffc48ffa1b7bdf6f95902a8345504",
-  "verification": {
-    "native_build": "passed",
-    "native_tests_passed": 37,
-    "focused_input_checks_passed": 18,
-    "launcher_checks_passed": 15,
-    "test_count_scope": "Suites overlap; these counts are not an additive count of unique tests.",
-    "installed_binaries_match_build_receipts": true,
-    "live": {
-      "log": "vi-play-20261209-153455658.log",
-      "pipeline_total": 107596,
-      "pipeline_ready": 107596,
-      "failures": 0,
-      "pending": 0,
-      "observed_cycles": [
-        {
-          "sectors": [
-            6,
-            7,
-            0,
-            1,
-            0
-          ],
-          "confirmed_sector": 0,
-          "closed": true
-        },
-        {
-          "sectors": [
-            1,
-            2,
-            3,
-            2
-          ],
-          "confirmed_sector": 2,
-          "closed": true
-        }
-      ],
-      "user_confirmed_fix": true,
-      "verified_scope": [
-        "opening",
-        "scrolling in both directions",
-        "confirmation",
-        "closing",
-        "reopening"
-      ],
-      "not_separately_live_verified": [
-        "absence of unintended firing or aiming",
-        "HDR behavior",
-        "controller takeover",
-        "idle hold",
-        "right or middle click actions",
-        "focus/menu/cursor cancellation",
-        "native-binding mode",
-        "launcher layout"
-      ]
-    }
-  },
+  "baseline_release_commit": "8df587a4439d511ba90325caf1a6e41c27aaee30",
   "launcher_binaries": {
     "GTA-VI.exe": {
-      "bytes": 2572288,
-      "sha256": "aab553aedea41b9576d5811667ad81839a13ffb5bf128b43d340e7e1e7760f7e"
+      "bytes": 2575360,
+      "sha256": "ec4454b906f3f7a6191ca2d310ba61497b4a22d72779bc3f210161923293f068"
     },
     "VI-Settings.exe": {
-      "bytes": 2572288,
-      "sha256": "6f88a0a9801a5d039b320a56eb81a638b4660fd33e077fe6c5a76c9d6275d9f5"
+      "bytes": 2575360,
+      "sha256": "1e6c1122cf3d1c161ffefd07af560adae62eb029a4e879f390ac8fe5c9c15d66"
     },
     "bin/VI-Runner.exe": {
       "bytes": 102400,
       "sha256": "4f70ab9ac8d47d11a21738ac74e9eac9beca26cfc72216cecd48055c20f4e2ed"
     }
+  },
+  "verification": {
+    "native_build": "passed",
+    "native_regression_tests_passed": 26,
+    "native_regression_tests_failed": 0,
+    "hardware_sampler_test_ignored": 1,
+    "launcher_checks_passed": 27,
+    "launcher_checks_failed": 0,
+    "prior_residency_hardware_test": "passed",
+    "user_accepted_candidate": true,
+    "controlled_fps_comparison": false
   }
 }
