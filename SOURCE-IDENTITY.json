@@ -1,16 +1,87 @@
 {
-  "distribution_version": "1.2.6.2",
-  "distribution_tag": "v1.2.6.2",
-  "engine_source_tree": "6047d988939b711551e28fb09bdd5c6730a7c84c",
-  "launcher_source_tree": "a50355f177c9eb13f78c101a7785ce6c74f272e2",
-  "source_files": 585,
-  "source_bytes_preserved": true,
-  "engine_sha256": "6f138076c55406ddd36ce569108e3b71ab8dde3223a5e8c028408e54b56da4d7",
+  "distribution_version": "1.2.6.3",
+  "distribution_tag": "v1.2.6.3",
+  "canonical_source_snapshot": "9438cc8ff59656c965b1d63543b500b54883eb8e",
+  "engine_build_source_snapshot": "9438cc8ff59656c965b1d63543b500b54883eb8e",
+  "launcher_build_source_snapshot": "9438cc8ff59656c965b1d63543b500b54883eb8e",
+  "engine_source_tree": "84b0a31a2d882da71e7551bed0cb34fc6595772e",
+  "launcher_source_tree": "36991c44ef07cb60dd5b3c8098f6af9019a0c522",
+  "source_tree_scope": "These are the engine and launcher subtrees of the verified build snapshot. Launcher documentation and release metadata were finalized afterward; functional build inputs are unchanged. The final release commit is recorded by the publisher.",
+  "engine_sha256": "80c4bb14905d8566e35992cc0f4de4db190a711017c13305d709025714aca026",
+  "engine_bytes": 21615616,
   "engine_component_version": "0.1.0",
-  "launcher_component_version": "1.2.4.2",
+  "launcher_component_version": "1.2.6.3",
   "canonical_icon_sha256": "53d2a45bdc8581e5c91d7b3e6099ed4f7701a3f2afb706bc597d408b6dd014a6",
-  "note": "The source snapshots record the verified local development lineage; the public release commit integrates them onto the existing repository history. Each engine/launcher subtree matches its respective verified source snapshot.",
-  "canonical_source_snapshot": "b7aa9033b3c0fde2b447c19bfeed4344fd261cf1",
-  "engine_build_source_snapshot": "434c2d5fa22e4748ba0e3109dcf673fe14d48b4d",
-  "launcher_build_source_snapshot": "b7aa9033b3c0fde2b447c19bfeed4344fd261cf1"
+  "wheel_restore_source_commit": "0265eb3f898d8deb3b54ead63f62995a9f7bd8f9",
+  "baseline_release_commit": "27576fe80a4ffc48ffa1b7bdf6f95902a8345504",
+  "verification": {
+    "native_build": "passed",
+    "native_tests_passed": 37,
+    "focused_input_checks_passed": 18,
+    "launcher_checks_passed": 15,
+    "test_count_scope": "Suites overlap; these counts are not an additive count of unique tests.",
+    "installed_binaries_match_build_receipts": true,
+    "live": {
+      "log": "vi-play-20261209-153455658.log",
+      "pipeline_total": 107596,
+      "pipeline_ready": 107596,
+      "failures": 0,
+      "pending": 0,
+      "observed_cycles": [
+        {
+          "sectors": [
+            6,
+            7,
+            0,
+            1,
+            0
+          ],
+          "confirmed_sector": 0,
+          "closed": true
+        },
+        {
+          "sectors": [
+            1,
+            2,
+            3,
+            2
+          ],
+          "confirmed_sector": 2,
+          "closed": true
+        }
+      ],
+      "user_confirmed_fix": true,
+      "verified_scope": [
+        "opening",
+        "scrolling in both directions",
+        "confirmation",
+        "closing",
+        "reopening"
+      ],
+      "not_separately_live_verified": [
+        "absence of unintended firing or aiming",
+        "HDR behavior",
+        "controller takeover",
+        "idle hold",
+        "right or middle click actions",
+        "focus/menu/cursor cancellation",
+        "native-binding mode",
+        "launcher layout"
+      ]
+    }
+  },
+  "launcher_binaries": {
+    "GTA-VI.exe": {
+      "bytes": 2572288,
+      "sha256": "aab553aedea41b9576d5811667ad81839a13ffb5bf128b43d340e7e1e7760f7e"
+    },
+    "VI-Settings.exe": {
+      "bytes": 2572288,
+      "sha256": "6f88a0a9801a5d039b320a56eb81a638b4660fd33e077fe6c5a76c9d6275d9f5"
+    },
+    "bin/VI-Runner.exe": {
+      "bytes": 102400,
+      "sha256": "4f70ab9ac8d47d11a21738ac74e9eac9beca26cfc72216cecd48055c20f4e2ed"
+    }
+  }
 }

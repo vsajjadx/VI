@@ -1,11 +1,13 @@
-# Vi
+# Vi 1.2.6.3
 
 ## Start and configure
-Open GTA-VI.exe to prepare and start the game. Open VI-Settings.exe to change startup settings. The current prepared native build uses 1920 x 1080 output.
+
+Open GTA-VI.exe to prepare and start the game. Open VI-Settings.exe to change startup settings. The current prepared native route uses 1920 x 1080 output.
 
 Keep the preparation window open until it finishes. The launcher checks both pipeline completion and completed disk writes before handing control to the game. A successful worker exit by itself is not treated as complete preparation.
 
 ## In-game controls
+
 - F1 opens the native settings menu.
 - F2 toggles the configured frame generation mode.
 - F3 toggles mouse capture.
@@ -14,17 +16,39 @@ Keep the preparation window open until it finishes. The launcher checks both pip
 
 The native settings menu can save changes made while playing. Close the game before changing startup settings in the separate settings window.
 
+## Mouse wheel
+
+With **Vi weapon wheel** selected in Settings:
+
+| Input | Action |
+| --- | --- |
+| Scroll up or down | Open the weapon wheel and select a sector |
+| Left click | Confirm the selection |
+| Right click | Cycle items in the selected sector |
+| Middle click | Use the wheel's RB action |
+
+Idle time never confirms or closes the wheel. A manual LB or pause binding, F1, a title menu, focus loss, cursor release, or current controller input ends the scroll-controlled gesture. A held manual LB key continues its normal action.
+
+**Native bindings** sends short presses for the configured WheelUp and WheelDown actions. Its behavior follows your saved bindings.
+
+Settings provides four binding slots per action and can capture scrolling directly. New profiles and **Restore defaults** assign Tab, C, WheelUp, and WheelDown to LB. Existing custom mappings are preserved. Wheel direction and middle click are separate inputs.
+
 ## Settings and personal data
+
 The launcher preferences are stored in vi-launcher.json. Native title settings are stored in data/7952987A/settings.ini, and the launcher preserves the current native choices when migrating an existing installation. VI-Selected-Profile.ini is a starting template for an installation without native settings; it does not replace an existing settings.ini during migration.
 
 Keyboard and mouse bindings use data/vi-bindings.ini. Additional controls use data/vi-controls.ini. Keep the data directory when replacing launcher or engine files.
 
-The existing shader and pipeline cache is reused. The prepared native cache directory is cache-native beside the selected cache location. The installation migration preserves the existing compatible cache rather than deleting it or forcing a new full preparation.
+The existing shader and pipeline cache is reused when compatible. The prepared native cache directory is cache-native beside the selected cache location. Keep existing caches intact when updating.
 
-## Package contents
-The runtime is bin/VI-Engine.exe and the process supervisor is bin/VI-Runner.exe. The prepared package contains the required offline graphics dependencies and 156 shader replacement files. Keep the complete package together; the launcher checks its file inventory before starting.
+## Package and validation
+
+The runtime is bin/VI-Engine.exe and the process supervisor is bin/VI-Runner.exe. The package includes the required offline graphics dependencies and the approved 156 shader replacement files. Keep the complete package together; the launcher checks its file inventory before starting.
+
+The full Windows native-engine build and 37 native tests passed, together with 15 launcher checks and 18 focused input checks; the suites overlap. The running candidate was observed opening, scrolling in both directions, confirming, closing, and reopening, and the user confirmed the fix. See the current release notes for the precise gameplay evidence, remaining live-test limits, and source provenance.
 
 New internal options use the VI_ prefix. Existing settings with earlier option names are read through a dedicated compatibility boundary; an explicitly saved VI_ option takes priority.
 
 ## Notices
+
 COPYING-NOTICES.txt preserves the original license, copyright, contributor and third-party notices. Original authors and factual source references remain credited there. Optional add-ons are described in VI-Optional-Addons.txt.
