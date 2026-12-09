@@ -178,7 +178,7 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_KEPT_MIPS_MB","Retained mip cache","Memory","default","default","Override unused texture mip cache budget.","default","Auto","0","Off","128","128 MB","256","256 MB","512","512 MB","1024","1 GiB"),
         Toggle("VI_KEEP_DRAWN_PIPELINES","Keep drawn pipelines","Performance",true,true,"Original hot drawn PSO residency."),
         new ViOptionSpec("VI_SUBRENDER_WORKERS","Recording threads","Performance","default","default","5 preserves the original context tables and permits async compute. 6-8 use extended recording with async disabled. Restart required.","default","Default (8)","5","5 (native async capable)","6","6","7","7","8","8"),
-        new ViOptionSpec("VI_COMPUTE_QUEUE","Host compute queue","Performance","direct","direct","Experimental real D3D12 compute queue. Only active with 5 recording threads and Asynchronous compute On. Direct is the safe fallback.","direct","Direct (safe)","compute","Compute (experimental)"),
+        new ViOptionSpec("VI_COMPUTE_QUEUE","Host compute queue","Performance","direct","direct","Experimental real D3D12 compute queue, with command-list gate and verification. Only active with 5 recording threads and Asynchronous compute On. Direct is the comparison/fallback.","direct","Direct (safe)","compute","Compute (experimental)"),
         new ViOptionSpec("VI_CARD_TIMES","GPU pass profiling","Performance","off","off","Temporary measurement. Frame mode measures GPU frame duration; All also records pass/program timings. Disable for final FPS comparisons.","off","Off","frame","Frame timing","all","All GPU passes"),
         new ViOptionSpec("VI_STREAM_BUDGET_MB","Streamed texture/geometry budget","Memory","5000","2500","Native streaming budget, MB.","default","Game default","1000","1000 MB","1500","1500 MB","2000","2000 MB","2500","2500 MB","3000","3000 MB","3500","3500 MB","4000","4000 MB","4500","4500 MB","5000","5000 MB","6000","6000 MB","7000","7000 MB","8000","8000 MB","10000","10000 MB","12000","12000 MB"),
         new ViOptionSpec("VI_CARD_BUDGET_MB","VRAM budget","Memory","default","default","Native host budget, MB.","default","System budget","2048","2 GiB","3072","3 GiB","4096","4 GiB","5120","5 GiB","6144","6 GiB","7168","7 GiB","8192","8 GiB","9216","9 GiB","10240","10 GiB","12288","12 GiB","16384","16 GiB","20480","20 GiB","24576","24 GiB","32768","32 GiB","49152","48 GiB"),
@@ -1096,7 +1096,18 @@ internal static class ViRuntime {
         if(new[]{"5","6","7","8"}.Contains(workers))d["VI_SUBRENDER_WORKERS"]=workers;
         if(workers=="5"&&a.TryGetValue("VI_NATIVE_async_compute_enabled",out asyncSetting)&&asyncSetting=="on"){
             d["VI_ASYNC_COMPUTE"]="report";
-            if(a.TryGetValue("VI_COMPUTE_QUEUE",out queue)&&queue=="compute")d["VI_COMPUTE_QUEUE"]="compute";
+            if(a.TryGetValue("VI_COMPUTE_QUEUE",out queue)&&queue=="compute"){
+                // A compute-type list cannot accept graphics-only commands.
+                // Always pair this experimental mode with the engine's
+                // existing gate and fail-fast verification, never ungated.
+                d["VI_COMPUTE_QUEUE"]="compute";
+                d["VI_COMPUTE_LIST_GATE"]="verify";
+            }else{
+                // First isolate title async from host queue type; classify
+                // the work without changing command recording.
+                d["VI_COMPUTE_QUEUE"]="direct";
+                d["VI_COMPUTE_LIST_GATE"]="report";
+            }
         }
         if(a.TryGetValue("VI_CARD_TIMES",out profile)&&(profile=="frame"||profile=="all")){
             d["VI_CARD_FRAME_MS"]="report";
