@@ -341,7 +341,19 @@ pub struct Capacities {
     /// eax/ecx, imm32` that loads it, its opcode byte and the stock value.
     /// The title breaks unless the back buffers leave under 2 MiB of it:
     /// Series X's fits only a 4K output with no UI plane.
-    pub backbuffer_budget: [(usize, u8, u32); 2],
+    backbuffer_budget: [(usize, u8, u32); 2],
+}
+
+impl Capacities {
+    /// Expected instructions for the title image before resizing its back-buffer block.
+    pub fn backbuffer_budget_sites(&self, actual: &str) -> [(usize, u8, u32); 2] {
+        let mut sites = self.backbuffer_budget;
+        if actual.eq_ignore_ascii_case(super::AUDITED_LOCAL_1_0_2_1) {
+            // The audited image shares the layout but loads an 18 MiB Series X budget.
+            sites[1].2 = 0x0120_0000;
+        }
+        sites
+    }
 }
 
 /// The title's pick of its upscaler (`LARP_UPSCALER`, `larp_gpu::dlss`).

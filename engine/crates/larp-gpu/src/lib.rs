@@ -59,6 +59,9 @@ pub mod ffx;
 pub mod fsr;
 mod fsrfg;
 mod vi_fg;
+mod lemon_fg;
+#[cfg(test)]
+mod lemon_fg_tests;
 pub mod capture;
 pub mod console;
 pub mod copyback;

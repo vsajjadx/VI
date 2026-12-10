@@ -78,6 +78,8 @@ const LEFT_SHOULDER: u32 = 0x400;
 const RIGHT_SHOULDER: u32 = 0x800;
 const LEFT_STICK: u32 = 0x1000;
 const RIGHT_STICK: u32 = 0x2000;
+/// Host-only PlayStation Share/Create, kept separate from the touchpad.
+const SHARE: u32 = 1 << 31;
 
 /// Host pad slots: what the host's source lists, joined into [`PAD`].
 const PADS: usize = 4;
@@ -391,6 +393,188 @@ fn with_keys_and_wheel(pad: PadState, keys: &PadState, wheel_open: bool) -> PadS
     combined
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PadShortcut {
+    Settings,
+    Fps,
+    FirstPerson,
+}
+
+#[derive(Default)]
+enum SharePress {
+    #[default]
+    Up,
+    Pending(Instant),
+    Forwarded,
+    Captured,
+}
+
+#[derive(Default)]
+struct PadShortcuts {
+    share: SharePress,
+    suppress_l1: bool,
+    suppress_l2: bool,
+    suppress_r1: bool,
+}
+
+impl PadShortcuts {
+    /// Resolve chords on each real device before merging its state with other
+    /// pads. Allow Share to arrive just before its modifier without opening
+    /// the title's map. An unmodified tap still reaches the title as View.
+    fn poll(&mut self, pad: &mut PadState, now: Instant) -> Option<PadShortcut> {
+        const SHARE_GRACE: Duration = Duration::from_millis(75);
+        const L2_DOWN: f32 = 0.25;
+        const L2_RELEASE: f32 = 0.10;
+
+        let share = pad.buttons & SHARE != 0;
+        let l1 = pad.buttons & LEFT_SHOULDER != 0;
+        let r1 = pad.buttons & RIGHT_SHOULDER != 0;
+        pad.buttons &= !SHARE;
+        let chord = if pad.left_trigger >= L2_DOWN {
+            Some(PadShortcut::Settings)
+        } else if l1 {
+            Some(PadShortcut::Fps)
+        } else if r1 {
+            Some(PadShortcut::FirstPerson)
+        } else {
+            None
+        };
+        let mut action = None;
+        self.share = match (share, &self.share) {
+            (false, SharePress::Pending(_)) => {
+                pad.buttons |= VIEW;
+                SharePress::Up
+            }
+            (false, _) => SharePress::Up,
+            (true, SharePress::Captured) => SharePress::Captured,
+            (true, SharePress::Forwarded) => {
+                pad.buttons |= VIEW;
+                SharePress::Forwarded
+            }
+            (true, _) if chord.is_some() => {
+                action = chord;
+                SharePress::Captured
+            }
+            (true, SharePress::Up) => SharePress::Pending(now + SHARE_GRACE),
+            (true, SharePress::Pending(until)) if now < *until => SharePress::Pending(*until),
+            (true, SharePress::Pending(_)) => {
+                pad.buttons |= VIEW;
+                SharePress::Forwarded
+            }
+        };
+        self.suppress_l1 = l1 && (self.suppress_l1 || action == Some(PadShortcut::Fps));
+        self.suppress_l2 = pad.left_trigger > L2_RELEASE && (self.suppress_l2 || action == Some(PadShortcut::Settings));
+        self.suppress_r1 = r1 && (self.suppress_r1 || action == Some(PadShortcut::FirstPerson));
+        if self.suppress_l1 {
+            pad.buttons &= !LEFT_SHOULDER;
+        }
+        if self.suppress_l2 {
+            pad.left_trigger = 0.0;
+        }
+        if self.suppress_r1 {
+            pad.buttons &= !RIGHT_SHOULDER;
+        }
+        action
+    }
+}
+
+#[cfg(test)]
+mod pad_shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn right_shoulder_share_latches_once_and_preserves_the_touchpad() {
+        let mut shortcuts = PadShortcuts::default();
+        let now = Instant::now();
+        let r1 = PadState { buttons: RIGHT_SHOULDER, ..Default::default() };
+        let mut pad = r1;
+        assert_eq!(shortcuts.poll(&mut pad, now), None);
+        assert_eq!(pad.buttons, RIGHT_SHOULDER);
+
+        let chord = PadState { buttons: RIGHT_SHOULDER | SHARE | VIEW, ..Default::default() };
+        let mut pad = chord;
+        assert_eq!(shortcuts.poll(&mut pad, now), Some(PadShortcut::FirstPerson));
+        assert_eq!(pad.buttons, VIEW);
+        let mut pad = chord;
+        assert_eq!(shortcuts.poll(&mut pad, now), None);
+        assert_eq!(pad.buttons, VIEW);
+        let mut pad = r1;
+        assert_eq!(shortcuts.poll(&mut pad, now), None);
+        assert_eq!(pad.buttons, 0);
+        assert_eq!(shortcuts.poll(&mut PadState::default(), now), None);
+
+        let mut pad = PadState { buttons: SHARE, ..Default::default() };
+        assert_eq!(shortcuts.poll(&mut pad, now), None);
+        let mut pad = chord;
+        assert_eq!(shortcuts.poll(&mut pad, now + Duration::from_millis(40)), Some(PadShortcut::FirstPerson));
+        assert_eq!(pad.buttons, VIEW);
+    }
+
+    #[test]
+    fn share_chord_is_single_shot_until_release_and_keeps_touchpad_view() {
+        let mut shortcuts = PadShortcuts::default();
+        let sample = PadState { buttons: SHARE | VIEW | LEFT_SHOULDER, left_trigger: 0.8, ..Default::default() };
+        let now = Instant::now();
+        let mut pad = sample;
+        assert_eq!(shortcuts.poll(&mut pad, now), Some(PadShortcut::Settings));
+        assert_eq!(pad.buttons, VIEW | LEFT_SHOULDER);
+        assert_eq!(pad.left_trigger, 0.0);
+
+        let mut pad = sample;
+        assert_eq!(shortcuts.poll(&mut pad, now), None);
+        let mut pad = PadState { left_trigger: 0.2, ..Default::default() };
+        assert_eq!(shortcuts.poll(&mut pad, now), None);
+        assert_eq!(pad.left_trigger, 0.0);
+
+        let mut pad = PadState { buttons: SHARE | LEFT_SHOULDER, ..Default::default() };
+        assert_eq!(shortcuts.poll(&mut pad, now), Some(PadShortcut::Fps));
+        assert_eq!(pad.buttons, 0);
+        let mut pad = PadState { buttons: LEFT_SHOULDER, ..Default::default() };
+        assert_eq!(shortcuts.poll(&mut pad, now), None);
+        assert_eq!(pad.buttons, 0);
+    }
+
+    #[test]
+    fn share_first_can_form_a_chord_and_a_standalone_tap_reaches_the_title() {
+        let mut shortcuts = PadShortcuts::default();
+        let share = PadState { buttons: SHARE, ..Default::default() };
+        let now = Instant::now();
+        let mut pad = share;
+        assert_eq!(shortcuts.poll(&mut pad, now), None);
+        assert_eq!(pad.buttons, 0);
+        let mut pad = PadState { left_trigger: 0.7, ..share };
+        assert_eq!(shortcuts.poll(&mut pad, now + Duration::from_millis(40)), Some(PadShortcut::Settings));
+        assert_eq!(pad.buttons, 0);
+        assert_eq!(shortcuts.poll(&mut PadState::default(), now), None);
+
+        let mut pad = share;
+        assert_eq!(shortcuts.poll(&mut pad, now), None);
+        let mut pad = PadState::default();
+        assert_eq!(shortcuts.poll(&mut pad, now + Duration::from_millis(40)), None);
+        assert_eq!(pad.buttons, VIEW);
+        let mut pad = PadState::default();
+        assert_eq!(shortcuts.poll(&mut pad, now + Duration::from_millis(48)), None);
+        assert_eq!(pad.buttons, 0);
+    }
+
+    #[test]
+    fn players_cannot_combine_inputs_and_a_touchpad_click_is_not_share() {
+        let mut first = PadShortcuts::default();
+        let mut second = PadShortcuts::default();
+        let now = Instant::now();
+        let mut share_pad = PadState { buttons: SHARE, ..Default::default() };
+        let mut modifier_pad = PadState { buttons: LEFT_SHOULDER | VIEW, left_trigger: 1.0, ..Default::default() };
+        assert_eq!(first.poll(&mut share_pad, now), None);
+        assert_eq!(second.poll(&mut modifier_pad, now), None);
+        assert_eq!(modifier_pad.buttons, LEFT_SHOULDER | VIEW);
+        assert_eq!(modifier_pad.left_trigger, 1.0);
+
+        share_pad.buttons = SHARE;
+        assert_eq!(first.poll(&mut share_pad, now + Duration::from_millis(90)), None);
+        assert_eq!(share_pad.buttons, VIEW);
+    }
+}
+
 /// Vi's F9/F10 cycle the HUD before the title observes those keys.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const HUD_KEYS: [u8; 2] = [0x78, 0x79];
@@ -437,7 +621,7 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads (joined) and keyboard. While the menu takes the
 /// input the title gets a pad at rest and no keys.
-fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
+fn menu_input(pad: PadState, mut keys: Vec<KeyState>, pad_actions: u32) -> (PadState, Vec<KeyState>) {
     use crate::settings as menu;
     // F1 and F6 are polled with keyboard navigation. Window messages latch F2.
     const KEYS: [(u8, u32); 11] = [
@@ -459,14 +643,14 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
         (LEFT, menu::LEFT),
         (RIGHT, menu::RIGHT),
         (A, menu::CONFIRM),
-        (B, menu::BACK),
+        (B, menu::PAD_CLOSE),
         (LEFT_SHOULDER, menu::PREV_PAGE),
         (RIGHT_SHOULDER, menu::NEXT_PAGE),
     ];
     let mut held = KEYS
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
-        .fold(0, |all, (_, action)| all | action);
+        .fold(pad_actions, |all, (_, action)| all | action);
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
     // The left stick as a d-pad.
     for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
@@ -692,6 +876,8 @@ pub struct Hub {
     /// Apart from the state: XInput can be slow, and the title reads
     /// readings every frame.
     source: Mutex<Box<dyn Source>>,
+    /// SDL/XInput slots followed by the primary native PlayStation pad.
+    pad_shortcuts: Mutex<[PadShortcuts; PADS + 1]>,
     /// Sets motor speeds on the host; taken by the rumble thread alone.
     rumbler: Mutex<Rumbler>,
     /// The motor levels the title asked for last and the rumble thread has
@@ -730,6 +916,7 @@ impl Hub {
             rumbler: Mutex::new(source.rumbler()),
             rumble: AtomicU64::new(0),
             source: Mutex::new(source),
+            pad_shortcuts: Mutex::new(Default::default()),
             state: Mutex::new(State {
                 slots: Default::default(),
                 callbacks: Vec::new(),
@@ -798,7 +985,7 @@ impl Hub {
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
         stats::poll_begins();
-        let (pads, ps_slots, keys) = {
+        let (mut pads, ps_slots, keys) = {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
@@ -812,7 +999,7 @@ impl Hub {
         // Native Windows HID PlayStation fallback (USB + Bluetooth, zero SDL3 required):
         // if SDL3 didn't already open a PlayStation pad, merge native HID DualSense/DS4 input.
         let sdl_has_ps = ps_slots.iter().any(|&p| p);
-        let hid_ps_pad = if sdl_has_ps || playstation::mode() == playstation::Mode::Off {
+        let mut hid_ps_pad = if sdl_has_ps || playstation::mode() == playstation::Mode::Off {
             PS_IDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
             None
         } else {
@@ -840,14 +1027,34 @@ impl Hub {
         stats::host_pads(&pads, now());
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
-        let mut host_pad = merged(&pads);
-        if let Some(ps) = hid_ps_pad {
-            host_pad = with_keys(host_pad, &ps);
-        }
         let (pad, keys) = if larp_gpu::startup::active() {
             (PadState::default(), Vec::new())
         } else {
-            held_at_menu(menu_input(host_pad, perf_key(keys)))
+            let (mut pad_actions, mut fps) = (0, false);
+            {
+                let sampled = Instant::now();
+                let mut shortcuts = lock(&self.pad_shortcuts);
+                for (pad, shortcut) in pads.iter_mut().chain([&mut hid_ps_pad]).zip(shortcuts.iter_mut()) {
+                    if let Some(pad) = pad {
+                        match shortcut.poll(pad, sampled) {
+                            Some(PadShortcut::Settings) => pad_actions |= crate::settings::TOGGLE,
+                            Some(PadShortcut::Fps) => fps = true,
+                            Some(PadShortcut::FirstPerson) => pad_actions |= crate::settings::FIRST_PERSON,
+                            None => {}
+                        }
+                    } else {
+                        *shortcut = PadShortcuts::default();
+                    }
+                }
+            }
+            if fps {
+                larp_gpu::overlay::perf::toggle_visibility();
+            }
+            let mut host_pad = merged(&pads);
+            if let Some(ps) = hid_ps_pad {
+                host_pad = with_keys(host_pad, &ps);
+            }
+            held_at_menu(menu_input(host_pad, perf_key(keys), pad_actions))
         };
         let events = self.state().poll(&self.devices, pad, keys);
         stats::polled();

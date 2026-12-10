@@ -1,7 +1,8 @@
 param(
     [string]$LegacyRoot,
     [string]$NativeBin,
-    [string]$Output = (Join-Path $env:TEMP ('vi-gtx-tests-' + [Guid]::NewGuid().ToString('N')))
+    [string]$Output = (Join-Path $env:TEMP ('vi-gtx-tests-' + [Guid]::NewGuid().ToString('N'))),
+    [switch]$FrameRateOnly
 )
 $ErrorActionPreference = 'Stop'
 $fixture = Join-Path $Output ([Guid]::NewGuid().ToString('N'))
@@ -14,7 +15,8 @@ $files = Get-ChildItem -LiteralPath $src -Filter '*.cs' | Select-Object -ExpandP
 $exe = Join-Path $fixture 'GtxRuntimeHarness.exe'
 & $csc /nologo /target:exe /optimize+ /warnaserror+ /main:GtxRuntimeHarness "/out:$exe" ($references | ForEach-Object { "/reference:$_" }) $files (Join-Path $PSScriptRoot 'GtxRuntimeHarness.cs')
 if ($LASTEXITCODE -ne 0) { throw 'GTX harness build failed' }
-if ($LegacyRoot -and $NativeBin) { & $exe $LegacyRoot $NativeBin }
+if ($FrameRateOnly) { & $exe '--frame-rate-only' }
+elseif ($LegacyRoot -and $NativeBin) { & $exe $LegacyRoot $NativeBin }
 elseif ($LegacyRoot) { & $exe $LegacyRoot }
 else { & $exe }
 if ($LASTEXITCODE -ne 0) { throw 'GTX runtime test failed' }
