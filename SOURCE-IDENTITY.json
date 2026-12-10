@@ -8,10 +8,10 @@
     "imported_compatibility_snapshot": "062d175fe7a443caa399ef2930b065d1d3969767"
   },
   "engine_family": "vi-native-v2",
-  "engine_source_tree": "70a53b60fed05378c6b8ca6e411dd205ae5f5ee3",
+  "engine_source_tree": "46ffff72eea826c4275154c577bbeca87d09ce6f",
   "engine_target": "x86_64-pc-windows-msvc",
   "engine_target_cpu": "x86-64-v3",
-  "engine_sha256": "9c326bb83319f817d93d2ea05c2f5fe115e570dc76bff49e18db61722fea15fd",
+  "engine_sha256": "3cc1f881ac6e12ec005491e760af3a7b18e12834ac517837c324400001e011d8",
   "engine_bytes": 27513344,
   "engine_component_version": "0.1.0",
   "launcher_source_tree": "73a2cf8a27b4b4a0fcecb6624757d40f87baad12",

@@ -59,8 +59,8 @@ pub extern "system" fn UnregisterAppStateChangeNotification(registration: usize)
 /// The window procedure a title window had before ours.
 const TITLE_PROC: PCWSTR = w!("larp.wndproc");
 const VI_CAPTION: PCWSTR = w!("Vi.window.caption");
-const TITLE_W: PCWSTR = w!("Vi");
-const TITLE_A: PCSTR = c"Vi".as_ptr().cast();
+const TITLE_W: PCWSTR = w!("VI");
+const TITLE_A: PCSTR = c"VI".as_ptr().cast();
 
 pub extern "system" fn CreateWindowExW(
     ex_style: u32,
