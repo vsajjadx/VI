@@ -11,7 +11,7 @@ Keep the preparation window open until it finishes. The launcher checks both pip
 - F1 opens the native settings menu.
 - F2 toggles the configured frame generation mode.
 - F3 toggles mouse capture.
-- F6 switches the first-person camera.
+- R1 + Share/Create or F6 switches the first-person camera.
 - F9 and F10 control the performance display.
 
 The native settings menu can save changes made while playing. Close the game before changing startup settings in the separate settings window.

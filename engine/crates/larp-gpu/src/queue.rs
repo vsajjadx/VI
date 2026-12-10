@@ -990,6 +990,7 @@ extern "system" fn present(
     _parameters: *const u8,
 ) -> HRESULT {
     larp_tracy::title_thread_name("title: presents");
+    let mut timing = crate::stall::PresentTiming::queue_entered();
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
     #[cfg(feature = "diagnostics")]
@@ -1021,6 +1022,7 @@ extern "system" fn present(
     // met at a present" (each wait passed so, the first 16) and "a queue
     // still held a submission at a present" (once).
     release_held(true, Releaser::Present);
+    timing.held_drained();
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     let drawn = crate::draw::drawn();
     let title_present = crate::frame::sample_title_present(frame, drawn);
@@ -1089,7 +1091,7 @@ extern "system" fn present(
                 })
                 .collect();
             let reflex = crate::reflex::present_begin();
-            let shown = host.present(&texture, &over, title_present);
+            let shown = host.present(&texture, &over, title_present, timing);
             crate::reflex::present_end(reflex);
             #[cfg(feature = "diagnostics")]
             blinks(frame, resource, shown);
@@ -1105,6 +1107,7 @@ extern "system" fn present(
     }
     // The profiler's frame: from present to present.
     larp_tracy::frame_mark();
+    timing.queue_finished();
     S_OK
 }
 /// Diagnostics: logs a presented frame that is black after one that was

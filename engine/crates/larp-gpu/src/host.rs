@@ -6,7 +6,7 @@
 //! in the timing run every submission is waited for, so CPU and GPU never
 //! overlap there.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -2853,6 +2853,83 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     drop(freed);
 }
 
+const CARD_COMPARE_BYTES: u64 = 1 << 20;
+const CARD_COMPARE_DWORDS: u32 = (CARD_COMPARE_BYTES / 4) as u32;
+
+/// A compare and its in-flight fetch use the same absolute dword offsets.
+/// Retire these ranges only after both mappings have been read on the CPU.
+struct CardCompareSlots {
+    free: Vec<std::ops::Range<u32>>,
+}
+
+impl CardCompareSlots {
+    fn new(capacity: u32) -> Self {
+        Self { free: std::iter::once(0..capacity).collect() }
+    }
+
+    fn largest_free(&self) -> u32 {
+        self.free.iter().map(|range| range.end - range.start).max().unwrap_or(0)
+    }
+
+    fn reserve(&mut self, len: u32) -> Option<u32> {
+        if len == 0 {
+            return None;
+        }
+        let index = self.free.iter().position(|range| range.end - range.start >= len)?;
+        let at = self.free[index].start;
+        self.free[index].start += len;
+        if self.free[index].is_empty() {
+            self.free.remove(index);
+        }
+        Some(at)
+    }
+
+    fn release(&mut self, at: u32, len: u32) {
+        let end = at + len;
+        let mut index = self.free.partition_point(|range| range.start < at);
+        assert!(index == 0 || self.free[index - 1].end <= at, "compare slots retired twice");
+        assert!(index == self.free.len() || end <= self.free[index].start, "compare slots retired twice");
+        self.free.insert(index, at..end);
+        if index != 0 && self.free[index - 1].end == at {
+            let released = self.free.remove(index);
+            self.free[index - 1].end = released.end;
+            index -= 1;
+        }
+        if index + 1 < self.free.len() && self.free[index].end == self.free[index + 1].start {
+            let adjoining = self.free.remove(index + 1);
+            self.free[index].end = adjoining.end;
+        }
+    }
+}
+
+/// Updated under CARD_WORK before the relay notifies LINE_LANDED. A
+/// submitter can wait with the line lock and never take CARD_WORK there.
+static CARD_COMPARE_LARGEST_FREE: AtomicU32 = AtomicU32::new(CARD_COMPARE_DWORDS);
+static CARD_COMPARE_WAIT_FRAME: AtomicU64 = AtomicU64::new(0);
+static CARD_COMPARE_WAITING: AtomicBool = AtomicBool::new(false);
+const CARD_COMPARE_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_millis(8);
+
+enum CardCompareWait {
+    Preparing,
+    Until(std::time::Instant),
+}
+
+fn claim_compare_wait(last_frame: &AtomicU64, frame: u64) -> bool {
+    last_frame.fetch_max(frame, Ordering::Relaxed) < frame
+}
+
+fn card_compare_wait() -> Option<CardCompareWait> {
+    if !crate::startup::handed_off() {
+        return Some(CardCompareWait::Preparing);
+    }
+    claim_compare_wait(&CARD_COMPARE_WAIT_FRAME, crate::frame::current())
+        .then(|| CardCompareWait::Until(std::time::Instant::now() + CARD_COMPARE_WAIT_LIMIT))
+}
+
+fn compare_wait_millis(deadline: std::time::Instant, now: std::time::Instant) -> u32 {
+    deadline.saturating_duration_since(now).min(CARD_COMPARE_WAIT_LIMIT).as_millis() as u32
+}
+
 /// What the host keeps for copies in the card's own memory
 /// ([`crate::shadow::cards`]): three lists of ours and the compare.
 struct CardWork {
@@ -2873,11 +2950,8 @@ struct CardWork {
     differs: (ID3D12Resource, usize, u64),
     /// Where the pieces that differ are fetched to: PC memory, mapped.
     fetched: Option<(ID3D12Resource, usize, u64)>,
-    /// The dwords of `differs` taken by plans whose results were not read
-    /// yet.
-    taken: u32,
-    /// Plans made and not done with (`Host::card_done`).
-    out: u32,
+    /// Leases over the dwords of `differs`, returned by `Host::card_done`.
+    compare_slots: CardCompareSlots,
     /// The fetch inside flights ([`inflight_fetch`]), if it is on and was
     /// made.
     inflight: Option<CardInflight>,
@@ -5892,6 +5966,10 @@ fn late_threads() {
 /// as waiting for the card. The caller may hold the submission lock: the
 /// thread that lands flights never takes it.
 fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
+    relay_wait_in(why, "", done);
+}
+
+fn relay_wait_in(why: usize, context: &'static str, done: impl Fn(&Line) -> bool) {
     let mut line = line();
     if done(&line) {
         return;
@@ -5904,7 +5982,7 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     let was_working = working(false);
     let zone = crate::submitzones::within(crate::submitzones::Kind::Landings);
     let waiting = std::time::Instant::now();
-    let noted = crate::stall::doing(crate::stall::Doing::LineWait, why as u64);
+    let noted = crate::stall::doing_in(crate::stall::Doing::LineWait, why as u64, context);
     while !done(&line) {
         line = LINE_LANDED.wait(line).unwrap_or_else(|e| e.into_inner());
     }
@@ -5916,6 +5994,52 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     let us = waiting.elapsed().as_micros() as u64;
     LATE_STATS[12].fetch_add(us, Ordering::Relaxed);
     LATE_WAITED[why.min(10)].fetch_add(us, Ordering::Relaxed);
+    SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
+}
+
+fn wait_for_compare_slots(needed: u32, budget: CardCompareWait) {
+    const CONTEXT: &str = "card compare result capacity";
+    let CardCompareWait::Until(deadline) = budget else {
+        relay_wait_in(WHY_MOST, CONTEXT, |_| CARD_COMPARE_LARGEST_FREE.load(Ordering::Acquire) >= needed);
+        return;
+    };
+    let waiting = std::time::Instant::now();
+    if CARD_COMPARE_LARGEST_FREE.load(Ordering::Acquire) >= needed || compare_wait_millis(deadline, waiting) == 0 {
+        return;
+    }
+    let was_working = working(false);
+    let _zone = crate::submitzones::within(crate::submitzones::Kind::Landings);
+    let noted = crate::stall::doing_in(crate::stall::Doing::LineWait, WHY_MOST as u64, CONTEXT);
+    // Both sides use SeqCst on the address and the waiter flag: either the
+    // submitter sees the reclaimed range or the reclaimer wakes its wait.
+    CARD_COMPARE_WAITING.store(true, Ordering::SeqCst);
+    loop {
+        let free = CARD_COMPARE_LARGEST_FREE.load(Ordering::SeqCst);
+        let remaining_ms = compare_wait_millis(deadline, std::time::Instant::now());
+        if free >= needed || remaining_ms == 0 {
+            break;
+        }
+        // SAFETY: the aligned atomic lives for the process; Windows only
+        // compares its bits with the live local value. No LINE or CARD_WORK
+        // lock needs to be reacquired when this optional wait times out.
+        let woke = unsafe {
+            windows_sys::Win32::System::Threading::WaitOnAddress(
+                CARD_COMPARE_LARGEST_FREE.as_ptr().cast(), (&raw const free).cast(), size_of::<u32>(), remaining_ms,
+            )
+        };
+        if woke == 0 {
+            break;
+        }
+    }
+    CARD_COMPARE_WAITING.store(false, Ordering::SeqCst);
+    drop(noted);
+    stood(waiting);
+    working(was_working);
+    let us = waiting.elapsed().as_micros() as u64;
+    LATE_STATS[1].fetch_add(1, Ordering::Relaxed);
+    LATE_STATS[WHY_MOST].fetch_add(1, Ordering::Relaxed);
+    LATE_STATS[12].fetch_add(us, Ordering::Relaxed);
+    LATE_WAITED[WHY_MOST].fetch_add(us, Ordering::Relaxed);
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
 }
 
@@ -5998,7 +6122,8 @@ fn relay_worker() {
                 // SAFETY: the flight's queue's fence and this thread's event.
                 let waited = unsafe {
                     host.fences[queue].SetEventOnCompletion(target, event).map(|()| {
-                        wait_card(event, "the relay");
+                        let _noted = crate::stall::doing_in(crate::stall::Doing::RelayFence, target, crate::queues::name(queue));
+                        wait_card_inner(event, "the relay");
                     })
                 };
                 if waited.is_err() {
@@ -6375,6 +6500,22 @@ fn declared_writes(runs: &[&HostList]) -> Vec<Declared> {
         }
     }
     back
+}
+
+/// An upper bound before joined declarations share compare pieces. A plan
+/// larger than the arena cannot fit even after all other plans retire;
+/// any ranges it cannot reserve use the usual whole-piece fetch instead.
+fn bounded_compare_demand(mut pieces: impl Iterator<Item = u32>) -> Option<u32> {
+    let needed = pieces.try_fold(0u32, |total, pieces| {
+        total.checked_add(pieces).filter(|&count| count <= CARD_COMPARE_DWORDS)
+    })?;
+    (needed != 0).then_some(needed)
+}
+
+fn card_compare_demand(back: &[Declared]) -> Option<u32> {
+    bounded_compare_demand(back.iter().filter(|(shadow, _)| shadow.carded()).flat_map(|(shadow, ranges)| {
+        ranges.iter().filter_map(|&(from, to)| shadow.card_span(from, to).map(|span| span.pieces))
+    }))
 }
 
 /// After `list` has run: the texels its read-backs copied into host
@@ -7880,8 +8021,7 @@ impl Host {
         let list = || self.own_pair().ok_or_else(windows::core::Error::empty);
         // A megabyte of results: 262,144 pieces, 16 GB of declared ranges
         // in one submission.
-        const RESULTS: u64 = 1 << 20;
-        let (differs, data) = self.shared_buffer(Pool::ReadBack, RESULTS).ok_or_else(windows::core::Error::empty)?;
+        let (differs, data) = self.shared_buffer(Pool::ReadBack, CARD_COMPARE_BYTES).ok_or_else(windows::core::Error::empty)?;
         name(&differs, || "card compare results".into());
         let root = card_compare_root_signature(&self.device)?;
         // SAFETY: the blob's own bytes.
@@ -7901,11 +8041,10 @@ impl Host {
                 fetch: list()?,
                 root,
                 pso,
-                differs: (differs, data as usize, RESULTS),
+                differs: (differs, data as usize, CARD_COMPARE_BYTES),
                 fetched: None,
-                taken: 0,
-                out: 0,
-                inflight: if inflight_fetch() { self.make_card_inflight(RESULTS) } else { None },
+                compare_slots: CardCompareSlots::new(CARD_COMPARE_DWORDS),
+                inflight: if inflight_fetch() { self.make_card_inflight(CARD_COMPARE_BYTES) } else { None },
             })
         }
     }
@@ -8278,9 +8417,9 @@ impl Host {
             inflight: false,
             inflight_landed: 0,
         };
-        // Each byte once, as the copy-back joins the declared ranges. The
-        // results go behind those of plans still in the air.
-        let mut at = work.taken;
+        // Each byte once, as the copy-back joins the declared ranges.
+        // A span with no contiguous result space uses the established full
+        // range fetch, with the same submission and visibility ordering.
         for (shadow, mut ranges) in declared {
             join_ranges(&mut ranges, []);
             let twin = shadow.card_sides().is_some_and(|(_, before, _)| before.is_some());
@@ -8288,20 +8427,17 @@ impl Host {
                 let Some(span) = shadow.card_span(from, to) else {
                     continue;
                 };
-                let compared = twin && u64::from(at + span.pieces) * 4 <= work.differs.2;
+                let at = twin.then(|| work.compare_slots.reserve(span.pieces)).flatten();
                 plan.ranges.push(CardRange {
                     shadow: shadow.clone(),
                     declared: (from, to),
                     span,
-                    at,
-                    compared,
+                    at: at.unwrap_or(0),
+                    compared: at.is_some(),
                 });
-                if compared {
-                    at += span.pieces;
-                }
             }
         }
-        work.taken = at;
+        CARD_COMPARE_LARGEST_FREE.store(work.compare_slots.largest_free(), Ordering::Release);
         if plan.ranges.iter().any(|r| r.compared) {
             let check = new_tail_list_if_needed(tail.is_some(), || {
                 work.check.pop().or_else(|| self.own_pair()).unwrap_or_else(|| {
@@ -8403,25 +8539,11 @@ impl Host {
                 plan.lists.push((true, check));
             }
         }
-        work.out += 1;
         Some(plan)
     }
 
-    /// With [`late`]: whether the compare's result area is half taken by
-    /// plans in the air. It starts from the beginning only when no plan is
-    /// out, so the caller lets the flights land first.
-    fn card_results_low(&self) -> bool {
-        CARD_WORK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|work| u64::from(work.taken) * 8 > work.differs.2)
-    }
-
-    /// The plan's submission has run and its results were read
-    /// ([`Host::card_back`]): its lists are free for the next plan. Called
-    /// when nothing of ours is on the card, so the compare's results start
-    /// from the beginning again.
+    /// The plan's GPU work, flag and ticket reads, and merge are complete.
+    /// Other flights may still need their own result slots.
     fn card_done(&self, plan: CardPlan) {
         let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
         let Some(work) = work.as_mut() else {
@@ -8430,11 +8552,14 @@ impl Host {
         for (check, list) in plan.lists {
             if check { work.check.push(list) } else { work.sync.push(list) }
         }
-        work.out = work.out.saturating_sub(1);
-        // With the relay other plans may be on the card, their results
-        // not read yet: the area starts again only when none is out.
-        if !late() || work.out == 0 {
-            work.taken = 0;
+        for range in plan.ranges.iter().filter(|range| range.compared) {
+            work.compare_slots.release(range.at, range.span.pieces);
+        }
+        let free = work.compare_slots.largest_free();
+        let was_free = CARD_COMPARE_LARGEST_FREE.swap(free, Ordering::SeqCst);
+        if free > was_free && CARD_COMPARE_WAITING.load(Ordering::SeqCst) {
+            // SAFETY: the same permanent address that the submitter waits on.
+            unsafe { windows_sys::Win32::System::Threading::WakeByAddressAll(CARD_COMPARE_LARGEST_FREE.as_ptr().cast()) };
         }
     }
 
@@ -8516,11 +8641,24 @@ impl Host {
                 list.Close()?;
                 let graphics = &self.queues[crate::queues::GRAPHICS];
                 graphics.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>()?)]);
-                graphics.Signal(fence, sent)?;
+                // Once submitted, the copy owns this buffer and allocator until its fence completes.
+                if let Err(error) = graphics.Signal(fence, sent) {
+                    fail(format_args!("the mip readback fence could not be signalled ({error})"));
+                }
                 self.card_sent(crate::queues::GRAPHICS);
-                fence.SetEventOnCompletion(sent, event)?;
                 let _waiting = larp_tracy::zone!("wait: the card (a level read back)");
-                wait_card(event, "a mip level read back");
+                if let Err(error) = fence.SetEventOnCompletion(sent, event) {
+                    tracing::warn!(%error, "mips: waiting synchronously for the submitted readback fence");
+                    if let Err(error) = fence.SetEventOnCompletion(sent, HANDLE::default()) {
+                        fail(format_args!("the submitted mip readback fence could not be waited for ({error})"));
+                    }
+                } else {
+                    wait_card(event, "a mip level read back");
+                }
+                let completed = fence.GetCompletedValue();
+                if completed == u64::MAX || completed < sent {
+                    fail(format_args!("mip readback did not complete (fence {completed}, expected {sent})"));
+                }
                 Ok(())
             })()
         };
@@ -9633,7 +9771,7 @@ impl Host {
         crate::submitzones::to(crate::submitzones::Place::Most);
         if most {
             // Until there are fewer, not until there are none.
-            relay_wait(WHY_MOST, |line| line.lists < LATE_MOST);
+            relay_wait_in(WHY_MOST, "in-flight command list limit", |line| line.lists < LATE_MOST);
         } else {
             LINE_MOVED.notify_one();
         }
@@ -10100,15 +10238,6 @@ impl Host {
         // up ahead of the lists, and a compare of what the shaders may
         // write follows them in the same submission.
         let flown = late;
-        if flown && self.card_results_low() {
-            if let Some(prelude) = &mut prelude_sends {
-                self.flush_prelude_sends(prelude);
-            }
-            sendprep::blocked();
-            let settling = std::time::Instant::now();
-            self.settle(&mut submitted, WHY_MOST);
-            settled += settling.elapsed();
-        }
         // The pieces' uploads (`crate::pieces`): ahead of everything of
         // this submission.
         crate::submitzones::to(crate::submitzones::Place::PiecesSend);
@@ -10177,6 +10306,23 @@ impl Host {
         crate::sparse::send(self);
         crate::submitzones::to(crate::submitzones::Place::CardBefore);
         let back = declared_writes(runs);
+        let free = CARD_COMPARE_LARGEST_FREE.load(Ordering::Acquire);
+        if flown && free < CARD_COMPARE_DWORDS
+            && let Some(needed) = card_compare_demand(&back)
+            && needed > free
+            && let Some(budget) = card_compare_wait()
+        {
+            if let Some(prelude) = &mut prelude_sends {
+                self.flush_prelude_sends(prelude);
+            }
+            sendprep::blocked();
+            let settling = std::time::Instant::now();
+            // Only retirement can change the arena while we own the
+            // submission lock. At the gameplay deadline the plan can still
+            // fetch any range that did not obtain a compare lease in full.
+            wait_for_compare_slots(needed, budget);
+            settled += settling.elapsed();
+        }
         let card = self.card_before(&back, flown, tail.as_ref(), prelude_sends.as_mut());
         if let Some(tail) = tail {
             tail.close(this_submission, &mut lists);
@@ -13048,9 +13194,11 @@ fn wait_long(event: HANDLE, what: &str) {
 /// does not end, a fence nothing signals) or not; a removed device found
 /// after that ends the run ([`wait_long`]).
 fn wait_card(event: HANDLE, what: &'static str) {
-    use crate::stall::Doing;
-    let cause = if what == "the relay" { Doing::RelayFence } else { Doing::CardWait };
-    let _noted = crate::stall::doing_in(cause, 0, what);
+    let _noted = crate::stall::doing_in(crate::stall::Doing::CardWait, 0, what);
+    wait_card_inner(event, what);
+}
+
+fn wait_card_inner(event: HANDLE, what: &'static str) {
     if cardwait::mode() != cardwait::Mode::Off {
         cardwait::wait(event, what, || {
             #[cfg(feature = "diagnostics")]
@@ -13930,7 +14078,9 @@ impl Host {
         shown: &crate::resource::HostTexture,
         over: &[std::sync::Arc<crate::resource::HostTexture>],
         title_present: crate::frame::TitlePresent,
+        mut timing: crate::stall::PresentTiming,
     ) -> Option<bool> {
+        timing.host_entered();
         let frame = title_present.frame;
         let _zone = larp_tracy::zone!("present: copy and Present");
         let texture = &shown.texture;
@@ -13971,7 +14121,9 @@ impl Host {
                 );
             }
         }
+        timing.presenter_entered();
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+        timing.presenter_locked();
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
                 Ok(p) => Some(p),
@@ -14030,7 +14182,7 @@ impl Host {
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
-        if crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now, title_present) {
+        if crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now, title_present, timing) {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
@@ -14162,10 +14314,7 @@ impl Host {
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
-                let result = {
-                    let _wait = crate::stall::doing(crate::stall::Doing::PresentCall, frame);
-                    p.swap_chain.Present(0, present_flags())
-                };
+                let result = timing.dxgi(frame, "swap chain", true, || p.swap_chain.Present(0, present_flags()));
                 presented(result);
                 if result.0 == 0 {
                     title_present.succeeded();
@@ -14388,6 +14537,11 @@ pub(crate) fn presented(result: windows::core::HRESULT) {
         crate::startup::presented();
     }
     crate::overlay::perf::presented();
+    log_present_result(result);
+}
+
+/// Log a rejected attempt without counting it as a displayed frame.
+pub(crate) fn log_present_result(result: windows::core::HRESULT) {
     if result.0 == 0 {
         return;
     }
@@ -15816,6 +15970,63 @@ fn plan_group_actions(ends: &[usize]) -> impl Iterator<Item = GroupAction> + '_ 
 #[cfg(test)]
 mod group_plan_tests {
     use super::*;
+
+    #[test]
+    fn card_compare_reuses_only_ranges_from_landed_plans() {
+        let mut slots = CardCompareSlots::new(32);
+        let first = slots.reserve(8).unwrap();
+        let second = slots.reserve(8).unwrap();
+        let third = slots.reserve(8).unwrap();
+        let flights = [Some((0, 7)), Some((1, 12)), Some((0, 13))];
+
+        // The second queue may finish its flight first. No result can be
+        // retired before the oldest flight's merge and notifications.
+        assert_eq!(landable(&flights, [6, 12]), 0);
+        assert_eq!(slots.largest_free(), 8);
+        assert_eq!(landable(&flights, [7, 11]), 1);
+        slots.release(first, 8);
+        assert_eq!(slots.reserve(8), Some(first));
+        assert_eq!(slots.reserve(8), Some(24));
+        assert_eq!(slots.reserve(1), None);
+
+        slots.release(second, 8);
+        slots.release(third, 8);
+        assert_eq!(slots.reserve(16), Some(second));
+    }
+
+    #[test]
+    fn card_compare_falls_back_when_contiguous_result_space_is_unavailable() {
+        let mut slots = CardCompareSlots::new(16);
+        let offsets: Vec<_> = (0..4).map(|_| slots.reserve(4).unwrap()).collect();
+        slots.release(offsets[0], 4);
+        slots.release(offsets[2], 4);
+        assert_eq!(slots.largest_free(), 4);
+        assert_eq!(slots.reserve(8), None);
+        slots.release(offsets[1], 4);
+        assert_eq!(slots.largest_free(), 12);
+        assert_eq!(slots.reserve(12), Some(0));
+        assert_eq!(slots.reserve(17), None);
+    }
+
+    #[test]
+    fn card_compare_wait_is_only_for_fitting_demand_and_claimed_once_per_frame() {
+        assert_eq!(bounded_compare_demand([].into_iter()), None);
+        assert_eq!(bounded_compare_demand([0].into_iter()), None);
+        assert_eq!(bounded_compare_demand([1, CARD_COMPARE_DWORDS - 1].into_iter()), Some(CARD_COMPARE_DWORDS));
+        assert_eq!(bounded_compare_demand([CARD_COMPARE_DWORDS, 1].into_iter()), None);
+        let last = AtomicU64::new(0);
+        assert!(!claim_compare_wait(&last, 0));
+        assert!(claim_compare_wait(&last, 30));
+        assert!(!claim_compare_wait(&last, 30));
+        assert!(!claim_compare_wait(&last, 29));
+        assert!(claim_compare_wait(&last, 31));
+
+        let now = std::time::Instant::now();
+        assert_eq!(compare_wait_millis(now, now), 0);
+        assert_eq!(compare_wait_millis(now + std::time::Duration::from_micros(999), now), 0);
+        assert_eq!(compare_wait_millis(now + std::time::Duration::from_micros(7999), now), 7);
+        assert_eq!(compare_wait_millis(now + CARD_COMPARE_WAIT_LIMIT, now), 8);
+    }
 
     #[test]
     fn fenced_repeated_and_individually_timed_lists_cannot_take_following_maintenance() {

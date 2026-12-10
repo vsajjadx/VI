@@ -5,6 +5,7 @@ using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Web.Script.Serialization;
+using System.Windows.Forms;
 
 internal static class NativeV2Harness
 {
@@ -14,20 +15,25 @@ internal static class NativeV2Harness
         Console.WriteLine("PASS " + name);
     }
 
-    private static void Main()
+    [STAThread]
+    private static void Main(string[] args)
     {
         string root = AppDomain.CurrentDomain.BaseDirectory;
         string metadata = Path.Combine(root, "VI-Native.json");
         File.WriteAllText(metadata, "{\"engine_family\":\"vi-native-v2\",\"shader_replacement_assets\":172}");
         string game = Path.Combine(root, "game_scarlett_master.exe");
         File.WriteAllText(game, "launcher fixture");
+        // A fresh local profile keeps the fixture independent of roaming user settings.
+        File.WriteAllText(Path.Combine(root,"vi-launcher.json"),"{}");
         string data = Path.Combine(root, "data");
+        string cache = ViRuntime.NativeV2CacheDirectory(Path.Combine(root, "my-cache"));
+        TestFrameRate(root,cache,Path.Combine(data,"vi-bindings.ini"));
+        if(Array.IndexOf(args,"--frame-rate-only")>=0)return;
         var launcher = typeof(ViLauncher).Assembly;
         Check(((AssemblyTitleAttribute)Attribute.GetCustomAttribute(launcher,typeof(AssemblyTitleAttribute))).Title=="VI Settings" &&
             ((AssemblyProductAttribute)Attribute.GetCustomAttribute(launcher,typeof(AssemblyProductAttribute))).Product=="VI" &&
             ViRuntime.EngineRuntimeName("current")=="Current VI" && ViRuntime.CurrentRuntime=="current",
             "uppercase VI display branding preserves engine selection keys");
-        string cache = ViRuntime.NativeV2CacheDirectory(Path.Combine(root, "my-cache"));
         Check(ViRuntime.NativeV2 && ViRuntime.NativeMode, "explicit metadata selects second native adapter");
         Check(cache == Path.Combine(root,"cache-native-v2"),"new native cache namespace is separate");
         Check(ViRuntime.NativeV2Upscaler("dlaa","series-s")=="quality" &&
@@ -83,6 +89,7 @@ internal static class NativeV2Harness
             start.EnvironmentVariables["VI_DS_TRIGGER_STRENGTH"]=="weak","restore native DualSense settings with supported environment keys");
         Check(ViRuntime.NativeOptionSupported("VI_DS_TOUCHPAD") && start.EnvironmentVariables["VI_DS_TOUCHPAD"]=="split",
             "forward the selected PlayStation touchpad mode");
+        Check(start.EnvironmentVariables["VI_PROMPTS"]=="playstation","launch defaults to PlayStation button prompts");
         Check(start.EnvironmentVariables["LARP_DRIVE_BENCH"]==null &&
             start.EnvironmentVariables["VI_EXIT_WHEN"]==null,"remove inherited automation switches");
         Check(start.EnvironmentVariables["VI_EXPOSURE"]==null,"an inherited environment cannot freeze live exposure");
@@ -128,8 +135,30 @@ internal static class NativeV2Harness
         File.WriteAllText(live,"upscaler=dlss\nupscaler_mode=balanced\n");
         Check(ViRuntime.Load().Dlss=="balanced","an actual native upscaler change is read back");
         TestFramegen(root,s,cache,bindings);
+        TestLemonResume(root,s,cache,bindings);
+        TestButtonPrompts(root,cache,bindings);
         TestRestart(root);
         Console.WriteLine("NATIVE_V2_TESTS_OK");
+    }
+
+    private static void TestFrameRate(string root,string cache,string bindings)
+    {
+        var s=ViRuntime.Load();
+        var start=new ProcessStartInfo(ViRuntime.EnginePath){UseShellExecute=false};
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        Check(s.Fps==1000 && ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 3080")["frame_rate"]=="1000",
+            "a fresh Current VI profile uses the native uncapped frame rate");
+        Check(start.EnvironmentVariables["VI_NO_TEARING"]=="0","a fresh profile allows unlocked presentation");
+        s.AdvancedOptions["VI_NO_TEARING"]="1";
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        Check(start.EnvironmentVariables["VI_NO_TEARING"]=="1","explicit flicker protection is preserved");
+        foreach(int limit in new[]{0,30,60,120,360}){
+            s.Fps=limit;
+            var ini=ViRuntime.NativeV2IniValues(s,ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 3080"));
+            Check(ini["frame_rate"]==limit.ToString(),"Current VI retains explicit frame-rate choice "+limit);
+        }
+        string seed=File.ReadAllText(Path.Combine(root,"VI-Selected-Profile.ini"));
+        Check(seed.Contains("frame_rate = 1000") && !seed.Contains("desired_fps"),"the packaged profile is uncapped and has no unused desired_fps entry");
     }
 
     private static void TestFramegen(string root,ViSettings s,string cache,string bindings)
@@ -149,7 +178,8 @@ internal static class NativeV2Harness
         s.FramegenReady=true;
         var start=new ProcessStartInfo(ViRuntime.EnginePath){UseShellExecute=false};
         ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
-        Check(start.EnvironmentVariables["VI_FG_HOTKEY"]=="0","FG hotkey requires an available generator");
+        Check(start.EnvironmentVariables["VI_FG_HOTKEY"]=="1" && start.EnvironmentVariables["VI_FRAME_GENERATION"]==null,
+            "enable the F2 preference when the startup generator is unavailable and a compatible one can be selected in F1");
 
         File.WriteAllText(Path.Combine(fsr,"amd_fidelityfx_framegeneration_dx12.dll"),"fixture inventory");
         ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
@@ -173,8 +203,182 @@ internal static class NativeV2Harness
         Check(start.EnvironmentVariables["VI_FG_HOTKEY"]=="1","FSR upscaling also allows the FSR FG hotkey");
         s.Dlss="off";
         ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
-        Check(s.FramegenReady && start.EnvironmentVariables["VI_FG_HOTKEY"]=="0",
-            "stock upscaling gates F2 while preserving the saved hotkey preference");
+        Check(start.EnvironmentVariables["VI_FG_HOTKEY"]=="1",
+            "stock upscaling leaves F2 available for subsequent live generator or upscaler changes");
+
+        s.FramegenType="lemon";
+        s.AdvancedOptions["VI_HDR"]="0";
+        File.Delete(Path.Combine(fsr,"amd_fidelityfx_framegeneration_dx12.dll"));
+        Check(ViRuntime.FgAvailable("lemon"),"Lemon is available offline without the FSR FG library");
+        Check(String.Join(",",ViRuntime.FramegenMultipliers("lemon"))=="0,2,3,4,6",
+            "Lemon multiplier choices match the fork exactly");
+        foreach(string scale in new[]{"off","fsr-quality","quality"}){
+            s.Dlss=scale;
+            ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+            ini=ViRuntime.NativeV2IniValues(s,ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 3080"));
+            Check(ini["frame_generator"]=="lemon" && ini["frame_generation"]=="off" &&
+                start.EnvironmentVariables["VI_FG_HOTKEY"]=="1" && start.EnvironmentVariables["VI_FRAME_GENERATION"]==null,
+                "Lemon starts Off with live F2 available for upscaler " + scale);
+        }
+        s.Dlss="off";
+        foreach(int factor in new[]{2,3,4,6}){
+            s.Framegen=factor;
+            ini=ViRuntime.NativeV2IniValues(s,ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 3080"));
+            Check(ini["upscaler"]=="off" && ini["frame_generation"]==factor+"x",
+                "Lemon sends " + factor + "x with stock rendering on an RTX 3080");
+        }
+        s.Framegen=5;
+        Check(ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 5090")["frame_generation"]=="4x",
+            "Lemon rounds unsupported 5x down to the supported 4x mode");
+        s.Framegen=6;
+        s.Dlss="quality";
+        s.FramegenType="dlss";
+        Check(ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 5090")["frame_generation"]=="4x",
+            "DLSS still caps at 4x on the RTX 5090");
+        s.FramegenType="fsr";
+        Check(ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 5090")["frame_generation"]=="2x",
+            "FSR still caps at 2x");
+        s.Dlss="off";
+        s.FramegenType="lemon";
+        s.FramegenReady=false;
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        Check(start.EnvironmentVariables["VI_FG_HOTKEY"]=="0","Lemon respects an explicitly disabled F2");
+        s.FramegenReady=true;
+
+        s.AdvancedOptions["VI_HDR"]="1";
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        ini=ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 5090");
+        Check(ini["frame_generator"]=="lemon" && ini["frame_generation"]=="off" &&
+            start.EnvironmentVariables["VI_FG_HOTKEY"]=="1","HDR starts Lemon Off and retains the F2 preference for a compatible live backend");
+        string saved=Path.Combine(root,"vi-launcher.json");
+        string live=Path.Combine(root,"data","7952987A","settings.ini");
+        File.WriteAllText(saved,new JavaScriptSerializer().Serialize(s));
+        const string lemonLive="upscaler=off\nupscaler_mode=quality\nframe_generator=lemon\nframe_generation=off\n";
+        File.WriteAllText(live,lemonLive+"hdr=on\n");
+        var restored=ViRuntime.Load(true);
+        Check(restored.FramegenType=="lemon" && restored.Framegen==6 && restored.Dlss=="off" && restored.FramegenReady,
+            "HDR preserves the saved Lemon 6x request and F2 preference across reload");
+        File.WriteAllText(live,lemonLive+"hdr=off\n");
+        restored=ViRuntime.Load(true);
+        Check(restored.AdvancedOptions["VI_HDR"]=="0" &&
+            ViRuntime.NativeIniValues(restored,"NVIDIA GeForce RTX 5090")["frame_generation"]=="6x",
+            "returning to SDR makes the saved Lemon request active");
+        File.WriteAllText(saved,new JavaScriptSerializer().Serialize(restored));
+        restored=ViRuntime.Load(true);
+        Check(restored.Framegen==0 && restored.AdvancedOptions["VI_HDR"]=="0",
+            "the launcher restores an actual SDR Off edit from the native menu");
+    }
+
+    private static void TestLemonResume(string root,ViSettings s,string cache,string bindings)
+    {
+        const string resume="VI_FG_RESUME_MULTIPLIER";
+        string saved=Path.Combine(root,"vi-launcher.json");
+        string live=Path.Combine(root,"data","7952987A","settings.ini");
+        string panel=Path.Combine(root,"data","vi-live-settings.txt");
+        s.FramegenType="lemon";
+        s.AdvancedOptions["VI_HDR"]="0";
+        s.Framegen=6;
+        File.WriteAllText(saved,new JavaScriptSerializer().Serialize(s));
+        File.SetLastWriteTimeUtc(saved,DateTime.UtcNow.AddSeconds(-5));
+        File.WriteAllText(live,"upscaler=off\nupscaler_mode=quality\nframe_generator=lemon\nframe_generation=off\nhdr=off\n");
+        File.WriteAllText(panel,"VI_FRAMEGEN=0\n");
+        var off=ViRuntime.Load();
+        var start=new ProcessStartInfo(ViRuntime.EnginePath){UseShellExecute=false};
+        start.EnvironmentVariables[resume]="3";
+        ViRuntime.ConfigureNativeEnvironment(start,off,cache,bindings);
+        Check(off.Framegen==0 && start.EnvironmentVariables[resume]=="6" && start.EnvironmentVariables["VI_FG_HOTKEY"]=="1" &&
+            start.EnvironmentVariables["VI_FRAME_GENERATION"]==null,
+            "Lemon migrates the old 6x choice after F2 Off without enabling the generator on startup");
+
+        File.WriteAllText(panel,"VI_FRAMEGEN=0\n"+resume+"=5\n");
+        ViRuntime.ConfigureNativeEnvironment(start,ViRuntime.Load(),cache,bindings);
+        Check(start.EnvironmentVariables[resume]=="6","an unsupported live factor preserves the last supported Lemon setting");
+
+        File.WriteAllText(panel,"VI_FRAMEGEN=0\n"+resume+"=4\n");
+        var latest=ViRuntime.Load();
+        ViRuntime.ConfigureNativeEnvironment(start,latest,cache,bindings);
+        Check(latest.Framegen==0 && start.EnvironmentVariables[resume]=="4","subsequent runs resume the last factor saved by F2");
+        var draft=ViRuntime.CopySettings(off);
+        draft.Framegen=6;
+        var merged=ViRuntime.MergeLiveSettings(off,draft,latest);
+        ViRuntime.Save(merged);
+        ViRuntime.ConfigureNativeEnvironment(start,merged,cache,bindings);
+        Check(File.ReadAllText(panel).Contains(resume+" = 6") && start.EnvironmentVariables[resume]=="6" &&
+            ViRuntime.NativeIniValues(merged,"NVIDIA GeForce RTX 3080")["frame_generation"]=="6x",
+            "an explicit launcher factor replaces previous live Lemon memory");
+
+        draft=ViRuntime.CopySettings(off);
+        draft.FramegenType="fsr";
+        draft.Dlss="quality";
+        latest.Framegen=4;
+        merged=ViRuntime.MergeLiveSettings(off,draft,latest);
+        ViRuntime.Save(merged);
+        ViRuntime.ConfigureNativeEnvironment(start,merged,cache,bindings);
+        Check(merged.FramegenType=="fsr" && merged.Framegen==0 && start.EnvironmentVariables[resume]=="4",
+            "switching generator preserves intentional Off and the separate remembered Lemon factor");
+        merged.FramegenType="lemon";
+        merged.AdvancedOptions["VI_HDR"]="1";
+        ViRuntime.Save(merged);
+        merged=ViRuntime.Load();
+        ViRuntime.ConfigureNativeEnvironment(start,merged,cache,bindings);
+        Check(merged.Framegen==0 && start.EnvironmentVariables[resume]=="4" && start.EnvironmentVariables["VI_FG_HOTKEY"]=="1",
+            "HDR keeps Lemon Off and preserves the remembered factor and F2 preference");
+        merged.AdvancedOptions["VI_HDR"]="0";
+        ViRuntime.Save(merged);
+        ViRuntime.ConfigureNativeEnvironment(start,ViRuntime.Load(),cache,bindings);
+        Check(start.EnvironmentVariables[resume]=="4" && start.EnvironmentVariables["VI_FG_HOTKEY"]=="1",
+            "SDR restores the same F2 resume factor");
+    }
+
+    private static void TestButtonPrompts(string root,string cache,string bindings)
+    {
+        const string key="VI_PROMPTS";
+        var choices=new[]{"auto","playstation","xbox","keyboard"};
+        var labels=new[]{"Auto","PlayStation","Xbox","Keyboard"};
+        string saved=Path.Combine(root,"vi-launcher.json");
+        var constructor=typeof(ViLauncher).GetConstructor(BindingFlags.Instance|BindingFlags.NonPublic,null,new[]{typeof(bool)},null);
+        var controlsPage=typeof(ViLauncher).GetField("inputPage",BindingFlags.Instance|BindingFlags.NonPublic);
+        var settingsForSave=typeof(ViLauncher).GetMethod("SettingsForSave",BindingFlags.Instance|BindingFlags.NonPublic);
+        var start=new ProcessStartInfo(ViRuntime.EnginePath){UseShellExecute=false};
+        const string extraBinding="LookLeft = J";
+        for(int i=0;i<choices.Length;i++){
+            int prior=(i+1)%choices.Length;
+            int newer=(i+2)%choices.Length;
+            File.SetLastWriteTimeUtc(saved,DateTime.UtcNow.AddSeconds(-5));
+            File.WriteAllText(bindings,"Prompts="+choices[prior]+"\n"+extraBinding+"\n");
+            using(var form=(ViLauncher)constructor.Invoke(new object[]{false})){
+                var input=(Control)controlsPage.GetValue(form);
+                var found=input.Controls.Find(key,true);
+                Check(!form.Visible && found.Length==1 && found[0] is ComboBox,
+                    "the unshown launcher has a Button prompts dropdown on Mouse & Controller");
+                var box=(ComboBox)found[0];
+                Check(box.Items.Count==choices.Length && box.GetItemText(box.Items[i])==labels[i] && box.SelectedIndex==prior,
+                    "the launcher dropdown offers " + labels[i] + " and loads the latest F1 choice");
+                box.SelectedIndex=i;
+                File.WriteAllText(bindings,"Prompts="+choices[newer]+"\n"+extraBinding+"\n");
+                var draft=(ViSettings)settingsForSave.Invoke(form,null);
+                Check(draft.AdvancedOptions[key]==choices[i],"an explicit " + labels[i] + " selection beats the newer F1 file");
+                ViRuntime.Save(draft);
+            }
+            string text=File.ReadAllText(bindings);
+            Check(text.Contains("Prompts = "+choices[i]) && text.Contains(extraBinding),
+                labels[i]+" is written to the native bindings file and leaves other bindings intact");
+            var reloaded=ViRuntime.Load(true);
+            start.EnvironmentVariables[key]="stale";
+            ViRuntime.ConfigureNativeEnvironment(start,reloaded,cache,bindings);
+            Check(reloaded.AdvancedOptions[key]==choices[i] && start.EnvironmentVariables[key]==choices[i],
+                labels[i]+" survives a native-authoritative reload and is sent to the engine");
+        }
+
+        string old=Path.Combine(root,"data","gimzzy-bindings.ini");
+        File.Move(bindings,bindings+".before-prompt-migration");
+        string oldText="Prompts=xbox\n"+extraBinding+"\n";
+        File.WriteAllText(old,oldText);
+        var migrated=ViRuntime.Load(true);
+        migrated.AdvancedOptions[key]="auto";
+        ViRuntime.Save(migrated);
+        Check(File.ReadAllText(old)==oldText && File.ReadAllText(bindings).Contains(extraBinding) &&
+            ViRuntime.Load(true).AdvancedOptions[key]=="auto","prompt migration preserves bindings from the previous file");
     }
 
     private static void TestRestart(string root)

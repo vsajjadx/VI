@@ -28,6 +28,8 @@ pub const NEXT_PAGE: u32 = 0x80;
 pub const TOGGLE: u32 = 0x100;
 /// F6 switches the `first_person` option even when the menu is closed.
 pub const FIRST_PERSON: u32 = 0x200;
+/// Circle/B closes the menu even during an edit or rebind.
+pub const PAD_CLOSE: u32 = 0x400;
 // Win32 delivers each press even when it begins and ends between input polls.
 static FRAME_GENERATION_TOGGLE: AtomicBool = AtomicBool::new(false);
 
@@ -126,6 +128,7 @@ pub(super) struct Menu {
     /// Swallow keys until all keys are released after a rebind finishes.
     rebind_swallow: bool,
     previous_frame_generation: u32,
+    lemon_resume_count: u32,
     /// Header keyboard focus, and whether the restart confirmation is armed.
     restart: Option<bool>,
     /// What was held at the last poll.
@@ -138,12 +141,47 @@ pub(super) struct Menu {
     note: Option<String>,
 }
 
-/// The options of settings page `page`, by index into the state's: not one given
-/// at the launch alone.
+fn lemon_resume_from_launch(value: &str) -> u32 {
+    match value.trim().parse::<u32>() {
+        Ok(multiplier @ (2 | 3 | 4 | 6)) => multiplier - 1,
+        _ => 1,
+    }
+}
+
+impl Menu {
+    pub(super) fn with_launch_preferences() -> Self {
+        let resume = std::env::var("VI_FG_RESUME_MULTIPLIER").unwrap_or_default();
+        Self { lemon_resume_count: lemon_resume_from_launch(&resume), ..Self::default() }
+    }
+}
+
+fn frame_control(target: Target) -> bool {
+    matches!(target, Target::FrameGenerator | Target::FrameGeneration)
+}
+
 fn on_page(s: &State, page: usize) -> Vec<usize> {
-    (0..s.opts.len())
+    let mut list: Vec<_> = (0..s.opts.len())
         .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch())
-        .collect()
+        .collect();
+    list.sort_by_key(|&i| match s.opts[i].def.target {
+        Target::FrameGenerator => 0,
+        Target::FrameGeneration => 1,
+        _ => 2,
+    });
+    list
+}
+
+fn pinned_rows(s: &State, list: &[usize]) -> usize {
+    list.iter().take_while(|&&i| frame_control(s.opts[i].def.target)).count()
+}
+
+/// The header controls stay put while rendering and hit-testing the ordinary rows.
+fn visible_option_at(slot: usize, top: usize, pinned: usize) -> usize {
+    if slot < pinned { slot } else { top + slot }
+}
+
+fn settings_scroll_top(at: usize, top: usize, pinned: usize) -> usize {
+    if at < pinned { top } else { top.clamp((at + 1).saturating_sub(VISIBLE), at - pinned) }
 }
 
 fn index(pick: Pick) -> usize {
@@ -154,22 +192,80 @@ fn pick(index: usize) -> Pick {
     index.checked_sub(1)
 }
 
-/// Whether the menu leaves out choice `index` (as [`index`] counts) of
-/// `def`: Native / DLAA on a Series S, where the title asserts at a native
-/// render size (`larp_gpu::dlss` answers it as Quality there anyway).
-fn hidden(def: &larp_game::settings::Setting, index: usize) -> bool {
-    matches!(def.target, Target::UpscalerScale)
-        && pick(index).is_some_and(|i| def.choices[i].value >= 0.98)
-        && larp_gpu::console::current() == larp_gpu::console::Console::SeriesS
+/// Lemon accepts its supported SDR counts while its worker prepares pipelines.
+/// DLSS and FSR follow the limits reported by their runtimes.
+fn frame_generation_cap() -> u32 {
+    use larp_gpu::dlssfg;
+    if !dlssfg::can_enable_now() {
+        return 0;
+    }
+    match dlssfg::offered() {
+        Ok((_, cap)) => cap,
+        Err(_) if dlssfg::lemon_selected() => dlssfg::resume_count(u32::MAX),
+        Err(_) => 0,
+    }
+}
+
+/// Show the factor within the current backend's limit. The saved request
+/// stays independent, so selecting another method does not overwrite it.
+fn displayed_pick(opt: &super::Opt, fg_cap: u32) -> Pick {
+    if opt.def.target != Target::FrameGeneration {
+        return opt.wanted;
+    }
+    let wanted = opt.wanted.unwrap_or(0);
+    if fg_cap == 0 {
+        return Some(wanted);
+    }
+    let count = opt.def.choices[wanted].value.min(f64::from(fg_cap));
+    opt.def.choices.iter().rposition(|choice| choice.value <= count)
+}
+
+/// Native / DLAA asserts on Series S. Generated factors depend on the
+/// selected backend, and Off already represents the factor's default.
+fn hidden(def: &larp_game::settings::Setting, at: usize, fg_cap: u32) -> bool {
+    match def.target {
+        Target::FrameGeneration => pick(at).is_none_or(|i| def.choices[i].value > f64::from(fg_cap)),
+        Target::UpscalerScale => {
+            pick(at).is_some_and(|i| def.choices[i].value >= 0.98)
+                && larp_gpu::console::current() == larp_gpu::console::Console::SeriesS
+        }
+        _ => false,
+    }
+}
+
+fn option_text(opt: &super::Opt, selection: Pick) -> String {
+    use larp_gpu::dlssfg::Generator;
+    if opt.def.key == "frame_rate" {
+        match selection.map(|i| opt.def.choices[i].text) {
+            Some("0") => return "Display refresh".to_owned(),
+            Some("1000") => return "Uncapped".to_owned(),
+            _ => {}
+        }
+    }
+    match opt.def.target {
+        Target::FrameGenerator => {
+            match selection.map(|i| opt.def.choices[i].value as u32) {
+                Some(1) => Generator::Dlss.name(),
+                Some(2) => Generator::Fsr.name(),
+                Some(3) => Generator::Lemon.name(),
+                _ => "Auto",
+            }
+            .to_owned()
+        }
+        Target::FrameGeneration if selection.is_none_or(|i| opt.def.choices[i].value == 0.0) => {
+            "Off".to_owned()
+        }
+        _ => opt.text(selection),
+    }
 }
 
 /// The next choice from `from` by `step` (1 or `n - 1`) of `n`, past those
 /// the menu leaves out.
-fn step_choice(def: &larp_game::settings::Setting, from: usize, step: usize, n: usize) -> usize {
+fn step_choice(def: &larp_game::settings::Setting, from: usize, step: usize, n: usize, fg_cap: u32) -> usize {
     let mut at = from;
     for _ in 0..n {
         at = (at + step) % n;
-        if !hidden(def, at) {
+        if !hidden(def, at, fg_cap) {
             break;
         }
     }
@@ -191,6 +287,13 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return false;
     };
 
+    let pressed = held & !s.menu.held;
+    s.menu.held = held;
+    if s.menu.open && pressed & (PAD_CLOSE | TOGGLE) != 0 {
+        close(s);
+        return true;
+    }
+
     // While listening for a rebind, capture the next keyboard key or Mouse1..Mouse5 click.
     if s.menu.open
         && let Some(mut rb) = s.menu.rebind
@@ -203,7 +306,6 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
                 s.menu.rebind = Some(rb);
                 mnk::set_capturing_rebind(true);
             }
-            s.menu.held = held;
             return true;
         }
         let is_modifier = |vk: u8| matches!(vk, 0x10..=0x12 | 0xA0..=0xA5);
@@ -214,7 +316,6 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             mnk::set_capturing_rebind(false);
             if vk == 0x70 /* VK_F1 */ {
                 close(s);
-                s.menu.held = held;
                 return true;
             }
             s.menu.rebind = None;
@@ -244,7 +345,6 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             }
             show(s);
         }
-        s.menu.held = held;
         return true;
     }
 
@@ -253,12 +353,9 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if raw_vks.is_empty() && held == 0 {
             s.menu.rebind_swallow = false;
         }
-        s.menu.held = held;
         return true;
     }
 
-    let pressed = held & !s.menu.held;
-    s.menu.held = held;
     if pressed & FIRST_PERSON != 0
         && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson)
     {
@@ -273,14 +370,19 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     {
         let asked = larp_gpu::dlssfg::asked();
         let wanted = if asked != 0 {
-            s.menu.previous_frame_generation = asked;
             0
         } else {
-            s.menu.previous_frame_generation.max(1)
+            let previous = if larp_gpu::dlssfg::lemon_selected() {
+                s.menu.lemon_resume_count
+            } else {
+                s.menu.previous_frame_generation
+            };
+            larp_gpu::dlssfg::resume_count(previous)
         };
-        if let Some(pick) = s.opts[o].def.choices.iter().position(|c| c.value == f64::from(wanted)) {
+        if (wanted == 0 || larp_gpu::dlssfg::can_enable_now())
+            && let Some(pick) = s.opts[o].def.choices.iter().position(|c| c.value == f64::from(wanted))
+        {
             change(s, o, Some(pick));
-            overlay::persist_live_values(&[("VI_FRAMEGEN", if wanted == 0 { 0 } else { wanted + 1 })]);
             if wanted == 0 {
                 println!("settings       F2: Frame generation off.");
             } else {
@@ -292,13 +394,9 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         }
     }
     if pressed & TOGGLE != 0 {
-        if s.menu.open {
-            close(s);
-        } else {
-            s.menu.open = true;
-            s.menu.swallow = false;
-            show(s);
-        }
+        s.menu.open = true;
+        s.menu.swallow = false;
+        show(s);
         return true;
     }
     if !s.menu.open {
@@ -392,8 +490,13 @@ pub(crate) fn click_vi_menu(hit: overlay::MenuHit) {
             s.menu.page = tab;
         }
         MenuHit::Row(row) if row < VISIBLE => {
-            let at = s.menu.top[page] + row;
-            let len = if page == CONTROLS_PAGE { control_rows().len() } else { on_page(s, page).len() };
+            let (len, pinned) = if page == CONTROLS_PAGE {
+                (control_rows().len(), 0)
+            } else {
+                let list = on_page(s, page);
+                (list.len(), pinned_rows(s, &list))
+            };
+            let at = visible_option_at(row, s.menu.top[page], pinned);
             if at >= len {
                 return;
             }
@@ -652,19 +755,30 @@ fn act_on(s: &mut State, act: u32) {
     let Some(&o) = list.get(at) else { return };
     s.menu.note = None;
     if let Some(e) = s.menu.edit {
-        let def = s.opts[o].def;
+        let opt = &s.opts[o];
+        let def = opt.def;
+        let live = frame_control(def.target);
+        let fg_cap = if def.target == Target::FrameGeneration { frame_generation_cap() } else { 0 };
         let n = def.choices.len() + 1;
-        if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some(step_choice(def, e, n - 1, n));
+        let from = if live { index(displayed_pick(opt, fg_cap)) } else { e };
+        let step = if act & (UP | LEFT) != 0 {
+            Some(n - 1)
         } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some(step_choice(def, e, 1, n));
-        } else if act & CONFIRM != 0 {
+            Some(1)
+        } else {
+            None
+        };
+        if let Some(step) = step {
+            let next = step_choice(def, from, step, n, fg_cap);
+            if live && next != from {
+                change(s, o, pick(next));
+            }
+            s.menu.edit = Some(next);
+        } else if act & (CONFIRM | BACK) != 0 {
             s.menu.edit = None;
-            if !hidden(def, e) {
+            if !live && act & CONFIRM != 0 && !hidden(def, e, fg_cap) {
                 change(s, o, pick(e));
             }
-        } else if act & BACK != 0 {
-            s.menu.edit = None;
         }
         return;
     }
@@ -689,13 +803,9 @@ fn act_on(s: &mut State, act: u32) {
         close(s);
         return;
     }
-    let page = s.menu.page;
-    let at = s.menu.cursor[page];
-    let top = &mut s.menu.top[page];
-    if at < *top {
-        *top = at;
-    } else if at >= *top + VISIBLE {
-        *top = at + 1 - VISIBLE;
+    if page == s.menu.page {
+        let pinned = pinned_rows(s, &list);
+        s.menu.top[page] = settings_scroll_top(s.menu.cursor[page], s.menu.top[page], pinned);
     }
 }
 
@@ -707,12 +817,27 @@ fn change(s: &mut State, o: usize, to: Pick) {
         return;
     }
     let (was, def) = (opt.text(opt.wanted), opt.def);
+    let from = opt.wanted;
     opt.wanted = to;
-    if def.target == Target::FrameGeneration
-        && let Some(choice) = to.map(|i| def.choices[i].value)
-        && choice > 0.0
-    {
-        s.menu.previous_frame_generation = choice as u32;
+    if def.target == Target::FrameGeneration {
+        let count = |pick: Pick| pick.map_or(0, |index| def.choices[index].value as u32);
+        let asked = count(to);
+        let remember = if asked == 0 { count(from) } else { asked };
+        let multiplier = if asked == 0 { 0 } else { larp_gpu::dlssfg::resume_count(asked) + 1 };
+        if larp_gpu::dlssfg::lemon_selected() {
+            if remember != 0 {
+                s.menu.lemon_resume_count = larp_gpu::dlssfg::resume_count(remember);
+            }
+            overlay::persist_live_values(&[
+                ("VI_FRAMEGEN", multiplier),
+                ("VI_FG_RESUME_MULTIPLIER", s.menu.lemon_resume_count.max(1) + 1),
+            ]);
+        } else {
+            if remember != 0 {
+                s.menu.previous_frame_generation = larp_gpu::dlssfg::resume_count(remember);
+            }
+            overlay::persist_live_values(&[("VI_FRAMEGEN", multiplier)]);
+        }
     }
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
@@ -854,7 +979,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
             "Button prompts",
             mnk::prompt_mode().as_str().to_owned(),
             "next start",
-            "On-screen icon style: auto (PC key caps with bindings.ini), keys, xbox, or playstation.",
+            "Auto follows the last input device. PlayStation, Xbox and keyboard keep a fixed icon style.",
         ),
         ControlRow::Bind(i) => {
             let m = mnk::CONTROLS[i];
@@ -956,11 +1081,11 @@ fn show_controls(s: &State) {
     rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
     let hints = if s.menu.rebind.is_some() {
-        "Press key or Mouse1-5   Esc cancel   Delete clear"
+        "Press key or Mouse1-5   Esc cancel   Delete clear   B close"
     } else if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+        "Left/Right choose   A/Enter set   Esc cancel   B close"
     } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F1 hide"
+        "Up/Down move  Left/Right tab  Enter edit/rebind  B/Esc close"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel { columns: COLUMNS, rows });
@@ -976,6 +1101,7 @@ fn show(s: &State) {
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let top = s.menu.top[page];
+    let pinned = pinned_rows(s, &list);
     let mut rows = Vec::new();
     rows.extend(title_bar(s, page));
     let about_page = match PAGES[page] {
@@ -991,30 +1117,39 @@ fn show(s: &State) {
     ));
     rows.push(rule());
     for slot in 0..VISIBLE {
-        let Some(&o) = list.get(top + slot) else {
+        let at_slot = visible_option_at(slot, top, pinned);
+        let Some(&o) = list.get(at_slot) else {
             rows.push(row(Band::Plain, Vec::new()));
             continue;
         };
         let opt = &s.opts[o];
-        let selected = top + slot == at && s.menu.restart.is_none();
+        let selected = at_slot == at && s.menu.restart.is_none();
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
-        let mut spans = vec![span(LABEL_AT, opt.def.label, label_tone)];
+        let label = match opt.def.target {
+            Target::FrameGenerator => "Frame generation method",
+            Target::FrameGeneration => "Frame generation multiplier",
+            _ => opt.def.label,
+        };
+        let fg_cap = if opt.def.target == Target::FrameGeneration { frame_generation_cap() } else { 0 };
+        let mut spans = vec![span(LABEL_AT, label, label_tone)];
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             (Some((text, _)), _) => {
                 spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
                 spans.push(span(WHEN_AT, "environment", Tone::Fixed));
             }
             (None, Some(e)) => {
+                let choice = if frame_control(opt.def.target) { displayed_pick(opt, fg_cap) } else { pick(e) };
                 spans.push(span(
                     VALUE_AT,
-                    format!("< {} >", opt.text(pick(e))),
+                    format!("< {} >", option_text(opt, choice)),
                     Tone::Value,
                 ));
                 let (w, t) = when_text(opt.when(s.live));
                 spans.push(span(WHEN_AT, w, t));
             }
             (None, None) => {
-                spans.push(span(VALUE_AT, opt.text(opt.wanted), Tone::Value));
+                let value = option_text(opt, displayed_pick(opt, fg_cap));
+                spans.push(span(VALUE_AT, value, Tone::Value));
                 let (w, t) = when_text(opt.when(s.live));
                 spans.push(span(WHEN_AT, w, t));
             }
@@ -1078,10 +1213,12 @@ fn show(s: &State) {
         );
     }
     rows.push(rule());
-    let hints = if s.menu.edit.is_some() {
-        "Left/Right choose   A/Enter set   B/Esc cancel"
+    let hints = if s.menu.edit.is_none() {
+        "Up/Down move   Left/Right page   A/Enter change   B/Esc close"
+    } else if selected.is_some_and(|o| frame_control(o.def.target)) {
+        "Left/Right apply live   A/Enter or Esc done   B close"
     } else {
-        "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F1 hide"
+        "Left/Right choose   A/Enter set   Esc cancel   B close"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel {
@@ -1094,6 +1231,33 @@ fn show(s: &State) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn frame_controls_stay_visible_while_ordinary_rows_scroll() {
+        let top = settings_scroll_top(20, 0, 2);
+        assert_eq!(top, 7);
+        assert_eq!(visible_option_at(0, top, 2), 0);
+        assert_eq!(visible_option_at(1, top, 2), 1);
+        assert_eq!(visible_option_at(2, top, 2), 9);
+        assert_eq!(visible_option_at(VISIBLE - 1, top, 2), 20);
+        assert_eq!(settings_scroll_top(0, top, 2), top);
+        assert_eq!(settings_scroll_top(4, top, 2), 2);
+    }
+
+    #[test]
+    fn frame_factor_choices_include_off_and_only_the_supported_counts() {
+        let factor = larp_game::settings::SETTINGS.iter().find(|def| def.target == Target::FrameGeneration).unwrap();
+        let n = factor.choices.len() + 1;
+        for (cap, expected) in [(0, vec![0]), (1, vec![0, 1]), (3, vec![0, 1, 2, 3]), (5, vec![0, 1, 2, 3, 5])] {
+            let offered: Vec<_> = (0..n)
+                .filter(|&at| !hidden(factor, at, cap))
+                .map(|at| factor.choices[pick(at).unwrap()].value as u32)
+                .collect();
+            assert_eq!(offered, expected);
+        }
+        assert_eq!(step_choice(factor, 2, 1, n, 1), 1);
+        assert_eq!(step_choice(factor, 1, n - 1, n, 5), n - 1);
+    }
+
     /// The screen effects' help texts carry their warnings: each is shown whole in the
     /// panel's rows for it, and each label fits before the value's column.
     #[test]
@@ -1105,5 +1269,13 @@ mod tests {
             assert!(def.about.starts_with("Experimental"), "{key}");
             assert!(def.label.chars().count() < usize::from(VALUE_AT - LABEL_AT), "{key}");
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn lemon_launch_resume_uses_only_the_supported_multipliers() {
+    for (text, count) in [("2", 1), ("3", 2), ("4", 3), (" 6 ", 5), ("", 1), ("0", 1), ("5", 1)] {
+        assert_eq!(lemon_resume_from_launch(text), count);
     }
 }

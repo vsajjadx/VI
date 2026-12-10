@@ -38,10 +38,11 @@ impl Size {
     }
 }
 
-/// HUD mode generation (`Size::of(TOGGLES)` cycles Off -> Full -> Simple -> Off);
-/// [`UNREAD`] until the environment was read.
+/// HUD session number, whose remainder selects its size; [`UNREAD`] until
+/// the environment was read.
 static TOGGLES: AtomicU32 = AtomicU32::new(UNREAD);
 const UNREAD: u32 = u32::MAX;
+static LAST_VISIBLE: AtomicU32 = AtomicU32::new(Size::Simple as u32);
 
 /// [`TOGGLES`], read from the environment the first time.
 fn toggles() -> u32 {
@@ -60,13 +61,32 @@ fn toggles() -> u32 {
 
 /// Cycles the performance overlay: Off -> Full -> Simple -> Off.
 pub fn toggle() {
-    toggles();
+    change_size(|current| Size::of(current as u32 + 1));
+}
+
+/// Shows the last visible size (compact by default), or hides the HUD.
+pub fn toggle_visibility() {
+    change_size(|current| {
+        if current == Size::Off {
+            Size::of(LAST_VISIBLE.load(Ordering::Relaxed))
+        } else {
+            Size::Off
+        }
+    });
+}
+
+fn change_size(select: impl FnOnce(Size) -> Size) {
     // Under the sampler's lock, so that a panel being made as it is hidden
     // is not shown after.
     let mut held = sampler::lock();
-    let next = TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-    match Size::of(next) {
+    let session = toggles();
+    let current = Size::of(session);
+    let target = select(current);
+    let next = session.wrapping_add((target as u32 + 3 - current as u32) % 3);
+    TOGGLES.store(next, Ordering::Release);
+    match target {
         Size::Off => {
+            LAST_VISIBLE.store(current as u32, Ordering::Relaxed);
             *held = None;
             sampler::clear();
             super::hide_corner();
@@ -81,7 +101,7 @@ pub fn toggle() {
     }
     drop(held);
 
-    let size = match Size::of(next) {
+    let size = match target {
         Size::Off => 0,
         Size::Simple => 1,
         Size::Full => 2,

@@ -318,14 +318,14 @@ impl Default for AimSettings {
 /// On-screen button prompt style (`Prompts` in `bindings.ini`, read at startup).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PromptMode {
-    /// Keyboard key caps while `bindings.ini` is active, stock Xbox icons otherwise.
-    #[default]
+    /// Switch icons to match the last-used input device.
     Auto,
     /// Force PC keyboard & mouse key caps matching `bindings.ini`.
     Keys,
     /// Keep stock Xbox icons.
     Xbox,
     /// PlayStation DualSense / DualShock symbols.
+    #[default]
     PlayStation,
 }
 
@@ -463,7 +463,7 @@ NativeAim = 1
 AimSensitivity = 0.0015
 InvertY = 0
 MenuMouse = 1
-Prompts = auto
+Prompts = playstation
 KeyboardDriving = 1
 VehicleAutoCenter = auto
 NativeActions = 1
@@ -1094,7 +1094,7 @@ pub fn enabled() -> bool {
 }
 
 pub fn prompt_mode() -> PromptMode {
-    load_bindings().map_or(PromptMode::Auto, |b| b.prompts)
+    load_bindings().map_or_else(PromptMode::default, |b| b.prompts)
 }
 
 pub(crate) fn set_prompt_mode(mode: PromptMode) -> Result<PathBuf, String> {
@@ -2391,12 +2391,15 @@ mod tests {
         )
         .expect("legacy v2026.12.05 bindings.ini parses");
         assert!(legacy.enabled);
+        assert_eq!(legacy.prompts, PromptMode::Auto);
         assert_eq!(legacy.aim.sensitivity, Some(0.0020));
         assert_eq!(legacy.vehicle.auto_center, AutoCenterMode::On);
         assert_eq!(legacy.axes[9], vec![b'I']);
 
         let disabled = parse("Enabled = off\nA = Shift\n").expect("Enabled=off parses");
         assert!(!disabled.enabled);
+        assert_eq!(disabled.prompts, PromptMode::PlayStation);
+        assert_eq!(parse(DEFAULT_BINDINGS_INI).unwrap().prompts, PromptMode::PlayStation);
 
         // Fallback path resolution checks package root, exe dir, and auto-create target.
         let tmp = std::env::temp_dir().join(format!("larp-mnk-resolve-{}", std::process::id()));
