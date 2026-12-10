@@ -423,7 +423,7 @@ fn ready_for_use(p: &Arc<Pending>, can_defer: Option<impl FnOnce() -> bool>) -> 
     }
 
     start(p, REQUESTED);
-    if cull || managed_draw {
+    if cull || managed_draw || crate::startup::active() && super::warm::active() {
         wait_for(p, frame);
     } else if waits_for_all() {
         // Non-lasting quad mask variants seamlessly fall back to their base
@@ -1042,7 +1042,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     }
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
-    if !lazy_pipelines() {
+    if !lazy_pipelines() && !super::warm::active() {
         queue(&p);
     }
     p
@@ -1055,8 +1055,8 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 /// second batch included, which the title itself creates only when its
 /// world loads.
 ///
-/// With each listed pipeline the quad mask variant ([`Pending::quad_of`])
-/// if it draws to a target set a variant was drawn with. The title sets a
+/// Managed preparation builds the exact recorded quad mask variants. Other
+/// starts also predict variants by target set. The title sets a
 /// quad sample mask for the fading draws of its G-buffer draw lists, LOD
 /// cross-fades and entity alpha, and one title pipeline serves its masked
 /// and unmasked draws:
@@ -1066,6 +1066,11 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 /// creations do.
 fn listed() {
     HOLD.store(true, Ordering::Relaxed);
+    if crate::startup::active() && super::warm::select() {
+        println!("VI_PRESTART_BEGIN recipes=0 variants=0 unique=0");
+        LISTED_QUEUED.store(true, Ordering::Release);
+        return;
+    }
     let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(|| {
         let began = Instant::now();
         let managed = crate::startup::active();
@@ -1085,11 +1090,16 @@ fn listed() {
         {
             println!("VI_ADAPTIVE_STARTUP discovery=1");
         }
-        let target_sets: HashSet<String> = list
-            .iter()
-            .filter(|listed| with_variant.contains(&listed.key()))
-            .filter_map(|listed| Some(listed.graphics()?.target_set()))
-            .collect();
+        let target_sets: HashSet<String> = if managed {
+            HashSet::new()
+        } else {
+            list.iter()
+                .filter(|listed| with_variant.contains(&listed.key()))
+                .filter_map(|listed| Some(listed.graphics()?.target_set()))
+                .collect()
+        };
+        let recorded_variants = with_variant.len();
+        let mut required_quads = if managed { with_variant } else { HashSet::new() };
         let [mut queued, mut variants, mut without_shader, mut replacements_without_quad] = [0u64; 4];
         for listed in &list {
             let shaders: Option<Vec<Arc<Shader>>> = listed
@@ -1102,11 +1112,16 @@ fn listed() {
                 continue;
             };
             let graphics = listed.graphics();
-            let variant = graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()));
+            let predicted = !managed && graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()));
             let p = shared(Pending::new(shaders, graphics));
+            let recorded = required_quads.remove(p.key());
+            if recorded && p.graphics.is_none() {
+                println!("Error: Vi startup catalog variant has no graphics pipeline: {}", p.key());
+                std::process::exit(1);
+            }
             queue(&p);
             queued += 1;
-            if variant {
+            if recorded || predicted {
                 if super::replacement_without_quad(&p.shaders) {
                     replacements_without_quad += 1;
                 } else {
@@ -1119,6 +1134,7 @@ fn listed() {
             listed = list.len(),
             queued,
             quad_mask_variants = variants,
+            recorded_variants,
             replacements_without_quad,
             their_target_sets = target_sets.len(),
             without_a_stored_shader = without_shader,
@@ -1128,6 +1144,10 @@ fn listed() {
         if managed {
             if without_shader != 0 {
                 println!("Error: Vi startup catalog contains {without_shader} records with missing shaders");
+                std::process::exit(1);
+            }
+            if !required_quads.is_empty() {
+                println!("Error: Vi startup catalog contains {} variants with missing base pipelines", required_quads.len());
                 std::process::exit(1);
             }
             println!("VI_PRESTART_BEGIN recipes={queued} variants={variants} unique={}", startup_counts().total);
@@ -1211,8 +1231,9 @@ fn finished() {
     }
 }
 
-pub(crate) fn arm_startup() -> Result<(), String> {
+pub(crate) fn arm_startup(title_hash: &str, console: &str, settings: &std::path::Path) -> Result<(), String> {
     crate::startup::arm()?;
+    super::warm::arm(title_hash, console, settings);
     HOLD.store(true, Ordering::Release);
     feeder();
     std::thread::Builder::new().name("vi-startup-preparation".into()).spawn(startup_progress)
@@ -1244,8 +1265,12 @@ fn startup_counts() -> StartupCounts {
     let shared = SHARED.lock().unwrap_or_else(|error| error.into_inner());
     let mut counts = StartupCounts { total: 0, ready: 0, failed: 0 };
     if let Some(map) = shared.as_ref() {
-        counts.total = map.len();
+        let warm = super::warm::active();
         for pipeline in map.values() {
+            if warm && pipeline.asked.load(Ordering::Acquire) == u64::MAX {
+                continue;
+            }
+            counts.total += 1;
             match pipeline.made.get() {
                 Some(Some(_)) => counts.ready += 1,
                 Some(None) => counts.failed += 1,
@@ -1282,6 +1307,16 @@ fn finish_managed_startup() -> Result<bool, String> {
     super::blobs::flush_startup_cache()?;
     if !same_preparation(counts) {
         return Ok(false);
+    }
+    if !super::warm::active() {
+        match super::warm::record(counts.total, || same_preparation(counts)) {
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(error) => tracing::warn!(%error, "Vi could not record reusable startup preparation"),
+        }
+        if !same_preparation(counts) {
+            return Ok(false);
+        }
     }
 
     counts.result();
@@ -1331,8 +1366,10 @@ fn startup_progress() {
             );
             last_report = Instant::now();
         }
-        if startup_idle() && LISTED_QUEUED.load(Ordering::Acquire) && crate::startup::has_presentation() {
-            if quiet_since.get_or_insert_with(Instant::now).elapsed() >= HOLD_EMPTY {
+        if startup_idle() && LISTED_QUEUED.load(Ordering::Acquire) && crate::startup::has_presentation()
+            && (!super::warm::active() || startup_counts().total != 0)
+        {
+            if super::warm::active() || quiet_since.get_or_insert_with(Instant::now).elapsed() >= HOLD_EMPTY {
                 match finish_managed_startup() {
                     Ok(true) => return,
                     Ok(false) => quiet_since = None,

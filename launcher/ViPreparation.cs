@@ -1,8 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
@@ -85,53 +88,92 @@ internal static class ViLaunchHandoff
 }
 internal sealed class ViCompileView : UserControl
 {
-    private static readonly Color Bg=Color.FromArgb(69,36,86), Surface=Color.FromArgb(90,46,99),
-        Track=Color.FromArgb(105,60,117), Accent=Color.FromArgb(253,116,175),
-        Fore=Color.FromArgb(255,255,255), Muted=Color.FromArgb(220,192,226);
-    private readonly Font brand=new Font("Bahnschrift SemiBold Condensed",24), heading=new Font("Bahnschrift SemiBold Condensed",17),
-        countFont=new Font("Bahnschrift SemiBold Condensed",29), normal=new Font("Verdana",11), small=new Font("Verdana",9);
-    private Stopwatch elapsed=new Stopwatch();
-    internal long Done=-1, Total=-1, Loaded=-1, Compiled=-1, Cached=-1, Written=-1;
+    internal static readonly Color WindowColor=Color.FromArgb(69,36,86);
+    internal static readonly Size CompactSize=new Size(420,136);
+    private static readonly Color Track=Color.FromArgb(105,60,117), Accent=Color.FromArgb(253,116,175),
+        Fore=Color.White, Muted=Color.FromArgb(225,200,232), ErrorColor=Color.FromArgb(255,169,185);
+    private readonly Font heading=new Font("Bahnschrift SemiBold Condensed",18),
+        normal=new Font("Verdana",10), small=new Font("Verdana",9), gaugeNumber=new Font("Verdana",10,FontStyle.Bold);
+    private readonly Stopwatch elapsed=new Stopwatch();
+    private long nextSample;
+    private ulong lastIdle,lastKernel,lastUser;
+    private bool sampledCpu;
+    private int cpu=-1,ram=-1;
+    internal long Done=-1, Total=-1, Loaded=-1, Compiled=-1;
     internal long FailedPipelines=-1, PendingPipelines=-1;
-    internal string Stage="Checking local runtime", Detail="All processing takes place on this PC.";
+    internal string Stage="Checking runtime";
     internal bool Discovery, Failed;
-    internal ViCompileView(){DoubleBuffered=true;ResizeRedraw=true;BackColor=Bg;ForeColor=Fore;AccessibleName="VI offline pipeline preparation";}
-    internal void Reset(string text)
+    internal ViCompileView(){DoubleBuffered=true;ResizeRedraw=true;BackColor=WindowColor;ForeColor=Fore;AccessibleName="VI pipeline preparation";AccessibleRole=AccessibleRole.ProgressBar;}
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSystemTimes(out ulong idle,out ulong kernel,out ulong user);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatus
     {
-        Done=Total=Loaded=Compiled=Cached=Written=FailedPipelines=PendingPipelines=-1;
-        Discovery=false;Failed=false;Stage="Checking local runtime";Detail=text;elapsed.Restart();Invalidate();
+        internal uint Length,Load;
+        internal ulong TotalPhysical,AvailablePhysical,TotalPageFile,AvailablePageFile,TotalVirtual,AvailableVirtual,AvailableExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+
+    internal static bool ApplyCaptionTheme(IntPtr window)
+    {
+        if(SystemInformation.HighContrast)return false;
+        const int useImmersiveDarkMode=20, earlyImmersiveDarkMode=19, captionColor=35, textColor=36;
+        int dark=1, caption=ColorTranslator.ToWin32(WindowColor), text=ColorTranslator.ToWin32(Fore);
+        try{
+            if(DwmSetWindowAttribute(window,useImmersiveDarkMode,ref dark,sizeof(int))!=0)
+                DwmSetWindowAttribute(window,earlyImmersiveDarkMode,ref dark,sizeof(int));
+            return DwmSetWindowAttribute(window,captionColor,ref caption,sizeof(int))==0
+                &&DwmSetWindowAttribute(window,textColor,ref text,sizeof(int))==0;
+        }catch(DllNotFoundException){return false;}
+        catch(EntryPointNotFoundException){return false;}
+    }
+
+    internal void Reset()
+    {
+        Done=Total=Loaded=Compiled=FailedPipelines=PendingPipelines=-1;
+        Discovery=false;Failed=false;Stage="Checking runtime";
+        elapsed.Restart();
+        ResetLoadSample();
+        SampleLoad();
+        RefreshStatus();
     }
     private static string N(long n){return n<0?"--":n.ToString("N0",CultureInfo.InvariantCulture);}
     internal void Observe(string line)
     {
         if(String.IsNullOrWhiteSpace(line))return;
         if(line.StartsWith("VI_ADAPTIVE_STARTUP ",StringComparison.Ordinal)){
-            Discovery=true;Done=0;Total=-1;Stage="Discovering local pipelines";
-            Detail="The complete startup count is not known until the title finishes creating pipelines.";
+            Discovery=true;Done=0;Total=-1;Stage="Discovering pipelines";
         }else if(line.StartsWith("Reusing ",StringComparison.Ordinal)||line.StartsWith("Restored local PSO candidates:",StringComparison.Ordinal)){
-            Stage="Reusing previous cache";Detail=line;
+            Stage="Restoring cache";
         }else if(line.StartsWith("VI_PRESTART_BEGIN ",StringComparison.Ordinal)){
-            Stage=Discovery?"Discovering local pipelines":"Checking local PSO index";Done=0;Total=Discovery?-1:ViPreparationGate.Number(line,"unique");Loaded=Compiled=Cached=Written=-1;
-            Detail=Discovery?"Learning the real local title's pipeline set.":"Reusing verified disk entries; only missing or needed resident objects are made.";
+            Stage=Discovery?"Discovering pipelines":"Restoring cache";
+            Done=0;Total=Discovery?-1:ViPreparationGate.Number(line,"unique");Loaded=Compiled=-1;
         }else if(line.StartsWith("VI_PRESTART_CACHE ",StringComparison.Ordinal)){
-            Stage="Saving persistent cache";Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");Written=ViPreparationGate.Number(line,"written");
-            Detail="Checking disk writes before game launch.";
+            Stage="Saving cache";Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");
         }else if(line.StartsWith("VI_PRESTART_RESULT ",StringComparison.Ordinal)){
             Total=ViPreparationGate.Number(line,"total");Done=ViPreparationGate.Number(line,"ready");
             long a=ViPreparationGate.Number(line,"existing_failures"),b=ViPreparationGate.Number(line,"unexpected_failures");
             FailedPipelines = a >= 0 && b >= 0 && a <= Int64.MaxValue - b ? a + b : -1;
             PendingPipelines = ViPreparationGate.Number(line,"pending");
             Failed=FailedPipelines!=0||PendingPipelines!=0||Total<=0||Done!=Total;
-            Stage=Failed?"Preparation incomplete":Discovery?"Observed startup pipelines verified":"Recorded pipelines verified";
-            Detail=Failed?"Failed: "+N(FailedPipelines)+". Pending: "+N(PendingPipelines)+". The game will not start.":Discovery?"All observed startup pipelines are ready; later scenes may add more.":"All recorded pipelines are ready; completing preparation.";
+            Stage=Failed?"Preparation incomplete":"Pipelines verified";
             Discovery=false;
         }else if(line=="VI_PRESTART_RELEASE"||line=="VI_PRESTART_ONLY_DONE"){
-            if(!Failed){Stage="Finishing local preparation";Detail="Completing the validated local handoff.";}
+            if(!Failed)Stage="Preparation complete";
         }else if(line.StartsWith("VI_STARTUP_READY ",StringComparison.Ordinal)){
             if (Failed) return;
-            Done=Total=ViPreparationGate.Number(line,"completed");Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");Cached=ViPreparationGate.Number(line,"cached");
+            Done=Total=ViPreparationGate.Number(line,"completed");Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");
             PendingPipelines=ViPreparationGate.Number(line,"pending");
-            Stage="Initial startup ready";Detail="Startup queue drained. New scene-specific pipelines may still be discovered.";
+            Stage="Pipelines ready";
         }else{
             bool startup=line.StartsWith("VI_STARTUP_PROGRESS ",StringComparison.Ordinal);
             string measure=startup?line.Substring("VI_STARTUP_PROGRESS ".Length):line;
@@ -142,25 +184,82 @@ internal sealed class ViCompileView : UserControl
                 Done=n;Total=startup&&Discovery?-1:t;
                 PendingPipelines=startup?ViPreparationGate.Number(line,"pending"):-1;
                 if(startup){
-                    Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");Cached=ViPreparationGate.Number(line,"cached");
-                    Stage=Discovery?"Discovering local pipelines":Compiled>0?"Compiling and restoring pipelines":"Restoring local cache";
-                    Detail=Discovery?"Observed count is growing; real startup must finish before completion.":Compiled>0?"Missing or changed pipelines are being compiled and saved to the local cache.":"Recreating cached pipeline objects; no new compiles reported.";
-                }else{Discovery=false;Stage="Preparing recorded pipelines";Detail="Verifying the known set before starting the game.";}
+                    Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");
+                    Stage=Discovery?"Discovering pipelines":Compiled>0?"Compiling pipelines":"Restoring cache";
+                }else{Discovery=false;Stage="Preparing pipelines";}
             }else if(line.StartsWith("Creating a new local pipeline cache",StringComparison.Ordinal)){
-                Discovery=true;Done=Total=-1;Stage="First-run cache discovery";Detail="A fresh cache learns the title's pipelines during initialization.";
+                Discovery=true;Done=Total=-1;Stage="Discovering pipelines";
             }else if(line.StartsWith("Starting VI",StringComparison.OrdinalIgnoreCase)||line=="VI_TITLE_STARTED"){
-                Done=Total=-1;Stage="Initializing game";Detail="The engine is preparing the initial title startup.";
-            }else if(line.StartsWith("Offline dependencies verified",StringComparison.Ordinal)){
-                Stage="Offline runtime ready";Detail=line;
+                Done=Total=-1;Stage="Initializing game";
             }else if(line.StartsWith("Validating recorded pipelines",StringComparison.Ordinal)){
-                Stage="Preparing recorded pipelines";Detail="Loading all known recipes from the existing local cache.";Done=Total=-1;
-            }else if(!line.StartsWith("Restored local ",StringComparison.Ordinal)){
-                Detail=line;
-            }
+                Stage="Preparing pipelines";Done=Total=-1;
+            }else return;
         }
+        RefreshStatus();
+    }
+    private string CountText{
+        get{return Done<0?"":Total>0?N(Done)+" / "+N(Total)+" pipelines":N(Done)+" pipelines found";}
+    }
+    private string SummaryText{
+        get{
+            if(Failed)return N(FailedPipelines)+" failed  ·  "+N(PendingPipelines)+" pending";
+            var metrics=new List<string>();
+            if(Loaded>=0)metrics.Add(N(Loaded)+" cached");
+            if(Compiled>=0)metrics.Add(N(Compiled)+" compiled");
+            return String.Join("  ·  ",metrics);
+        }
+    }
+    private void RefreshStatus(){
+        AccessibleDescription=String.Join(". ",new[]{Stage,CountText,SummaryText,
+            cpu<0?"":"CPU "+cpu+"%",ram<0?"":"RAM "+ram+"%"}.Where(text=>text.Length>0));
         Invalidate();
     }
-    internal void Tick(){Invalidate();}
+
+    internal static int CpuLoad(ulong idle,ulong kernel,ulong user)
+    {
+        // Windows counts idle time inside kernel time.
+        double total=(double)kernel+user;
+        return total<=0||idle>total?-1:(int)Math.Round(100*(total-idle)/total);
+    }
+
+    private void ResetLoadSample(){nextSample=0;sampledCpu=false;cpu=ram=-1;}
+
+    private void SampleLoad()
+    {
+        if(!IsDisplayed()||!elapsed.IsRunning||elapsed.ElapsedMilliseconds<nextSample)return;
+        nextSample=elapsed.ElapsedMilliseconds+1000;
+        ulong idle,kernel,user;
+        if(GetSystemTimes(out idle,out kernel,out user)){
+            if(sampledCpu&&idle>=lastIdle&&kernel>=lastKernel&&user>=lastUser)
+                cpu=CpuLoad(idle-lastIdle,kernel-lastKernel,user-lastUser);
+            lastIdle=idle;lastKernel=kernel;lastUser=user;sampledCpu=true;
+        }
+        var memory=new MemoryStatus{Length=(uint)Marshal.SizeOf(typeof(MemoryStatus))};
+        if(GlobalMemoryStatusEx(ref memory))ram=(int)memory.Load;
+        RefreshStatus();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if(!Visible)ResetLoadSample();
+    }
+
+    private bool IsDisplayed(){
+        if(!Visible)return false;
+        var form=FindForm();
+        return form==null||form.WindowState!=FormWindowState.Minimized&&
+            (form.Owner==null||form.Owner.WindowState!=FormWindowState.Minimized);
+    }
+
+    internal void Tick(){
+        if(!IsDisplayed()){
+            if(sampledCpu||ram>=0)ResetLoadSample();
+            return;
+        }
+        SampleLoad();
+        if(Total<=0)Invalidate();
+    }
     private static void Draw(Graphics g,string value,Font f,Color color,Rectangle rect,TextFormatFlags flags)
     {TextRenderer.DrawText(g,value,f,rect,color,flags|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);}
     private static void Round(Graphics g,Color c,Rectangle r,int radius)
@@ -168,29 +267,55 @@ internal sealed class ViCompileView : UserControl
         if(r.Width<=0||r.Height<=0)return;int d=Math.Max(1,Math.Min(radius*2,Math.Min(r.Width,r.Height)));
         using(var path=new GraphicsPath()){path.AddArc(r.X,r.Y,d,d,180,90);path.AddArc(r.Right-d,r.Y,d,d,270,90);path.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);path.AddArc(r.X,r.Bottom-d,d,d,90,90);path.CloseFigure();using(var b=new SolidBrush(c))g.FillPath(b,path);}
     }
+    private void DrawGauge(Graphics g,string label,int value,int x)
+    {
+        const int centerY=55,diameter=46,startAngle=150,sweepAngle=240;
+        int centerX=x+29;
+        var dial=new Rectangle(centerX-diameter/2,centerY-diameter/2,diameter,diameter);
+        using(var track=new Pen(Track,4))g.DrawArc(track,dial,startAngle,sweepAngle);
+        using(var ticks=new Pen(Muted,1)){
+            for(int step=0;step<=4;step++){
+                double radians=(startAngle+sweepAngle*step/4)*Math.PI/180;
+                float dx=(float)Math.Cos(radians),dy=(float)Math.Sin(radians);
+                g.DrawLine(ticks,centerX+17*dx,centerY+17*dy,centerX+19*dx,centerY+19*dy);
+            }
+        }
+        if(value>=0){
+            using(var fill=new Pen(Accent,4)){
+                fill.StartCap=fill.EndCap=LineCap.Round;
+                if(value>0)g.DrawArc(fill,dial,startAngle,value*sweepAngle/100f);
+                double radians=(startAngle+sweepAngle*value/100d)*Math.PI/180;
+                g.DrawLine(fill,centerX,centerY,centerX+11*(float)Math.Cos(radians),centerY+11*(float)Math.Sin(radians));
+            }
+        }
+        Draw(g,value<0?"—":value+"%",gaugeNumber,Fore,new Rectangle(x,73,58,21),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+        Draw(g,label,small,Muted,new Rectangle(x,97,58,18),TextFormatFlags.HorizontalCenter);
+    }
     protected override void OnPaint(PaintEventArgs e)
     {
-        base.OnPaint(e);Graphics g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.Clear(Bg);
-        int w=ClientSize.Width,h=ClientSize.Height,m=26,inner=Math.Max(1,w-m*2);
-        Draw(g,"VI",brand,Accent,new Rectangle(m,17,100,38),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
-        Draw(g,ViRuntime.GraphicsAdapterLabel,small,Muted,new Rectangle(m+72,18,Math.Max(1,inner-72),36),TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
-        Draw(g,Stage,heading,Fore,new Rectangle(m,70,inner,36),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
-        long remain=PendingPipelines>=0?PendingPipelines:!Failed&&Total>0&&Done>=0?Math.Max(0,Total-Done):-1;
-        string percent=Total>0&&Done>=0?Math.Min(100.0,100.0*Done/Total).ToString("0.0",CultureInfo.InvariantCulture)+"%":"--";
-        Draw(g,percent,countFont,Accent,new Rectangle(m,110,inner/2,50),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
-        Draw(g,N(Done)+" / "+N(Total),normal,Fore,new Rectangle(m,112,inner,38),TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
-        Draw(g,Discovery?"CURRENT STARTUP QUEUE":"RECORDED PIPELINE QUEUE",small,Muted,new Rectangle(m,151,inner,20),TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
-        Rectangle bar=new Rectangle(m,184,inner,14);Round(g,Track,bar,7);
-        if(Total>0&&Done>=0){int fill=(int)Math.Min(inner,Math.Max(0,inner*(double)Done/Total));if(fill>0)Round(g,Failed?Color.IndianRed:Accent,new Rectangle(bar.X,bar.Y,fill,bar.Height),7);}
-        else{int piece=Math.Max(20,inner/5),offset=(int)((elapsed.ElapsedMilliseconds/9)%Math.Max(1,inner+piece))-piece;int x=Math.Max(0,offset),right=Math.Min(inner,offset+piece);if(right>x)Round(g,Accent,new Rectangle(m+x,184,right-x,14),7);}
-        Round(g,Surface,new Rectangle(m,218,inner,94),10);
-        string[] labels={"CACHE LOADED","NEW COMPILES",Failed?"FAILED":"PENDING"};
-        string[] values={N(Loaded),N(Compiled),N(Failed?FailedPipelines:remain)};
-        for(int i=0;i<3;i++){int x=m+14+i*(inner-24)/3;int cw=Math.Max(1,(inner-32)/3);Draw(g,labels[i],small,Muted,new Rectangle(x,230,cw,22),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);Draw(g,values[i],heading,Fore,new Rectangle(x,254,cw,34),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);}
-        Draw(g,Detail,normal,Muted,new Rectangle(m,328,inner,52),TextFormatFlags.WordBreak|TextFormatFlags.Left);
-        Draw(g,"Elapsed  "+elapsed.Elapsed.ToString(@"hh\:mm\:ss",CultureInfo.InvariantCulture),small,Muted,new Rectangle(m,Math.Max(389,h-35),inner,22),TextFormatFlags.Left);
-        Draw(g,Environment.ProcessorCount.ToString(CultureInfo.InvariantCulture)+" logical CPUs",small,Muted,new Rectangle(m,Math.Max(389,h-35),inner,22),TextFormatFlags.Right);
+        base.OnPaint(e);Graphics g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.Clear(WindowColor);
+        int margin=17,width=ClientSize.Width,inner=Math.Max(1,width-2*margin-142);
+        Color active=Failed?ErrorColor:Accent;
+        var form=FindForm();
+        if(form!=null&&form.Icon!=null)g.DrawIcon(form.Icon,new Rectangle(margin,17,30,30));
+        Draw(g,Stage,heading,Failed?ErrorColor:Fore,new Rectangle(margin+40,15,Math.Max(1,inner-40),34),TextFormatFlags.VerticalCenter);
+        Rectangle bar=new Rectangle(margin,61,inner,8);Round(g,Track,bar,4);
+        if(Total>0&&Done>=0){
+            int fill=(int)Math.Min(inner,Math.Max(0,inner*(double)Done/Total));
+            if(fill>0)Round(g,active,new Rectangle(bar.X,bar.Y,fill,bar.Height),4);
+            int wholePercent=Done>=Total&&!Failed?100:Math.Min(99,(int)(100d*Done/Total));
+            string percent=wholePercent.ToString(CultureInfo.InvariantCulture)+"%";
+            Draw(g,percent,normal,active,new Rectangle(margin+inner-55,78,55,20),TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
+        }else{
+            int piece=Math.Max(20,inner/5),offset=(int)((elapsed.ElapsedMilliseconds/9)%(inner+piece))-piece;
+            int left=Math.Max(0,offset),right=Math.Min(inner,offset+piece);
+            if(right>left)Round(g,active,new Rectangle(margin+left,bar.Y,right-left,bar.Height),4);
+        }
+        Draw(g,CountText,normal,Fore,new Rectangle(margin,78,Math.Max(1,inner-55),20),TextFormatFlags.VerticalCenter);
+        Draw(g,SummaryText,small,Failed?ErrorColor:Muted,new Rectangle(margin,102,inner,19),TextFormatFlags.VerticalCenter);
+        DrawGauge(g,"CPU",cpu,width-144);
+        DrawGauge(g,"RAM",ram,width-75);
     }
     protected override void Dispose(bool disposing)
-    {if(disposing){brand.Dispose();heading.Dispose();countFont.Dispose();normal.Dispose();small.Dispose();}base.Dispose(disposing);}
+    {if(disposing){elapsed.Stop();heading.Dispose();normal.Dispose();small.Dispose();gaugeNumber.Dispose();}base.Dispose(disposing);}
 }

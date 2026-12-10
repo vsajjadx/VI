@@ -31,7 +31,7 @@ internal static class GtxRuntimeHarness
         const string failure = "VI_PRESTART_RESULT total=60619 ready=60555 existing_failures=0 unexpected_failures=64 pending=0";
         using (var view = new ViCompileView())
         {
-            view.Reset("GTX diagnostic receipt");
+            view.Reset();
             view.Observe(failure);
             Check(view.Failed && view.FailedPipelines == 64 && view.PendingPipelines == 0,
                 "GTX receipt shows 64 failures and zero pending");

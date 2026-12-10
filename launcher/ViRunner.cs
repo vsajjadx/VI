@@ -37,6 +37,9 @@ internal static class ViRunner
                 writer.AutoFlush = true;
                 writer.WriteLine("Vi executable: " + Path.GetFullPath(args[0]));
                 writer.WriteLine("Vi executable version: " + FileVersionInfo.GetVersionInfo(args[0]).FileVersion);
+                string launchTiming = Environment.GetEnvironmentVariable("VI_LAUNCH_TIMING");
+                if (!String.IsNullOrEmpty(launchTiming))
+                    writer.WriteLine("VI_LAUNCH_TIMING " + launchTiming + " runner_utc=" + DateTime.UtcNow.ToString("O"));
                 var info = new ProcessStartInfo(args[0])
                 {
                     Arguments = String.Join(" ", args.Skip(2).Select(Quote)),

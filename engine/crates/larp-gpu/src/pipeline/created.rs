@@ -234,6 +234,40 @@ fn append(path: &Path, whole: u64, tag: &[u8; 8], bodies: &[(String, Vec<u8>)]) 
 /// it wrote and how many the list holds then; `None` with no cache folder
 /// or nothing put aside. What a failed write leaves unwritten is put aside
 /// again.
+fn read_disk(dir: &std::path::Path) -> Disk {
+    let (records, whole) = parse(&std::fs::read(dir.join(FILE)).unwrap_or_default());
+    let (stored, shaders_whole) = parse_shaders(&std::fs::read(dir.join(SHADERS_FILE)).unwrap_or_default());
+    Disk {
+        keys: records.iter().map(Listed::key).collect(),
+        whole,
+        shaders: stored.into_keys().collect(),
+        shaders_whole,
+        quads: quads(),
+    }
+}
+
+pub(super) fn prime_disk() -> Result<(), String> {
+    let dir = super::blobs::dir().ok_or("no local pipeline store")?;
+    let lengths = || -> Result<(u64, u64), String> {
+        let len = |file| std::fs::metadata(dir.join(file)).map(|m| m.len()).map_err(|e| e.to_string());
+        Ok((len(FILE)?, len(SHADERS_FILE)?))
+    };
+    let (whole, shaders_whole) = lengths()?;
+    let (records, shaders, quads) = checked_catalog()?;
+    if lengths()? != (whole, shaders_whole) {
+        return Err("pipeline catalogs changed while checking the prepared cache".into());
+    }
+    let disk = Disk {
+        keys: records.iter().map(Listed::key).collect(),
+        whole,
+        shaders: shaders.into_keys().collect(),
+        shaders_whole,
+        quads,
+    };
+    DISK.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(disk);
+    Ok(())
+}
+
 pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
     let dir = super::blobs::dir()?;
     // Held over the writes: one save at a time.
@@ -250,17 +284,7 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
     if fresh.is_empty() && fresh_shaders.is_empty() && fresh_quads.is_empty() {
         return None;
     }
-    let disk = disk.get_or_insert_with(|| {
-        let (records, whole) = parse(&std::fs::read(dir.join(FILE)).unwrap_or_default());
-        let (stored, shaders_whole) = parse_shaders(&std::fs::read(dir.join(SHADERS_FILE)).unwrap_or_default());
-        Disk {
-            keys: records.iter().map(Listed::key).collect(),
-            whole,
-            shaders: stored.into_keys().collect(),
-            shaders_whole,
-            quads: quads(),
-        }
-    });
+    let disk = disk.get_or_insert_with(|| read_disk(dir));
     let new_shaders: Vec<_> = fresh_shaders.into_iter().filter(|(hash, _)| !disk.shaders.contains(hash)).collect();
     let new: Vec<_> = fresh.into_iter().filter(|(key, _)| !disk.keys.contains(key)).collect();
     let new_quads: Vec<_> = fresh_quads.into_iter().filter(|key| !disk.quads.contains(key)).collect();

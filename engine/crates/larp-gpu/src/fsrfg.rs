@@ -1,8 +1,4 @@
-//! AMD FSR frame generation: the second of [`crate::dlssfg`]'s two
-//! generators, through AMD's runtime ([`crate::ffx`]), which runs the newest
-//! version the card has (FSR 4's frame generation on the cards that have
-//! it, else FSR 3.1's frame interpolation). It generates one frame to each
-//! of the title's.
+//! FidelityFX D3D12 bindings for VI's standalone FSR 3.1.6 generator.
 //!
 //! It is driven by hand (`frame-interpolation-api.md`, "Dispatch frame
 //! generation"): AMD's replacement swap chain is not made, since
@@ -16,8 +12,8 @@
 //! requires (`frame-interpolation-ml.md`, "Call order"), all recorded at the
 //! title's present on [`crate::dlssfg`]'s list, on the graphics queue
 //! (no asynchronous work): the configuration; the preparation, with the
-//! frame's depth, motion vectors, jitter and camera, as the title gives
-//! them to its own FidelityFX upscaler; and the generation, with the
+//! frame's zero depth, motion vectors and jitter and the fixed camera
+//! supplied by the standalone generator; and the generation, with the
 //! title's picture in and the frame before it out. The three name one
 //! frame number, one more than the last frame's: any other step, or a
 //! reset, starts the generation anew.
@@ -36,12 +32,6 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::core::Interface;
 
 use crate::ffx::{self, Header, OK, Resource};
-
-/// `FfxApiCreateContextFramegenerationFlags`.
-const MOTION_VECTORS_AT_OUTPUT: u32 = 1 << 1;
-const MOTION_VECTORS_JITTERED: u32 = 1 << 2;
-const DEPTH_INVERTED: u32 = 1 << 3;
-const HIGH_DYNAMIC_RANGE: u32 = 1 << 5;
 
 /// `FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY`.
 const NO_SWAP_CHAIN: u32 = 1 << 3;
@@ -152,31 +142,6 @@ const _: () = {
     assert!(std::mem::size_of::<Generate>() == 312);
 };
 
-/// The context's creation flags for these inputs and pictures; a context
-/// is made again when they change.
-pub(crate) fn flags(depth_inverted: bool, vectors_jittered: bool, vectors_at_output: bool, picture: DXGI_FORMAT) -> u32 {
-    let mut flags = 0;
-    for (on, flag) in [
-        (depth_inverted, DEPTH_INVERTED),
-        (vectors_jittered, MOTION_VECTORS_JITTERED),
-        (vectors_at_output, MOTION_VECTORS_AT_OUTPUT),
-        (hdr(picture), HIGH_DYNAMIC_RANGE),
-    ] {
-        if on {
-            flags |= flag;
-        }
-    }
-    flags
-}
-
-/// The swap chain's colour space is left at DXGI's default, which for a
-/// half-float picture is linear scRGB: the one picture format of ours that
-/// is high dynamic range.
-fn hdr(picture: DXGI_FORMAT) -> bool {
-    picture == DXGI_FORMAT_R16G16B16A16_FLOAT
-        || (picture == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::hdr_active())
-}
-
 fn transfer_and_luminance(picture: DXGI_FORMAT) -> (u32, [f32; 2]) {
     if picture == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::hdr_active() {
         (TRANSFER_PQ, [0.0, 10000.0])
@@ -242,6 +207,8 @@ pub(crate) struct Frame<'a> {
     pub fov: f32,
     pub frame_ms: f32,
     pub reset: bool,
+    pub meters: f32,
+    pub luminance: Option<[f32; 2]>,
     /// The camera in the world: its position and its unit axes.
     pub position: [f32; 3],
     pub up: [f32; 3],
@@ -251,7 +218,7 @@ pub(crate) struct Frame<'a> {
 
 impl Context {
     /// A context for pictures of `size` and `format`, from inputs of
-    /// `render` at most, with creation `flags` ([`flags`]).
+    /// `render` at most, with the SDK's creation flags.
     pub(crate) fn make(size: [u32; 2], format: DXGI_FORMAT, render: [u32; 2], flags: u32) -> Result<Context, String> {
         let api = ffx::api().ok_or("no FidelityFX runtime")?;
         let mut backend = ffx::backend().ok_or("no host device")?;
@@ -321,7 +288,7 @@ impl Context {
             far: f.planes[1],
             fov: f.fov,
             // As AMD's sample: the runtime's own unit.
-            meters: 0.0,
+            meters: f.meters,
             depth: ffx::resource(f.depth, ffx::STATE_COMPUTE_READ),
             vectors: ffx::resource(f.vectors, ffx::STATE_COMPUTE_READ),
             position: f.position,
@@ -345,7 +312,7 @@ impl Context {
             count: 1,
             reset: f.reset,
             transfer,
-            luminance,
+            luminance: f.luminance.unwrap_or(luminance),
             rect,
             frame,
         };

@@ -8,26 +8,26 @@
     "imported_compatibility_snapshot": "062d175fe7a443caa399ef2930b065d1d3969767"
   },
   "engine_family": "vi-native-v2",
-  "engine_source_tree": "46ffff72eea826c4275154c577bbeca87d09ce6f",
+  "engine_source_tree": "40c8b9453e925ee823105da5e67f6f86f56512b7",
   "engine_target": "x86_64-pc-windows-msvc",
   "engine_target_cpu": "x86-64-v3",
-  "engine_sha256": "3cc1f881ac6e12ec005491e760af3a7b18e12834ac517837c324400001e011d8",
-  "engine_bytes": 27513344,
+  "engine_sha256": "98bf6391c30c441f0ac258a4fa67d69699482ab3a45d908d94461b9943d15db6",
+  "engine_bytes": 27643392,
   "engine_component_version": "0.1.0",
-  "launcher_source_tree": "73a2cf8a27b4b4a0fcecb6624757d40f87baad12",
+  "launcher_source_tree": "a020e0fbd3fba9196d8a25497ecbda0a70b42d51",
   "launcher_component_version": "1.2.7.0",
   "launcher_binaries": {
     "GTA-VI.exe": {
-      "bytes": 2601984,
-      "sha256": "485f1420901e8e17c0725d054d5922760d414d6d464a32a6e19b08faf6ee14db"
+      "bytes": 2603008,
+      "sha256": "171e5bf248102d9de0a3779c4e5b90585699bddc6b1c72c922a610289979f7b2"
     },
     "VI-Settings.exe": {
-      "bytes": 2601984,
-      "sha256": "6f7ebef2723668ffc8b5af464864498fe3175b5e1e3e05e5e4b6d318aa217e3c"
+      "bytes": 2603008,
+      "sha256": "dd8b3a3560308bcb9c3fdddb29d3e482a1cfc147c3809dc5b3bcb0e5aa6ae08f"
     },
     "bin/VI-Runner.exe": {
       "bytes": 109056,
-      "sha256": "c304a8c288c0b956f50440134f85ed97b547d2a861ed5c6630adef64402372ad"
+      "sha256": "804e5bb71129b2b392ca7b9263f699801c64afd9cb4e90c212ecb82e284cf672"
     }
   },
   "legacy_runtime": {

@@ -278,7 +278,11 @@ pub fn run(
     }));
     let managed_startup = std::env::var_os("LARP_PRESTART").is_some_and(|value| value == "1");
     if managed_startup {
-        larp_gpu::pipeline::arm_startup().map_err(anyhow::Error::msg)?;
+        larp_gpu::pipeline::arm_startup(
+            actual,
+            larp_hle::console::current().name(),
+            &larp_hle::runtime::title().settings_file(),
+        ).map_err(anyhow::Error::msg)?;
     }
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };

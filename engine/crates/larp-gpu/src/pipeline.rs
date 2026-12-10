@@ -989,6 +989,7 @@ mod blobs;
 mod created;
 pub(crate) mod host;
 mod late_wait;
+mod warm;
 pub(crate) mod samplers;
 mod make;
 
@@ -1032,8 +1033,8 @@ pub fn holding_input() -> bool {
 /// Holds the calling title thread until every queued pipeline is made
 /// (`make::wait_until_all_made`).
 /// Arms the hidden startup before the title creates its first window.
-pub fn arm_startup() -> Result<(), String> {
-    make::arm_startup()
+pub fn arm_startup(title_hash: &str, console: &str, settings: &std::path::Path) -> Result<(), String> {
+    make::arm_startup(title_hash, console, settings)
 }
 
 pub fn wait_until_all_made() {

@@ -1633,7 +1633,9 @@ internal static class ViRuntime {
     }
     private static void LaunchNativePrepared(ViSettings s,Action<string> progress,bool only){
         if(Resolution(s.Resolution)!="1920x1080")throw new NotSupportedException("This audited local Vi build currently supports 1920x1080.");
+        var launchTimer=Stopwatch.StartNew();
         var verifiedPackage=CheckPackage(progress);
+        long packageMs=launchTimer.ElapsedMilliseconds;
         string reason = NativeRayQueryIssue.Value;
         if (reason != null) throw new NotSupportedException(reason);
         Sync(s);
@@ -1649,6 +1651,16 @@ internal static class ViRuntime {
         else if(s.AdvancedOptions["VI_CONTROL_LAYOUT"]=="vi")WriteAtomic(bindings,NativeBindingText(s));
         else if(!File.Exists(bindings))File.Copy(ViCompatibility.BindingsForRead(Data,Path.Combine(Path.GetDirectoryName(EnginePath),"bindings.ini")),bindings);
         ConfigureNativeEnvironment(start,s,cache,bindings,only);
+        if(NativeV2){
+            var rendererEntries=verifiedPackage
+                .Where(e=>e.path.StartsWith("bin/",StringComparison.OrdinalIgnoreCase)||e.path=="VI-Native.json")
+                .OrderBy(e=>e.path,StringComparer.Ordinal);
+            string inventory=String.Join("\n",rendererEntries.Select(e=>e.path+" "+e.bytes.ToString(CultureInfo.InvariantCulture)+" "+e.sha256));
+            using(var sha=SHA256.Create()){
+                start.EnvironmentVariables["VI_PREPARED_PACKAGE"]=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(inventory))).Replace("-","").ToLowerInvariant();
+            }
+            if(!only)start.EnvironmentVariables["VI_REUSE_PREPARED"]="1";
+        }
         if(only){
             isolated=Path.Combine(Data,"vi-preparation-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(isolated,"7952987A"));
@@ -1673,6 +1685,8 @@ internal static class ViRuntime {
         start.Arguments=String.Join(" ",new[]{EnginePath,log}.Concat(args).Select(Quote));
         if(progress!=null)progress("Preparing all recorded and observed startup pipelines locally. The game window remains closed.");
         try{
+            start.EnvironmentVariables["VI_LAUNCH_TIMING"]=String.Format(CultureInfo.InvariantCulture,
+                "package_ms={0} setup_ms={1}",packageMs,launchTimer.ElapsedMilliseconds);
             using(var runner=Process.Start(start)){
                 if(runner==null)throw new IOException("Vi runner did not start.");
                 WaitForPreparation(runner,log,progress,only,ack);

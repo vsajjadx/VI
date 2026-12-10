@@ -328,9 +328,11 @@ internal sealed class ViLauncher : Form
             // only startup status is visible; no settings window or second executable is needed.
             content.Hide();
             MinimumSize = Size.Empty;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
-            ClientSize = new Size(620, 430);
+            Text = "";
+            AccessibleName = "VI pipeline preparation";
+            ClientSize = ViCompileView.CompactSize;
             TopMost = true;
             status.Text = "Preparing VI pipelines before opening the game.";
             Shown += async (sender, args) => {
@@ -1517,12 +1519,18 @@ internal sealed class ViLauncher : Form
     private void OpenPreparationWindow()
     {
         if(directPlay||preparationWindow!=null)return;
-        preparationWindow=new Form { Text="VI / Pipeline preparation", ClientSize=new Size(620,430),
-            FormBorderStyle=FormBorderStyle.FixedDialog, MaximizeBox=false, MinimizeBox=false,
-            ControlBox=false, StartPosition=FormStartPosition.CenterParent, BackColor=Background, ShowInTaskbar=false };
+        var window=new Form { AccessibleName="VI pipeline preparation", Icon=Icon, ClientSize=ViCompileView.CompactSize,
+            FormBorderStyle=FormBorderStyle.FixedSingle, MaximizeBox=false, MinimizeBox=false,
+            StartPosition=FormStartPosition.CenterParent, BackColor=ViCompileView.WindowColor, ShowInTaskbar=false };
+        preparationWindow=window;
         compileView=new ViCompileView{Dock=DockStyle.Fill};
-        preparationWindow.Controls.Add(compileView);
-        preparationWindow.Show(this);
+        window.Controls.Add(compileView);
+        window.HandleCreated+=(sender,args)=>ViCompileView.ApplyCaptionTheme(window.Handle);
+        window.FormClosed+=(sender,args)=>{
+            preparationWindow=null;
+            compileView=null;
+        };
+        window.Show(this);
     }
 
     private void BuildFooter()
@@ -1767,7 +1775,7 @@ internal sealed class ViLauncher : Form
 
         SetBusy(true);
         if(!directPlay&&(launch||operation.Method.Name=="CompileShaders"||starting.Contains("pipeline cache")))OpenPreparationWindow();
-        if(compileView!=null)compileView.Reset(starting);
+        if(compileView!=null)compileView.Reset();
         status.Text = starting;
         bool started = false;
         try {
@@ -1864,6 +1872,7 @@ internal sealed class ViLauncher : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        if(directPlay){ViCompileView.ApplyCaptionTheme(Handle);return;}
         int dark = 1;
         try {
             if (DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)) != 0)

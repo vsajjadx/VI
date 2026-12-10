@@ -58,6 +58,7 @@ pub(crate) mod mip_bias;
 pub mod ffx;
 pub mod fsr;
 mod fsrfg;
+mod vi_fg;
 pub mod capture;
 pub mod console;
 pub mod copyback;
