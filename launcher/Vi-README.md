@@ -62,8 +62,10 @@ COPYING-NOTICES.txt preserves the original license, copyright, contributor and t
 **Auto** is the default in **System → Game Profile → Engine runtime**. It uses
 **Current Vi** unless a single NVIDIA adapter reports DXR below 1.1 and the
 current engine requires inline ray queries. In that case both Play and Prepare
-choose **1.2.3.1 Full NVIDIA (Strict)**. Save management follows the engine
+choose **GTX**, which runs Vi 1.2.3.1 Full NVIDIA (Strict Pipeline Preparation). Save management follows the engine
 chosen for Play. Manual runtime overrides remain available in System.
+
+Vi Settings and the preparation window show the GPU model and dedicated video memory.
 
 The older engine uses Series S with separate settings, save data and shader cache.
 It is bundled under `bin/runtimes/vi-1.2.3.1`. The launcher checks its original

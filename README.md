@@ -1,8 +1,8 @@
-# Vi 1.2.6.5-rc.1
+# Vi 1.2.6.5-rc.2
 
 Vi is a modified build of the [Larp-derived engine](https://github.com/gamingwithhomie/larp). Original copyright, license and provenance notices remain in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt).
 
-This pre-release adds automatic engine selection to the Vi launcher. The runtime package includes the native engine from v1.2.6.4 and the original v1.2.3.1 Full NVIDIA engine with strict pipeline preparation.
+This pre-release adds automatic engine selection to the Vi launcher. The runtime package includes the native engine from v1.2.6.4 and the original v1.2.3.1 Full NVIDIA engine with strict pipeline preparation. The engine menu calls this runtime **GTX**.
 
 Download the complete offline application runtime from [Releases](https://github.com/vsajjadx/VI/releases). No game data, personal saves, personal configuration or personal compiled cache is included.
 
@@ -10,7 +10,7 @@ Download the complete offline application runtime from [Releases](https://github
 
 - **engine/** contains the native source. **launcher/** contains Settings, Play and Runner sources. The corresponding source for the bundled v1.2.3.1 engine is a separate release asset.
 - **SOURCE-IDENTITY.json** identifies the engine snapshots, launcher source tree and binary checksums.
-- The distribution version is **1.2.6.5-rc.1**. The launcher file version is **1.2.6.5**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
+- The distribution version is **1.2.6.5-rc.2**. The launcher file version is **1.2.6.5**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
 - **.gitattributes** preserves source bytes. Do not normalize line endings when reproducing cache identities.
 
 See [RELEASE-NOTES.md](RELEASE-NOTES.md) for the selection rules, installation and the verification scope.

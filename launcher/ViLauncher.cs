@@ -57,7 +57,7 @@ internal sealed class ViLauncher : Form
     private Dictionary<string, string> startupOptions;
     private readonly ComboBox runtime = Choice(new Option("Auto", ViRuntime.AutoRuntime),
         new Option("Current Vi", ViRuntime.CurrentRuntime),
-        new Option("1.2.3.1 Full NVIDIA (Strict)", ViRuntime.LegacyRuntime));
+        new Option("GTX", ViRuntime.LegacyRuntime));
     private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X (experimental)", "series-x"));
     private readonly ComboBox resolution = Choice();
     private readonly ComboBox dlss = Choice(
@@ -219,9 +219,15 @@ internal sealed class ViLauncher : Form
         tabs.Padding = new Padding(22, 0, 22, 5);
         var header=new PlumPanel{Dock=DockStyle.Top,Height=66,Padding=new Padding(24,9,24,0)};
         var heading=new Label{Text="Vi / SETTINGS",Dock=DockStyle.Left,AutoSize=true,Font=new Font("Bahnschrift SemiBold Condensed",29),ForeColor=Foreground,BackColor=Color.Transparent};
+        var graphicsInfo = new Label {
+            Name = "graphicsAdapterInfo", AccessibleName = "GPU and VRAM",
+            Text = ViRuntime.GraphicsAdapterLabel, Dock = DockStyle.Fill, AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleRight, Font = new Font("Bahnschrift", 12),
+            Padding = new Padding(12, 0, 0, 0), ForeColor = Muted, BackColor = Color.Transparent
+        };
+        help.SetToolTip(graphicsInfo, graphicsInfo.Text);
+        header.Controls.Add(graphicsInfo);
         header.Controls.Add(heading);
-        var sub=new Label{Text=ViRuntime.Hardware.Known?ViRuntime.GpuName+"  |  "+ViRuntime.Hardware.VramMiB+" MiB":"NATIVE DX12  |  GPU CAPABILITIES UNVERIFIED",Dock=DockStyle.Right,AutoSize=true,Font=new Font("Bahnschrift",12),Padding=new Padding(0,20,0,0),ForeColor=Muted,BackColor=Color.Transparent};
-        header.Controls.Add(sub);
         var divider=new Panel{Dock=DockStyle.Top,Height=2,BackColor=Accent};
         detailPane.Controls.Add(detailBody);detailPane.Controls.Add(divider);detailPane.Controls.Add(detailTitle);
         tabs.TabIndex = 0;
@@ -1465,7 +1471,7 @@ internal sealed class ViLauncher : Form
         var outer=PageList(debugPage);
         BuildPaths(outer);
         var platform=Section("GAME PROFILE");var settings=SettingsList();
-        ListRow(settings,0,"Engine runtime",runtime,"Auto selects 1.2.3.1 Full NVIDIA (Strict) when a single NVIDIA adapter lacks the DXR 1.1 capability used by Current Vi. Play and Prepare use the same selection. The older engine uses separate settings, saves and shader cache.");
+        ListRow(settings,0,"Engine runtime",runtime,"Auto selects GTX when a single NVIDIA adapter lacks DXR 1.1 and Current Vi requires it. GTX runs Vi 1.2.3.1 Full NVIDIA (Strict) with separate settings, saves and shader cache. Play and Prepare use the same selection.");
         ListRow(settings,1,"Console profile",profile,"Choose the console profile for the current engine. Its non-1080p local Series X modes are experimental.");
         platform.Controls.Add(settings,0,1);outer.Controls.Add(platform,0,1);
         var cache=Section("LOCAL PIPELINE CACHE");

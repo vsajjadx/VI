@@ -551,6 +551,20 @@ internal static class ViRuntime {
     private static readonly Lazy<HardwareCaps> DetectedHardware=new Lazy<HardwareCaps>(DetectHardware);
     internal static HardwareCaps Hardware{get{return DetectedHardware.Value;}}
     internal static string GpuName{get{return Hardware.Name;}}
+    private static readonly Lazy<string> DetectedGraphicsLabel = new Lazy<string>(DetectGraphicsLabel);
+    internal static string GraphicsAdapterLabel { get { return DetectedGraphicsLabel.Value; } }
+
+    private static string DetectGraphicsLabel()
+    {
+        var hardware = Hardware;
+        if (hardware.Known && !String.IsNullOrWhiteSpace(hardware.Name))
+            return ViCompatibility.DescribeGraphicsAdapter(hardware.Name, (ulong)hardware.VramMiB);
+
+        var adapters = ViCompatibility.ReadGraphicsAdapters();
+        return adapters.Length > 0
+            ? String.Join("  /  ", adapters)
+            : hardware.Name + "  |  VRAM unavailable";
+    }
     internal static bool HasRtx{get{return !Hardware.Known||Hardware.Rtx;}}
     internal static bool HasNvidia{get{return !Hardware.Known||Hardware.Nvidia;}}
     internal static bool HasDitto{get{return File.Exists(Path.Combine(Root,"bin","dittosr","amd_fidelityfx_dx12.dll"));}}

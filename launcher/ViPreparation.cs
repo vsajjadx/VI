@@ -173,7 +173,7 @@ internal sealed class ViCompileView : UserControl
         base.OnPaint(e);Graphics g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.Clear(Bg);
         int w=ClientSize.Width,h=ClientSize.Height,m=26,inner=Math.Max(1,w-m*2);
         Draw(g,"Vi",brand,Accent,new Rectangle(m,17,100,38),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
-        Draw(g,"OFFLINE  /  LOCAL CACHE",small,Muted,new Rectangle(m,18,inner,36),TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
+        Draw(g,ViRuntime.GraphicsAdapterLabel,small,Muted,new Rectangle(m+72,18,Math.Max(1,inner-72),36),TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
         Draw(g,Stage,heading,Fore,new Rectangle(m,70,inner,36),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
         long remain=PendingPipelines>=0?PendingPipelines:!Failed&&Total>0&&Done>=0?Math.Max(0,Total-Done):-1;
         string percent=Total>0&&Done>=0?Math.Min(100.0,100.0*Done/Total).ToString("0.0",CultureInfo.InvariantCulture)+"%":"--";

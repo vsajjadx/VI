@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -76,6 +77,84 @@ internal static class ViCompatibility {
     private static IntPtr ComMethod(IntPtr instance, int slot)
     {
         return Marshal.ReadIntPtr(Marshal.ReadIntPtr(instance), slot * IntPtr.Size);
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DxgiAdapterDescription
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string Description;
+        public uint VendorId, DeviceId, SubSysId, Revision;
+        public UIntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+        public uint LuidLowPart;
+        public int LuidHighPart;
+        public uint Flags;
+    }
+
+    [DllImport("dxgi.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int CreateDXGIFactory1(ref Guid iid, out IntPtr factory);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int EnumAdapters1(IntPtr factory, uint index, out IntPtr adapter);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetDesc1(IntPtr adapter, out DxgiAdapterDescription description);
+
+    internal static string DescribeGraphicsAdapter(string name, ulong dedicatedMiB)
+    {
+        string capacity = dedicatedMiB >= 1024
+            ? (dedicatedMiB / 1024.0).ToString("0.##", CultureInfo.InvariantCulture) + " GiB"
+            : dedicatedMiB.ToString(CultureInfo.InvariantCulture) + " MiB";
+        return name + "  |  " + capacity + " VRAM";
+    }
+
+    internal static string[] ReadGraphicsAdapters()
+    {
+        const int enumAdapters1Slot = 12;
+        const int getDesc1Slot = 10;
+        const uint softwareAdapter = 2;
+        var descriptions = new List<string>();
+        var factoryId = new Guid("770aae78-f26f-4dba-a829-253c83d1b387"); // IDXGIFactory1
+        IntPtr factory = IntPtr.Zero;
+        try
+        {
+            if (CreateDXGIFactory1(ref factoryId, out factory) < 0 || factory == IntPtr.Zero)
+                return descriptions.ToArray();
+
+            var enumerate = (EnumAdapters1)Marshal.GetDelegateForFunctionPointer(
+                ComMethod(factory, enumAdapters1Slot), typeof(EnumAdapters1));
+            for (uint index = 0; ; index++)
+            {
+                IntPtr adapter = IntPtr.Zero;
+                try
+                {
+                    if (enumerate(factory, index, out adapter) < 0 || adapter == IntPtr.Zero)
+                        break;
+
+                    var read = (GetDesc1)Marshal.GetDelegateForFunctionPointer(
+                        ComMethod(adapter, getDesc1Slot), typeof(GetDesc1));
+                    DxgiAdapterDescription description;
+                    if (read(adapter, out description) >= 0 && (description.Flags & softwareAdapter) == 0
+                        && !String.IsNullOrWhiteSpace(description.Description))
+                    {
+                        descriptions.Add(DescribeGraphicsAdapter(description.Description.Trim(),
+                            description.DedicatedVideoMemory.ToUInt64() >> 20));
+                    }
+                }
+                finally
+                {
+                    if (adapter != IntPtr.Zero) Marshal.Release(adapter);
+                }
+            }
+        }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
+        finally
+        {
+            if (factory != IntPtr.Zero) Marshal.Release(factory);
+        }
+        return descriptions.ToArray();
     }
 
     internal static int? ReadDefaultDxrTier(string bin)
