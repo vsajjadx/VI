@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 // Historical names are accepted only at this boundary when reading an existing installation.
 // New settings, process environments and package filenames use the Vi names.
@@ -42,6 +44,112 @@ internal static class ViCompatibility {
     internal static bool IsEngineEnvironmentVariable(string name) {
         return name.StartsWith("VI_", StringComparison.OrdinalIgnoreCase)
             || OldPrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private const int D3DFeatureLevel12_0 = 0xc000;
+    private const int D3D12Options5 = 27;
+    private const int DxrTier11 = 11;
+    private const int CheckFeatureSupportSlot = 13;
+    private const ulong InlineRayQueryFlag = 0x100000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Options5
+    {
+        public int SrvOnlyTiledResourceTier3;
+        public int RenderPassTier;
+        public int RaytracingTier;
+    }
+
+    [DllImport("d3d12.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int D3D12GetInterface(ref Guid clsid, ref Guid iid, out IntPtr instance);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int CreateDeviceFactory(IntPtr config, uint sdkVersion, [MarshalAs(UnmanagedType.LPStr)] string sdkPath, ref Guid iid, out IntPtr factory);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int CreateDevice(IntPtr factory, IntPtr adapter, int featureLevel, ref Guid iid, out IntPtr device);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int CheckFeatureSupport(IntPtr device, int feature, out Options5 options, uint size);
+
+    private static IntPtr ComMethod(IntPtr instance, int slot)
+    {
+        return Marshal.ReadIntPtr(Marshal.ReadIntPtr(instance), slot * IntPtr.Size);
+    }
+
+    internal static int? ReadDefaultDxrTier(string bin)
+    {
+        // Use the same Agility SDK as the native engine, not the Windows inbox core.
+        const uint runtimeSdk = 620;
+        string sdkPath = Path.Combine(bin, "D3D12") + Path.DirectorySeparatorChar;
+        string core = Path.Combine(sdkPath, "D3D12Core.dll");
+        if (!File.Exists(core) || FileVersionInfo.GetVersionInfo(core).FileMinorPart != runtimeSdk) return null;
+
+        var configClass = new Guid("7cda6aca-a03e-49c8-9458-0334d20e07ce"); // CLSID_D3D12SDKConfiguration
+        var configId = new Guid("8aaf9303-ad25-48b9-9a57-d9c37e009d9f"); // ID3D12SDKConfiguration1
+        var factoryId = new Guid("61f307d3-d34e-4e7c-8374-3ba4de23cccb"); // ID3D12DeviceFactory
+        var deviceId = new Guid("189819f1-1db6-4b57-be54-1821339b85f7"); // ID3D12Device
+        IntPtr config = IntPtr.Zero, factory = IntPtr.Zero, device = IntPtr.Zero;
+        try
+        {
+            if (D3D12GetInterface(ref configClass, ref configId, out config) < 0 || config == IntPtr.Zero)
+                return null;
+            // SDK configuration 1's CreateDeviceFactory, then the factory's CreateDevice.
+            var makeFactory = (CreateDeviceFactory)Marshal.GetDelegateForFunctionPointer(ComMethod(config, 4), typeof(CreateDeviceFactory));
+            if (makeFactory(config, runtimeSdk, sdkPath, ref factoryId, out factory) < 0 || factory == IntPtr.Zero)
+                return null;
+            var makeDevice = (CreateDevice)Marshal.GetDelegateForFunctionPointer(ComMethod(factory, 9), typeof(CreateDevice));
+            if (makeDevice(factory, IntPtr.Zero, D3DFeatureLevel12_0, ref deviceId, out device) < 0 || device == IntPtr.Zero)
+                return null;
+            var check = (CheckFeatureSupport)Marshal.GetDelegateForFunctionPointer(ComMethod(device, CheckFeatureSupportSlot), typeof(CheckFeatureSupport));
+            Options5 options;
+            return check(device, D3D12Options5, out options, (uint)Marshal.SizeOf(typeof(Options5))) >= 0
+                ? (int?)options.RaytracingTier : null;
+        }
+        catch (DllNotFoundException) { return null; }
+        catch (EntryPointNotFoundException) { return null; }
+        finally
+        {
+            if (device != IntPtr.Zero) Marshal.Release(device);
+            if (factory != IntPtr.Zero) Marshal.Release(factory);
+            if (config != IntPtr.Zero) Marshal.Release(config);
+        }
+    }
+
+    internal static string DxrStartupError(int? tier, string shaderFolder)
+    {
+        if (!tier.HasValue || tier.Value >= DxrTier11 || !Directory.Exists(shaderFolder))
+            return null;
+        if (!Directory.EnumerateFiles(shaderFolder, "*.dxil").Any(UsesInlineRayQueries))
+            return null;
+
+        string capability = tier.Value == 0 ? "no DXR support" : "DXR " + tier.Value / 10 + "." + tier.Value % 10;
+        return "The selected GPU reports " + capability + ". The current Vi runtime requires DXR 1.1 for its startup ray-query shaders.";
+    }
+
+    private static bool UsesInlineRayQueries(string path)
+    {
+        using (var file = File.OpenRead(path))
+        using (var dxil = new BinaryReader(file))
+        {
+            if (file.Length < 32 || dxil.ReadUInt32() != 0x43425844) return false; // DXBC
+            file.Position = 28;
+            uint count = dxil.ReadUInt32();
+            if (count > (file.Length - 32) / sizeof(uint)) return false;
+            for (int i = 0; i < count; i++)
+            {
+                file.Position = 32 + sizeof(uint) * (long)i;
+                uint offset = dxil.ReadUInt32();
+                if (offset > file.Length - 16) continue;
+                file.Position = offset;
+                if (dxil.ReadUInt32() != 0x30494653) continue; // SFI0
+                uint size = dxil.ReadUInt32();
+                return size >= sizeof(ulong) && size <= file.Length - file.Position
+                    && (dxil.ReadUInt64() & InlineRayQueryFlag) != 0;
+            }
+        }
+        return false;
     }
 
     internal static bool HasNativeMetadata(string root) {

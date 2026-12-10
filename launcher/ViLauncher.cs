@@ -55,6 +55,9 @@ internal sealed class ViLauncher : Form
     private string cacheDirectory;
     private readonly Dictionary<string, ComboBox> advancedChoices = new Dictionary<string, ComboBox>(StringComparer.Ordinal);
     private Dictionary<string, string> startupOptions;
+    private readonly ComboBox runtime = Choice(new Option("Auto", ViRuntime.AutoRuntime),
+        new Option("Current Vi", ViRuntime.CurrentRuntime),
+        new Option("1.2.3.1 Full NVIDIA (Strict)", ViRuntime.LegacyRuntime));
     private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X (experimental)", "series-x"));
     private readonly ComboBox resolution = Choice();
     private readonly ComboBox dlss = Choice(
@@ -271,6 +274,7 @@ internal sealed class ViLauncher : Form
 
         game.Text = settings.GamePath ?? "";
         cacheDirectory = settings.CacheDirectory;
+        SelectValue(runtime, settings.EngineRuntime);
         SelectValue(profile, settings.Profile);
         SetResolutions(settings.Resolution);
         SelectValue(dlss,ViRuntime.CompatibleUpscaler(settings.Dlss));
@@ -1426,7 +1430,7 @@ internal sealed class ViLauncher : Form
         outer.Padding = new Padding(22,10,22,6);
         outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         var card = Section("Save management");
-        var description = Caption("Export creates a new ZIP in the game's Saves folder. Import validates and stages a ZIP; the current save is backed up before replacement at the next start. Game preferences are preserved.");
+        var description = Caption("Export and import use the engine selected in System. Export creates a ZIP in that engine's Saves folder. Import backs up that engine's save before replacing it.");
         description.MaximumSize = new Size(820,0);
         card.Controls.Add(description,0,1);
         var buttons = ButtonRow();
@@ -1435,10 +1439,12 @@ internal sealed class ViLauncher : Form
             using (var pick = new OpenFileDialog { Filter = "Vi save archives (*.zip)|*.zip", CheckFileExists = true })
             {
                 if (pick.ShowDialog(this) != DialogResult.OK) return;
-                if (MessageBox.Show(this,"Stage this save for the next game start? Your current save will be backed up first.",
+                string selected = ViRuntime.EffectiveEngineRuntime(ReadSettings());
+                string engine = ViRuntime.EngineRuntimeName(selected);
+                if (MessageBox.Show(this,"Import this ZIP into " + engine + "? Its current save will be backed up first.",
                     "Import save",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning) != DialogResult.OK) return;
                 string archive = pick.FileName;
-                await Run("Validating save...", "Save restored; previous copy preserved.",
+                await Run("Validating save...", "Save restored. Previous copy preserved.",
                     (settings,report) => ViRuntime.ImportSave(settings,archive,report));
             }
         });
@@ -1459,7 +1465,8 @@ internal sealed class ViLauncher : Form
         var outer=PageList(debugPage);
         BuildPaths(outer);
         var platform=Section("GAME PROFILE");var settings=SettingsList();
-        ListRow(settings,0,"Console profile",profile,"Choose the console profile. All listed resolutions use the native output path; non-1080p local Series X modes are experimental.");
+        ListRow(settings,0,"Engine runtime",runtime,"Auto selects 1.2.3.1 Full NVIDIA (Strict) when a single NVIDIA adapter lacks the DXR 1.1 capability used by Current Vi. Play and Prepare use the same selection. The older engine uses separate settings, saves and shader cache.");
+        ListRow(settings,1,"Console profile",profile,"Choose the console profile for the current engine. Its non-1080p local Series X modes are experimental.");
         platform.Controls.Add(settings,0,1);outer.Controls.Add(platform,0,1);
         var cache=Section("LOCAL PIPELINE CACHE");
         var tools=ButtonRow();tools.WrapContents=true;
@@ -1633,6 +1640,7 @@ internal sealed class ViLauncher : Form
     {
         return new ViSettings {
             GamePath = game.Text.Trim(),
+            EngineRuntime = Value(runtime),
             Profile = Value(profile),
             Resolution = Value(resolution),
             Dlss = Value(dlss),
@@ -1674,6 +1682,7 @@ internal sealed class ViLauncher : Form
     private void ApplySavedLiveSettings(ViSettings s){
         syncingSettings=true;updatingQuality=true;
         try{
+            SelectValue(runtime, s.EngineRuntime);
             SelectNumber(fps,s.Fps,1,999," FPS");
             SelectValue(framegenType,s.FramegenType);
             SelectNumber(framegen,s.Framegen,3,6,"x (saved)");
@@ -1698,7 +1707,7 @@ internal sealed class ViLauncher : Form
             ViRuntime.Save(settings);
             nativePresetChanged=false;
             ApplySavedLiveSettings(settings);
-            status.Text = "Settings saved; F1 preferences synchronized.";
+            status.Text = "Settings saved. Engine: " + ViRuntime.EngineRuntimeName(ViRuntime.EffectiveEngineRuntime(settings)) + ".";
         } catch (Exception error) {
             ShowError(error);
         }

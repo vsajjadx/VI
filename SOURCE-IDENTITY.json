@@ -1,40 +1,34 @@
 {
-  "distribution_version": "1.2.6.4",
-  "distribution_tag": "v1.2.6.4",
-  "canonical_source_snapshot": "77addb92b481c22e553cad1eded8a7953cba605b",
+  "distribution_version": "1.2.6.5-rc.1",
+  "distribution_tag": "v1.2.6.5-rc.1",
+  "baseline_release_commit": "3018607b30faf2cb6673790c90d8baec46e1d517",
   "engine_build_source_snapshot": "a216f8a37e7134f2e9c73912c8b394f9d715b419",
-  "launcher_build_source_snapshot": "77addb92b481c22e553cad1eded8a7953cba605b",
   "engine_source_tree": "19c0e88bcdfc1a5aa42916412d5fb46aaf944815",
-  "launcher_source_tree": "50b07e6b2f914c60e16900310bbc7d9ccfb39f83",
-  "source_tree_scope": "Final release commit updates documentation and metadata only. Exact runtime binaries retained; launcher guide finalized afterward.",
   "engine_sha256": "2868772321b2de3c8ee221afac271c9c3cf1813a4babf151c954d16e3d14210d",
   "engine_bytes": 21637120,
   "engine_component_version": "0.1.0",
-  "launcher_component_version": "1.2.6.3",
-  "baseline_release_commit": "8df587a4439d511ba90325caf1a6e41c27aaee30",
+  "launcher_source_tree": "f602867a45b2b286d074aeb4c6c613b68ea2c325",
+  "launcher_component_version": "1.2.6.5",
   "launcher_binaries": {
     "GTA-VI.exe": {
-      "bytes": 2575360,
-      "sha256": "ec4454b906f3f7a6191ca2d310ba61497b4a22d72779bc3f210161923293f068"
+      "bytes": 2586112,
+      "sha256": "f8116e066a0a579c2baf82495d522597e376dc9d1cc5f3c2b88c22a7b3f4fe2d"
     },
     "VI-Settings.exe": {
-      "bytes": 2575360,
-      "sha256": "1e6c1122cf3d1c161ffefd07af560adae62eb029a4e879f390ac8fe5c9c15d66"
+      "bytes": 2586112,
+      "sha256": "7f0c1435bf22806504624d7fafa46cb240530214581a03449e28ab2a816aa559"
     },
     "bin/VI-Runner.exe": {
-      "bytes": 102400,
-      "sha256": "4f70ab9ac8d47d11a21738ac74e9eac9beca26cfc72216cecd48055c20f4e2ed"
+      "bytes": 103424,
+      "sha256": "c2e289d8d64be7692b74f77d3455f626b847a6f3f55519d0c01da2cff78a4775"
     }
   },
-  "verification": {
-    "native_build": "passed",
-    "native_regression_tests_passed": 26,
-    "native_regression_tests_failed": 0,
-    "hardware_sampler_test_ignored": 1,
-    "launcher_checks_passed": 27,
-    "launcher_checks_failed": 0,
-    "prior_residency_hardware_test": "passed",
-    "user_accepted_candidate": true,
-    "controlled_fps_comparison": false
+  "legacy_runtime": {
+    "source_tag": "v1.2.3.1",
+    "source_commit": "f9fb061678a4df6d8674bace63d78d1a7e2f1165",
+    "engine_sha256": "514ce89e8007d8aa6b9bcba223e1d0fdc7bbeee01bd1eb5f89a6655d823c2184",
+    "original_release_zip_sha256": "d8fc34d2b802cc8f3eb3a0790814f1793817fc3b53c3a79dece1af31d50e3268",
+    "source_asset": "Vi-Legacy-Source-1.2.3.1.zip",
+    "source_asset_sha256": "19e4ec2de22588492baccfc481eca25fa267fb2aa5d01888295d1a127415549f"
   }
 }

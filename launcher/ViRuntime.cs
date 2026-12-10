@@ -397,6 +397,7 @@ internal static class ViNativeControls {
 internal sealed class ViSettings
 {
     public string GamePath { get; set; }
+    public string EngineRuntime { get; set; }
     public string Profile { get; set; }
     public string Resolution { get; set; }
     public string Dlss { get; set; }
@@ -425,6 +426,7 @@ internal sealed class ViSettings
 
     public ViSettings()
     {
+        EngineRuntime = ViRuntime.AutoRuntime;
         Profile = "series-x";
         Resolution = "1080";
         Dlss = "dlaa";
@@ -451,6 +453,10 @@ internal sealed class ViSettings
 
 internal static class ViRuntime {
     internal const int MouseBindingSlots=4;
+    internal const string AutoRuntime = "auto";
+    internal const string CurrentRuntime = "current";
+    internal const string LegacyRuntime = "1.2.3.1";
+    private const string LegacyManifestSha256 = "411F1AEBD95D97178C5F21FA92D8885324D61992FBFF24C96A9C7DFFB7E341B6";
     private const string TitleExe="game_scarlett_master.exe";
     private static readonly string Root=AppDomain.CurrentDomain.BaseDirectory;
     internal static string ProfileOverride;
@@ -466,7 +472,7 @@ internal static class ViRuntime {
     public static string EnginePath {get{return Path.Combine(Root,"bin","VI-Engine.exe");}}
     public static string LogsDirectory {get{return Path.Combine(Root,"logs");}}
     internal sealed class HardwareCaps {
-        internal bool Known;
+        internal bool Known, SingleAdapter;
         internal uint Vendor;
         internal long VramMiB;
         internal bool Dxr, Vrs, Wave32, Upload, DepthBias;
@@ -511,16 +517,35 @@ internal static class ViRuntime {
                 }
             }catch{}
         }
-        // Unknown does not mean unsupported. WMI is only used for a label.
+        // WMI can identify a single PCI adapter. Direct3D reports the features.
         var unknown=new HardwareCaps();
-        try{
-            var names=new List<string>();
-            using(var q=new ManagementObjectSearcher("SELECT Name FROM Win32_VideoController")){
-                q.Options.Timeout=TimeSpan.FromSeconds(2);
-                using(var all=q.Get())foreach(ManagementObject item in all)using(item){string n=item["Name"] as string;if(!String.IsNullOrWhiteSpace(n))names.Add(n);}
+        try
+        {
+            var names = new List<string>();
+            int count = 0;
+            uint vendor = 0;
+            using (var query = new ManagementObjectSearcher("SELECT Name, PNPDeviceID FROM Win32_VideoController"))
+            {
+                query.Options.Timeout = TimeSpan.FromSeconds(2);
+                using (var adapters = query.Get())
+                foreach (ManagementObject item in adapters)
+                using (item)
+                {
+                    count++;
+                    string name = item["Name"] as string;
+                    if (!String.IsNullOrWhiteSpace(name)) names.Add(name);
+                    var id = Regex.Match(item["PNPDeviceID"] as string ?? "", @"^PCI\\VEN_([0-9A-F]{4})&", RegexOptions.IgnoreCase);
+                    if (id.Success)
+                        UInt32.TryParse(id.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out vendor);
+                }
             }
-            if(names.Count>0)unknown.Name=String.Join(" / ",names.Distinct());
-        }catch{}
+            if (names.Count > 0) unknown.Name = String.Join(" / ", names.Distinct());
+            unknown.SingleAdapter = count == 1;
+            if (unknown.SingleAdapter) unknown.Vendor = vendor;
+        }
+        catch (ManagementException) { }
+        catch (System.Runtime.InteropServices.COMException) { }
+        catch (UnauthorizedAccessException) { }
         return unknown;
     }
     private static readonly Lazy<HardwareCaps> DetectedHardware=new Lazy<HardwareCaps>(DetectHardware);
@@ -651,7 +676,50 @@ internal static class ViRuntime {
     internal static Dictionary<string,string> ViCompatibilityProfile(){
         return new Dictionary<string,string>{{"VI_STREAM_BUDGET_MB","2500"},{"VI_CARD_BUDGET_MB","default"},{"VI_PIPELINE_WAIT_MS","0"},{"VI_KEEP_DRAWN_PIPELINES","1"},{"VI_TEXTURE_DETAIL","full"},{"VI_EXPOSURE","0.0"}};
     }
+    internal static string NormalizeEngineRuntime(string value)
+    {
+        return value == CurrentRuntime || value == LegacyRuntime ? value : AutoRuntime;
+    }
+
+    internal static string SelectEngineRuntime(string preference, bool nvidia, bool nativeRayQueriesUnsupported)
+    {
+        string selected = NormalizeEngineRuntime(preference);
+        if (selected != AutoRuntime) return selected;
+        return nvidia && nativeRayQueriesUnsupported ? LegacyRuntime : CurrentRuntime;
+    }
+
+    private static readonly Lazy<string> NativeRayQueryIssue = new Lazy<string>(DetectNativeRayQueryIssue);
+
+    internal static string EffectiveEngineRuntime(ViSettings settings)
+    {
+        string selected = NormalizeEngineRuntime(settings.EngineRuntime);
+        if (selected != AutoRuntime) return selected;
+        return SelectEngineRuntime(selected, Hardware.Nvidia, Hardware.Nvidia && NativeRayQueryIssue.Value != null);
+    }
+
+    internal static string EngineRuntimeName(string selected)
+    {
+        if (selected == LegacyRuntime) return "Vi 1.2.3.1 Full NVIDIA (Strict)";
+        return "Current Vi";
+    }
+
+    internal static bool UsesLegacyRuntime(ViSettings settings)
+    {
+        return EffectiveEngineRuntime(settings) == LegacyRuntime;
+    }
+
+    private static string LegacyCache()
+    {
+        return LocalPath(Path.Combine(Root, "cache-vi-" + LegacyRuntime));
+    }
+
+    private static string LegacyData()
+    {
+        return LocalPath(Path.Combine(Data, "vi-" + LegacyRuntime));
+    }
+
     private static void Normalize(ViSettings s){
+        s.EngineRuntime = NormalizeEngineRuntime(s.EngineRuntime);
         s.Profile=s.Profile=="series-x"?"series-x":"series-s";
         s.Resolution=ResolutionKey(s.Resolution);
         if(!new[]{"off","dlaa","ultra quality","quality","balanced","performance","ultra performance","fsr-native","fsr-ultra quality","fsr-quality","fsr-balanced","fsr-performance","fsr-ultra performance","ditto-native","ditto-ultra quality","ditto-quality","ditto-balanced","ditto-performance","ditto-ultra performance"}.Contains(s.Dlss))s.Dlss="quality";
@@ -845,7 +913,7 @@ internal static class ViRuntime {
     public static void Save(ViSettings s){
         if(AnyEngine())throw new InvalidOperationException("Close the game before changing startup settings; use F1 for live settings.");
         Normalize(s);RememberPreviousCaches(s);if(!String.IsNullOrWhiteSpace(s.GamePath))Game(s);
-        Sync(s);
+        if (EffectiveEngineRuntime(s) == CurrentRuntime) Sync(s);
         WriteAtomic(Config,new JavaScriptSerializer().Serialize(s));
     }
     internal static ViSettings CopySettings(ViSettings s){
@@ -957,16 +1025,80 @@ internal static class ViRuntime {
         foreach(var path in RequiredOfflineFiles)
             if(!seen.Contains(path))throw new IOException("Incomplete offline Vi package: "+path);
     }
+    private static HashSet<string> VerifyManifestFiles(string root, IEnumerable<Entry> entries)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in entries)
+        {
+            if (String.IsNullOrEmpty(e.path) || e.path.Split('/').Any(x => x == ".." || x == "." || x == "") ||
+                e.path.Contains(":") || e.path.Contains("\\") || !seen.Add(e.path))
+                throw new IOException("Invalid package manifest path.");
+            var file = LocalPath(Path.Combine(root, e.path.Replace('/', Path.DirectorySeparatorChar)));
+            if (!File.Exists(file) || new FileInfo(file).Length != e.bytes || !String.Equals(Hash(file), e.sha256, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Vi package verification failed: " + e.path);
+        }
+        return seen;
+    }
+
+    internal static void CheckLegacyRuntime(string package)
+    {
+        package = LocalPath(package);
+        string manifest = LocalPath(Path.Combine(package, "vi-package.json"));
+        if (!File.Exists(manifest))
+            throw new FileNotFoundException("Install the official Vi 1.2.3.1 Full NVIDIA runtime in bin/runtimes/vi-1.2.3.1.", manifest);
+        if (!String.Equals(Hash(manifest), LegacyManifestSha256, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The Vi 1.2.3.1 runtime manifest does not match the official Full NVIDIA release.");
+        var entries = new JavaScriptSerializer().Deserialize<Entry[]>(File.ReadAllText(manifest));
+        var verified = VerifyManifestFiles(package, entries.Where(e => e.path.StartsWith("bin/", StringComparison.Ordinal) || e.path == "LICENSE.txt"));
+        var folders = new Stack<string>();
+        folders.Push(Path.Combine(package, "bin"));
+        while (folders.Count != 0)
+        {
+            foreach (string path in Directory.EnumerateFileSystemEntries(folders.Pop()))
+            {
+                string full = LocalPath(path);
+                if (Directory.Exists(full)) folders.Push(full);
+                else
+                {
+                    string relative = full.Substring(package.Length + 1).Replace(Path.DirectorySeparatorChar, '/');
+                    if (!verified.Contains(relative))
+                        throw new IOException("Unexpected file in the Vi 1.2.3.1 runtime: " + relative);
+                }
+            }
+        }
+    }
+
+    private static Entry[] ReadPackageManifest()
+    {
+        string path = LocalPath(Path.Combine(Root, "vi-package.json"));
+        var entries = new JavaScriptSerializer().Deserialize<Entry[]>(File.ReadAllText(path));
+        if (entries == null) throw new IOException("Incomplete Vi manifest.");
+        return entries;
+    }
+
+    private static string DetectNativeRayQueryIssue()
+    {
+        if (!NativeMode || !Hardware.SingleAdapter) return null;
+        try
+        {
+            var sdk = ReadPackageManifest().Where(e => e.path == "bin/D3D12/D3D12Core.dll" || e.path == "bin/D3D12/d3d12SDKLayers.dll").ToArray();
+            if (sdk.Length != 2) return null;
+            VerifyManifestFiles(Root, sdk);
+            string bin = Path.GetDirectoryName(EnginePath);
+            return ViCompatibility.DxrStartupError(ViCompatibility.ReadDefaultDxrTier(bin), Path.Combine(bin, "shader-replace"));
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
     private static void CheckPackage(Action<string> report){
         if(report!=null)report("Verifying complete offline Vi package.");
-        var entries=new JavaScriptSerializer().Deserialize<Entry[]>(File.ReadAllText(Path.Combine(Root,"vi-package.json")));
-        if(entries==null||entries.Length<(NativeMode?180:265))throw new IOException("Incomplete Vi manifest.");
-        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach(var e in entries){
-            if(String.IsNullOrEmpty(e.path)||e.path.Split('/').Any(x=>x==".."||x=="."||x=="")||e.path.Contains(":")||e.path.Contains("\\")||!seen.Add(e.path))throw new IOException("Invalid package manifest path.");
-            var f=LocalPath(Path.Combine(Root,e.path.Replace('/',Path.DirectorySeparatorChar)));
-            if(!File.Exists(f)||new FileInfo(f).Length!=e.bytes||!String.Equals(Hash(f),e.sha256,StringComparison.OrdinalIgnoreCase))throw new IOException("Vi package verification failed: "+e.path);
-        }
+        var currentEntries = ReadPackageManifest().Where(e => e.path == null ||
+            !e.path.StartsWith("bin/runtimes/", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (currentEntries.Length < (NativeMode ? 180 : 265)) throw new IOException("Incomplete Vi manifest.");
+        var seen = VerifyManifestFiles(Root, currentEntries);
         CheckOfflineEntries(seen);
         if(NativeMode){
             if(seen.Count(x=>x.StartsWith("bin/shader-replace/",StringComparison.OrdinalIgnoreCase))!=156)
@@ -1014,6 +1146,8 @@ internal static class ViRuntime {
                 if(p.HasExited){
                     drain();if(tail.Length!=0)accept(tail);
                     if(only&&gate.Accepted(p.ExitCode))return;
+                    if (gate.BlockedByWindows)
+                        throw new IOException("Windows blocked access to a file during game startup (error 225). See the blocked path in the log.\nLog: " + log);
                     throw new InvalidOperationException("Vi preparation did not complete successfully. "+gate.Summary+" "+failure+"\nLog: "+log);
                 }
                 Thread.Sleep(150);
@@ -1277,6 +1411,8 @@ internal static class ViRuntime {
     private static void LaunchNativePrepared(ViSettings s,Action<string> progress,bool only){
         if(Resolution(s.Resolution)!="1920x1080")throw new NotSupportedException("This audited local Vi build currently supports 1920x1080.");
         CheckPackage(progress);
+        string reason = NativeRayQueryIssue.Value;
+        if (reason != null) throw new NotSupportedException(reason);
         Sync(s);
         var cache=NativeCache(s);
         Directory.CreateDirectory(cache);
@@ -1315,7 +1451,96 @@ internal static class ViRuntime {
             if(isolated!=null&&Directory.Exists(isolated)&&!AnyEngine())Directory.Delete(isolated,true);
         }
     }
+    internal static ProcessStartInfo LegacyStartInfo(string package, string game, string data, string log, string ack)
+    {
+        string bin = Path.Combine(package, "bin");
+        var args = new List<string> { Path.Combine(bin, "VI-Engine.exe"), log, "run", game, "--execute", "--console", "series-s" };
+        if (!KeepIntro) args.AddRange(new[] { "--", "-skipToIIS" });
+        var start = new ProcessStartInfo(Path.Combine(Root, "bin", "VI-Runner.exe"))
+        {
+            Arguments = String.Join(" ", args.Select(Quote)),
+            WorkingDirectory = bin,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        var env = start.EnvironmentVariables;
+        foreach (string key in env.Keys.Cast<string>().Where(ViCompatibility.IsEngineEnvironmentVariable).ToArray())
+            env.Remove(key);
+        string cache = LegacyCache();
+        env["LARP_GAME_DIR"] = Path.GetDirectoryName(game);
+        env["LARP_DATA_DIR"] = data;
+        env["LARP_CACHE_DIR"] = cache;
+        env["LARP_PIPELINE_CACHE_DIR"] = Path.Combine(cache, "pipelines");
+        env["LARP_SHADER_REPLACE"] = Path.Combine(bin, "shader-replace");
+        env["LARP_DLSS_PATH"] = Path.Combine(bin, "dlss");
+        env["LARP_FSR_PATH"] = Path.Combine(bin, "fsr");
+        env["LARP_CONTROLS_INI"] = Path.Combine(data, "vi-controls.ini");
+        env["LARP_VI_LIVE_FILE"] = Path.Combine(data, "vi-live-settings.txt");
+        env["LARP_PROMPTS"] = "playstation";
+        env["LARP_LOG"] = "info";
+        env["LARP_VI_PRESTART"] = "1";
+        if (ack == null)
+        {
+            env["LARP_VI_PREPARE_ONLY"] = "1";
+            env["LARP_VI_DISCOVERY_ONLY"] = "1";
+        }
+        else env["LARP_VI_START_ACK"] = ack;
+        return start;
+    }
+
+    private static void SeedLegacyIni(string data, string profileData, string name, Dictionary<string, string> defaults)
+    {
+        string target = LocalPath(Path.Combine(data, name));
+        if (File.Exists(target)) return;
+        string profile = LocalPath(Path.Combine(profileData, name));
+        if (File.Exists(profile)) WriteAtomic(target, File.ReadAllText(profile));
+        else WriteIni(target, defaults);
+    }
+
+    private static void LaunchLegacyPrepared(ViSettings s, Action<string> progress, bool only)
+    {
+        string game = Game(s);
+        string package = Path.Combine(Root, "bin", "runtimes", "vi-" + LegacyRuntime);
+        if (progress != null) progress("Verifying Vi 1.2.3.1 Full NVIDIA.");
+        CheckLegacyRuntime(package);
+        CheckPackage(null);
+        string cache = LegacyCache();
+        Directory.CreateDirectory(cache);
+        string legacyData = LegacyData();
+        string data = only ? Path.Combine(legacyData, "preparation-" + Guid.NewGuid().ToString("N")) : legacyData;
+        string log = Log(only ? "precompile-1.2.3.1" : "play-1.2.3.1");
+        string ack = only ? null : log + "." + Guid.NewGuid().ToString("N") + ".ack";
+        try
+        {
+            SeedLegacyIni(data, legacyData, Path.Combine("7952987A", "settings.ini"), new Dictionary<string, string> {
+                {"resolution", "1920x1080"}, {"frame_rate", "60"},
+                {"upscaler", "off"}, {"frame_generation", "off"}
+            });
+            SeedLegacyIni(data, legacyData, "vi-controls.ini", new Dictionary<string, string> {
+                {"sensitivity", "4.67"}, {"ads_sensitivity", "1.5"}, {"invert_y", "0"},
+                {"wheel_invert", "0"}, {"enabled", "1"}
+            });
+            SeedLegacyIni(data, legacyData, "vi-live-settings.txt", new Dictionary<string, string> {
+                {"VI_MOUSE_PERCENT", "467"}, {"VI_AIM_PERCENT", "150"},
+                {"VI_FRAMEGEN", "0"}, {"VI_FPS_HUD", "1"}
+            });
+            var start = LegacyStartInfo(package, game, data, log, ack);
+            if (progress != null) progress("Preparing Vi 1.2.3.1 startup pipelines. Series S, separate shader cache.");
+            using (var runner = Process.Start(start))
+            {
+                if (runner == null) throw new IOException("Vi runner did not start.");
+                WaitForPreparation(runner, log, progress, only, ack);
+            }
+        }
+        finally
+        {
+            if (ack != null && File.Exists(ack)) File.Delete(ack);
+            if (only && Directory.Exists(data) && !AnyEngine()) Directory.Delete(data, true);
+        }
+    }
+
     private static void LaunchPrepared(ViSettings s,Action<string> progress,bool only){
+        if(UsesLegacyRuntime(s)){LaunchLegacyPrepared(s,progress,only);return;}
         if(NativeMode){LaunchNativePrepared(s,progress,only);return;}
         if(OfficialNativeMode){LaunchOfficialNative(s,progress,only);return;}
         CheckPackage(progress);Sync(s);Directory.CreateDirectory(Cache(s));
@@ -1355,31 +1580,51 @@ internal static class ViRuntime {
             if(isolated!=null&&Directory.Exists(isolated)&&!AnyEngine())Directory.Delete(isolated,true);
         }
     }
-    public static void Play(ViSettings s,Action<string> progress){WithEngine(()=>LaunchPrepared(s,progress,false));}
+    private static void LaunchSelected(ViSettings settings, Action<string> progress, bool only)
+    {
+        WithEngine(() =>
+        {
+            if (NormalizeEngineRuntime(settings.EngineRuntime) == AutoRuntime && progress != null)
+                progress("Auto selected " + EngineRuntimeName(EffectiveEngineRuntime(settings)) + ".");
+            LaunchPrepared(settings, progress, only);
+        });
+    }
+
+    public static void Play(ViSettings s,Action<string> progress){LaunchSelected(s,progress,false);}
     public static void PlayDiagnostics(ViSettings s,Action<string> progress){Play(s,progress);}
     public static bool IsPrepared(ViSettings s){
-        string dir=Path.Combine(NativeMode?NativeCache(s):Cache(s),"pipelines");
+        string dir=Path.Combine(UsesLegacyRuntime(s)?LegacyCache():NativeMode?NativeCache(s):Cache(s),"pipelines");
         return File.Exists(Path.Combine(dir,"created-pipelines.bin"))&&File.Exists(Path.Combine(dir,"created-shaders.bin"));
     }
-    public static void Prepare(ViSettings s,Action<string> progress,bool refresh){WithEngine(()=>LaunchPrepared(s,progress,true));}
-    public static void CompileShaders(ViSettings s,Action<string> progress){WithEngine(()=>LaunchPrepared(s,progress,true));}
-    public static string SavesFolder(ViSettings s){return Path.Combine(Root,"Saves");}
+    public static void Prepare(ViSettings s,Action<string> progress,bool refresh){LaunchSelected(s,progress,true);}
+    public static void CompileShaders(ViSettings s,Action<string> progress){LaunchSelected(s,progress,true);}
+    public static string SavesFolder(ViSettings s)
+    {
+        string folder = Path.Combine(Root, "Saves");
+        return UsesLegacyRuntime(s) ? Path.Combine(folder, "vi-" + LegacyRuntime) : folder;
+    }
     public static void ExportSave(ViSettings s,Action<string> progress){WithEngine(()=>{
-        Directory.CreateDirectory(SavesFolder(s));string path=Path.Combine(SavesFolder(s),"VI-save-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")+".zip");
+        string title = UsesLegacyRuntime(s) ? Path.Combine(LegacyData(), "7952987A") : TitleData;
+        string folder = SavesFolder(s);
+        Directory.CreateDirectory(folder);
+        string path=Path.Combine(folder,"VI-save-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")+".zip");
         using(var zip=ZipFile.Open(path,ZipArchiveMode.Create)){
             foreach(string part in new[]{"saves","storage"}){
-                string dir=Path.Combine(TitleData,part);if(!Directory.Exists(dir))continue;
-                foreach(string f in Directory.GetFiles(dir,"*",SearchOption.AllDirectories)){LocalPath(f);zip.CreateEntryFromFile(f,f.Substring(TitleData.Length+1).Replace('\\','/'),CompressionLevel.Optimal);}
+                string dir=Path.Combine(title,part);if(!Directory.Exists(dir))continue;
+                foreach(string f in Directory.GetFiles(dir,"*",SearchOption.AllDirectories)){LocalPath(f);zip.CreateEntryFromFile(f,f.Substring(title.Length+1).Replace('\\','/'),CompressionLevel.Optimal);}
             }
         }
         if(progress!=null)progress(path);
     });}
+
     public static void ImportSave(ViSettings s,string archive,Action<string> progress){WithEngine(()=>{
-        Directory.CreateDirectory(TitleData);
-        string stage=Path.Combine(Data,"vi-save-stage-"+Guid.NewGuid().ToString("N"));
+        string data = UsesLegacyRuntime(s) ? LegacyData() : Data;
+        string title = LocalPath(Path.Combine(data, "7952987A"));
+        Directory.CreateDirectory(title);
+        string stage=Path.Combine(data,"vi-save-stage-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
         var moved=new List<string>();var installed=new List<string>();
-        string backup=Path.Combine(Data,"vi-save-backup-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff"));
+        string backup=Path.Combine(data,"vi-save-backup-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff"));
         try{
             using(var z=ZipFile.OpenRead(LocalPath(archive))){
                 long bytes=0;int count=0;var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1395,15 +1640,15 @@ internal static class ViRuntime {
             }
             Directory.CreateDirectory(backup);
             foreach(string part in new[]{"saves","storage"}){
-                string dst=Path.Combine(TitleData,part),src=Path.Combine(stage,part);
+                string dst=LocalPath(Path.Combine(title,part)),src=Path.Combine(stage,part);
                 if(!Directory.Exists(src))continue;
                 if(Directory.Exists(dst)){Directory.Move(dst,Path.Combine(backup,part));moved.Add(part);}
                 Directory.Move(src,dst);installed.Add(part);
             }
             if(progress!=null)progress("Imported. Previous save backup: "+backup);
         }catch{
-            foreach(string part in installed)Directory.Move(Path.Combine(TitleData,part),Path.Combine(stage,part));
-            foreach(string part in moved)Directory.Move(Path.Combine(backup,part),Path.Combine(TitleData,part));
+            foreach(string part in installed)Directory.Move(Path.Combine(title,part),Path.Combine(stage,part));
+            foreach(string part in moved)Directory.Move(Path.Combine(backup,part),Path.Combine(title,part));
             throw;
         }finally{if(Directory.Exists(stage))Directory.Delete(stage,true);}
     });}

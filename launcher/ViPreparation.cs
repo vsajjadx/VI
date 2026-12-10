@@ -12,7 +12,7 @@ internal sealed class ViPreparationGate
 {
     internal long Total=-1, Ready=-1, KnownFailures=-1, UnexpectedFailures=-1, Pending=-1;
     internal long DiskPending=-1, WriteFailed=-1, NoBlob=-1, Loaded=-1, Compiled=-1, Written=-1;
-    internal bool Released, Done, ResultSeen, CacheSeen;
+    internal bool Released, Done, ResultSeen, CacheSeen, BlockedByWindows;
     internal static long Number(string line,string key)
     {
         Match m=Regex.Match(line,@"(?:^|\s)"+Regex.Escape(key)+@"=(\d+)(?:\s|$)");
@@ -20,6 +20,7 @@ internal sealed class ViPreparationGate
     }
     internal void Observe(string line)
     {
+        if (line.EndsWith("(os error 225)", StringComparison.OrdinalIgnoreCase)) BlockedByWindows = true;
         if(line.StartsWith("VI_PRESTART_RESULT ",StringComparison.Ordinal)){
             ResultSeen=true;Total=Number(line,"total");Ready=Number(line,"ready");
             KnownFailures=Number(line,"existing_failures");UnexpectedFailures=Number(line,"unexpected_failures");Pending=Number(line,"pending");
@@ -91,12 +92,14 @@ internal sealed class ViCompileView : UserControl
         countFont=new Font("Bahnschrift SemiBold Condensed",29), normal=new Font("Verdana",11), small=new Font("Verdana",9);
     private Stopwatch elapsed=new Stopwatch();
     internal long Done=-1, Total=-1, Loaded=-1, Compiled=-1, Cached=-1, Written=-1;
+    internal long FailedPipelines=-1, PendingPipelines=-1;
     internal string Stage="Checking local runtime", Detail="All processing takes place on this PC.";
     internal bool Discovery, Failed;
     internal ViCompileView(){DoubleBuffered=true;ResizeRedraw=true;BackColor=Bg;ForeColor=Fore;AccessibleName="Vi offline pipeline preparation";}
     internal void Reset(string text)
     {
-        Done=Total=Loaded=Compiled=Cached=Written=-1;Discovery=false;Failed=false;Stage="Checking local runtime";Detail=text;elapsed.Restart();Invalidate();
+        Done=Total=Loaded=Compiled=Cached=Written=FailedPipelines=PendingPipelines=-1;
+        Discovery=false;Failed=false;Stage="Checking local runtime";Detail=text;elapsed.Restart();Invalidate();
     }
     private static string N(long n){return n<0?"--":n.ToString("N0",CultureInfo.InvariantCulture);}
     internal void Observe(string line)
@@ -116,13 +119,18 @@ internal sealed class ViCompileView : UserControl
         }else if(line.StartsWith("VI_PRESTART_RESULT ",StringComparison.Ordinal)){
             Total=ViPreparationGate.Number(line,"total");Done=ViPreparationGate.Number(line,"ready");
             long a=ViPreparationGate.Number(line,"existing_failures"),b=ViPreparationGate.Number(line,"unexpected_failures");
-            Failed=a!=0||b!=0||Done!=Total;Stage=Failed?"Preparation incomplete":Discovery?"Observed startup pipelines verified":"Recorded pipelines verified";
-            Detail=Failed?"Pipeline failures: "+N(a+b)+". The game will not start.":Discovery?"All observed startup pipelines are ready; later scenes may add more.":"All recorded pipelines are ready; completing preparation.";
+            FailedPipelines = a >= 0 && b >= 0 && a <= Int64.MaxValue - b ? a + b : -1;
+            PendingPipelines = ViPreparationGate.Number(line,"pending");
+            Failed=FailedPipelines!=0||PendingPipelines!=0||Total<=0||Done!=Total;
+            Stage=Failed?"Preparation incomplete":Discovery?"Observed startup pipelines verified":"Recorded pipelines verified";
+            Detail=Failed?"Failed: "+N(FailedPipelines)+". Pending: "+N(PendingPipelines)+". The game will not start.":Discovery?"All observed startup pipelines are ready; later scenes may add more.":"All recorded pipelines are ready; completing preparation.";
             Discovery=false;
         }else if(line=="VI_PRESTART_RELEASE"||line=="VI_PRESTART_ONLY_DONE"){
             if(!Failed){Stage="Finishing local preparation";Detail="Completing the validated local handoff.";}
         }else if(line.StartsWith("VI_STARTUP_READY ",StringComparison.Ordinal)){
+            if (Failed) return;
             Done=Total=ViPreparationGate.Number(line,"completed");Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");Cached=ViPreparationGate.Number(line,"cached");
+            PendingPipelines=ViPreparationGate.Number(line,"pending");
             Stage="Initial startup ready";Detail="Startup queue drained. New scene-specific pipelines may still be discovered.";
         }else{
             bool startup=line.StartsWith("VI_STARTUP_PROGRESS ",StringComparison.Ordinal);
@@ -130,7 +138,9 @@ internal sealed class ViCompileView : UserControl
             Match m=Regex.Match(measure,@"^\s*(\d+)\s+of\s+(\d+)");
             long n,t;
             if(m.Success&&long.TryParse(m.Groups[1].Value,out n)&&long.TryParse(m.Groups[2].Value,out t)&&t>0){
+                if (Failed) return;
                 Done=n;Total=startup&&Discovery?-1:t;
+                PendingPipelines=startup?ViPreparationGate.Number(line,"pending"):-1;
                 if(startup){
                     Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");Cached=ViPreparationGate.Number(line,"cached");
                     Stage=Discovery?"Discovering local pipelines":Compiled>0?"Compiling and restoring pipelines":"Restoring local cache";
@@ -165,7 +175,7 @@ internal sealed class ViCompileView : UserControl
         Draw(g,"Vi",brand,Accent,new Rectangle(m,17,100,38),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
         Draw(g,"OFFLINE  /  LOCAL CACHE",small,Muted,new Rectangle(m,18,inner,36),TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
         Draw(g,Stage,heading,Fore,new Rectangle(m,70,inner,36),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
-        long remain=Total>0&&Done>=0?Math.Max(0,Total-Done):-1;
+        long remain=PendingPipelines>=0?PendingPipelines:!Failed&&Total>0&&Done>=0?Math.Max(0,Total-Done):-1;
         string percent=Total>0&&Done>=0?Math.Min(100.0,100.0*Done/Total).ToString("0.0",CultureInfo.InvariantCulture)+"%":"--";
         Draw(g,percent,countFont,Accent,new Rectangle(m,110,inner/2,50),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
         Draw(g,N(Done)+" / "+N(Total),normal,Fore,new Rectangle(m,112,inner,38),TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
@@ -174,8 +184,8 @@ internal sealed class ViCompileView : UserControl
         if(Total>0&&Done>=0){int fill=(int)Math.Min(inner,Math.Max(0,inner*(double)Done/Total));if(fill>0)Round(g,Failed?Color.IndianRed:Accent,new Rectangle(bar.X,bar.Y,fill,bar.Height),7);}
         else{int piece=Math.Max(20,inner/5),offset=(int)((elapsed.ElapsedMilliseconds/9)%Math.Max(1,inner+piece))-piece;int x=Math.Max(0,offset),right=Math.Min(inner,offset+piece);if(right>x)Round(g,Accent,new Rectangle(m+x,184,right-x,14),7);}
         Round(g,Surface,new Rectangle(m,218,inner,94),10);
-        string[] labels={"CACHE LOADED","NEW COMPILES","PENDING"};
-        string[] values={N(Loaded),N(Compiled),N(remain)};
+        string[] labels={"CACHE LOADED","NEW COMPILES",Failed?"FAILED":"PENDING"};
+        string[] values={N(Loaded),N(Compiled),N(Failed?FailedPipelines:remain)};
         for(int i=0;i<3;i++){int x=m+14+i*(inner-24)/3;int cw=Math.Max(1,(inner-32)/3);Draw(g,labels[i],small,Muted,new Rectangle(x,230,cw,22),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);Draw(g,values[i],heading,Fore,new Rectangle(x,254,cw,34),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);}
         Draw(g,Detail,normal,Muted,new Rectangle(m,328,inner,52),TextFormatFlags.WordBreak|TextFormatFlags.Left);
         Draw(g,"Elapsed  "+elapsed.Elapsed.ToString(@"hh\:mm\:ss",CultureInfo.InvariantCulture),small,Muted,new Rectangle(m,Math.Max(389,h-35),inner,22),TextFormatFlags.Left);

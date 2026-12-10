@@ -1,19 +1,19 @@
-# Vi 1.2.6.4
+# Vi 1.2.6.5-rc.1
 
 Vi is a modified build of the [Larp-derived engine](https://github.com/gamingwithhomie/larp). Original copyright, license and provenance notices remain in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt).
 
-This distribution adds ten selected native improvements and exposes guarded experimental Async Compute, Compute wait optimization and profiling in the launcher. Default scheduling is unchanged. The prior mouse wheel and rendering corrections are retained.
+This pre-release adds automatic engine selection to the Vi launcher. The runtime package includes the native engine from v1.2.6.4 and the original v1.2.3.1 Full NVIDIA engine with strict pipeline preparation.
 
 Download the complete offline application runtime from [Releases](https://github.com/vsajjadx/VI/releases). No game data, personal saves, personal configuration or personal compiled cache is included.
 
 ## Source and release identity
 
-- **engine/** contains the native source; **launcher/** contains Settings, Play and Runner sources.
-- **SOURCE-IDENTITY.json** identifies the exact tested build snapshots and checksums.
-- Distribution version **1.2.6.4** is separate from unchanged native component version **0.1.0** and launcher component version **1.2.6.3**.
+- **engine/** contains the native source. **launcher/** contains Settings, Play and Runner sources. The corresponding source for the bundled v1.2.3.1 engine is a separate release asset.
+- **SOURCE-IDENTITY.json** identifies the engine snapshots, launcher source tree and binary checksums.
+- The distribution version is **1.2.6.5-rc.1**. The launcher file version is **1.2.6.5**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
 - **.gitattributes** preserves source bytes. Do not normalize line endings when reproducing cache identities.
 
-See [RELEASE-NOTES.md](RELEASE-NOTES.md) for all changes, opt-in instructions, provenance, measured counters and verification limits. No controlled FPS gain is claimed.
+See [RELEASE-NOTES.md](RELEASE-NOTES.md) for the selection rules, installation and the verification scope.
 
 ## Build the engine
 

@@ -56,3 +56,19 @@ New internal options use the VI_ prefix. Existing settings with earlier option n
 ## Notices
 
 COPYING-NOTICES.txt preserves the original license, copyright, contributor and third-party notices. Original authors and factual source references remain credited there. Optional add-ons are described in VI-Optional-Addons.txt.
+
+## Engine runtime
+
+**Auto** is the default in **System → Game Profile → Engine runtime**. It uses
+**Current Vi** unless a single NVIDIA adapter reports DXR below 1.1 and the
+current engine requires inline ray queries. In that case both Play and Prepare
+choose **1.2.3.1 Full NVIDIA (Strict)**. Save management follows the engine
+chosen for Play. Manual runtime overrides remain available in System.
+
+The older engine uses Series S with separate settings, save data and shader cache.
+It is bundled under `bin/runtimes/vi-1.2.3.1`. The launcher checks its original
+manifest before use and waits for its strict preparation receipt. Ability to
+complete preparation and render on a given driver still depends on the shaders
+used by that run.
+
+[Official Vi v1.2.3.1 release, archive, and source](https://github.com/vsajjadx/VI/releases/tag/v1.2.3.1)
