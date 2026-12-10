@@ -1,4 +1,4 @@
-# Vi 1.2.6.4
+# VI 1.2.7.0-local
 
 ## Start and configure
 
@@ -12,7 +12,7 @@ Keep the preparation window open until it finishes. The launcher checks both pip
 - F2 toggles the configured frame generation mode.
 - F3 toggles mouse capture.
 - F6 switches the first-person camera.
-- F10 controls the performance display.
+- F9 and F10 control the performance display.
 
 The native settings menu can save changes made while playing. Close the game before changing startup settings in the separate settings window.
 
@@ -33,9 +33,9 @@ Idle time never confirms or closes the wheel. A manual LB or pause binding, F1, 
 
 Settings provides four binding slots per action and can capture scrolling directly. New profiles and **Restore defaults** assign Tab, C, WheelUp, and WheelDown to LB. Existing custom mappings are preserved. Wheel direction and middle click are separate inputs.
 
-## Experimental Async Compute
+## Native renderer
 
-The default eight recording threads retain the previous scheduling mode. To try the real compute queue, select five recording threads, Asynchronous compute On, Host compute queue Compute (experimental), and Compute wait optimization On (optimized). The command-list gate is mandatory and incompatible layouts retain their direct path. Restart after changing these options. Direct is the comparison/fallback, and the GPU pass profiling switch is off by default. See RELEASE-NOTES.md for measurements and limits.
+Current VI uses its own native scheduler. The settings window shows options supported by the selected engine. Profile and performance settings are applied at the next launch where the setting requires it.
 
 ## Settings and personal data
 
@@ -43,13 +43,13 @@ The launcher preferences are stored in vi-launcher.json. Native title settings a
 
 Keyboard and mouse bindings use data/vi-bindings.ini. Additional controls use data/vi-controls.ini. Keep the data directory when replacing launcher or engine files.
 
-The existing shader and pipeline cache is reused when compatible. The prepared native cache directory is cache-native beside the selected cache location. Keep existing caches intact when updating.
+The existing shader and pipeline cache is reused when compatible. The prepared native cache directory is cache-native-v2 beside the selected cache location. Keep existing caches intact when updating.
 
 ## Package and validation
 
-The runtime is bin/VI-Engine.exe and the process supervisor is bin/VI-Runner.exe. The package includes the required offline graphics dependencies and the approved 156 shader replacement files. Keep the complete package together; the launcher checks its file inventory before starting.
+The runtime is bin/VI-Engine.exe and the process supervisor is bin/VI-Runner.exe. The package includes the required offline graphics dependencies and the 176 primary shader replacement files. Keep the complete package together; the launcher checks its file inventory before starting.
 
-The offline engine build, 26 targeted native regression tests and 27 launcher checks passed. Earlier hardware residency validation also passed. See the current release notes for exact runtime observations and limits.
+Runtime and package test results are recorded in runtime-verification.json.
 
 New internal options use the VI_ prefix. Existing settings with earlier option names are read through a dedicated compatibility boundary; an explicitly saved VI_ option takes priority.
 

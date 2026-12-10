@@ -1,7 +1,7 @@
 //! The title's functions that give a buffer object its GPU address or read
 //! one, replaced whole at their boundary, the title's lines in the title's
 //! order, with a piece of the layer's buffers where the title had the
-//! buffer's memory (`vi_gpu::pieces`, whose comment says what a piece
+//! buffer's memory (`larp_gpu::pieces`, whose comment says what a piece
 //! is, when it is made, filled and released).
 //!
 //! On the console a buffer's memory is the GPU's too, and the title gives
@@ -14,13 +14,13 @@
 //!   memory (the compute graph's constants, below), +0x18 is the piece's
 //!   system copy. The resource object, a constant-view record (bind & 4)
 //!   and every view the title's callers make are made from +0x38. The
-//!   write-combined heap's events of a creation (`vi_gpu::wcheap`)
+//!   write-combined heap's events of a creation (`larp_gpu::wcheap`)
 //!   are told inside, as its detour told them.
 //! - `gctx_set_root_srv`, `cctx_set_root_srv`: the address stored as given
 //!   (no window move), and passed on with its size
-//!   (`vi_gpu::rootsize`).
+//!   (`larp_gpu::rootsize`).
 //! - The thirteen loads of +0x18 that feed the two setters read +0x38
-//!   (`vi_game::hooks::Load`): each is followed by a compare with the
+//!   (`larp_game::hooks::Load`): each is followed by a compare with the
 //!   context's stored address through the same register, and the size the
 //!   site passes is the buffer's count x stride.
 //! - `xmem_bvh_title_geometry_from_drawable_q`: the vertex buffer, index
@@ -39,7 +39,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use vi_game::hooks::{Function, Pieces};
+use larp_game::hooks::{Function, Pieces};
 
 /// The table of the build and where the image is.
 struct At {
@@ -123,7 +123,7 @@ extern "system" fn create(buf: usize, init: usize) -> u64 {
     if wcheap {
         // SAFETY: as above; its bind and mem_flags are set before the call.
         let before = unsafe { crate::hooks::resource_at(buf as *const u8) };
-        vi_hle::wcheap::creating(before.bind, before.mem_flags, allocates, data);
+        larp_hle::wcheap::creating(before.bind, before.mem_flags, allocates, data);
     }
     // SAFETY: as above.
     let ok = unsafe { create_buffer(buf, init) };
@@ -132,12 +132,12 @@ extern "system" fn create(buf: usize, init: usize) -> u64 {
             // SAFETY: as above.
             let resource = unsafe { crate::hooks::resource_at(buf as *const u8) };
             if allocates {
-                vi_hle::wcheap::created(resource, data);
+                larp_hle::wcheap::created(resource, data);
             } else {
-                vi_hle::wcheap::created_borrowed(resource);
+                larp_hle::wcheap::created_borrowed(resource);
             }
         }
-        vi_hle::wcheap::create_ended(ok);
+        larp_hle::wcheap::create_ended(ok);
     }
     u64::from(ok)
 }
@@ -186,10 +186,10 @@ unsafe fn create_buffer(buf: usize, init: usize) -> bool {
         };
         // Where the GPU reads the bytes, and where the CPU has them.
         let mut piece = None;
-        let (gpu, system) = if vi_hle::pieces::holds(memory, 1) {
-            (memory, vi_hle::pieces::system(memory).unwrap_or(memory))
+        let (gpu, system) = if larp_hle::pieces::holds(memory, 1) {
+            (memory, larp_hle::pieces::system(memory).unwrap_or(memory))
         } else {
-            piece = vi_hle::pieces::make(buf, get::<usize>(buf), memory as usize, size as usize, bind);
+            piece = larp_hle::pieces::make(buf, get::<usize>(buf), memory as usize, size as usize, bind);
             (piece.unwrap_or(memory), memory)
         };
         // SAFETY: the title's test, one argument.
@@ -211,7 +211,7 @@ unsafe fn create_buffer(buf: usize, init: usize) -> bool {
                     free(u64::from(mem_flags & 3), memory);
                 }
                 if let Some(piece) = piece {
-                    vi_hle::pieces::unmade(piece);
+                    larp_hle::pieces::unmade(piece);
                 }
                 return false;
             }
@@ -264,7 +264,7 @@ extern "system" fn graphics_root_view(context: usize, address: u64, size: u64) -
         put::<u64>(context + p.graphics_address_at, address);
         put::<u64>(context + p.graphics_size_at, size);
         put::<u8>(context + p.graphics_dirty_at, get::<u8>(context + p.graphics_dirty_at) | 0x10);
-        vi_hle::rootsize::learned(false, address, size);
+        larp_hle::rootsize::learned(false, address, size);
         size
     }
 }
@@ -278,7 +278,7 @@ extern "system" fn compute_root_view(context: usize, address: u64, size: u64) ->
         put::<u64>(context + p.compute_address_at, address);
         put::<u64>(context + p.compute_size_at, size);
         put::<u8>(context + p.compute_dirty_at, get::<u8>(context + p.compute_dirty_at) | 0x10);
-        vi_hle::rootsize::learned(true, address, size);
+        larp_hle::rootsize::learned(true, address, size);
         size
     }
 }
@@ -341,7 +341,7 @@ extern "system" fn uav_alias(slot: usize, key: u64, source: usize) -> u64 {
         let buffer = get::<usize>(source + 0x10);
         let mut init = [0u8; 0x28];
         if buffer != 0 {
-            let memory = vi_hle::pieces::alias_source(buffer, u64::from(size)).unwrap_or(get::<u64>(buffer + 0x18));
+            let memory = larp_hle::pieces::alias_source(buffer, u64::from(size)).unwrap_or(get::<u64>(buffer + 0x18));
             init[0x10..0x18].copy_from_slice(&memory.to_le_bytes());
             init[0x18..0x20].copy_from_slice(&u64::from(size).to_le_bytes());
         } else {
@@ -394,7 +394,7 @@ extern "system" fn lock(lock: usize) -> u64 {
     let ok = unsafe { lock_resource(lock) };
     if ok && WCHEAP_LOCKS.load(Ordering::Relaxed) {
         // SAFETY: as above.
-        vi_hle::wcheap::locked(unsafe { crate::hooks::lock_at(lock as *const u8) });
+        larp_hle::wcheap::locked(unsafe { crate::hooks::lock_at(lock as *const u8) });
     }
     u64::from(ok)
 }
@@ -489,7 +489,7 @@ unsafe fn lock_resource(lock: usize) -> bool {
 /// stops the run. Reserves nothing (the range is reserved with the arena,
 /// `crate::hooks` `pager_init`). Call before the title runs.
 pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
-    let Some(p) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.pieces) else {
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.pieces) else {
         return Err("no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound".into());
     };
     let replacements: [(&str, &Function, usize); 6] = [
@@ -509,19 +509,19 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
         return Err(format!("the load at title+{:#x} is not the code the table names (pieces)", l.rva));
     }
     let _ = AT.set(At { p, base });
-    vi_hle::pieces::classes(base + p.globals.placed_vtable, base + p.globals.vertex_vtable);
+    larp_hle::pieces::classes(base + p.globals.placed_vtable, base + p.globals.vertex_vtable);
     for l in p.loads {
         // SAFETY: the table is for this exact image (its hash), mapped at
         // `base`, the bytes compared above, the same length; no title code
         // runs yet.
-        if let Err(e) = unsafe { vi_loader::patch(base + l.rva, l.old, l.new) } {
+        if let Err(e) = unsafe { larp_loader::patch(base + l.rva, l.old, l.new) } {
             panic!("the load at title+{:#x} not rewritten after it was compared: {e}", l.rva);
         }
     }
     tracing::debug!("hook: {} loads of a buffer's memory as a root view's address read +0x38 (pieces)", p.loads.len());
     for (name, f, hook) in replacements {
         // SAFETY: as above, the entries compared above.
-        match unsafe { vi_loader::replace(base + f.rva, f.entry, hook) } {
+        match unsafe { larp_loader::replace(base + f.rva, f.entry, hook) } {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} replaced (pieces)", f.rva),
             Err(e) => panic!(
                 "{name} at title+{:#x} not replaced after its entry was compared: {e}; the pieces would be half placed",
@@ -529,6 +529,6 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
             ),
         }
     }
-    vi_hle::rootsize::hooked();
+    larp_hle::rootsize::hooked();
     Ok(())
 }

@@ -5,12 +5,12 @@
 //! memory field (+8); it read the levels' bytes into the range, made its
 //! views at the address, mapped and unmapped the range's pages and gave it
 //! back to its allocator. The functions that did so are replaced whole here
-//! (`vi_loader::replace`, no original kept, no byte edited): each is the
+//! (`larp_loader::replace`, no original kept, no byte edited): each is the
 //! title's function transcribed branch for branch from its decompilation and
 //! its disassembly, its slot, entry and texture writes and its calls as the
 //! title's, and only the lines that named memory changed. Where the title
 //! asked its allocator for a range, the layer hands out a handle
-//! (`vi_gpu::mips`); a read's destination is the layer's buffer for the
+//! (`larp_gpu::mips`); a read's destination is the layer's buffer for the
 //! handle's open change, and no read is made for a change the layer
 //! answered from a texture it has on the card (the kept textures: the
 //! handle's range names its content, [`At::content`]); a mapping command is
@@ -30,7 +30,7 @@
 //! at is kept until its release.
 //!
 //! A loaded texture (a resource's, placed by `tex_init_loaded_q`) is held
-//! under the third kind of handle (`vi_gpu::mips::hand_out_loaded`),
+//! under the third kind of handle (`larp_gpu::mips::hand_out_loaded`),
 //! handed out with the texture's bytes at its place. Replaced whole for
 //! it: `tex_init_loaded_q`, which hands out the handle where the title
 //! passed the texture's memory to `tex_create_d3d_resource` and tells the
@@ -67,12 +67,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
-use vi_game::hooks::Function;
-use vi_hle::mips::{self as layer, Kind, Range};
+use larp_game::hooks::Function;
+use larp_hle::mips::{self as layer, Kind, Range};
 
 /// The table of the build and where the image is.
 struct At {
-    m: &'static vi_game::mips::Mips,
+    m: &'static larp_game::mips::Mips,
     base: usize,
 }
 
@@ -276,7 +276,7 @@ impl At {
         Class(self.g(self.m.globals.classes) + 56 * (key as usize & 0xFFF))
     }
     /// What names the texinfo's content but its first level
-    /// (`vi_gpu::mips::Content`): the hash of its file's path (the
+    /// (`larp_gpu::mips::Content`): the hash of its file's path (the
     /// file record's +36) and its index in the file's texinfos, as
     /// `tex_mip_texinfo_name_hash` 0x1450E2130 computes it. None with no
     /// record, or a texinfo before the record's texinfos.
@@ -540,9 +540,6 @@ fn hand_out(t: &At, kind: Kind, texinfo: usize, class: Class, first: u32, size: 
         cpu_read,
         shifted,
         content: t.content(texinfo),
-        // The texinfo's mip slot, for the kept store's order (`VI_KEPT_ORDER`).
-        // SAFETY: the title's texinfo, alive through the title's call.
-        slot: Some(layer::TitleSlot { index: unsafe { get::<u16>(texinfo + 6) }, entries: class.entries() }),
     };
     let handle = layer::hand_out(&range);
     if cpu_read {
@@ -1045,7 +1042,7 @@ extern "system" fn swap_in(texinfo: u64, entry: u64) -> u64 {
     swap_levels(at(), texinfo, entry);
     #[cfg(feature = "diagnostics")]
     if texinfo != 0 {
-        vi_hle::texevents::mips::swapped(texinfo, w as u8);
+        larp_hle::texevents::mips::swapped(texinfo, w as u8);
     }
     0
 }
@@ -1684,25 +1681,12 @@ extern "system" fn init_loaded(texture: u64, map: u64) -> u64 {
         } else {
             let mut desc = Block::<56>::new();
             t.d3d_desc(&mut desc, tex + 0x38, bind);
-            let handle = layer::hand_out_loaded(&layer::Loaded {
+            Some(layer::hand_out_loaded(&layer::Loaded {
                 texture: tex,
                 desc: std::array::from_fn(|i| desc.get32(4 * i)),
                 memory: memory as usize,
                 size: u64::from(size),
-            });
-            // `VI_ROWS_KEEP` (unset: nothing): the bytes the row reader
-            // ([`rows_from_memory`]) can reach, kept before any resource
-            // object can be asked for (after the vi-source-2026-12-06e
-            // drop, vi-dilih, GPL-3.0-or-later; our own code).
-            if layer::rowskeep::mode() != layer::rowskeep::OFF {
-                let len = row_bytes(u32::from(get::<u16>(tex + 0x38))).min(size as usize);
-                if len != 0 {
-                    // SAFETY: the placement's bytes, which the hand-out just
-                    // read whole (`size` of them at `memory`).
-                    layer::keep_rows(handle, std::slice::from_raw_parts(memory as *const u8, len));
-                }
-            }
-            Some(handle)
+            }))
         };
         // placement {0, 0, memory, count * stride}, dword +32 and byte +36 0.
         let mut placement = Block::<48>::new();
@@ -2081,7 +2065,7 @@ pub unsafe fn plain_layout(block: usize) -> usize {
 /// teardown cleared a view adds one).
 static VIEW_IMAGES: Mutex<Vec<Box<[u8]>>> = Mutex::new(Vec::new());
 
-/// The fill of view `index` (`vi_game::mips::Mips::fills`), the
+/// The fill of view `index` (`larp_game::mips::Mips::fills`), the
 /// title's lines: once (the view's address 0 until then), the texture
 /// found as the fill finds it, then the layout (+24), the size (+16) and the
 /// texels' address (+8, last). A texture whose address is a loaded handle
@@ -2089,7 +2073,7 @@ static VIEW_IMAGES: Mutex<Vec<Box<[u8]>>> = Mutex::new(Vec::new());
 /// object of the layer's for it; another (the title's fallback textures)
 /// the title's layout and its memory's address.
 fn fill(index: usize) {
-    use vi_game::mips::{ViewLayout, ViewTexture};
+    use larp_game::mips::{ViewLayout, ViewTexture};
     let t = at();
     let f = &t.m.fills[index];
     let view = t.g(f.view);
@@ -2263,15 +2247,6 @@ static ROWS_MEMORY: LazyLock<std::sync::RwLock<HashMap<u64, std::sync::Arc<[u8]>
 /// The value that ends a row before its length (0x14404D959).
 const ROW_END: u32 = 0xFFFF_BBFF;
 
-/// The bytes [`rows_from_memory`] can reach for a texture of width field
-/// `width`: `width >> (8 - (width & 7))` rows of `0x100 >> (width & 7)`
-/// dwords (the length it asks [`rows_memory`] for).
-fn row_bytes(width: u32) -> usize {
-    let rows = width >> (8 - (width & 7));
-    let row_len = 0x100u32 >> (width & 7);
-    4 * rows as usize * row_len as usize
-}
-
 /// In place of `tex_rows_u32_read_from_memory_q(object)` 0x14404D770: the
 /// rows of dwords an archetype extension object keeps ({+0x20 capacity,
 /// +0x24 count, +0x28 rows of {count, count, values}}), read once per
@@ -2422,51 +2397,9 @@ fn rows_memory(handle: u64, len: usize) -> std::sync::Arc<[u8]> {
     {
         return bytes.clone();
     }
-    // `VI_ROWS_KEEP` (unset: nothing): the placement's first bytes kept at
-    // the hand-out, served only where the rebuild fails (today a stop).
-    // After the vi-source-2026-12-06e drop (vi-dilih, GPL-3.0-or-later;
-    // theirs serves them first); our own code.
-    use layer::rowskeep::{self as rk, Ev};
-    let mode = rk::mode();
-    let kept = if mode == rk::OFF { None } else { layer::kept_rows(handle) };
-    let mut short = false;
-    if mode != rk::OFF {
-        rk::count(Ev::Asked, 1);
-        match &kept {
-            None => rk::count(Ev::NothingKept, 1),
-            Some((k, size)) => {
-                short = k.len() < len && (k.len() as u64) < *size;
-                if short {
-                    rk::count(Ev::Short, 1);
-                }
-            }
-        }
-    }
     let Some(bytes) = layer::memory_start(handle, len) else {
-        match &kept {
-            Some((k, _)) if mode == rk::LIVE && !short => {
-                rk::count(Ev::Served, 1);
-                rk::count(Ev::WouldStop, 1);
-                rk::line(&format!("served {} kept bytes of loaded handle {handle:#x} (the rebuild failed)", k.len()));
-                ROWS_MEMORY.write().unwrap_or_else(|e| e.into_inner()).insert(handle, k.clone());
-                return k.clone();
-            }
-            Some(_) => {
-                rk::count(Ev::WouldStop, 1);
-                rk::line(&format!("the rebuild of loaded handle {handle:#x} failed; the title is stopped (as today)"));
-            }
-            None if mode != rk::OFF => {
-                rk::count(Ev::StopNothingKept, 1);
-                rk::line(&format!("the rebuild of loaded handle {handle:#x} failed with nothing kept; the title is stopped"));
-            }
-            None => {}
-        }
         unreached(0x1_4404_D956, "the rows' loaded texture has no memory the layer can rebuild")
     };
-    if let Some((k, _)) = &kept {
-        let n = k.len().min(bytes.len());
-        rk::count(if k[..n] == bytes[..n] { Ev::Same } else { Ev::Different }, 1);
-    }
     let bytes: std::sync::Arc<[u8]> = bytes.into();
     ROWS_MEMORY.write().unwrap_or_else(|e| e.into_inner()).insert(handle, bytes.clone());
     bytes
@@ -2687,14 +2620,14 @@ extern "system" fn wind_levels(entry: u64) -> u64 {
 }
 
 /// Replaces streamed textures' functions that name memory (mip streaming's
-/// and loaded textures') in the image at `base` (`vi_game::mips`). All
+/// and loaded textures') in the image at `base` (`larp_game::mips`). All
 /// or none: every entry is compared before the first is written. The layer
 /// serves mip levels and loaded textures only under handles, so a build
 /// with no table, or an image whose entries are not the code the table
 /// names, is an error that stops the run. Call before the title runs, after
 /// [`crate::hooks::stream_pager`].
 pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
-    let Some(m) = vi_game::mips::mips(blake3_hex) else {
+    let Some(m) = larp_game::mips::mips(blake3_hex) else {
         return Err("no table of mip streaming's functions for this build (mips): the layer serves mip levels only \
                     under handles, through their replacements"
             .into());
@@ -2745,14 +2678,10 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
         ));
     }
     let _ = AT.set(At { m, base });
-    // `VI_KEPT_ORDER` (off: nothing): the mip slot pointer by this table,
-    // and the hook table's for the same image hash, which must agree.
-    let counts = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.mip_counts);
-    layer::order_signals(base, m.globals.slots, counts.map(|c| (c.slots, c.starved, c.pressure)));
     for (name, site, hook) in sites {
         // SAFETY: a direct call of this exact image, compared above; the
         // hook has the called function's signature; no title code runs yet.
-        match unsafe { vi_loader::call_site(base + site.rva, &site.bytes, hook) } {
+        match unsafe { larp_loader::call_site(base + site.rva, &site.bytes, hook) } {
             Ok(()) => tracing::debug!("hook: the colour ramp's call of {name} at title+{:#x} calls the layer (mips)", site.rva),
             Err(e) => panic!("the colour ramp's call of {name} at title+{:#x} not changed after it was compared: {e}", site.rva),
         }
@@ -2760,7 +2689,7 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
     for (name, f, hook) in replacements {
         // SAFETY: the table is for this exact image (its hash), mapped at
         // `base`, its entries compared above, and no title code runs yet.
-        match unsafe { vi_loader::replace(base + f.rva, f.entry, hook) } {
+        match unsafe { larp_loader::replace(base + f.rva, f.entry, hook) } {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} replaced (mips)", f.rva),
             // With some replaced and not all, a handle would reach title
             // code that takes it for an address.

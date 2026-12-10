@@ -34,6 +34,17 @@ fn main() {
         windows_resources();
     }
     replacements();
+    build_id();
+}
+
+/// Embeds `VI_BUILD_ID` (set by `Build-VI-Portable.ps1` to the commit
+/// and a per-build nonce; `dev` otherwise) as `BUILD_ID` in `main.rs`. The
+/// release script looks for that exact text in the executable it packages,
+/// so it cannot ship an executable left over from an earlier build.
+fn build_id() {
+    println!("cargo:rerun-if-env-changed=VI_BUILD_ID");
+    let id = std::env::var("VI_BUILD_ID").ok().filter(|v| !v.is_empty());
+    println!("cargo:rustc-env=VI_BUILD_ID={}", id.as_deref().unwrap_or("dev"));
 }
 
 /// Embed the same Vi icon as the launcher and native Windows file metadata.

@@ -49,18 +49,20 @@ internal static class ViRunner
                 using (var engine = new Process { StartInfo = info })
                 {
                     bool titleStarted = false, acknowledged = false;
-                    DataReceivedEventHandler line = (sender, e) =>
+                    var restart = new ViRestart();
+                    Action<string, bool> line = (data, stdout) =>
                     {
-                        if (e.Data == null) return;
+                        if (data == null) return;
                         lock (writer)
                         {
-                            writer.WriteLine(e.Data);
-                            if (e.Data == "VI_TITLE_STARTED") titleStarted = true;
-                            if (e.Data == "VI_PRESTART_UI_ACKNOWLEDGED") acknowledged = true;
+                            writer.WriteLine(data);
+                            if (data == "VI_TITLE_STARTED") titleStarted = true;
+                            if (data == "VI_PRESTART_UI_ACKNOWLEDGED") acknowledged = true;
+                            if (stdout) restart.ObserveStdout(data);
                         }
                     };
-                    engine.OutputDataReceived += line;
-                    engine.ErrorDataReceived += line;
+                    engine.OutputDataReceived += (sender, e) => line(e.Data, true);
+                    engine.ErrorDataReceived += (sender, e) => line(e.Data, false);
                     engine.Start();
                     engine.BeginOutputReadLine();
                     engine.BeginErrorReadLine();
@@ -71,6 +73,24 @@ internal static class ViRunner
                         (raw == 0xC000001DU ? " STATUS_ILLEGAL_INSTRUCTION" : ""));
                     bool discovery = Environment.GetEnvironmentVariable("VI_DISCOVERY_ONLY") == "1"
                         || Environment.GetEnvironmentVariable("LARP_VI_DISCOVERY_ONLY") == "1";
+                    bool managedPlay = Environment.GetEnvironmentVariable(ViRestart.Enabled) == "1"
+                        && Environment.GetEnvironmentVariable("VI_PRESTART") == "1"
+                        && !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("VI_START_ACK"));
+                    if (restart.Accepted(code, managedPlay, discovery, HasSetting("PREPARE_ONLY")))
+                    {
+                        try
+                        {
+                            ViRestart.StartLauncher(Application.ExecutablePath, args[0], log,
+                                Environment.GetEnvironmentVariable("VI_START_ACK"),
+                                Environment.GetEnvironmentVariable(ViRestart.LauncherHash));
+                            writer.WriteLine("Vi restart: started the verified launcher for a new preparation and handoff.");
+                            return 0;
+                        }
+                        catch (Exception error)
+                        {
+                            writer.WriteLine("Vi restart failed: " + error.Message);
+                        }
+                    }
                     if (code != 0 && ShouldReportExit(titleStarted, HasSetting("START_ACK"), acknowledged, discovery))
                         MessageBox.Show("Vi exited with code " + code + ".\n" + log, "Vi",
                             MessageBoxButtons.OK, MessageBoxIcon.Error);

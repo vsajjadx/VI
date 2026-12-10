@@ -125,7 +125,7 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_DLSS_PRESET","DLSS model","Display","default","default","Native NGX preset.","default","Default","k","K","j","J","m","M","l","L"),
         new ViOptionSpec("VI_MOUSE_CAPTURE","Input source","Input","auto","auto","Select native automatic input, mouse and keyboard, or controller.","auto","Auto","1","Mouse + keyboard","0","Controller"),
         new ViOptionSpec("VI_WHEEL_MODE","Mouse wheel","Input","weapon","weapon","Vi scroll opens the weapon wheel; Native uses configured wheel bindings.","weapon","Vi weapon wheel","native","Native bindings"),
-        new ViOptionSpec("VI_EXPOSURE","Exposure","Lighting","0.0","0.0","Native exposure; no extra lighting effect.","-2.0","-2 EV","-1.5","-1.5 EV","-1.0","-1 EV","-0.75","-0.75 EV","-0.5","-0.5 EV","-0.25","-0.25 EV","0.0","Default","+0.25","+0.25 EV","+0.5","+0.5 EV","+0.75","+0.75 EV","+1.0","+1 EV","+1.5","+1.5 EV","+2.0","+2 EV","default","Game default"),
+        new ViOptionSpec("VI_EXPOSURE","Exposure","Lighting","0.0","0.0","Adjusts display brightness in exposure stops. Change it live in F1.","-2.0","-2 EV","-1.5","-1.5 EV","-1.0","-1 EV","-0.75","-0.75 EV","-0.5","-0.5 EV","-0.25","-0.25 EV","0.0","Default","+0.25","+0.25 EV","+0.5","+0.5 EV","+0.75","+0.75 EV","+1.0","+1 EV","+1.5","+1.5 EV","+2.0","+2 EV","default","Game default"),
         new ViOptionSpec("VI_TEXTURE_DETAIL","Texture detail","Lighting","full","full","Native streamed texture detail.","full","Full","1 level down","One level down","2 levels down","Two levels down","default","Game default"),
         new ViOptionSpec("VI_REFLEX","NVIDIA Reflex","Performance","boost","on","Native NVIDIA latency mode.","off","Off","on","On","boost","Boost","default","Game default"),
         new ViOptionSpec("VI_MOUSE_CAMERA","Mouse camera","Compatibility","direct","direct","Native direct camera or right stick.","direct","Direct 1:1","stick","Right stick"),
@@ -459,6 +459,20 @@ internal static class ViRuntime {
     private const string LegacyManifestSha256 = "411F1AEBD95D97178C5F21FA92D8885324D61992FBFF24C96A9C7DFFB7E341B6";
     private const string TitleExe="game_scarlett_master.exe";
     private static readonly string Root=AppDomain.CurrentDomain.BaseDirectory;
+    private static readonly Lazy<NativePackageInfo> NativePackage = new Lazy<NativePackageInfo>(() =>
+    {
+        string path = Path.Combine(Root, "VI-Native.json");
+        return File.Exists(path) ? new JavaScriptSerializer().Deserialize<NativePackageInfo>(File.ReadAllText(path)) : null;
+    });
+    private sealed class NativePackageInfo
+    {
+        public string engine_family { get; set; }
+        public int shader_replacement_assets { get; set; }
+    }
+    internal static bool NativeV2
+    {
+        get { return NativePackage.Value != null && NativePackage.Value.engine_family == "vi-native-v2"; }
+    }
     internal static string ProfileOverride;
     internal static bool KeepIntro;
     private static readonly string Data=Path.Combine(Root,"data");
@@ -581,9 +595,10 @@ internal static class ViRuntime {
         return mode=="auto"||mode=="dlss"&&dlss&&(!h.Known||h.CanTryDlssFg)||mode=="fsr"&&fsr;
     }
     internal static bool UpscalerAvailable(string mode){return UpscalerAllowed(Hardware,mode,HasDlss,HasFsr,HasDitto);}
-    internal static bool FgAvailable(string mode){return GeneratorAllowed(Hardware,mode,HasDlssFg,HasFsrFg,HasDitto);}
+    internal static bool FgAvailable(string mode){return GeneratorAllowed(Hardware,mode,CanUseDlssFgLibraries,HasFsrFg,HasDitto);}
+    private static bool CanUseDlssFgLibraries { get { return HasDlssFg&&(!NativeV2||!Hardware.OldRtx); } }
     internal static bool OlderRtx{get{return Hardware.Known&&Hardware.OldRtx;}}
-    internal static bool NativeDlssFg{get{return HasDlssFg&&(!Hardware.Known||Hardware.CanTryDlssFg);}}
+    internal static bool NativeDlssFg{get{return CanUseDlssFgLibraries&&(!Hardware.Known||Hardware.CanTryDlssFg);}}
     internal static bool MultiFrameGpu{get{return Hardware.Known&&Hardware.Blackwell;}}
     internal static int MaxFgFor(HardwareCaps h,string backend,bool fsr,bool dlss,bool experimental=false){
         if(backend=="mvfg"||backend=="ditto")backend="fsr";
@@ -595,7 +610,17 @@ internal static class ViRuntime {
         if(backend!="dlss"||!dlss||h.Known&&!h.CanTryDlssFg)return 1;
         return !h.Known||h.Blackwell?6:2;
     }
-    internal static int MaxFg(string backend,bool experimental=false){return MaxFgFor(Hardware,backend,HasFsrFg,HasDlssFg,experimental);}
+    internal static int MaxFg(string backend,bool experimental=false){
+        int limit = MaxFgFor(Hardware,backend,HasFsrFg,CanUseDlssFgLibraries,experimental);
+        return NativeV2 ? Math.Min(4,limit) : limit;
+    }
+    internal static string NativeV2Upscaler(string mode,string profile)
+    {
+        if(profile=="series-x")return mode;
+        if(mode=="dlaa")return "quality";
+        if(mode=="fsr-native")return "fsr-quality";
+        return mode;
+    }
     internal static bool SupportsFramegen(string res,string upscaler){return upscaler!="off";}
     internal static string CompatibleUpscaler(string mode){
         if(UpscalerAvailable(mode))return mode;
@@ -658,7 +683,10 @@ internal static class ViRuntime {
         foreach(string line in lines){
             string t=line.Trim();int i=t.IndexOf('=');string value;
             string key=i>0?t.Substring(0,i).Trim():String.Empty;
-            if(String.Equals(path,LiveIni,StringComparison.OrdinalIgnoreCase))key=NativeKey(key);
+            if(String.Equals(path,LiveIni,StringComparison.OrdinalIgnoreCase)){
+                key=NativeKey(key);
+                if(NativeV2)key=NativeV2SettingsKey(key);
+            }
             if(i>0&&!t.StartsWith("#")&&!t.StartsWith(";")&&values.TryGetValue(key,out value)){
                 if(done.Add(key)){int c=t.IndexOfAny(new[]{';','#'},i+1);next.Add(key+" = "+value+(c>=0?" "+t.Substring(c):""));}
             }else if(i<=0||t.StartsWith("#")||t.StartsWith(";")||!removing.Contains(t.Substring(0,i).Trim()))next.Add(line);
@@ -682,7 +710,7 @@ internal static class ViRuntime {
         foreach(var spec in ViOptionSpec.All){
             string value;
             old.TryGetValue(spec.Key,out value);
-            if(spec.Key=="VI_EXPOSURE"&&(value=="0.5"||value=="1.0"))value="+"+value;
+            if(spec.Key=="VI_EXPOSURE"&&spec.Values.Contains("+"+value))value="+"+value;
             result[spec.Key]=spec.Normalize(value,false);
         }
         return result;
@@ -737,6 +765,7 @@ internal static class ViRuntime {
         s.Profile=s.Profile=="series-x"?"series-x":"series-s";
         s.Resolution=ResolutionKey(s.Resolution);
         if(!new[]{"off","dlaa","ultra quality","quality","balanced","performance","ultra performance","fsr-native","fsr-ultra quality","fsr-quality","fsr-balanced","fsr-performance","fsr-ultra performance","ditto-native","ditto-ultra quality","ditto-quality","ditto-balanced","ditto-performance","ditto-ultra performance"}.Contains(s.Dlss))s.Dlss="quality";
+        if(NativeV2&&s.Dlss.StartsWith("ditto-",StringComparison.Ordinal))s.Dlss="quality";
         if(s.FramegenType=="mvfg"||s.FramegenType=="ditto")s.FramegenType="fsr";
         if(!new[]{"auto","dlss","fsr"}.Contains(s.FramegenType))s.FramegenType="auto";
         if(File.Exists(EnginePath)&&Hardware.Known){
@@ -800,11 +829,16 @@ internal static class ViRuntime {
             if(ini.TryGetValue("frame_generator",out x))s.FramegenType=x=="default"?"auto":x;
             if(ini.TryGetValue("resolution",out x))s.Resolution=ResolutionKey(x);
             string backend,mode;
-            if(ini.TryGetValue("upscaler",out backend)&&ini.TryGetValue("upscaler_mode",out mode))
-                s.Dlss=backend=="off"?"off":backend=="fsr"?"fsr-"+mode:backend=="dittosr"?"ditto-"+mode:mode=="native"?"dlaa":mode;
+            if(ini.TryGetValue("upscaler",out backend)&&ini.TryGetValue("upscaler_mode",out mode)){
+                string effective=backend=="off"?"off":backend=="fsr"?"fsr-"+mode:backend=="dittosr"?"ditto-"+mode:mode=="native"?"dlaa":mode;
+                // A Series S launch projects Native AA to Quality without replacing the saved request.
+                if(!NativeV2||effective!=NativeV2Upscaler(s.Dlss,s.Profile))s.Dlss=effective;
+            }
             if(NativeMode){
-                if(ini.TryGetValue("fullscreen",out x))s.AdvancedOptions["VI_FULLSCREEN"]=x=="on"?"1":"0";
-                if(ini.TryGetValue("key_icons",out x))s.AdvancedOptions["VI_PROMPTS"]=x=="playstation"?"playstation":x=="off"?"xbox":"keys";
+                if(NativeV2&&ini.TryGetValue("display_mode",out x))s.AdvancedOptions["VI_FULLSCREEN"]=x=="windowed"?"0":"1";
+                else if(ini.TryGetValue("fullscreen",out x))s.AdvancedOptions["VI_FULLSCREEN"]=x=="on"?"1":"0";
+                if(!NativeV2&&ini.TryGetValue("key_icons",out x))s.AdvancedOptions["VI_PROMPTS"]=x=="playstation"?"playstation":x=="off"?"xbox":"keys";
+                if(NativeV2&&ini.TryGetValue("ray_reconstruction",out x))s.AdvancedOptions["VI_DLSS_RR"]=x=="on"?"1":"0";
             }
             foreach(var pair in new[]{new[]{"exposure","VI_EXPOSURE"},new[]{"texture_detail","VI_TEXTURE_DETAIL"},new[]{"reflex","VI_REFLEX"}})
                 if(ini.TryGetValue(pair[0],out x))s.AdvancedOptions[pair[1]]=x;
@@ -821,7 +855,7 @@ internal static class ViRuntime {
             var c=ReadIni(PanelFile);
             if(c.TryGetValue("VI_FPS_HUD",out x))s.AdvancedOptions["VI_PERF_SIZE"]=x=="1"?"1":"0";
             if(c.TryGetValue("VI_PERF_SIZE",out x)&&new[]{"0","1","2"}.Contains(x))s.AdvancedOptions["VI_PERF_SIZE"]=x;
-            if(c.TryGetValue("VI_FULLSCREEN",out x)&&new[]{"0","1"}.Contains(x))s.AdvancedOptions["VI_FULLSCREEN"]=x;
+            if(!NativeV2&&c.TryGetValue("VI_FULLSCREEN",out x)&&new[]{"0","1"}.Contains(x))s.AdvancedOptions["VI_FULLSCREEN"]=x;
             if(c.TryGetValue("VI_BINDINGS",out x)){var bindings=DecodeMouseBindings(x);if(bindings!=null)s.MouseBindings=bindings;}
         }
         var menu=Path.Combine(TitleData,"menu_style.ini");
@@ -836,8 +870,11 @@ internal static class ViRuntime {
         }
         if(NativeMode){
             string bindings=ViCompatibility.BindingsForRead(Data);
-            if(File.Exists(bindings)&&(nativeAuthoritative||File.GetLastWriteTimeUtc(bindings)>stamp)&&s.AdvancedOptions["VI_CONTROL_LAYOUT"]=="vi"){
-                ImportNativeBindings(s,ReadIni(bindings));
+            if(File.Exists(bindings)&&(nativeAuthoritative||File.GetLastWriteTimeUtc(bindings)>stamp)){
+                var input=ReadIni(bindings);
+                if(NativeV2)ImportNativeV2ControlSettings(s,input);
+                if(s.AdvancedOptions["VI_CONTROL_LAYOUT"]=="vi")ImportNativeBindings(s,input);
+                else if(NativeV2)ImportNativeV2Bindings(s,input);
             }
         }
         Normalize(s);if(ProfileOverride!=null)s.Profile=ProfileOverride;return s;
@@ -869,7 +906,7 @@ internal static class ViRuntime {
         foreach(string name in ViCompatibility.EngineProcessNames){var ps=Process.GetProcessesByName(name);bool found=ps.Length>0;foreach(var p in ps)p.Dispose();if(found)return true;}return false;
     }
     private static void WithEngine(Action action){
-        using(var m=new Mutex(false,@"Local\VI.Runtime.Launch")){
+        using(var m=new Mutex(false,ViRestart.LaunchMutex)){
             bool held;try{held=m.WaitOne(0);}catch(AbandonedMutexException){held=true;}
             if(!held)throw new InvalidOperationException("Vi is already launching.");
             try{if(AnyEngine())throw new InvalidOperationException("Close the current Vi instance first.");action();}
@@ -891,6 +928,7 @@ internal static class ViRuntime {
         if(NativeMode){
             native=new Dictionary<string,string>(NativeAdvancedIni(s));
             foreach(var kv in NativeIniValues(s,GpuName))native[kv.Key]=kv.Value;
+            if(NativeV2)native=NativeV2IniValues(s,native);
         }
         WriteIni(LiveIni,native);
         foreach(var kv in ViNativeControls.Copy(s.NativeBindings))controls[kv.Key]=kv.Value;
@@ -953,6 +991,7 @@ internal static class ViRuntime {
         if(draft.Fps==baseline.Fps)merged.Fps=latest.Fps;
         if(draft.Framegen==baseline.Framegen)merged.Framegen=latest.Framegen;
         if(draft.FramegenType==baseline.FramegenType)merged.FramegenType=latest.FramegenType;
+        if(NativeV2&&draft.Dlss==baseline.Dlss)merged.Dlss=latest.Dlss;
         if(draft.MouseSensitivity==baseline.MouseSensitivity)merged.MouseSensitivity=latest.MouseSensitivity;
         if(draft.MouseAimSensitivity==baseline.MouseAimSensitivity)merged.MouseAimSensitivity=latest.MouseAimSensitivity;
         if(draft.MouseKeyboard==baseline.MouseKeyboard)merged.MouseKeyboard=latest.MouseKeyboard;
@@ -1107,22 +1146,26 @@ internal static class ViRuntime {
         catch (InvalidOperationException) { return null; }
     }
 
-    private static void CheckPackage(Action<string> report){
+    private static Entry[] CheckPackage(Action<string> report){
         if(report!=null)report("Verifying complete offline Vi package.");
         var currentEntries = ReadPackageManifest().Where(e => e.path == null ||
             !e.path.StartsWith("bin/runtimes/", StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (currentEntries.Length < (NativeMode ? 180 : 265)) throw new IOException("Incomplete Vi manifest.");
+        if (!NativeV2&&currentEntries.Length < (NativeMode ? 180 : 265)) throw new IOException("Incomplete Vi manifest.");
         var seen = VerifyManifestFiles(Root, currentEntries);
         CheckOfflineEntries(seen);
         if(NativeMode){
-            if(seen.Count(x=>x.StartsWith("bin/shader-replace/",StringComparison.OrdinalIgnoreCase))!=156)
+            int shaderCount=NativeV2?NativePackage.Value.shader_replacement_assets:156;
+            if(shaderCount<=0||seen.Count(x=>x.StartsWith("bin/shader-replace/",StringComparison.OrdinalIgnoreCase))!=shaderCount)
                 throw new IOException("Incomplete Vi shader inventory.");
+            if(NativeV2&&!seen.Contains("VI-Native.json"))
+                throw new IOException("Missing verified Vi native runtime metadata.");
             foreach(string name in new[]{"sl.common.dll","sl.dlss.dll","sl.dlss_g.dll","sl.interposer.dll","sl.pcl.dll","sl.reflex.dll","nvngx_dlss.dll","nvngx_dlssg.dll"})
                 if(!seen.Contains("bin/streamline/"+name))throw new IOException("Missing Vi Streamline dependency: "+name);
             if(!seen.Contains("bin/bindings.ini")||!ViCompatibility.HasAttribution(seen))
                 throw new IOException("Incomplete Vi controls or attribution.");
         }
         if(report!=null)report("Offline dependencies verified: DirectX, FSR, DLSS, SDL and Visual C++ runtimes.");
+        return currentEntries;
     }
     private static string Log(string name){Directory.CreateDirectory(LogsDirectory);return Path.Combine(LogsDirectory,"vi-"+name+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")+".log");}
     private static void WaitForPreparation(Process p,string log,Action<string> progress,bool only,string ack){
@@ -1174,7 +1217,14 @@ internal static class ViRuntime {
     internal static bool OfficialNativeMode{get{return NativeMode||ViCompatibility.HasOfficialMetadata(Root);}}
     internal static string NativeEngineName{get{return "Vi";}}
     private static string NativeCache(ViSettings s){
-        return ViCompatibility.NativeCacheDirectory(Cache(s),NativeMode);
+        string selected=Cache(s);
+        if(!NativeV2)return ViCompatibility.NativeCacheDirectory(selected,NativeMode);
+        return NativeV2CacheDirectory(selected);
+    }
+    internal static string NativeV2CacheDirectory(string selected)
+    {
+        string parent=Path.GetDirectoryName(Path.GetFullPath(selected).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar));
+        return LocalPath(Path.Combine(parent??Path.GetPathRoot(selected),"cache-native-v2"));
     }
     internal static string NativeScale(string mode){
         switch(mode){
@@ -1199,7 +1249,10 @@ internal static class ViRuntime {
     private static readonly HashSet<string> NativeSettingsKeys=new HashSet<string>(new[]{"aim_vignette","alpha_transmission","async_compute_enabled","bulk_cores","bvh_quality","compile_async","core_reserve","damage_models_enabled","decal_quality","decoration_texture_shift","deepsurface_quality","desired_fps","directional_screen_space_shadow_quality","directional_shadow_quality","dlss_mfg_unlock","dlss_model","ds_lightbar","ds_triggers","even_pacing","exposure","fg_dilated","fg_jittered","first_person","frame_generation","frame_generator","frame_rate","fullscreen","fur_display_quality","gamma","global_illumination_quality","graphics","graphics_quality_preset","grass_lod","hair_gpu_memory_budget","hair_simulation_quality","hdr","heap_ahead","imposter_quality","intro_video","kept_mips","key_icons","lens_flare","lens_flares_screen_res_div_exponent","lighting_quality","local_shadow_quality","luma_sharpen","map_msaa","memory_saver","menu_background","menu_color","mfg_unlocker","mirror_quality","motion_blur","motion_blur_limit","motion_blur_scale","mouse_capture","no_vignette","object_detail_distance","particle_quality","people_props_texture_limit","people_texture_limit","pom_quality","ray_tracing","reflection_quality","reflex","reflex_limit","resolution","rt_directional_shadows","rt_dynamic_shadows","rt_fast_trace","rt_local_shadows","rt_lod_light_shadows","rt_struct_cache","scaling_mode","shadow_alpha_shadow_quality","shadow_alpha_tinted_shadows","shadow_grass_shadows","shadow_long_shadows","shadow_particle_shadows","shadow_soft_shadows","sharpen_intensity","skip_game_taa","small_cull_threshold","speckle_filter","ssro_sample_count","subsurface_scatter_quality","sync_interval","taa","tessellation","texture_cache","texture_detail","texture_distance_all","texture_distance_buildings","texture_distance_distant","texture_distance_far_1","texture_distance_far_2","texture_distance_far_3","texture_distance_far_4","texture_distance_hd_models","texture_distance_high_mat","texture_distance_lone_hd","texture_distance_low_mat","texture_distance_medium_mat","texture_distance_objects","texture_level_bias","texture_quality","texture_streaming_quality","texture_upgrades_a_frame","timecycle_quality","transfer_queues_enabled","tree_quality","tree_tessellation_enabled","upscaler","upscaler_mode","upscaler_sharpening","vehicle_camera","vehicle_hd_count","vehicle_lod_bias","vehicle_texture_limit","vibrance","volumetrics_lighting_quality","volumetrics_quality","volumetrics_raymarch_resolution_unclamped","vrs_enabled","water_lighting_quality","water_quality","water_reflection_res_x","water_reflection_res_y","water_reflection_ssr","water_simulation_quality","water_surface_wave_sim_quality","water_tessellation_quality","weapon_texture_limit","weather_fix","world_height_shadow_quality"},StringComparer.Ordinal);
     private static readonly HashSet<string> NativeAdapterKeys=new HashSet<string>(new[]{"VI_FULLSCREEN","VI_DLSS_PRESET","VI_MOUSE_CAPTURE","VI_CONTROL_LAYOUT","VI_PERF_SIZE","VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB","VI_NATIVE_CONTROL_vehicle_auto_center","VI_EXPOSURE","VI_TEXTURE_DETAIL","VI_REFLEX","VI_MOUSE_CAMERA","VI_MOUSE_INVERT_Y","VI_WHEEL_SCROLL_INVERT","VI_WHEEL_MODE","VI_PROMPTS","VI_HEAP_AHEAD","VI_COPY_SLABS","VI_ONE_MAKER","VI_BUFFER_AHEAD","VI_DRIVER_CACHE_TRIM","VI_CULL_FIRST","VI_PRELOAD_THREADS","VI_KEEP_DRAWN_PIPELINES","VI_HDR","VI_HDR_PAPER_WHITE","VI_HDR_MAX_NITS","VI_DS_TRIGGERS","VI_DS_LIGHTBAR","VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_NO_TEARING","VI_KEPT_MIPS_MB","VI_GPU_TIMING","VI_SUBRENDER_WORKERS","VI_COMPUTE_QUEUE","VI_COMPUTE_WAITS","VI_CARD_TIMES"},StringComparer.Ordinal);
     internal static bool NativeOptionSupported(string key){
-        return NativeAdapterKeys.Contains(key)||(key.StartsWith("VI_NATIVE_",StringComparison.Ordinal)&&NativeSettingsKeys.Contains(key.Substring(10)));
+        if(!NativeV2)return NativeAdapterKeys.Contains(key)||(key.StartsWith("VI_NATIVE_",StringComparison.Ordinal)&&NativeSettingsKeys.Contains(key.Substring(10)));
+        if(key=="VI_COMPUTE_QUEUE"||key=="VI_COMPUTE_WAITS")return false;
+        return NativeAdapterKeys.Contains(key)||key=="VI_DLSS_RR"||key=="VI_NATIVE_CONTROL_keyboard_driving"||key=="VI_DS_TRIGGER_STRENGTH"||
+            key.StartsWith("VI_NATIVE_",StringComparison.Ordinal)&&NativeV2SettingsKeys.Contains(NativeV2SettingsKey(key.Substring(10)));
     }
     internal static Dictionary<string,string> NativeAdvancedIni(ViSettings s){
         var a=s.AdvancedOptions;
@@ -1232,7 +1285,10 @@ internal static class ViRuntime {
             d["VI_PIPELINE_THREADS"]=Math.Max(2,workers=="max"?count:workers=="high"?count*3/4:workers=="medium"?count/2:count/4).ToString(CultureInfo.InvariantCulture);
         }
         if(a["VI_GPU_TIMING"]=="1")d["VI_GPU_TIMING"]="1";
-        foreach(var kv in NativeSchedulerEnvironment(a))d[kv.Key]=kv.Value;
+        foreach(var kv in NativeSchedulerEnvironment(a)){
+            if(!NativeV2||kv.Key!="VI_ASYNC_COMPUTE"&&kv.Key!="VI_COMPUTE_QUEUE"&&kv.Key!="VI_COMPUTE_LIST_GATE"&&kv.Key!="VI_COMPUTE_WAITS")
+                d[kv.Key]=kv.Value;
+        }
         d["VI_FG_HOTKEY"]=s.FramegenReady||s.Framegen>0?"1":"0";
         return d;
     }
@@ -1283,6 +1339,51 @@ internal static class ViRuntime {
             {"weather_fix","off"},{"mfg_unlocker","off"},{"dlss_mfg_unlock","off"}
         };
     }
+    private static readonly HashSet<string> NativeV2SettingsKeys=new HashSet<string>(new[]{
+        "aim_vignette", "alpha_transmission", "async_compute_enabled", "bvh_quality", "damage_models_enabled",
+        "dark_edges", "decal_quality", "decoration_resolution_shift", "deepsurface_quality", "depth_of_field",
+        "desired_fps", "directional_screen_space_shadow_quality", "directional_shadow_quality", "display_mode", "exposure", "first_person",
+        "frame_generation", "frame_generator", "frame_rate", "fur_display_quality", "gamma",
+        "global_illumination_quality", "graphics_quality_preset", "grass_lod", "hair_gpu_memory_budget", "hair_simulation_quality",
+        "hdr", "heat_haze", "imposter_quality", "lens_flares_screen_res_div_exponent", "lighting_quality",
+        "local_shadow_quality", "lod_scale", "manual_mip_bias", "map_msaa", "max_tex_upgrades_per_frame",
+        "mirror_quality", "motion_blur", "motion_blur_limit", "motion_blur_scale", "particle_quality",
+        "ped_max_texture_quality", "ped_prop_max_texture_quality", "pom_quality", "ray_reconstruction", "reflection_quality",
+        "reflex", "resolution", "rt_directional_shadows", "rt_dynamic_shadows", "rt_local_shadows",
+        "rt_lod_light_shadows", "scaling_mode", "shadow_alpha_shadow_quality", "shadow_alpha_tinted_shadows", "shadow_grass_shadows",
+        "shadow_long_shadows", "shadow_particle_shadows", "shadow_soft_shadows", "sharpen_intensity", "small_cull_threshold",
+        "ssro_sample_count", "subsurface_scatter_quality", "sync_interval", "taa", "tessellation",
+        "tex_lod_scale_buildings", "tex_lod_scale_global", "tex_lod_scale_hd", "tex_lod_scale_lod", "tex_lod_scale_mat_high",
+        "tex_lod_scale_mat_low", "tex_lod_scale_mat_med", "tex_lod_scale_objects", "tex_lod_scale_orphan_hd", "tex_lod_scale_slod1",
+        "tex_lod_scale_slod2", "tex_lod_scale_slod3", "tex_lod_scale_slod4", "texture_detail", "texture_quality",
+        "texture_streaming_quality", "timecycle_quality", "transfer_queues_enabled", "tree_quality", "tree_tessellation_enabled",
+        "upscaler", "upscaler_mode", "upscaler_sharpener", "upscaler_sharpening", "vehicle_hd_count",
+        "vehicle_lod_bias", "vehicle_max_texture_quality", "vignette", "volumetrics_lighting_quality", "volumetrics_quality",
+        "volumetrics_raymarch_resolution_unclamped", "vrs_enabled", "water_lighting_quality", "water_quality", "water_reflection_res_x",
+        "water_reflection_res_y", "water_reflection_ssr", "water_simulation_quality", "water_surface_wave_sim_quality", "water_tessellation_quality",
+        "weapon_max_texture_quality", "world_height_shadow_quality",
+    },StringComparer.OrdinalIgnoreCase);
+
+    internal static string NativeV2SettingsKey(string key)
+    {
+        foreach(var mapping in RenamedNativeKeys)
+            if(String.Equals(mapping.Value,key,StringComparison.OrdinalIgnoreCase))return mapping.Key;
+        return key;
+    }
+
+    internal static Dictionary<string,string> NativeV2IniValues(ViSettings s,Dictionary<string,string> native)
+    {
+        var settings=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var value in native){
+            string key=NativeV2SettingsKey(value.Key);
+            if(key!="resolution"&&NativeV2SettingsKeys.Contains(key))settings[key]=value.Value;
+        }
+        if(NativeV2Upscaler(s.Dlss,s.Profile)!=s.Dlss)settings["upscaler_mode"]="quality";
+        settings["display_mode"]=s.AdvancedOptions["VI_FULLSCREEN"]=="1"?"borderless":"windowed";
+        settings["ray_reconstruction"]=s.AdvancedOptions["VI_DLSS_RR"]=="1"?"on":"off";
+        return settings;
+    }
+
     internal static string NativeBindingText(ViSettings s){
         var b=new StringBuilder("# Vi launcher bindings for the Vi engine.\r\n");
         string[][] names={
@@ -1299,13 +1400,17 @@ internal static class ViRuntime {
             int[] codes;
             if(s.MouseBindings==null||!s.MouseBindings.TryGetValue(pair[0],out codes)||codes==null)continue;
             var keys=codes.Where(k=>k>0&&k<255&&!reserved.Contains(k)&&used.Add(k)).Select(k=>"0x"+k.ToString("X2",CultureInfo.InvariantCulture)).ToArray();
-            if(keys.Length>0)b.Append(pair[1]).Append(" = ").Append(String.Join(", ",keys)).Append("\r\n");
+            if(keys.Length>0||NativeV2)b.Append(pair[1]).Append(" = ").Append(keys.Length>0?String.Join(", ",keys):"none").Append("\r\n");
         }
         double scale=(s.MouseSensitivity??100)/100.0;
         b.Append("Sensitivity = ").Append((0.045*scale).ToString("0.########",CultureInfo.InvariantCulture)).Append("\r\n");
         double aim=(s.MouseAimSensitivity??100)/100.0;
         b.Append("AimSensitivity = ").Append((0.0015*aim).ToString("0.########",CultureInfo.InvariantCulture)).Append("\r\n");
         b.Append("NativeAim = ").Append(s.AdvancedOptions["VI_MOUSE_CAMERA"]=="stick"?"0":"1").Append("\r\nMenuMouse = 1\r\n");
+        if(NativeV2){
+            b.Append("NativeActions = 0\r\n");
+            b.Append("Enabled = ").Append(s.MouseKeyboard?"1":"0").Append("\r\n");
+        }
         b.Append("InvertY = ").Append(s.AdvancedOptions["VI_MOUSE_INVERT_Y"]=="1"?"1":"0").Append("\r\n");
         return b.ToString();
     }
@@ -1345,6 +1450,89 @@ internal static class ViRuntime {
         if(ini.TryGetValue("AimSensitivity",out v)&&Double.TryParse(v,NumberStyles.Float,CultureInfo.InvariantCulture,out z))s.MouseAimSensitivity=(int)Math.Round(z/0.0015*100);
         if(ini.TryGetValue("InvertY",out v))s.AdvancedOptions["VI_MOUSE_INVERT_Y"]=v=="1"?"1":"0";
     }
+    private static readonly string[][] NativeV2ControlKeys={
+        new[]{"MoveUp","move_up"},new[]{"MoveDown","move_down"},new[]{"MoveLeft","move_left"},new[]{"MoveRight","move_right"},
+        new[]{"A","sprint"},new[]{"X","jump"},new[]{"B","reload"},new[]{"Y","enter_vehicle"},new[]{"LB","weapon_wheel"},new[]{"RB","cover"},
+        new[]{"LS","crouch"},new[]{"RS","look_behind"},new[]{"Focus","focus"},new[]{"Menu","menu"},new[]{"View","view"},
+        new[]{"DpadUp","dpad_up"},new[]{"DpadDown","dpad_down"},new[]{"DpadLeft","dpad_left"},new[]{"DpadRight","dpad_right"},
+        new[]{"Handbrake","handbrake"},new[]{"RightStickMouse","right_stick_mouse"},new[]{"Headlights","headlights"}
+    };
+    private static readonly string[][] NativeV2ContextControlKeys={
+        new[]{"Walk","walk"},new[]{"LeftStickDrag","left_stick_drag"},new[]{"RightStickDrag","right_stick_drag"},
+        new[]{"Horn","horn"},new[]{"RadioWheel","radio_wheel"},new[]{"FlightThrottleUp","flight_throttle_up"},
+        new[]{"FlightThrottleDown","flight_throttle_down"},new[]{"FlightYawLeft","flight_yaw_left"},
+        new[]{"FlightYawRight","flight_yaw_right"},new[]{"FlightPitchDown","flight_pitch_down"},
+        new[]{"FlightPitchUp","flight_pitch_up"},new[]{"FlightRollLeft","flight_roll_left"},
+        new[]{"FlightRollRight","flight_roll_right"},new[]{"FlightFire","flight_fire"},new[]{"FlightGear","flight_gear"}
+    };
+
+    internal static Dictionary<string,string> NativeV2BindingValues(ViSettings s)
+    {
+        var values=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        foreach(string row in NativeBindingText(s).Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)){
+            int equal=row.IndexOf('=');
+            if(equal>0)values[row.Substring(0,equal).Trim()]=row.Substring(equal+1).Trim();
+        }
+        values["Prompts"]=s.AdvancedOptions["VI_PROMPTS"];
+        values["WheelWeaponSwitch"]=s.AdvancedOptions["VI_WHEEL_MODE"]=="weapon"?"1":"0";
+        values["VehicleAutoCenter"]=s.AdvancedOptions["VI_NATIVE_CONTROL_vehicle_auto_center"];
+        values["KeyboardDriving"]=s.AdvancedOptions["VI_NATIVE_CONTROL_keyboard_driving"];
+        if(s.AdvancedOptions["VI_CONTROL_LAYOUT"]=="vi"){
+            foreach(var pair in NativeV2ContextControlKeys)values[pair[0]]="none";
+            return values;
+        }
+
+        foreach(var pair in NativeV2ControlKeys.Concat(NativeV2ContextControlKeys)){
+            var control=ViNativeControls.Rows.First(row=>row.Key==pair[1]);
+            values[pair[0]]=ViNativeControls.Value(control,s.NativeBindings);
+        }
+        values["DpadRight"]=CombineNativeKeys(values["DpadRight"],ViNativeControls.Value(ViNativeControls.Rows.First(row=>row.Key=="interact"),s.NativeBindings));
+        values["RT"]=CombineNativeKeys("Mouse1",ViNativeControls.Value(ViNativeControls.Rows.First(row=>row.Key=="shoot_key"),s.NativeBindings));
+        values["LT"]=CombineNativeKeys("Mouse2",ViNativeControls.Value(ViNativeControls.Rows.First(row=>row.Key=="aim_key"),s.NativeBindings));
+        values["NativeActions"]="1";
+        return values;
+    }
+
+    private static string CombineNativeKeys(string primary,string secondary)
+    {
+        if(String.IsNullOrWhiteSpace(secondary)||secondary=="none")return primary;
+        if(String.IsNullOrWhiteSpace(primary)||primary=="none")return secondary;
+        return String.Join(", ",(primary+","+secondary).Split(',').Select(key=>key.Trim()).Distinct(StringComparer.OrdinalIgnoreCase));
+    }
+
+    private static void ImportNativeV2Bindings(ViSettings s,Dictionary<string,string> values)
+    {
+        foreach(var pair in NativeV2ControlKeys.Concat(NativeV2ContextControlKeys)){
+            string value;
+            if(values.TryGetValue(pair[0],out value)){
+                var row=ViNativeControls.Rows.First(item=>item.Key==pair[1]);
+                if(!String.Equals(value,ViNativeControls.Value(row,s.NativeBindings),StringComparison.OrdinalIgnoreCase)){
+                    s.NativeBindings[pair[1]]=value;
+                    s.NativeBindings["profile"]="custom";
+                }
+            }
+        }
+        string sensitivity;
+        double scale;
+        if(values.TryGetValue("Sensitivity",out sensitivity)&&Double.TryParse(sensitivity,NumberStyles.Float,CultureInfo.InvariantCulture,out scale)&&!Double.IsNaN(scale)&&!Double.IsInfinity(scale))
+            s.MouseSensitivity=(int)Math.Round(scale/0.045*100);
+        if(values.TryGetValue("AimSensitivity",out sensitivity)&&Double.TryParse(sensitivity,NumberStyles.Float,CultureInfo.InvariantCulture,out scale)&&!Double.IsNaN(scale)&&!Double.IsInfinity(scale))
+            s.MouseAimSensitivity=(int)Math.Round(scale/0.0015*100);
+        if(values.TryGetValue("InvertY",out sensitivity))s.AdvancedOptions["VI_MOUSE_INVERT_Y"]=sensitivity=="1"?"1":"0";
+    }
+
+    private static void ImportNativeV2ControlSettings(ViSettings s,Dictionary<string,string> values)
+    {
+        string value;
+        if(values.TryGetValue("Prompts",out value))s.AdvancedOptions["VI_PROMPTS"]=value=="keys"?"keyboard":value;
+        if(values.TryGetValue("KeyboardDriving",out value)){
+            if(value=="on"||value=="1")s.AdvancedOptions["VI_NATIVE_CONTROL_keyboard_driving"]="1";
+            else if(value=="off"||value=="0")s.AdvancedOptions["VI_NATIVE_CONTROL_keyboard_driving"]="0";
+        }
+        if(values.TryGetValue("VehicleAutoCenter",out value))
+            s.AdvancedOptions["VI_NATIVE_CONTROL_vehicle_auto_center"]=value=="off"?"0":value=="on"?"1":value;
+    }
+
     internal static void ConfigureNativeEnvironment(ProcessStartInfo start,ViSettings s,string cache,string bindings){
         // Keep the new engine's own defaults. No inherited VI/GPU experimental switches.
         var env=start.EnvironmentVariables;
@@ -1366,15 +1554,29 @@ internal static class ViRuntime {
         env["VI_PERF_OVERLAY"]=s.AdvancedOptions["VI_PERF_SIZE"]=="2"?"full":s.FpsHud?"mini":"0";
         env["VI_PIPELINE_STARTUP_WAIT"]="1";
         env["VI_COMPILE_ASYNC"]="0";
-        if(s.MouseKeyboard&&s.AdvancedOptions["VI_MOUSE_CAPTURE"]!="0")env["VI_MNK_BINDINGS"]=bindings;
+        bool mouse=s.MouseKeyboard&&s.AdvancedOptions["VI_MOUSE_CAPTURE"]!="0";
+        if(mouse||NativeV2)env["VI_MNK_BINDINGS"]=bindings;
+        if(NativeV2){
+            env["VI_MNK"]=mouse?"1":"0";
+            env["VI_MOUSE_CAPTURE"]=mouse?s.AdvancedOptions["VI_MOUSE_CAPTURE"]:"0";
+            env["VI_NO_MODS"]="1";
+            env["VI_STREAMLINE_DIR"]=Path.Combine(bin,"streamline");
+            env["VI_PROMPTS"]=s.AdvancedOptions["VI_PROMPTS"];
+            if(s.AdvancedOptions["VI_DS_TRIGGERS"]!="auto")env["VI_DS_TRIGGERS"]=s.AdvancedOptions["VI_DS_TRIGGERS"];
+            if(s.AdvancedOptions["VI_DS_LIGHTBAR"]!="default"&&s.AdvancedOptions["VI_DS_LIGHTBAR"]!="dynamic")
+                env["VI_DS_LIGHTBAR"]=s.AdvancedOptions["VI_DS_LIGHTBAR"];
+            env["VI_DS_TRIGGER_STRENGTH"]=s.AdvancedOptions["VI_DS_TRIGGER_STRENGTH"];
+        }
         if(s.AdvancedOptions["VI_DLSS_PRESET"]!="default")env["VI_DLSS_PRESET"]=s.AdvancedOptions["VI_DLSS_PRESET"].ToUpperInvariant();
         foreach(var kv in NativeAdvancedEnvironment(s))env[kv.Key]=kv.Value;
         // Full native warm plus VI's validated prestart gate. Keep optional
         // mods and save-changing weather migration disabled.
         env["VI_WARM"]="0";
         env["VI_WEATHER_FIX"]="off";
-        env["VI_MFG_UNLOCKER"]="off";
-        env["VI_DLSSG_UNLOCK"]="off";
+        if(!NativeV2){
+            env["VI_MFG_UNLOCKER"]="off";
+            env["VI_DLSSG_UNLOCK"]="off";
+        }
         env["VI_OWNED"]="none";
     }
     private static void LaunchOfficialNative(ViSettings s,Action<string> progress,bool only){
@@ -1424,7 +1626,7 @@ internal static class ViRuntime {
     }
     private static void LaunchNativePrepared(ViSettings s,Action<string> progress,bool only){
         if(Resolution(s.Resolution)!="1920x1080")throw new NotSupportedException("This audited local Vi build currently supports 1920x1080.");
-        CheckPackage(progress);
+        var verifiedPackage=CheckPackage(progress);
         string reason = NativeRayQueryIssue.Value;
         if (reason != null) throw new NotSupportedException(reason);
         Sync(s);
@@ -1436,7 +1638,8 @@ internal static class ViRuntime {
         string ack=only?null:log+"."+Guid.NewGuid().ToString("N")+".ack";
         string isolated=null;
         string bindings=Path.Combine(Data,"vi-bindings.ini");
-        if(s.AdvancedOptions["VI_CONTROL_LAYOUT"]=="vi")WriteAtomic(bindings,NativeBindingText(s));
+        if(NativeV2)WriteIni(bindings,NativeV2BindingValues(s));
+        else if(s.AdvancedOptions["VI_CONTROL_LAYOUT"]=="vi")WriteAtomic(bindings,NativeBindingText(s));
         else if(!File.Exists(bindings))File.Copy(ViCompatibility.BindingsForRead(Data,Path.Combine(Path.GetDirectoryName(EnginePath),"bindings.ini")),bindings);
         ConfigureNativeEnvironment(start,s,cache,bindings);
         if(only){
@@ -1450,7 +1653,14 @@ internal static class ViRuntime {
             if(start.EnvironmentVariables["VI_MNK_BINDINGS"]!=null)start.EnvironmentVariables["VI_MNK_BINDINGS"]=Path.Combine(isolated,"vi-bindings.ini");
             start.EnvironmentVariables["VI_PREPARE_ONLY"]="1";
             start.EnvironmentVariables["VI_DISCOVERY_ONLY"]="1";
-        }else start.EnvironmentVariables["VI_START_ACK"]=ack;
+        }else{
+            start.EnvironmentVariables["VI_START_ACK"]=ack;
+            if(NativeV2){
+                start.EnvironmentVariables[ViRestart.Enabled]="1";
+                start.EnvironmentVariables[ViRestart.LauncherHash]=verifiedPackage.Single(
+                    entry=>String.Equals(entry.path,"GTA-VI.exe",StringComparison.OrdinalIgnoreCase)).sha256;
+            }
+        }
         ViCompatibility.PrepareLegacyEnvironment(start,Root);
         start.FileName=Path.Combine(Root,"bin","VI-Runner.exe");
         start.Arguments=String.Join(" ",new[]{EnginePath,log}.Concat(args).Select(Quote));

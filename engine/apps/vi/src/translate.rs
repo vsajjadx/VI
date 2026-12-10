@@ -7,16 +7,16 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
-use vi_shader::emit::host::{self, Host};
-use vi_shader::emit::{self, validator::Validator};
-use vi_shader::structure::{self, Atom, LaneExit};
-use vi_shader::{
+use larp_shader::emit::host::{self, Host};
+use larp_shader::emit::{self, validator::Validator};
+use larp_shader::structure::{self, Atom, LaneExit};
+use larp_shader::{
     Container, FourCC, HwStage, NativeProgram, RootType, ShaderError, ir, native_programs,
 };
-use vi_shader::{io, resource};
+use larp_shader::{io, resource};
 
 use crate::shader::{MAX_FILE, Source, sources};
-use vi_hle::modules::d3d12x::shader_replace;
+use larp_hle::modules::d3d12x::shader_replace;
 
 #[derive(Default)]
 struct Tally {
@@ -177,11 +177,16 @@ pub fn run(
     let paths = crate::default_paths(paths)?;
     // As the layer does, with our replacements (`shader_replace`).
     shader_replace::open().map_err(anyhow::Error::msg)?;
-    // `VI_HOST_MAX_WAVE=32`: translate as for a host whose waves have
+    // `LARP_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
-    if let Some(n) = std::env::var("VI_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
-        vi_shader::emit::set_host_max_wave(n);
+    if let Some(n) = std::env::var("LARP_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
+        larp_shader::emit::set_host_max_wave(n);
     }
+    let nvidia = std::env::var("LARP_HOST_NVIDIA").ok().is_some_and(|v| {
+        let s = v.trim();
+        s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
+    });
+    larp_shader::emit::set_host_nvidia(nvidia);
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
@@ -215,9 +220,9 @@ pub fn run(
             std::thread::scope(|s| {
                 for _ in 0..threads.min(jobs.len()) {
                     s.spawn(|| {
-                        if vi_tracy::ON {
+                        if larp_tracy::ON {
                             let n = named.fetch_add(1, Ordering::Relaxed);
-                            vi_tracy::thread_name(&format!("vi-translate-{n}"));
+                            larp_tracy::thread_name(&format!("larp-translate-{n}"));
                         }
                         let mut t = Tally {
                             list,
@@ -305,17 +310,6 @@ pub fn run(
         "replaced     {} programs by our own code; {refused} replacements refused, {untranslated} for programs that do not translate",
         t.replaced
     );
-    // `VI_MESH_EXACT` set: mesh programs by count-plan class (and verify's form comparison)
-    if let Some(line) = vi_shader::emit::mesh_exact_summary() {
-        println!("{line}");
-    }
-    // `VI_F16_NATIVE` set: the 16-bit float narrowings, in total and per program
-    if let Some(line) = vi_shader::emit::f16_native_summary() {
-        println!("{line}");
-        for l in vi_shader::emit::f16_native_programs() {
-            println!("{l}");
-        }
-    }
     let mut lines = t.lines;
     lines.sort();
     for l in lines {
@@ -343,7 +337,7 @@ fn translate(
     // The hash a run's log names the shader by (`hash=` in "first bind",
     // "shader does not translate", "host pipeline refused").
     let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
-    let _zone = vi_tracy::zone!("translate (offline)", "{hash}");
+    let _zone = larp_tracy::zone!("translate (offline)", "{hash}");
     let example = || format!("{}{} #{hash}", path.display(), source.label());
     t.containers += 1;
     let Ok(container) = Container::parse(&bytes) else {
@@ -386,7 +380,7 @@ fn translate_programs(
         let mut first = Tally { list: t.list, ..Tally::default() };
         let emitted = translate_program(container, hash, &p, example, &mut first, checks);
         let quads = || {
-            vi_shader::spill::build(&p).is_ok_and(|q| !structure::live_quad_sources(&q).is_empty())
+            larp_shader::spill::build(&p).is_ok_and(|q| !structure::live_quad_sources(&q).is_empty())
         };
         if emitted || !quads() {
             t.merge(first);
@@ -420,10 +414,10 @@ fn translate_program(
     t: &mut Tally,
     checks: &mut Checks,
 ) -> bool {
-    let _zone = vi_tracy::zone!("translate program", "{:?}", p.stage);
+    let _zone = larp_tracy::zone!("translate program", "{:?}", p.stage);
     t.programs += 1;
     let mut emitted = false;
-    match vi_shader::spill::build(p) {
+    match larp_shader::spill::build(p) {
         Ok(program) => {
             // Listed structure walks as host ray queries, as the layer translates them.
             let program = emit::sites::substituted(container, p, &program).unwrap_or(program);
@@ -585,9 +579,9 @@ fn check(
     if t.list && shader.root_srvs.contains(&emit::SLOT_SHIFTS) {
         t.lines.push(format!("{}  adds raw view shifts (t253)", label()));
     }
-    // `VI_EMIT_DUMP` with `--list`: every emitted shader as a file.
+    // `LARP_EMIT_DUMP` with `--list`: every emitted shader as a file.
     if t.list
-        && let Ok(dir) = std::env::var("VI_EMIT_DUMP")
+        && let Ok(dir) = std::env::var("LARP_EMIT_DUMP")
     {
         let name: String = label()
             .chars()
@@ -631,7 +625,7 @@ fn check(
                 .find(|l| l.contains("error"))
                 .unwrap_or(text.lines().next().unwrap_or(""))
                 .to_owned();
-            if let Ok(dir) = std::env::var("VI_EMIT_DUMP") {
+            if let Ok(dir) = std::env::var("LARP_EMIT_DUMP") {
                 let n = t
                     .failed
                     .get(&format!("validator: {first}"))
@@ -784,7 +778,7 @@ fn tally_resources(p: &NativeProgram, r: &resource::Resources, t: &mut Tally) {
         .filter(|u| u.root == RootType::ImmediateSampler)
         .count();
     let samplers_match = !values.is_empty() && values.len() <= immediate;
-    let matched = |u: &&vi_shader::UsedResource| {
+    let matched = |u: &&larp_shader::UsedResource| {
         if u.root == RootType::ImmediateSampler {
             samplers_match
         } else {
@@ -830,4 +824,127 @@ fn tally_structured(program: &ir::Program, s: &structure::Structured, t: &mut Ta
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Pre-warms the gameplay disk shader cache (`LARP_CACHE_DIR/shaders`) using
+/// the exact same host device limits, wave width, and BLAKE3 cache key as
+/// `larp run`, emitting `PROGRESS <done>/<total>` lines for the launcher.
+pub fn prepare_shaders(
+    paths: Vec<PathBuf>,
+    pipelines: bool,
+    jobs: Option<usize>,
+) -> Result<()> {
+    use std::io::Write as _;
+
+    let paths = crate::default_paths(paths)?;
+    let cfg = larp_core::Config::load()?;
+    let cache_dir = cfg.cache_subdir("shaders")?;
+    larp_hle::modules::d3d12x::use_shader_cache(cache_dir.clone());
+    shader_replace::open().map_err(anyhow::Error::msg)?;
+    larp_hle::modules::d3d12x::prepare_host_for_cache();
+    if pipelines {
+        Host::new().map_err(anyhow::Error::msg)?;
+    }
+
+    println!("cache_dir    {}", cache_dir.display());
+    println!(
+        "host         wave32={} view_heap_limit={} view_title_limit={}",
+        larp_shader::emit::host_uses_wave32(),
+        larp_shader::emit::view_heap_limit(),
+        larp_shader::emit::view_title_limit()
+    );
+    let _ = std::io::stdout().flush();
+
+    // First pass: collect unique shader containers across all input paths so
+    // we report accurate PROGRESS done/total counts.
+    let mut seen: HashSet<blake3::Hash> = HashSet::new();
+    let mut containers: Vec<Vec<u8>> = Vec::new();
+    for root in &paths {
+        for entry in walkdir::WalkDir::new(root)
+            .into_iter()
+            .filter_map(Result::ok)
+        {
+            if !entry.file_type().is_file()
+                || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE
+            {
+                continue;
+            }
+            let Ok(data) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            for src in sources(&data) {
+                let Some(bytes) = src.bytes() else {
+                    continue;
+                };
+                let hash = blake3::hash(&bytes);
+                if seen.insert(hash) {
+                    containers.push(bytes.into_owned());
+                }
+            }
+        }
+    }
+
+    let total = containers.len();
+    println!("PROGRESS 0/{total}");
+    let _ = std::io::stdout().flush();
+    if total == 0 {
+        println!("prepared     0/0 shaders (no shader containers found)");
+        return Ok(());
+    }
+
+    let threads =
+        jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let ok_count = AtomicUsize::new(0);
+    let pipe_count = AtomicUsize::new(0);
+    let skip_count = AtomicUsize::new(0);
+    let progress_lock = Mutex::new(());
+
+    std::thread::scope(|s| {
+        for _ in 0..threads.min(total) {
+            s.spawn(|| {
+                let host = pipelines
+                    .then(|| Host::new().ok().map(|h| (h, host::stub_ps())))
+                    .flatten();
+                while let Some(bytes) = containers.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    match larp_hle::modules::d3d12x::warm_container(bytes) {
+                        Ok(shader) => {
+                            ok_count.fetch_add(1, Ordering::Relaxed);
+                            if let Some((h, stub_ps)) = &host {
+                                let made = match shader.stage {
+                                    HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
+                                    HwStage::Cs => h.compute_pipeline(&shader).map(drop),
+                                    HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
+                                    _ => host::stub_vs(&shader)
+                                        .and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
+                                };
+                                if made.is_ok() {
+                                    pipe_count.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            skip_count.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if d % 64 == 0 || d == total {
+                        let _g = lock(&progress_lock);
+                        println!("PROGRESS {d}/{total}");
+                        let _ = std::io::stdout().flush();
+                    }
+                }
+            });
+        }
+    });
+
+    let (hits, misses) = larp_hle::modules::d3d12x::shader_cache_stats();
+    println!(
+        "prepared     {}/{total} shaders ({hits} cached, {misses} newly translated, {} pipelines, {} skipped)",
+        ok_count.load(Ordering::Relaxed),
+        pipe_count.load(Ordering::Relaxed),
+        skip_count.load(Ordering::Relaxed),
+    );
+    Ok(())
 }

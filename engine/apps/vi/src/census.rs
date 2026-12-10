@@ -5,9 +5,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use vi_hle::{HleResolver, HostPolicy};
-use vi_loader::Provenance;
-use vi_pe::{ImageInfo, ImportSymbol};
+use larp_hle::{HleResolver, HostPolicy};
+use larp_loader::Provenance;
+use larp_pe::{ImageInfo, ImportSymbol};
 
 #[derive(Default)]
 struct DllStats {

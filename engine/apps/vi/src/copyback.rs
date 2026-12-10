@@ -1,7 +1,7 @@
 //! The title's functions that make its CPU's view of a texture the card
 //! writes, replaced whole at their boundary, the title's lines in the
 //! title's order, with the texture's readback buffer of the layer's where
-//! the title took the texture's own memory (`vi_gpu::copyback::buffers`,
+//! the title took the texture's own memory (`larp_gpu::copyback::buffers`,
 //! whose comment says what a buffer is, when it is filled and released).
 //!
 //! On the console the card and the CPU share the texture's memory, and the
@@ -16,8 +16,8 @@
 //! - `tex_water_uav_target_create_cpu_view_q`: a water set A or B target's
 //!   CPU pointer;
 //! - `tex_water_targets_a_clear_cpu_q`: set A's ten targets zeroed through
-//!   their pointers; replaced by zeroing the card's textures, the buffers
-//!   being zeros until their first copy;
+//!   their pointers; replaced by nothing, a buffer is zeros until its first
+//!   copy;
 //! - `tex_water_query_item_create`: a water query item, whose target has
 //!   its buffer from its making (the step below reads it two calls after
 //!   the first dispatch into it);
@@ -33,7 +33,7 @@
 //! A buffer the layer cannot make is said and stops the process: there is
 //! no memory of the title's behind these addresses to fall back on.
 //! In diagnostics builds the water's samplers and the query step judge the
-//! buffers they read (`vi_gpu::copyback` `check`); in a release build
+//! buffers they read (`larp_gpu::copyback` `check`); in a release build
 //! no reader is detoured.
 
 use std::sync::OnceLock;
@@ -41,8 +41,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use vi_game::hooks::{CopyBack, Function};
-use vi_hle::copyback::buffers::{self, Case};
+use larp_game::hooks::{CopyBack, Function};
+use larp_hle::copyback::buffers::{self, Case};
 
 /// The table of the build and where the image is.
 struct At {
@@ -250,14 +250,6 @@ extern "system" fn target_create(object: u64, format: u64, width: u64, height: u
     let object = object as usize;
     // SAFETY: the title's object and its texture, as the title reads them.
     unsafe {
-        let made = get::<usize>(object);
-        let texture = if made != 0 { get::<usize>(made + 8) } else { 0 };
-        if texture != 0 {
-            let resource = get::<usize>(texture + 0x20);
-            if resource != 0 {
-                MADE_TARGETS.lock().unwrap_or_else(|e| e.into_inner()).push(resource);
-            }
-        }
         if get::<u64>(object + 0x10) != 0 {
             return 0;
         }
@@ -270,39 +262,11 @@ extern "system" fn target_create(object: u64, format: u64, width: u64, height: u
     0
 }
 
-/// Set A's target count, which `tex_water_targets_a_clear_cpu_q` zeroes.
-const SET_A_TARGETS: usize = 10;
-
-/// The resource objects of the water targets made ([`target_create`])
-/// since set A was last cleared, oldest first.
-static MADE_TARGETS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
-
-/// In place of `tex_water_targets_a_clear_cpu_q()` 0x145EBEA10. The title
-/// zeroes set A's ten targets (the shallow-water simulation around the
-/// player) through their CPU pointers once, when it has made them; on the
-/// console that zeroes the textures the card simulates in. Here those
-/// pointers are readback buffers, zeros until their first copy, so the
-/// card's textures are zeroed instead (`vi_hle::texevents::zeroed`): the
-/// last ten targets made, as its one caller, `tex_water_targets_a_create_q`,
-/// tail-jumps to it once they are. Left as they were, the card's textures
-/// held whatever their memory had, and the simulation ran from that (foam
-/// in a ring around the player from the start). `VI_WATER_CLEAR=0`:
-/// nothing is zeroed, as before.
+/// In place of `tex_water_targets_a_clear_cpu_q()` 0x145EBEA10: nothing.
+/// The title zeroes set A's ten targets through their CPU pointers once,
+/// when it has made them; those pointers are readback buffers, zeros
+/// until their first copy. Its one caller tail-jumps to it.
 extern "system" fn targets_a_clear() -> u64 {
-    let made = std::mem::take(&mut *MADE_TARGETS.lock().unwrap_or_else(|e| e.into_inner()));
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VI_WATER_CLEAR").is_none_or(|v| v != "0")) {
-        return 0;
-    }
-    let set_a = &made[made.len().saturating_sub(SET_A_TARGETS)..];
-    let mut bytes = 0u64;
-    for &resource in set_a {
-        match vi_hle::texevents::zeroed(resource) {
-            Ok(n) => bytes += n,
-            Err(why) => tracing::warn!(resource, why, "copies back: a water set A target not zeroed"),
-        }
-    }
-    tracing::info!(targets = set_a.len(), made = made.len(), bytes, "copies back: water set A zeroed on the card");
     0
 }
 
@@ -341,7 +305,7 @@ extern "system" fn query_item_create(item: u64, layout: u64) -> u64 {
 extern "system" fn query_target(_memory: u64, resource: u64) -> u64 {
     let address = buffer_of(resource as usize, Case::QueryTarget);
     #[cfg(feature = "diagnostics")]
-    vi_hle::copyback::check::read_buffer(address as usize);
+    larp_hle::copyback::check::read_buffer(address as usize);
     address
 }
 
@@ -484,7 +448,7 @@ static SET_A_SAMPLE: AtomicUsize = AtomicUsize::new(0);
 /// judges the read of the views' buffers.
 #[cfg(feature = "diagnostics")]
 extern "system" fn region_sampled(query: u64, out: u64, xy: u64, d: u64) -> u64 {
-    vi_hle::copyback::check::read_views(query as usize);
+    larp_hle::copyback::check::read_views(query as usize);
     // SAFETY: the function as it was; the fourth register is passed as found.
     let original: extern "system" fn(u64, u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(REGION_SAMPLE.load(Ordering::Acquire)) };
@@ -506,8 +470,8 @@ extern "system" fn set_b_sampled(kind: u64, cells: u64, count: u64, out: u64) ->
         for r in 0..records {
             let record = t.g(first) + slot * stride + r * b.record;
             let cpus = b.pointers.map(|p| get::<usize>(record + p));
-            vi_hle::copyback::check::read_water(
-                vi_hle::copyback::check::WaterSet::B,
+            larp_hle::copyback::check::read_water(
+                larp_hle::copyback::check::WaterSet::B,
                 &cpus,
                 Some(get::<u32>(record + b.written) == 1),
             );
@@ -530,8 +494,8 @@ extern "system" fn set_a_sampled(entry: u64, xy: u64, a: u64, b: u64) -> u64 {
             // SAFETY: the title's query entry, which the function reads.
             *cpu = unsafe { get::<usize>(entry as usize + p) };
         }
-        vi_hle::copyback::check::read_water(
-            vi_hle::copyback::check::WaterSet::A,
+        larp_hle::copyback::check::read_water(
+            larp_hle::copyback::check::WaterSet::A,
             &cpus[..pointers.len().min(8)],
             None,
         );
@@ -550,7 +514,7 @@ extern "system" fn set_a_sampled(entry: u64, xy: u64, a: u64, b: u64) -> u64 {
 /// the run. In diagnostics builds the check's read points are detoured. Call before the title runs, after
 /// [`crate::mips::install`].
 pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
-    let Some(c) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.copy_back) else {
+    let Some(c) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.copy_back) else {
         return Err("no table of the copies back's functions for this build (copies back): the textures the card \
                     writes and the CPU reads by address are served only through their readback buffers"
             .into());
@@ -587,7 +551,7 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
     let _ = AT.set(At { c, base });
     // SAFETY: a direct call of this exact image, compared above; the hook
     // has the called function's signature; no title code runs yet.
-    match unsafe { vi_loader::call_site(base + site.rva, &site.bytes, query_target as *const () as usize) } {
+    match unsafe { larp_loader::call_site(base + site.rva, &site.bytes, query_target as *const () as usize) } {
         Ok(()) => tracing::debug!(
             "hook: the water query step's call of tex_cpu_address_of_q at title+{:#x} calls the layer (copies back)",
             site.rva
@@ -597,7 +561,7 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
     for (name, f, hook) in replacements {
         // SAFETY: the table is for this exact image (its hash), mapped at
         // `base`, its entries compared above, and no title code runs yet.
-        match unsafe { vi_loader::replace(base + f.rva, f.entry, hook) } {
+        match unsafe { larp_loader::replace(base + f.rva, f.entry, hook) } {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} replaced (copies back)", f.rva),
             Err(e) => panic!(
                 "{name} at title+{:#x} not replaced after its entry was compared: {e}; the copies back would be half \
@@ -616,7 +580,7 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
         ];
         for (name, f, hook, original) in detours {
             // SAFETY: as above.
-            match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+            match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
                 Ok(()) => tracing::debug!("hook: {name} at title+{:#x} (copies back checked)", f.rva),
                 Err(e) => tracing::debug!("hook: {name} at title+{:#x} not placed: {e} (copies back checked)", f.rva),
             }

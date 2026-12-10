@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "adler2"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -212,38 +218,49 @@ dependencies = [
  "anyhow",
  "blake3",
  "clap",
- "vi-core",
- "vi-game",
- "vi-hle",
- "vi-loader",
- "vi-pe",
- "vi-shader",
- "vi-tracy",
+ "larp-core",
+ "larp-game",
+ "larp-gpu",
+ "larp-hle",
+ "larp-loader",
+ "larp-pe",
+ "larp-shader",
+ "larp-tracy",
+ "larp-ultrawide",
  "memchr",
+ "mimalloc",
  "tracing",
  "walkdir",
 ]
 
 [[package]]
-name = "vi-core"
+name = "larp-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "thiserror",
+ "tracing",
  "tracing-subscriber",
 ]
 
 [[package]]
-name = "vi-formats"
+name = "larp-deflate"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "larp-formats"
 version = "0.1.0"
 
 [[package]]
-name = "vi-game"
+name = "larp-game"
 version = "0.1.0"
 dependencies = [
- "vi-core",
- "vi-formats",
- "vi-loader",
+ "larp-core",
+ "larp-formats",
+ "larp-loader",
  "memchr",
  "thiserror",
  "tracing",
@@ -252,16 +269,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "vi-gpu"
+name = "larp-gpu"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
  "cc",
- "vi-formats",
- "vi-pipeline",
- "vi-shader",
- "vi-tracy",
+ "larp-formats",
+ "larp-pipeline",
+ "larp-shader",
+ "larp-tracy",
+ "smallvec",
  "tracing",
  "windows",
  "windows-sys",
@@ -269,18 +287,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "vi-hle"
+name = "larp-hle"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "vi-core",
- "vi-formats",
- "vi-game",
- "vi-gpu",
- "vi-loader",
- "vi-pe",
- "vi-simd",
- "vi-tracy",
+ "larp-core",
+ "larp-deflate",
+ "larp-formats",
+ "larp-game",
+ "larp-gpu",
+ "larp-loader",
+ "larp-opus",
+ "larp-pe",
+ "larp-tracy",
  "opus-pure",
  "tracing",
  "windows",
@@ -289,22 +308,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "vi-loader"
+name = "larp-loader"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
  "iced-x86",
- "vi-core",
- "vi-pe",
- "vi-tracy",
+ "larp-core",
+ "larp-pe",
+ "larp-tracy",
  "thiserror",
  "tracing",
  "windows-sys",
 ]
 
 [[package]]
-name = "vi-pe"
+name = "larp-opus"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "larp-pe"
 version = "0.1.0"
 dependencies = [
  "object",
@@ -312,22 +338,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "vi-pipeline"
+name = "larp-pipeline"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
- "vi-core",
- "vi-tracy",
+ "larp-core",
+ "larp-tracy",
  "tracing",
 ]
 
 [[package]]
-name = "vi-shader"
+name = "larp-shader"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "vi-tracy",
+ "larp-tracy",
  "thiserror",
  "windows",
  "windows-sys",
@@ -335,19 +361,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "vi-simd"
-version = "0.1.0"
-dependencies = [
- "tracing",
-]
-
-[[package]]
-name = "vi-tracy"
+name = "larp-tracy"
 version = "0.1.0"
 dependencies = [
  "tracy-client",
  "tracy-client-sys",
  "windows-sys",
+]
+
+[[package]]
+name = "larp-ultrawide"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide",
 ]
 
 [[package]]
@@ -361,6 +387,15 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "log"
@@ -395,6 +430,24 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
+]
+
+[[package]]
+name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
+]
 
 [[package]]
 name = "nu-ansi-term"

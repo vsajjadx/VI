@@ -60,7 +60,7 @@ internal sealed class ViLauncher : Form
         new Option("GTX", ViRuntime.LegacyRuntime));
     private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X (experimental)", "series-x"));
     private readonly ComboBox resolution = Choice();
-    private readonly ComboBox dlss = Choice(
+    private static readonly Option[] Upscalers = {
         new Option("Game upscaler", "off"),
         new Option("DLSS DLAA", "dlaa"),
         new Option("DLSS Ultra Quality", "ultra quality"),
@@ -79,7 +79,9 @@ internal sealed class ViLauncher : Form
         new Option("DittoSR Quality", "ditto-quality"),
         new Option("DittoSR Balanced", "ditto-balanced"),
         new Option("DittoSR Performance", "ditto-performance"),
-        new Option("DittoSR Ultra Performance", "ditto-ultra performance"));
+        new Option("DittoSR Ultra Performance", "ditto-ultra performance")
+    };
+    private readonly ComboBox dlss = Choice(Upscalers);
     private readonly ComboBox framegenType = Choice(
         new Option("Auto (native DLSS / Vi Fg X2)", "auto"), new Option("Native DLSS FG", "dlss"), new Option("Vi Fg X2", "fsr"));
     private readonly ComboBox framegen = Choice(new Option("Off", "0"), new Option("2×", "2"));
@@ -179,6 +181,7 @@ internal sealed class ViLauncher : Form
         Application.SetCompatibleTextRenderingDefault(false);
         try {
 #if DIRECT_PLAY
+            ViRestart.WaitForPreviousRunner(AppDomain.CurrentDomain.BaseDirectory);
             Application.Run(new ViLauncher(true));
 #else
             Application.Run(new ViLauncher());
@@ -283,7 +286,7 @@ internal sealed class ViLauncher : Form
         SelectValue(runtime, settings.EngineRuntime);
         SelectValue(profile, settings.Profile);
         SetResolutions(settings.Resolution);
-        SelectValue(dlss,ViRuntime.CompatibleUpscaler(settings.Dlss));
+        SetProfileUpscalers(settings.Dlss);
         SelectValue(framegenType,ViRuntime.FgAvailable(settings.FramegenType)?settings.FramegenType:"auto");
         SelectNumber(framegen, settings.Framegen, 3, 6, "× (saved)");
         SelectNumber(fps, settings.Fps, 1, 999, " FPS");
@@ -298,7 +301,10 @@ internal sealed class ViLauncher : Form
         boosterOptions.Visible = boosterEnabled.Checked;
         boosterEnabled.CheckedChanged += (sender,args) => boosterOptions.Visible = boosterEnabled.Checked;
         mouseKeyboard.Checked = settings.MouseKeyboard;
-        profile.SelectedIndexChanged += (sender, args) => SetResolutions(Value(resolution));
+        profile.SelectedIndexChanged += (sender, args) => {
+            SetProfileUpscalers(Value(dlss));
+            SetResolutions(Value(resolution));
+        };
         framegenType.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         framegen.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         resolution.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
@@ -399,7 +405,7 @@ internal sealed class ViLauncher : Form
         if(ViRuntime.NativeMode&&key=="VI_NATIVE_rt_directional_shadows")help+=" Low is rejected by native Vi (blocky tiles); game default is used.";
         if(ViRuntime.NativeMode&&key=="VI_NO_TEARING")help="Native composed presentation option. Does not fix in-game shadow flicker.";
         if(ViRuntime.NativeMode&&key=="VI_KEPT_MIPS_MB")help="Native Vi supports none or 1 GiB from this list; smaller caps may cause texture flicker.";
-        if(ViRuntime.NativeMode&&key=="VI_DS_LIGHTBAR")help="Native static colors; dynamic and amber use native default.";
+        if(ViRuntime.NativeMode&&!ViRuntime.NativeV2&&key=="VI_DS_LIGHTBAR")help="Native static colors; dynamic and amber use native default.";
         ListRow(grid,row,spec.Label,box,help);
         if(Array.Exists(ViQuality.Rows,r=>r.Key==key))box.SelectedIndexChanged+=(o,e)=>UpdateQualityPreset();
     }
@@ -1571,6 +1577,26 @@ internal sealed class ViLauncher : Form
         }
     }
 
+    private void SetProfileUpscalers(string selected)
+    {
+        if(!ViRuntime.NativeV2){
+            SelectValue(dlss,ViRuntime.CompatibleUpscaler(selected));
+            return;
+        }
+        string mode=Value(profile);
+        string usable=ViRuntime.CompatibleUpscaler(selected);
+        dlss.BeginUpdate();
+        try{
+            dlss.Items.Clear();
+            foreach(var option in Upscalers)
+                if(!option.Value.StartsWith("ditto-",StringComparison.Ordinal)
+                    && ViRuntime.UpscalerAvailable(option.Value))
+                    dlss.Items.Add(ViRuntime.NativeV2Upscaler(option.Value,mode)==option.Value?option:
+                        new Option(option.ToString()+" (uses Quality on Series S)",option.Value));
+            SelectValue(dlss,usable);
+        }finally{dlss.EndUpdate();}
+    }
+
     private void SetResolutions(string selected){
         resolution.BeginUpdate();
         try{
@@ -1689,6 +1715,7 @@ internal sealed class ViLauncher : Form
         syncingSettings=true;updatingQuality=true;
         try{
             SelectValue(runtime, s.EngineRuntime);
+            if(ViRuntime.NativeV2)SetProfileUpscalers(s.Dlss);
             SelectNumber(fps,s.Fps,1,999," FPS");
             SelectValue(framegenType,s.FramegenType);
             SelectNumber(framegen,s.Framegen,3,6,"x (saved)");

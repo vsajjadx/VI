@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use vi_game::sgd5;
-use vi_shader::gfx10::{self, Instruction};
-use vi_shader::{Container, DxilProgram, FourCC, HwStage, ShaderError, native_programs};
+use larp_game::sgd5;
+use larp_shader::gfx10::{self, Instruction};
+use larp_shader::{Container, DxilProgram, FourCC, HwStage, ShaderError, native_programs};
 
 /// Files above this size are skipped (read whole into memory for now).
 pub(crate) const MAX_FILE: u64 = 2 << 30;
@@ -129,7 +129,7 @@ pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
                                         listing.push(format!(
                                             "    code {} B, FNV-1a {:#018x}",
                                             n.code.len(),
-                                            vi_shader::emit::code_key(&n.code)
+                                            larp_shader::emit::code_key(&n.code)
                                         ));
                                         listing
                                             .extend(n.layout.iter().map(|p| format!("    {p:?}")));

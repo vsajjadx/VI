@@ -35,13 +35,14 @@
 //   take more samples and give v7 again for every lane of the console wave in EXEC: the result of a lane
 //   depends on its console wave's other lanes there. The console wave is threads 64 w .. 64 w + 63 of the
 //   group (the group is 16 x 16, x fastest: four rows of 16). Here each thread at that point with its bit
-//   set atomically sets its wave's word of wave_flags (cleared at the start, before a barrier), a
-//   barrier, and every thread reads its wave's word as the count's test. Every thread reaches the
-//   barriers, which are at group scope.
+//   set writes 1 to its wave's word of wave_flags (cleared at the start, before a barrier), a barrier,
+//   and every thread reads its wave's word as the count's test. The code is at the top level, so every
+//   thread meets the barriers: three in all, none in a branch.
 // - 0x7d9c-0x7e68: the count of lanes with VCC (v6 = -1) set, and the first lane's read, OR and write of
 //   the tile's flag word (0x7df0-0x7e68: at the tile's x plus its y times the tiles across, past twice
-//   the tile count; not the word the tile was read from). Each host wave contributes to one group
-//   flag; the group's first thread performs the single read-modify-write for the tile.
+//   the tile count; not the word the tile was read from). The word and the value are the same for the whole group; here the first lane of
+//   each host wave that holds such a thread atomically ORs bit 14 into the typed UINT view (WaveActiveAnyTrue, WaveIsFirstLane), so no
+//   operation depends on the host's wave width or on how threads are put into host waves.
 // The prologue (0x00-0x110) and that epilogue are written by hand; the lines between, 0xfc-0x7dc0
 // without 0x104-0x10c, are the console's instructions in order.
 //
@@ -51,7 +52,7 @@
 // from the heap typed as the translation's handles. [numthreads(256, 1, 1)] as the translation; no
 // [WaveSize]: nothing depends on it.
 //
-// Arithmetic as the translation does it (vi-shader emit/lower.rs): v_mul_legacy_f32 is mul_legacy
+// Arithmetic as the translation does it (larp-shader emit/lower.rs): v_mul_legacy_f32 is mul_legacy
 // (0 times anything is +0); v_fma_f32, v_fmac_f32, v_fmaak_f32 are mad; v_mad_f32 and v_madak_f32 a
 // multiply then an add; v_max_f32 / v_min_f32 order -0 below +0 (vmax, vmin); v_med3_f32 gives the least
 // of three with a NaN among them; v_rcp_f32 is 1 / x; v_fract_f32 never reaches 1.0; v_sin_f32 and
@@ -125,9 +126,8 @@ static const uint HEAP_VIEW_SLOT = 606783u;   // the raw view of the title's gra
 static const uint MAX_BYTE = 2147483584u;     // the translation's bound on a raw byte offset
 static const uint MAX_INDEX = 134217727u;     // and on a typed element index
 
-// The two group words of each exchange (one per console wave).
+// Four console waves per group, with separate words for the two exchange sites.
 groupshared uint wave_flags[8];
-groupshared uint mark_tile;
 
 // ---------------------------------------------------------------------------------------------------
 // Views. A view is named by its table (0: user data 4, 1: user data 5) and the byte offset of its
@@ -143,7 +143,7 @@ uint view_shift(uint e) { return view_shifts.Load(min(e, 2097151u) << 2u); }
 
 ByteAddressBuffer heap_bab(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 Buffer<uint> heap_buffer(uint i) { Buffer<uint> r = ResourceDescriptorHeap[i]; return r; }
-RWBuffer<float4> heap_rwbuffer(uint i) { RWBuffer<float4> r = ResourceDescriptorHeap[i]; return r; }
+RWBuffer<uint> heap_rwbuffer(uint i) { RWBuffer<uint> r = ResourceDescriptorHeap[i]; return r; }
 Texture2D<float4> heap_texture(uint i) { Texture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
 Texture2DArray<float4> heap_texture_array(uint i) { Texture2DArray<float4> r = ResourceDescriptorHeap[i]; return r; }
 RWTexture2D<float4> heap_rwtexture(uint i) { RWTexture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
@@ -182,8 +182,9 @@ static const uint STRIDE_0_260 = 48u, STRIDE_0_60 = 32u, STRIDE_0_1e0 = 32u, STR
 
 // Typed views: table 0 +0xa0 (read), +0x780 (read and written).
 uint typed_x(uint e, uint i) { return heap_buffer(min(e, NULL_SLOT)).Load(min(i, MAX_INDEX)); }
-uint typed_rw_x(uint e, uint i) { return asuint(heap_rwbuffer(min(e, NULL_SLOT))[min(i, MAX_INDEX)].x); }
-void typed_rw_store(uint e, uint i, uint w) { heap_rwbuffer(min(e, NULL_SLOT))[min(i, MAX_INDEX)] = asfloat(uint4(w, w, w, w)); }
+// The tile list is R32_UINT; its coordinates and flags are packed bits.
+uint typed_rw_x(uint e, uint i) { return heap_rwbuffer(min(e, NULL_SLOT))[min(i, MAX_INDEX)]; }
+void mark_tile(uint e, uint i) { InterlockedOr(heap_rwbuffer(min(e, NULL_SLOT))[min(i, MAX_INDEX)], 0x4000u); }
 
 // Textures from a table, and from the heap at a byte offset the code computes (s_load from s[6:7] at
 // 0x30f0, 0x6774: a constant of table 0 +0x880 shifted left 5 at 0x30ec, 0x6770): one bound on the slot.
@@ -193,7 +194,7 @@ RWTexture2D<float4> rwtex(uint e) { return heap_rwtexture(min(e, NULL_SLOT)); }
 Texture2D<float4> heap_tex(uint x) { return heap_texture(min(x >> 5u, TITLE_SLOTS_END)); }
 
 // ---------------------------------------------------------------------------------------------------
-// The console's operations, as the translation computes them (vi-shader emit/lower.rs).
+// The console's operations, as the translation computes them (larp-shader emit/lower.rs).
 
 float fadd(float a, float b) { precise float r = a + b; return r; }
 float fsub(float a, float b) { precise float r = a - b; return r; }
@@ -404,7 +405,6 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
 
     // The words of the two exchanges below, cleared before either is written.
     if (gi < 8u) wave_flags[gi] = 0u;
-    if (gi == 0u) mark_tile = 0u;
     GroupMemoryBarrierWithGroupSync();
 
     if (live) {
@@ -3470,9 +3470,9 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
     // ---- exchange 0: the s_bcnt1 of VCC at 03f88 and its branch, over the console wave of 64 (threads
     // 64 w .. 64 w + 63 of the group): a thread that is at 03f88 with its VCC bit set marks its console
     // wave's word; after the barrier every thread reads its wave's word. ----
-    if (live && vcc) InterlockedOr(wave_flags[gi >> 6u], 1u);
+    if (live && vcc) InterlockedOr(wave_flags[0u * 4u + (gi >> 6u)], 1u);
     GroupMemoryBarrierWithGroupSync();
-    bool wave_any0 = wave_flags[gi >> 6u] != 0u;
+    bool wave_any0 = wave_flags[0u * 4u + (gi >> 6u)] != 0u;
     if (live) {
         scc = wave_any0; s16 = scc ? 1u : 0u; // s_bcnt1 of VCC over the console wave: the exchange above // 03f88
         j_0468c = j_0468c || (!scc); live = !(!scc); // 03f8c
@@ -6098,9 +6098,9 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
     // ---- exchange 1: the s_bcnt1 of VCC at 07610 and its branch, over the console wave of 64 (threads
     // 64 w .. 64 w + 63 of the group): a thread that is at 07610 with its VCC bit set marks its console
     // wave's word; after the barrier every thread reads its wave's word. ----
-    if (live && vcc) InterlockedOr(wave_flags[4u + (gi >> 6u)], 1u);
+    if (live && vcc) InterlockedOr(wave_flags[1u * 4u + (gi >> 6u)], 1u);
     GroupMemoryBarrierWithGroupSync();
-    bool wave_any1 = wave_flags[4u + (gi >> 6u)] != 0u;
+    bool wave_any1 = wave_flags[1u * 4u + (gi >> 6u)] != 0u;
     if (live) {
         scc = wave_any1; s16 = scc ? 1u : 0u; // s_bcnt1 of VCC over the console wave: the exchange above // 07610
         j_07d14 = j_07d14 || (!scc); live = !(!scc); // 07614
@@ -6534,16 +6534,15 @@ void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
     // ---- 0x7d9c-0x7e68: where any thread of the console wave has VCC set at 0x7d94 (v6 = -1 under the
     // EXEC of 0xff0), the first lane sets bit 14 of the tile's word in the buffer at table 0 +0x780,
     // index tx + ty * nx + 2 * nx * ny (nx, ny: the width and height of table 1 +0x80, dwords 0x44 and
-    // 0x48, in tiles of 16, rounded up). Reduce the host waves before one thread updates the word. ----
-    if (WaveActiveAnyTrue(live && scc) && WaveIsFirstLane()) InterlockedOr(mark_tile, 1u);
-    GroupMemoryBarrierWithGroupSync();
-    if (gi == 0u && mark_tile != 0u)
+    // 0x48, in tiles of 16, rounded up). The word and the value written are the same for every thread
+    // of the group; each marking host wave atomically ORs the bit, preserving all other flags. ----
+    bool mark = live && scc;
+    if (WaveActiveAnyTrue(mark) && WaveIsFirstLane())
     {
         uint2 wh = raw_const(e_1_80, sh_1_80, 0x44u);                          // 0x7dfc
         uint nx = (uint(asfloat(view_dword(wh, 0u))) + 15u) >> 4u;      // 0x7e08, 0x7e1c, 0x7e24
         uint ny = (uint(asfloat(view_dword(wh, 1u))) + 15u) >> 4u;      // 0x7e0c, 0x7e20, 0x7e28
         uint i = (nx * (s86 >> 4u) + (s87 >> 4u)) + ((ny * nx) << 1u);  // 0x7df0-0x7e3c
-        uint w = typed_rw_x(e_0_780, i) | 0x4000u;                   // 0x7e44, 0x7e54
-        typed_rw_store(e_0_780, i, w);                               // 0x7e68
+        mark_tile(e_0_780, i); // 0x7e44-0x7e68: atomic masked update of the packed R32_UINT word.
     }
 }

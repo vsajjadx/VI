@@ -1,26 +1,19 @@
 //! Hooks in the title's own code, placed before it runs: the table for
-//! the build is `vi_game::hooks`, the detours are the loader's, and
+//! the build is `larp_game::hooks`, the detours are the loader's, and
 //! what a hook learns goes to the graphics side.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-// Our part of every hook below runs inside one of these (`VI_HOOK_CATCH`,
-// `vi_hle::hookguard`): a panic there is caught, named and counted, and
-// the hook falls back to the title's own behaviour (mode `1`). The calls
-// into the title's functions stay outside them. No cost on the normal path
-// (table-driven unwinding; the mode is read only after a panic).
-use vi_hle::hookguard::{guard, guard_or, guard_replaced};
-
 /// Patches the title's constant buffer uploads in the image at `base` to
 /// allocate on 256 bytes of the transient pool, if it is a build we have
-/// them for (`vi_game::hooks::Hooks::constant_alignments`): a table's
+/// them for (`larp_game::hooks::Hooks::constant_alignments`): a table's
 /// constant view in the fed graphics heap is then on 256 bytes of its card
 /// buffer, and bound where it is with no copy where no heap view reads it
-/// (`vi_gpu`'s `draw::table_constants`). Without them such a view is
+/// (`larp_gpu`'s `draw::table_constants`). Without them such a view is
 /// copied into the list's scratch memory there, as any view off 256 bytes
 /// is. Call before the title runs.
 pub fn constant_uploads(blake3_hex: &str, base: usize) {
-    let Some(hooks) = vi_game::hooks::hooks(blake3_hex).filter(|h| !h.constant_alignments.is_empty()) else {
+    let Some(hooks) = larp_game::hooks::hooks(blake3_hex).filter(|h| !h.constant_alignments.is_empty()) else {
         tracing::warn!("hook: none for this build (constant buffer uploads): tables' constant views are copied");
         return;
     };
@@ -31,7 +24,7 @@ pub fn constant_uploads(blake3_hex: &str, base: usize) {
         // `base`, and no title code runs yet; `mov r8d, 10h` becomes
         // `mov r8d, 100h`.
         .filter(|&&rva| match unsafe {
-            vi_loader::patch(base + rva, &[0x41, 0xB8, 0x10, 0, 0, 0], &[0x41, 0xB8, 0, 1, 0, 0])
+            larp_loader::patch(base + rva, &[0x41, 0xB8, 0x10, 0, 0, 0], &[0x41, 0xB8, 0, 1, 0, 0])
         } {
             Ok(()) => true,
             Err(e) => {
@@ -60,20 +53,20 @@ static WC_HEAP_FREE: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `xmem_extheap_alloc_vfn(allocator, size, align)`: the
 /// function as it was, then the pages of what it handed out are committed
-/// if the allocator is the write-combined heap's (`vi_gpu::wcdemand`).
+/// if the allocator is the write-combined heap's (`larp_gpu::wcdemand`).
 extern "system" fn wc_heap_alloc(allocator: u64, size: u64, align: u64) -> u64 {
     // SAFETY: the function as it was, with its arguments.
     let original: extern "system" fn(u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(WC_HEAP_ALLOC.load(Ordering::Acquire)) };
     let at = original(allocator, size, align);
-    guard("xmem_extheap_alloc_vfn", || vi_hle::wcdemand::allocated(allocator as usize, at as usize, size as usize));
+    larp_hle::wcdemand::allocated(allocator as usize, at as usize, size as usize);
     at
 }
 
 /// In place of `xmem_extheap_free_vfn(allocator, address)`: the pages only
 /// this allocation holds are given back, then the function as it was.
 extern "system" fn wc_heap_free(allocator: u64, at: u64) -> u64 {
-    guard("xmem_extheap_free_vfn", || vi_hle::wcdemand::freeing(allocator as usize, at as usize));
+    larp_hle::wcdemand::freeing(allocator as usize, at as usize);
     // SAFETY: the function as it was, with its arguments; its `rax` is passed back.
     let original: extern "system" fn(u64, u64) -> u64 =
         unsafe { std::mem::transmute(WC_HEAP_FREE.load(Ordering::Acquire)) };
@@ -81,27 +74,27 @@ extern "system" fn wc_heap_free(allocator: u64, at: u64) -> u64 {
 }
 
 /// Gives the title's write-combined heap and its alias pool room past the
-/// console's (`vi_game::hooks::Capacities`), in the image at `base`,
+/// console's (`larp_game::hooks::Capacities`), in the image at `base`,
 /// if it is a build we have them for. Both are sized for the console's
 /// memory, by the model the title sees, and the title stops at a break
 /// when its render targets do not fit: at the render sizes and quality
 /// options this host is given they do not (the pool's placer wanted 811
 /// and 1293 MiB of its 710; the heap had no range for a target of the
 /// output's size). Here neither size is memory: the heap is a reservation
-/// committed as the title allocates from it (`vi_gpu::wcdemand`), and
+/// committed as the title allocates from it (`larp_gpu::wcdemand`), and
 /// the pool's pages are a section never committed, its targets and buffers
-/// on the card only (`vi_gpu::regions`).
+/// on the card only (`larp_gpu::regions`).
 ///
 /// The pool's page numbers lie in a table in the image with room for 1 GiB
 /// of pages, so the table moves to memory of ours near the image and the
 /// four instructions that address it are aimed there; without that the
 /// pool keeps the console's size. Call before the title runs.
 pub fn capacities(blake3_hex: &str, base: usize) {
-    let Some(c) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.capacities.as_ref()) else {
+    let Some(c) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.capacities.as_ref()) else {
         tracing::warn!("hook: none for this build (capacities): the write-combined heap and the alias pool are the console's");
         return;
     };
-    vi_hle::title_wc_heap(base + c.wc_heap_allocator);
+    larp_hle::title_wc_heap(base + c.wc_heap_allocator);
     backbuffer_budget(c, base);
     // The heap committed as it is used: both entries hooked, or the heap
     // stays the title's own commit (at the size patched below).
@@ -120,7 +113,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
             // entries compared above, and no title code runs yet. The alloc's detour goes
             // first: alone it commits pages that are committed already.
             let placed = entries.iter().all(|&(name, f, hook, original)| {
-                match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+                match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
                     Ok(()) => true,
                     Err(e) => {
                         tracing::warn!("hook: {name} at title+{:#x} not placed: {e}", f.rva);
@@ -129,7 +122,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
                 }
             });
             if placed {
-                vi_hle::wcdemand::arm(base + c.wc_heap_allocator);
+                larp_hle::wcdemand::arm(base + c.wc_heap_allocator);
                 tracing::debug!("hook: write-combined heap reserved, committed as the title allocates from it");
             }
         }
@@ -141,7 +134,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         .wc_heap
         .iter()
         .filter(|&&(rva, size)| match unsafe {
-            vi_loader::patch(base + rva, &size.to_le_bytes(), &WC_HEAP.to_le_bytes())
+            larp_loader::patch(base + rva, &size.to_le_bytes(), &WC_HEAP.to_le_bytes())
         } {
             Ok(()) => true,
             Err(e) => {
@@ -155,7 +148,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         c.wc_heap.len()
     );
 
-    let table = match vi_loader::near_data(base + c.alias_page_table, ALIAS_PAGES as usize * 8) {
+    let table = match larp_loader::near_data(base + c.alias_page_table, ALIAS_PAGES as usize * 8) {
         Ok(table) => table,
         Err(e) => {
             tracing::warn!("hook: alias pool not enlarged: {e}");
@@ -174,7 +167,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
     let mut moved = 0;
     for &(rva, head) in &c.alias_page_table_uses {
         let done = match (lea(rva, head, image), lea(rva, head, table)) {
-            (Some(old), Some(new)) => unsafe { vi_loader::patch(base + rva, &old, &new) }.map_err(|e| e.to_string()),
+            (Some(old), Some(new)) => unsafe { larp_loader::patch(base + rva, &old, &new) }.map_err(|e| e.to_string()),
             _ => Err("the table of ours is out of reach".to_owned()),
         };
         if let Err(e) = done {
@@ -188,7 +181,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         for &(rva, head) in &c.alias_page_table_uses[..moved] {
             if let (Some(old), Some(new)) = (lea(rva, head, image), lea(rva, head, table)) {
                 // SAFETY: as above; the bytes written a moment ago.
-                let _ = unsafe { vi_loader::patch(base + rva, &new, &old) };
+                let _ = unsafe { larp_loader::patch(base + rva, &new, &old) };
             }
         }
         return;
@@ -202,7 +195,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
                 code[1..].copy_from_slice(&n.to_le_bytes());
                 code
             };
-            match unsafe { vi_loader::patch(base + rva, &code(count), &code(ALIAS_PAGES)) } {
+            match unsafe { larp_loader::patch(base + rva, &code(count), &code(ALIAS_PAGES)) } {
                 Ok(()) => true,
                 Err(e) => {
                     tracing::warn!("hook: alias pool page count at title+{rva:#x} not patched: {e}");
@@ -212,7 +205,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         })
         .count();
     if pages > 0 {
-        vi_hle::alias_pool_pages(ALIAS_PAGES as usize);
+        larp_hle::alias_pool_pages(ALIAS_PAGES as usize);
     }
     tracing::debug!(
         "hook: alias pool of {ALIAS_PAGES:#x} pages ({} MiB) in {pages} of {} console models' counts, its page table moved to {table:#x}",
@@ -222,123 +215,45 @@ pub fn capacities(blake3_hex: &str, base: usize) {
 }
 
 /// The budget of the block the title's back buffers are carved from, sized
-/// for this run's output where it is not 4K. `tex_backbuffers_create_q`
+/// for this run's output. `tex_backbuffers_create_q`
 /// (title+0x247AD10; once, from the render thread's device init) hands a
 /// budget by console class to an allocation hook, which takes one block of
 /// that size and carves every back buffer from it; the title then breaks
 /// unless under 2 MiB of the block is left. So the budget is the use
-/// rounded up to 2 MiB, not a most, and the stock Series X one (two 4K
-/// buffers) starts at no other output.
+/// rounded up to 2 MiB, not a most: the stock Series X one (two 4K
+/// buffers) starts at no other output, and the stock Series S one (a
+/// 1080p set and the UI plane's 4K set) not at 4K, where the UI plane is
+/// off (issue: Series S with the 4K output a Series X run saved asserted
+/// at title+0x247AF2D).
 ///
 /// The use here: two back buffers of the output's size and two of the UI
-/// plane's, which `vi_hle::settings` `ui_layout` turns on at 4K for every
-/// other output; each is this layer's own footprint of an RGBA8 target
-/// (`vi_gpu` `resource.rs` `footprint`: 64 KiB tiles of 128x128).
-/// 1920x1080 0x5200000, 2560x1440 0x5E00000, 1664x936 0x4E00000, 1280x720
-/// 0x4800000. Patched now where the run's size is known (the environment),
+/// plane's, which `larp_hle::settings` `ui_layout` turns on at 4K for every
+/// other output (at 4K: two back buffers only); each is this layer's own
+/// footprint of an RGBA8 target (`larp_gpu` `resource.rs` `footprint`:
+/// 64 KiB tiles of 128x128). 3840x2160 0x4000000, 1920x1080 0x5200000,
+/// 2560x1440 0x5E00000, 1664x936 0x4E00000, 1280x720 0x4800000. Patched now where the run's size is known (the environment),
 /// else at the title's first settings apply, which names it and comes
 /// before the device is made.
 // shortcut: two buffers a set (the title makes three with triple buffering
 // on) of four bytes a pixel, at the size asked for (the title takes the
 // nearest of its listed modes).
-fn backbuffer_budget(c: &vi_game::hooks::Capacities, base: usize) {
+fn backbuffer_budget(c: &larp_game::hooks::Capacities, base: usize) {
     let sites = c.backbuffer_budget;
-    if let Some((w, h)) = vi_hle::settings::output_size() {
+    if let Some((w, h)) = larp_hle::settings::output_size() {
         patch_backbuffer_budget(&sites, base, w, h);
     }
-    vi_hle::settings::on_output(move |w, h| patch_backbuffer_budget(&sites, base, w, h));
+    larp_hle::settings::on_output(move |w, h| patch_backbuffer_budget(&sites, base, w, h));
 }
 
-static FIRST_PERSON_SELECT: AtomicUsize = AtomicUsize::new(0);
-static FIRST_PERSON_STATE: AtomicUsize = AtomicUsize::new(0);
-static FIRST_PERSON_MODE_AT: AtomicUsize = AtomicUsize::new(0);
-
-/// At the entry of the title's camera selector, on its camera thread: the
-/// view mode is held at first person or given back
-/// (`vi_hle::firstperson`).
-extern "C" fn first_person_selecting() {
-    // SAFETY: the title's own accessor, which takes no arguments, called on the camera thread
-    // as the title calls it.
-    let state = unsafe { std::mem::transmute::<usize, extern "C" fn() -> usize>(FIRST_PERSON_STATE.load(Ordering::Acquire)) }();
-    if state != 0 {
-        // SAFETY: the live object whose view mode the title's own test reads.
-        unsafe { vi_hle::firstperson::selecting((state + FIRST_PERSON_MODE_AT.load(Ordering::Acquire)) as *mut u32) };
-    }
-}
-
-/// In place of the camera selector, whose arguments are not known: the
-/// flags and every register a caller may pass something in are kept over
-/// [`first_person_selecting`] (called with its shadow space, the stack on
-/// 16 bytes), then the selector as it was runs with them.
-#[unsafe(naked)]
-extern "C" fn first_person_select() {
-    core::arch::naked_asm!(
-        "pushfq",
-        "push rax",
-        "push rcx",
-        "push rdx",
-        "push r8",
-        "push r9",
-        "push r10",
-        "push r11",
-        "sub rsp, 0x88",
-        "movups [rsp + 0x20], xmm0",
-        "movups [rsp + 0x30], xmm1",
-        "movups [rsp + 0x40], xmm2",
-        "movups [rsp + 0x50], xmm3",
-        "movups [rsp + 0x60], xmm4",
-        "movups [rsp + 0x70], xmm5",
-        "call {selecting}",
-        "movups xmm0, [rsp + 0x20]",
-        "movups xmm1, [rsp + 0x30]",
-        "movups xmm2, [rsp + 0x40]",
-        "movups xmm3, [rsp + 0x50]",
-        "movups xmm4, [rsp + 0x60]",
-        "movups xmm5, [rsp + 0x70]",
-        "add rsp, 0x88",
-        "pop r11",
-        "pop r10",
-        "pop r9",
-        "pop r8",
-        "pop rdx",
-        "pop rcx",
-        "pop rax",
-        "popfq",
-        "jmp qword ptr [rip + {original}]",
-        selecting = sym first_person_selecting,
-        original = sym FIRST_PERSON_SELECT,
-    )
-}
-
-/// Detours the title's camera selector in the image at `base`, if it is a
-/// build we have it for: the `first_person` option (the settings file, the
-/// menu's row, F6) then switches the title's first-person view. Call
-/// before the title runs.
-pub fn first_person(blake3_hex: &str, base: usize) {
-    let Some(p) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.first_person.as_ref()) else {
-        tracing::warn!("hook: none for this build (camera selector): the first-person option does nothing");
-        return;
-    };
-    FIRST_PERSON_STATE.store(base + p.view_state, Ordering::Release);
-    FIRST_PERSON_MODE_AT.store(p.view_mode_at, Ordering::Release);
-    let f = &p.select;
-    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
-    // code runs yet; the hook keeps the selector's registers and stack.
-    match unsafe {
-        vi_loader::detour(base + f.rva, f.entry, f.rip_relative, first_person_select as *const () as usize, &FIRST_PERSON_SELECT)
-    } {
-        Ok(()) => tracing::debug!("hook: the camera selector at title+{:#x} (first-person view, F6 or the menu)", f.rva),
-        Err(e) => tracing::warn!("hook: the camera selector at title+{:#x} not placed: {e}; the first-person option does nothing", f.rva),
-    }
-}
-
-/// The budget for a `w` x `h` output, or `None` at 4K (the stock).
-pub(crate) fn backbuffer_budget_for(w: u32, h: u32) -> Option<u32> {
-    if (w, h) == (3840, 2160) || w == 0 || h == 0 {
+/// The budget for a `w` x `h` output (`None` before the size is known).
+fn backbuffer_budget_for(w: u32, h: u32) -> Option<u32> {
+    if w == 0 || h == 0 {
         return None;
     }
     let surface = |w: u32, h: u32| u64::from(w.div_ceil(128)) * u64::from(h.div_ceil(128)) * 0x10000;
-    u32::try_from((2 * surface(3840, 2160) + 2 * surface(w, h)).next_multiple_of(0x20_0000)).ok()
+    // At 4K `ui_layout` turns the UI plane off: the output's set only.
+    let ui_plane = if (w, h) == (3840, 2160) { 0 } else { 2 * surface(3840, 2160) };
+    u32::try_from((ui_plane + 2 * surface(w, h)).next_multiple_of(0x20_0000)).ok()
 }
 
 /// The back-buffer block's budget patched for a `w` x `h` output, once a run.
@@ -358,7 +273,7 @@ fn patch_backbuffer_budget(sites: &[(usize, u8, u32); 2], base: usize, w: u32, h
         // SAFETY: the table is for this exact image, mapped at `base`; the
         // stock bytes are compared before the write; the back buffers'
         // creation, the only code that runs these, has not run yet.
-        match unsafe { vi_loader::patch(base + rva, &code(stock), &code(size)) } {
+        match unsafe { larp_loader::patch(base + rva, &code(stock), &code(size)) } {
             Ok(()) => patched += 1,
             Err(e) => tracing::warn!("hook: back-buffer budget at title+{rva:#x} not patched: {e}"),
         }
@@ -374,11 +289,11 @@ static VERTEX_FILLS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 static WINDOW_GLOBALS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 
 /// The pager's windows as the title's globals hold them now.
-fn pager_windows() -> vi_hle::streamed::Windows {
+fn pager_windows() -> larp_hle::streamed::Windows {
     // SAFETY: the title's globals, eight bytes each, in its mapped image
     // (their addresses were stored before any detour could run).
     let read = |i: usize| unsafe { (WINDOW_GLOBALS[i].load(Ordering::Relaxed) as *const usize).read_volatile() };
-    vi_hle::streamed::Windows { cpu: read(0), size: read(1), gpu: read(2) }
+    larp_hle::streamed::Windows { cpu: read(0), size: read(1), gpu: read(2) }
 }
 
 /// The physical chunks of a resource map as the title lays it out: counts
@@ -403,19 +318,16 @@ unsafe fn physical_chunks(map: *const u8) -> Vec<(usize, usize)> {
 }
 
 /// In place of `xmem_pager_writeback_ranges_if_unaliased_q(map)`, with the
-/// layer's allocator in the pager's place (`vi_gpu::pager`): the map's
+/// layer's allocator in the pager's place (`larp_gpu::pager`): the map's
 /// physical chunks are final. The title's function does nothing else on a
 /// console with a GPU, and with the pager's windows one it writes the
 /// chunks' cache lines back, which is the console's concern and not the
 /// host's. It has no result (what it leaves in the register is the window's
 /// address or its loop's counter).
 extern "system" fn chunks_placed(map: *const u8) {
-    // The title's own function does nothing on the host: on a panic, nothing is made final.
-    guard("xmem_pager_writeback_ranges_if_unaliased_q", || {
-        // SAFETY: the map the title passed, alive for this call.
-        let chunks = unsafe { physical_chunks(map) };
-        vi_hle::streamed::placed(pager_windows(), &chunks);
-    })
+    // SAFETY: the map the title passed, alive for this call.
+    let chunks = unsafe { physical_chunks(map) };
+    larp_hle::streamed::placed(pager_windows(), &chunks);
 }
 
 /// In place of `xmem_stream_free_single_chunk_q(address, size,
@@ -427,14 +339,12 @@ extern "system" fn chunk_released(address: u64, size: u64, is_physical: u64) -> 
         unsafe { std::mem::transmute(RELEASE.load(Ordering::Acquire)) };
     // A byte, in the low byte of its register.
     if is_physical & 0xff != 0 {
-        guard("xmem_stream_free_single_chunk_q", || {
-            vi_hle::streamed::released(
-                pager_windows(),
-                address as usize,
-                size as usize,
-                vi_hle::streamed::Release::Chunk,
-            )
-        });
+        larp_hle::streamed::released(
+            pager_windows(),
+            address as usize,
+            size as usize,
+            larp_hle::streamed::Release::Chunk,
+        );
     }
     original(address, size, is_physical)
 }
@@ -448,23 +358,21 @@ extern "system" fn map_released(manager: usize, map: *const u8) -> u64 {
     // SAFETY: as above, two arguments.
     let original: extern "system" fn(usize, *const u8) -> u64 =
         unsafe { std::mem::transmute(RELEASE_MAP.load(Ordering::Acquire)) };
-    guard("xmem_resource_map_release_q", || {
-        // SAFETY: the map the title passed, alive for this call.
-        let (whole, chunks) = unsafe { (map.add(2).cast::<u16>().read_unaligned() != 0, physical_chunks(map)) };
-        let windows = pager_windows();
-        for (address, size) in chunks {
-            if address != 0 && (whole || size < 0x801) {
-                vi_hle::streamed::released(windows, address, size, vi_hle::streamed::Release::InMap);
-            }
+    // SAFETY: the map the title passed, alive for this call.
+    let (whole, chunks) = unsafe { (map.add(2).cast::<u16>().read_unaligned() != 0, physical_chunks(map)) };
+    let windows = pager_windows();
+    for (address, size) in chunks {
+        if address != 0 && (whole || size < 0x801) {
+            larp_hle::streamed::released(windows, address, size, larp_hle::streamed::Release::InMap);
         }
-    });
+    }
     original(manager, map)
 }
 
 /// In place of one of the three functions that write the vertices of a
 /// vertex-buffer editor copy (`fn(owner, ...)`): the function itself, then
 /// the bytes of the vertex buffer of the copy the owner now shows are final
-/// (`vi_gpu::streamed::filled`). The buffer has no resource of the API
+/// (`larp_gpu::streamed::filled`). The buffer has no resource of the API
 /// (bind 9: `gbuf_wants_d3d_resource` is false), so its range is read from
 /// the title's buffer object.
 fn vertex_copy_filled<const N: usize>(owner: u64, b: u64, c: u64, d: u64) -> u64 {
@@ -473,22 +381,20 @@ fn vertex_copy_filled<const N: usize>(owner: u64, b: u64, c: u64, d: u64) -> u64
     let original: extern "system" fn(u64, u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(VERTEX_FILLS[N].load(Ordering::Acquire)) };
     let result = original(owner, b, c, d);
-    guard("gbuf_vertex_copy_fill", || {
-        // SAFETY: the owner the title passed, alive for this call: its current
-        // copy at +32 (null if none was made), the copy's vertex buffer object
-        // at +32 (null if its creation failed), which the copy keeps alive.
-        let (memory, len) = unsafe {
-            let copy = (owner as *const u8).add(32).cast::<usize>().read_unaligned();
-            let buffer = if copy == 0 { 0 } else { (copy as *const u8).add(32).cast::<usize>().read_unaligned() };
-            if buffer == 0 {
-                (0, 0)
-            } else {
-                let buffer = resource_at(buffer as *const u8);
-                (buffer.memory, buffer.len)
-            }
-        };
-        vi_hle::streamed::filled(pager_windows(), memory, len);
-    });
+    // SAFETY: the owner the title passed, alive for this call: its current
+    // copy at +32 (null if none was made), the copy's vertex buffer object
+    // at +32 (null if its creation failed), which the copy keeps alive.
+    let (memory, len) = unsafe {
+        let copy = (owner as *const u8).add(32).cast::<usize>().read_unaligned();
+        let buffer = if copy == 0 { 0 } else { (copy as *const u8).add(32).cast::<usize>().read_unaligned() };
+        if buffer == 0 {
+            (0, 0)
+        } else {
+            let buffer = resource_at(buffer as *const u8);
+            (buffer.memory, buffer.len)
+        }
+    };
+    larp_hle::streamed::filled(pager_windows(), memory, len);
     result
 }
 
@@ -506,10 +412,10 @@ extern "system" fn vertex_copy_filled_2(owner: u64, b: u64, c: u64, d: u64) -> u
 
 /// Detours the streaming pager's placement and releases of chunks in the
 /// image at `base`, if it is a build we have them for: what they say makes
-/// physical chunks final for the host copies (`vi_gpu::streamed`).
+/// physical chunks final for the host copies (`larp_gpu::streamed`).
 /// Call before the title runs.
 pub fn streamed_final(blake3_hex: &str, base: usize) {
-    let Some(chunks) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.streamed) else {
+    let Some(chunks) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.streamed) else {
         tracing::warn!("hook: none for this build (streamed chunks): no streamed chunk is final");
         return;
     };
@@ -517,7 +423,7 @@ pub fn streamed_final(blake3_hex: &str, base: usize) {
         slot.store(base + rva, Ordering::Relaxed);
     }
     // The vertex copies' fills: without them a vertex copy's piece keeps
-    // the bytes it had when it was made (`vi_gpu::pieces::filled`).
+    // the bytes it had when it was made (`larp_gpu::pieces::filled`).
     let fills = [
         ("gbuf_vertex_copy_fill_q", vertex_copy_filled_0 as *const () as usize),
         ("gbuf_vertex_copy_fill_from_editor_q", vertex_copy_filled_1 as *const () as usize),
@@ -526,7 +432,7 @@ pub fn streamed_final(blake3_hex: &str, base: usize) {
     for (((name, hook), f), original) in fills.into_iter().zip(&chunks.vertex_copy_fills).zip(&VERTEX_FILLS) {
         // SAFETY: the table is for this exact image (its hash), mapped at
         // `base`, and no title code runs yet.
-        match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} (streamed chunks)", f.rva),
             Err(e) => tracing::warn!(
                 "hook: {name} at title+{:#x} not placed: {e}; vertex copies it fills keep the bytes \
@@ -544,7 +450,7 @@ pub fn streamed_final(blake3_hex: &str, base: usize) {
     for (name, f, hook, original) in detours {
         // SAFETY: the table is for this exact image (its hash), mapped at
         // `base`, and no title code runs yet.
-        match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} (streamed chunks)", f.rva),
             Err(e) => {
                 tracing::warn!(
@@ -559,7 +465,7 @@ pub fn streamed_final(blake3_hex: &str, base: usize) {
     let f = &chunks.place;
     // SAFETY: as above; the function is replaced for good (its entry is
     // compared first).
-    match unsafe { vi_loader::replace(base + f.rva, f.entry, chunks_placed as *const () as usize) } {
+    match unsafe { larp_loader::replace(base + f.rva, f.entry, chunks_placed as *const () as usize) } {
         Ok(()) => tracing::debug!(
             "hook: xmem_pager_writeback_ranges_if_unaliased_q at title+{:#x} replaced (streamed chunks)",
             f.rva
@@ -587,22 +493,12 @@ struct PagerGlobals {
     window_b: usize,
     prereserved: usize,
     prereserved_size: usize,
-    readback: vi_game::hooks::ReadbackCalls,
+    readback: larp_game::hooks::ReadbackCalls,
     base: usize,
 }
 
-/// Set before the replacements are placed (`stream_pager`), so never `None`
-/// where they run; `None` is said once and the caller answers as the title's
-/// failure would.
-fn pager_globals() -> Option<&'static PagerGlobals> {
-    let g = PAGER_GLOBALS.get();
-    if g.is_none() {
-        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !SAID.swap(true, Ordering::Relaxed) {
-            tracing::error!("hook: the pager's replacements ran before their globals were set (stream pager)");
-        }
-    }
-    g
+fn pager_globals() -> &'static PagerGlobals {
+    PAGER_GLOBALS.get().expect("set before the replacements are placed")
 }
 
 /// In place of `xmem_pager_init(window_size, pool_size)`: the arena of the
@@ -610,16 +506,11 @@ fn pager_globals() -> Option<&'static PagerGlobals> {
 /// overrides the argument as in the title's code), in the title's window's
 /// address range (XMem flags 0x21: from 4 GiB to 2^40), published as both
 /// windows; no pool, no pool view, no queue. Beside it, by the same call,
-/// the range of the pieces' addresses (`vi_gpu::pieces`), of the
+/// the range of the pieces' addresses (`larp_gpu::pieces`), of the
 /// same size: reserved, never backed. 0 if the windows are set already, or
 /// the arena cannot be reserved (said).
-extern "system" fn pager_init(window_size: u64, pool_size: u64) -> u64 {
-    // Replaced whole: no title behaviour to fall back to.
-    guard_replaced("xmem_pager_init", || pager_init_body(window_size, pool_size))
-}
-
-fn pager_init_body(window_size: u64, _pool_size: u64) -> u64 {
-    let Some(g) = pager_globals() else { return 0 };
+extern "system" fn pager_init(window_size: u64, _pool_size: u64) -> u64 {
+    let g = pager_globals();
     // SAFETY: the title's globals, eight bytes each, in its mapped image.
     let read = |at: usize| unsafe { (at as *const u64).read_volatile() };
     if read(g.window_a) != 0 {
@@ -630,18 +521,18 @@ fn pager_init_body(window_size: u64, _pool_size: u64) -> u64 {
     const MEM_RESERVE: u32 = 0x2000;
     const PAGE_READWRITE: u32 = 4;
     let arena =
-        vi_hle::modules::xmem::XMemVirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE, 0x21, PAGE_READWRITE);
+        larp_hle::modules::xmem::XMemVirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE, 0x21, PAGE_READWRITE);
     if arena.is_null() {
-        vi_hle::pager::not_reserved(size);
+        larp_hle::pager::not_reserved(size);
         return 0;
     }
-    vi_hle::pager::open(arena as usize, size);
+    larp_hle::pager::open(arena as usize, size);
     let pieces =
-        vi_hle::modules::xmem::XMemVirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE, 0x21, PAGE_READWRITE);
+        larp_hle::modules::xmem::XMemVirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE, 0x21, PAGE_READWRITE);
     if pieces.is_null() {
-        vi_hle::pieces::not_reserved(size);
+        larp_hle::pieces::not_reserved(size);
     } else {
-        vi_hle::pieces::open(pieces as usize, size);
+        larp_hle::pieces::open(pieces as usize, size);
     }
     // SAFETY: the title's globals, as above; no title thread reads them
     // before the init returns.
@@ -656,13 +547,13 @@ fn pager_init_body(window_size: u64, _pool_size: u64) -> u64 {
 /// In place of `xmem_pager_alloc_resource_map(cmds, map)`.
 extern "system" fn pager_alloc_map(_cmds: usize, map: *mut u8) -> u64 {
     // SAFETY: the title's resource map, alive for the call.
-    guard_replaced("xmem_pager_alloc_resource_map", || u64::from(unsafe { vi_hle::pager::alloc_map(map) }))
+    u64::from(unsafe { larp_hle::pager::alloc_map(map) })
 }
 
 /// In place of `xmem_pager_free_resource_map(cmds, map)`.
 extern "system" fn pager_free_map(_cmds: usize, map: *mut u8) {
     // SAFETY: as above.
-    guard_replaced("xmem_pager_free_resource_map", || unsafe { vi_hle::pager::free_map(map) })
+    unsafe { larp_hle::pager::free_map(map) }
 }
 
 /// In place of `xmem_pager_span_encode(address, size)`: no span of pool
@@ -689,10 +580,8 @@ extern "system" fn pager_span_encode(_address: u64, _size: u64) -> u64 {
 /// +0xC the stride (low 12 bits), +0xE the bind flags, +0x10 the memory
 /// flags, +0x18 the memory, +0x20 the resource, +0x30 the attribute list,
 /// +0x38 its descriptor, whose byte +0xC (+0x44) holds the flags.
-// Not wrapped as a whole: it calls the title's functions between its own
-// steps; only the layer's own calls in it are (`crate::copyback`).
 extern "system" fn readback_dest(item: *mut u8) -> u64 {
-    let Some(g) = pager_globals() else { return 0 };
+    let g = pager_globals();
     let calls = &g.readback;
     let at = |rva: usize| g.base + rva;
     // SAFETY: the title's functions at their offsets in this build, with
@@ -743,8 +632,7 @@ extern "system" fn readback_dest(item: *mut u8) -> u64 {
         // plain layout: swizzle mode (byte 8) 0 and flags byte 0xC without
         // 0x10, which would force a tiled mode (`tex_desc_to_d3d_desc`).
         let resource = texture.add(0x20).cast::<usize>().read_unaligned();
-        // A panic in the test: the title's own path below.
-        if guard("xmem_readback_item_alloc_dest_q (card-written test)", || crate::copyback::card_written(resource)) {
+        if crate::copyback::card_written(resource) {
             let mut block = [0u64; 4];
             let b = block.as_mut_ptr().cast::<u8>();
             std::ptr::copy_nonoverlapping(item.add(8).cast_const(), b, 14);
@@ -755,9 +643,7 @@ extern "system" fn readback_dest(item: *mut u8) -> u64 {
             b.add(0x1C).write(item.add(0x48).read());
             let layout = getter(b);
             set_getter(item, layout);
-            return guard_replaced("xmem_readback_item_alloc_dest_q (the layer's block)", || {
-                crate::copyback::item_block(item as usize, resource, layout)
-            });
+            return crate::copyback::item_block(item as usize, resource, layout);
         }
         // The getter's block: the texture's descriptor (its first 14
         // bytes), the memory flags' low two bits, the item's mip (eight
@@ -794,16 +680,16 @@ extern "system" fn readback_dest(item: *mut u8) -> u64 {
 }
 
 /// Replaces the streaming pager's entry points in the image at `base` with
-/// the layer's allocator (`vi_gpu::pager`). All or none: every entry
+/// the layer's allocator (`larp_gpu::pager`). All or none: every entry
 /// is compared before the first is written. The layer serves streamed
 /// memory only through the allocator, so a build with no table, or an
 /// image whose entries are not the code the table names, is an error that
 /// stops the run. Call before the title runs, and before
 /// [`streamed_final`], which follows it.
-/// `budget`: the pool budget the launch asked for in the title's place, in
-/// bytes (`vi_gpu::pager`, `lower_budget`).
+/// `budget`: the category-scaling target the launch asked for, in bytes
+/// (`larp_gpu::pager`). The native total pool is preserved for required loads.
 pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Result<(), String> {
-    let Some(p) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.stream_pager) else {
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.stream_pager) else {
         return Err("no table of the streaming pager's entry points for this build (stream pager): the layer serves \
                     streamed memory only through its allocator in the pager's place"
             .into());
@@ -835,8 +721,8 @@ pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Resul
         readback: p.readback_calls,
         base,
     });
-    vi_hle::pager::install(
-        vi_hle::pager::Title {
+    larp_hle::pager::install(
+        larp_hle::pager::Title {
             lock: base + p.lock,
             lock_fn: base + p.lock_fn,
             unlock_fn: base + p.unlock_fn,
@@ -846,26 +732,18 @@ pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Resul
             peak: base + p.peak,
             categories: base + p.categories,
         },
-        vi_hle::modules::dstorage::destination_in_flight,
+        larp_hle::modules::dstorage::destination_in_flight,
         budget,
     );
     for (name, f, hook) in replacements {
         // SAFETY: the table is for this exact image (its hash), mapped at
         // `base`, its entries compared above, and no title code runs yet.
-        match unsafe { vi_loader::replace(base + f.rva, f.entry, hook) } {
+        match unsafe { larp_loader::replace(base + f.rva, f.entry, hook) } {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} replaced (stream pager)", f.rva),
             // With some replaced and not all, hand-outs and releases would
-            // go to two allocators: an error that stops the run before the
-            // title starts (it was a panic here).
-            Err(e) => {
-                let text = format!(
-                    "{name} at title+{:#x} not replaced after its entry was compared: {e}; the pager would be half \
-                     replaced (stream pager)",
-                    f.rva
-                );
-                tracing::error!("hook: {text}");
-                return Err(text);
-            }
+            // go to two allocators.
+            Err(e) => panic!("{name} at title+{:#x} not replaced after its entry was compared: {e}; the pager would be \
+                              half replaced", f.rva),
         }
     }
     Ok(())
@@ -880,24 +758,17 @@ static PHASE_NAMES: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std
 
 /// In place of the title's call of a render phase: the same call, with the
 /// phase named to the layer for as long as it records
-/// (`vi_hle::cardzones::title_records`), and a zone on this thread.
+/// (`larp_hle::cardzones::title_records`), and a zone on this thread.
 extern "system" fn phase_invoke(phase: usize) -> u64 {
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize) -> u64 = unsafe { std::mem::transmute(PHASE_INVOKE.load(Ordering::Acquire)) };
-    let named = guard("frame_render_phase_invoke", || {
-        // SAFETY: the title's record of the phase, which it is about to read.
-        let id = unsafe { ((phase + PHASE_ID.load(Ordering::Relaxed)) as *const u32).read_unaligned() };
-        let names = PHASE_NAMES.get().and_then(|names| names.get(id as usize)).copied();
-        let zone = vi_tracy::Zone::named(names.map_or("title records a phase", |n| n.1));
-        let before = vi_hle::cardzones::title_records(names.map(|n| n.0));
-        Some((zone, before))
-    });
+    // SAFETY: the title's record of the phase, which it is about to read.
+    let id = unsafe { ((phase + PHASE_ID.load(Ordering::Relaxed)) as *const u32).read_unaligned() };
+    let names = PHASE_NAMES.get().and_then(|names| names.get(id as usize)).copied();
+    let _zone = larp_tracy::Zone::named(names.map_or("title records a phase", |n| n.1));
+    let before = larp_hle::cardzones::title_records(names.map(|n| n.0));
     let result = original(phase);
-    if let Some((_zone, before)) = named {
-        guard("frame_render_phase_invoke", || {
-            vi_hle::cardzones::title_records(before);
-        });
-    }
+    larp_hle::cardzones::title_records(before);
     result
 }
 
@@ -906,11 +777,11 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
 /// so the zones of the card's time are grouped by the phase whose work
 /// they are. Call before the title runs.
 pub fn render_phases(blake3_hex: &str, base: usize) {
-    if !vi_tracy::ON {
+    if !larp_tracy::ON {
         return;
     }
     const WITHOUT: &str = "the zones of the card's time are not grouped by the title's phases";
-    let Some(phases) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.render_phases) else {
+    let Some(phases) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.render_phases) else {
         tracing::warn!("hook: none for this build (render phases): {WITHOUT}");
         return;
     };
@@ -930,7 +801,7 @@ pub fn render_phases(blake3_hex: &str, base: usize) {
     let f = phases.invoke;
     // SAFETY: the table is for this exact image (its hash), mapped at
     // `base`, and no title code runs yet.
-    match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, phase_invoke as *const () as usize, &PHASE_INVOKE) } {
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, phase_invoke as *const () as usize, &PHASE_INVOKE) } {
         Ok(()) => tracing::debug!("hook: frame_render_phase_invoke at title+{:#x} (render phases)", f.rva),
         Err(e) => tracing::warn!("hook: frame_render_phase_invoke at title+{:#x} not placed: {e}; {WITHOUT} (render phases)", f.rva),
     }
@@ -942,12 +813,12 @@ static PHASES_CREATE: AtomicUsize = AtomicUsize::new(0);
 /// In place of `frame_render_phases_create()`: the function, which ends
 /// with the title's own wait for all its pipeline jobs, then the layer's
 /// wait for the host pipelines of what it created
-/// (`vi_gpu::pipeline`, `make::wait_until_all_made`).
+/// (`larp_gpu::pipeline`, `make::wait_until_all_made`).
 extern "system" fn phases_created() -> u64 {
     // SAFETY: the function as it was; it takes no argument.
     let original: extern "system" fn() -> u64 = unsafe { std::mem::transmute(PHASES_CREATE.load(Ordering::Acquire)) };
     let result = original();
-    guard("frame_render_phases_create", vi_hle::modules::d3d12x::wait_until_all_made);
+    larp_hle::modules::d3d12x::wait_until_all_made();
     result
 }
 
@@ -957,13 +828,13 @@ extern "system" fn phases_created() -> u64 {
 /// are made. Call before the title runs.
 pub fn render_phases_create(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "a first run's world starts while its pipelines are still being made";
-    let Some(f) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.render_phases_create) else {
+    let Some(f) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.render_phases_create) else {
         tracing::warn!("hook: none for this build (frame_render_phases_create): {WITHOUT}");
         return;
     };
     // SAFETY: the table is for this exact image (its hash), mapped at
     // `base`, and no title code runs yet.
-    match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, phases_created as *const () as usize, &PHASES_CREATE) } {
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, phases_created as *const () as usize, &PHASES_CREATE) } {
         Ok(()) => tracing::debug!("hook: frame_render_phases_create at title+{:#x} (held until every pipeline is made)", f.rva),
         Err(e) => tracing::warn!("hook: frame_render_phases_create at title+{:#x} not placed: {e}; {WITHOUT}", f.rva),
     }
@@ -974,13 +845,13 @@ static INGAME_TICK: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `frame_game_state_ingame_tick_q(state)`: the function,
 /// between the driver's sleep with the start of a frame's simulation and
-/// that simulation's end (`vi_gpu::reflex`).
+/// that simulation's end (`larp_gpu::reflex`).
 extern "system" fn ingame_ticking(state: usize) -> usize {
     // SAFETY: the function as it was; its caller passes the state alone.
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(INGAME_TICK.load(Ordering::Acquire)) };
-    guard("frame_game_state_ingame_tick_q", vi_hle::reflex::tick_begin);
+    larp_hle::reflex::tick_begin();
     let result = original(state);
-    guard("frame_game_state_ingame_tick_q", vi_hle::reflex::tick_end);
+    larp_hle::reflex::tick_end();
     result
 }
 
@@ -989,16 +860,14 @@ static POST_FRAME_TOKEN: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `frame_post_frame_token(token)`, which the render thread
 /// calls as it begins a frame: the frame takes its number
-/// (`vi_gpu::reflex`), a change of upscaler not yet taken asks for the
-/// title's frame reset (`vi_gpu::dlss` `render_frame_begins`), then
+/// (`larp_gpu::reflex`), a change of upscaler not yet taken asks for the
+/// title's frame reset (`larp_gpu::dlss` `render_frame_begins`), then
 /// the function, which posts the item the submit thread runs.
 extern "system" fn frame_token_posting(token: u64) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(POST_FRAME_TOKEN.load(Ordering::Acquire)) };
-    guard("frame_post_frame_token", || {
-        vi_hle::reflex::frame_posted(token);
-        vi_hle::dlss::render_frame_begins();
-    });
+    larp_hle::reflex::frame_posted(token);
+    larp_hle::dlss::render_frame_begins();
     original(token)
 }
 
@@ -1010,7 +879,7 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
 /// (the third place, the frame heaps' flip, is a heap event's hook). Call
 /// before the title runs.
 pub fn reflex(blake3_hex: &str, base: usize) {
-    let hooks = vi_game::hooks::hooks(blake3_hex);
+    let hooks = larp_game::hooks::hooks(blake3_hex);
     const NO_TICK: &str = "Reflex's markers have no simulation and its sleep is not called";
     const NO_POST: &str = "no present carries its tick's frame number, and a change of upscaler waits for the next start";
     let places = [
@@ -1024,152 +893,16 @@ pub fn reflex(blake3_hex: &str, base: usize) {
         };
         // SAFETY: the table is for this exact image (its hash), mapped at
         // `base`, and no title code runs yet.
-        match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, replacement, original) } {
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, replacement, original) } {
             Ok(()) => {
                 tracing::debug!("hook: {name} at title+{:#x} (Reflex)", f.rva);
                 if std::ptr::eq(original, &POST_FRAME_TOKEN) {
-                    vi_hle::dlss::render_thread_hooked();
+                    larp_hle::dlss::render_thread_hooked();
                 }
             }
             Err(e) => tracing::warn!("hook: {name} at title+{:#x} not placed: {e}; {without}", f.rva),
         }
     }
-    frame_ahead(blake3_hex, base);
-}
-
-// `VI_FRAME_AHEAD` (`vi_gpu::queue::ahead`, here `vi_hle::ahead`): the
-// render thread's frame-end wait. Offsets in the image of the one build the
-// bytes below are checked against; nothing is placed unless the switch is
-// set, the build is known and every byte matches.
-
-/// The loop around the wait's call in `Frame_WaitPrevFrameFence`
-/// (0x142474740), from 0x142474799, ending in the call itself.
-const AHEAD_LOOP: usize = 0x0247_4799;
-const AHEAD_LOOP_BYTES: [u8; 22] = [
-    0x89, 0xf8, // mov eax, edi
-    0x83, 0xe0, 0x01, // and eax, 1
-    0x48, 0x8b, 0x0c, 0xc3, // mov rcx, [rbx+rax*8]
-    0x48, 0x83, 0xf9, 0xff, // cmp rcx, -1
-    0x74, 0x07, // jz +7
-    0xb2, 0x01, // mov dl, 1
-    0xe8, 0xa1, 0xc2, 0xb3, 0x02, // call Gfx_FenceWaitTagged
-];
-/// `call Gfx_FenceWaitTagged` (0x144fb0a50) at 0x1424747aa.
-const AHEAD_WAIT_CALL: usize = 0x0247_47aa;
-const AHEAD_WAIT_CALL_BYTES: [u8; 5] = [0xe8, 0xa1, 0xc2, 0xb3, 0x02];
-const AHEAD_WAIT: usize = 0x04fb_0a50;
-/// `Gfx_FenceWaitTagged`'s entry: `mov rax, rcx; mov r8d, edx`.
-const AHEAD_WAIT_PROLOGUE: [u8; 6] = [0x48, 0x89, 0xc8, 0x41, 0x89, 0xd0];
-/// `Frame_RenderEndOfFrame`'s call of `Frame_WaitPrevFrameFence`:
-/// `mov rcx, [rsi]; call 0x142474740; mov r15d, 1`, from 0x1424848bd.
-const AHEAD_ARM_FROM: usize = 0x0248_48bd;
-const AHEAD_ARM_BYTES: [u8; 14] = [0x48, 0x8B, 0x0E, 0xE8, 0x7B, 0xFE, 0xFE, 0xFF, 0x41, 0xBF, 0x01, 0x00, 0x00, 0x00];
-const AHEAD_FRAME_WAIT: usize = 0x0247_4740;
-/// `Gfx_FenceIsComplete` (0x144dad000), the title's fence polls: `mov rax,
-/// rcx; mov rdx, rcx`.
-const AHEAD_POLL: usize = 0x04da_d000;
-const AHEAD_POLL_PROLOGUE: [u8; 6] = [0x48, 0x89, 0xc8, 0x48, 0x89, 0xca];
-
-/// The image the frame-ahead hooks are in.
-static AHEAD_BASE: AtomicUsize = AtomicUsize::new(0);
-
-/// In place of the call of `Gfx_FenceWaitTagged(value, 1)` in the frame-end
-/// loop: met early (`1` at the release point), else the title's wait.
-extern "system" fn ahead_frame_end_wait(value: u64, flag: u32) -> u64 {
-    let early = guard("Frame_WaitPrevFrameFence (VI_FRAME_AHEAD)", || vi_hle::ahead::frame_end(value));
-    let result = if early {
-        0
-    } else {
-        // SAFETY: the title's function at the address its call named (bytes
-        // checked at the install), called as the title called it.
-        let original: extern "system" fn(u64, u32) -> u64 =
-            unsafe { std::mem::transmute(AHEAD_BASE.load(Ordering::Acquire) + AHEAD_WAIT) };
-        vi_hle::ahead::our_wait(true);
-        let result = original(value, flag);
-        vi_hle::ahead::our_wait(false);
-        result
-    };
-    guard("Frame_WaitPrevFrameFence (VI_FRAME_AHEAD)", || vi_hle::ahead::frame_end_returned(value, early));
-    result
-}
-
-/// Before `Frame_RenderEndOfFrame` calls `Frame_WaitPrevFrameFence(rcx)`:
-/// the frame end that may be met early.
-unsafe extern "C" fn ahead_armed(regs: *mut vi_loader::callhook::Regs) {
-    // SAFETY: the thunk's saved registers.
-    let param = unsafe { (*regs).rcx };
-    guard("Frame_RenderEndOfFrame (VI_FRAME_AHEAD)", || vi_hle::ahead::armed(param));
-}
-
-/// At `Gfx_FenceWaitTagged`'s entry: a wait other than the frame end's.
-unsafe extern "C" fn ahead_other_wait(regs: *mut vi_loader::callhook::Regs) {
-    // SAFETY: the thunk's saved registers.
-    let tagged = unsafe { (*regs).rcx };
-    guard("Gfx_FenceWaitTagged (VI_FRAME_AHEAD)", || vi_hle::ahead::other_read(0, tagged));
-}
-
-/// At `Gfx_FenceIsComplete`'s entry: a poll of a fence value.
-unsafe extern "C" fn ahead_other_poll(regs: *mut vi_loader::callhook::Regs) {
-    // SAFETY: the thunk's saved registers.
-    let tagged = unsafe { (*regs).rcx };
-    guard("Gfx_FenceIsComplete (VI_FRAME_AHEAD)", || vi_hle::ahead::other_read(1, tagged));
-}
-
-/// With `VI_FRAME_AHEAD` set: hooks the render thread's frame-end wait
-/// (its call replaced, its one caller from the frame end armed) and, to
-/// count the title's other reads of its present fence, the entries of the
-/// fence wait and the fence poll. Each place's bytes are checked first; the
-/// frame-end pair goes in together or `1` releases nothing. Call before the
-/// title runs.
-fn frame_ahead(blake3_hex: &str, base: usize) {
-    if !vi_hle::ahead::on() {
-        return;
-    }
-    if vi_game::hooks::hooks(blake3_hex).is_none() {
-        tracing::warn!("frame ahead (VI_FRAME_AHEAD): not a build known here; nothing placed");
-        vi_hle::ahead::frame_end_hooked(false);
-        return;
-    }
-    // SAFETY: the known build's image, mapped at `base` (its hash checked),
-    // read before any title code runs.
-    let holds = |at: usize, expected: &[u8]| unsafe { std::slice::from_raw_parts((base + at) as *const u8, expected.len()) } == expected;
-    AHEAD_BASE.store(base, Ordering::Release);
-    vi_hle::ahead::image(base);
-    // The two counting hooks first: the frame end's own call of the wait
-    // then goes through the wait's entry too (told apart by `our_wait`).
-    for (name, at, prologue, routine) in [
-        ("Gfx_FenceWaitTagged", AHEAD_WAIT, &AHEAD_WAIT_PROLOGUE, ahead_other_wait as vi_loader::callhook::Before),
-        ("Gfx_FenceIsComplete", AHEAD_POLL, &AHEAD_POLL_PROLOGUE, ahead_other_poll as vi_loader::callhook::Before),
-    ] {
-        // SAFETY: as above; the prologue is checked there.
-        match unsafe { vi_loader::callhook::hook_entry(base + at, prologue, routine) } {
-            Ok(()) => tracing::debug!("hook: {name} at title+{at:#x} (VI_FRAME_AHEAD: the title's other fence reads counted)"),
-            Err(e) => tracing::warn!("hook: {name} at title+{at:#x} not placed: {e}; its present-fence reads are not counted (VI_FRAME_AHEAD)"),
-        }
-    }
-    let mut frame_end = false;
-    if holds(AHEAD_LOOP, &AHEAD_LOOP_BYTES) && holds(AHEAD_ARM_FROM, &AHEAD_ARM_BYTES) {
-        // SAFETY: as above; the five bytes are checked there.
-        match unsafe { vi_loader::call_site(base + AHEAD_WAIT_CALL, &AHEAD_WAIT_CALL_BYTES, ahead_frame_end_wait as *const () as usize) } {
-            Ok(()) => {
-                // SAFETY: as above; the call is checked there.
-                match unsafe { vi_loader::callhook::redirect_call(base + AHEAD_ARM_FROM + 3, base + AHEAD_FRAME_WAIT, ahead_armed) } {
-                    Ok(()) => frame_end = true,
-                    // The wait is replaced and never armed: every wait is the title's.
-                    Err(e) => tracing::warn!("frame ahead (VI_FRAME_AHEAD): the frame end's call of its wait not hooked: {e}; nothing is measured or released"),
-                }
-            }
-            Err(e) => tracing::warn!("frame ahead (VI_FRAME_AHEAD): the frame-end wait's call not replaced: {e}; nothing is measured or released"),
-        }
-    } else {
-        tracing::warn!("frame ahead (VI_FRAME_AHEAD): the frame-end wait's bytes are not those known; nothing placed there");
-    }
-    vi_hle::ahead::frame_end_hooked(frame_end);
-    tracing::info!(
-        frame_end,
-        "frame ahead (VI_FRAME_AHEAD): the render thread's frame-end wait {}",
-        if frame_end { "hooked" } else { "not hooked" }
-    );
 }
 
 /// The two functions that bind a global block's shared table, as they
@@ -1193,7 +926,7 @@ thread_local! {
 /// written this frame. The first thread rewrites the table and sets the
 /// byte; the others wait, find the byte set and bind the address alone, so
 /// no thread rewrites a table that another already records draws from
-/// (`vi_game::hooks::GlobalTables`). A bind that finds the byte set
+/// (`larp_game::hooks::GlobalTables`). A bind that finds the byte set
 /// takes no lock: the byte is set after the last entry is written.
 ///
 /// The title takes no lock here: two threads that find the byte clear both
@@ -1201,44 +934,36 @@ thread_local! {
 /// slot's state as the null view and then puts a view of a fresh copy
 /// there. The console's card reads the entries when the lists run, after
 /// every rewrite; the layer reads them as each draw is recorded
-/// (`vi_gpu` `table_lists`), where a draw on one thread met another
+/// (`larp_gpu` `table_lists`), where a draw on one thread met another
 /// thread's rewrite and read that entry as null for one frame.
 fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
     // SAFETY: the function as it was, two integer arguments.
     let original: extern "system" fn(u64, u64) -> u64 =
         unsafe { std::mem::transmute(GLOBAL_TABLE_BINDS[N].load(Ordering::Acquire)) };
-    // Our part: whether this bind takes the lock, and taking it. On a
-    // panic, the bind runs as the title's own (no lock).
-    let held = guard("desc_global_table_bind", || {
-        let index = block as u32 as usize;
-        let written = index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Relaxed)
-            // SAFETY: the title's array of a byte per block, in its image.
-            && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1 != 0;
-        if written || GLOBAL_TABLE_INSIDE.get() {
-            return None;
-        }
-        let held = match GLOBAL_TABLE_LOCK.try_lock() {
-            Ok(held) => held,
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                let waited = GLOBAL_TABLE_COUNTS[1].fetch_add(1, Ordering::Relaxed) + 1;
-                if waited.is_power_of_two() {
-                    tracing::debug!(
-                        "global tables: a frame's first bind found another thread in one {waited} times so far, of {} \
-                         first binds",
-                        GLOBAL_TABLE_COUNTS[0].load(Ordering::Relaxed) + 1
-                    );
-                }
-                GLOBAL_TABLE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-            }
-        };
-        GLOBAL_TABLE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
-        GLOBAL_TABLE_INSIDE.set(true);
-        Some(held)
-    });
-    let Some(held) = held else {
+    let index = block as u32 as usize;
+    let written = index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Relaxed)
+        // SAFETY: the title's array of a byte per block, in its image.
+        && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1 != 0;
+    if written || GLOBAL_TABLE_INSIDE.get() {
         return original(context, block);
+    }
+    let held = match GLOBAL_TABLE_LOCK.try_lock() {
+        Ok(held) => held,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let waited = GLOBAL_TABLE_COUNTS[1].fetch_add(1, Ordering::Relaxed) + 1;
+            if waited.is_power_of_two() {
+                tracing::debug!(
+                    "global tables: a frame's first bind found another thread in one {waited} times so far, of {} \
+                     first binds",
+                    GLOBAL_TABLE_COUNTS[0].load(Ordering::Relaxed) + 1
+                );
+            }
+            GLOBAL_TABLE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        }
     };
+    GLOBAL_TABLE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
+    GLOBAL_TABLE_INSIDE.set(true);
     let result = original(context, block);
     GLOBAL_TABLE_INSIDE.set(false);
     drop(held);
@@ -1259,7 +984,7 @@ extern "system" fn global_table_bound_compute(context: u64, block: u64) -> u64 {
 /// from it meanwhile. Call before the title runs.
 pub fn global_tables(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "threads that record may rewrite a shared table of views while another reads it";
-    let Some(tables) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.global_tables) else {
+    let Some(tables) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.global_tables) else {
         tracing::warn!("hook: none for this build (global tables): {WITHOUT}");
         return;
     };
@@ -1272,7 +997,7 @@ pub fn global_tables(blake3_hex: &str, base: usize) {
     for (((name, hook), f), original) in binds.into_iter().zip(&tables.binds).zip(&GLOBAL_TABLE_BINDS) {
         // SAFETY: the table is for this exact image (its hash), mapped at
         // `base`, and no title code runs yet.
-        match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} (global tables)", f.rva),
             Err(e) => tracing::warn!("hook: {name} at title+{:#x} not placed: {e}; {WITHOUT} (global tables)", f.rva),
         }
@@ -1285,14 +1010,14 @@ static TABLE_FILLS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 /// In place of a descriptor table fill `fn(binding block, layout, table)`:
 /// the function fills the table, then the layer is told the table and its
 /// layout, for the bind that follows on this thread
-/// (`vi_gpu::tablefill`).
+/// (`larp_gpu::tablefill`).
 fn table_filled<const N: usize>(block: u64, layout: u64, table: u64) -> u64 {
     // SAFETY: the function as it was, three integer arguments; it returns
     // nothing, and `rax` is passed back as it comes.
     let original: extern "system" fn(u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(TABLE_FILLS[N].load(Ordering::Acquire)) };
     let result = original(block, layout, table);
-    guard("descriptor_table_fill", || vi_hle::tablefill::filled(table, layout));
+    larp_hle::tablefill::filled(table, layout);
     result
 }
 
@@ -1312,11 +1037,11 @@ extern "system" fn table_filled_compute(block: u64, layout: u64, table: u64) -> 
 /// other way to a table's contents. Call before the title runs.
 pub fn descriptor_tables(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "every draw or dispatch that reads a transient descriptor table is dropped";
-    let Some(tables) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.descriptor_tables) else {
+    let Some(tables) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.descriptor_tables) else {
         tracing::error!("hook: none for this build (descriptor table fills): {WITHOUT}");
         return;
     };
-    vi_hle::tablefill::persistent_tables(
+    larp_hle::tablefill::persistent_tables(
         base + tables.objects,
         tables.count,
         base + tables.made,
@@ -1330,7 +1055,7 @@ pub fn descriptor_tables(blake3_hex: &str, base: usize) {
     for (((name, hook), f), original) in fills.into_iter().zip(&tables.fills).zip(&TABLE_FILLS) {
         // SAFETY: the table is for this exact image (its hash), mapped at
         // `base`, and no title code runs yet.
-        match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} (descriptor tables)", f.rva),
             Err(e) => tracing::error!("hook: {name} at title+{:#x} not placed: {e}; {WITHOUT}", f.rva),
         }
@@ -1356,18 +1081,18 @@ static OBJECT_RINGS: [AtomicUsize; 1] = [const { AtomicUsize::new(0) }; 1];
 static WATCHED_RINGS: [(AtomicUsize, AtomicUsize); 2] = [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; 2];
 
 /// A title buffer's fields the write-combined heap's events need, as
-/// `vi_game::hooks::WcHeapWrites` lays them out, and its bind flags
+/// `larp_game::hooks::WcHeapWrites` lays them out, and its bind flags
 /// (+0xE, two bytes) for the diagnostics.
 ///
 /// # Safety
 /// `resource` is a resource object the title passed to one of its
 /// functions, alive for the call.
-pub(crate) unsafe fn resource_at(resource: *const u8) -> vi_hle::wcheap::Resource {
+pub(crate) unsafe fn resource_at(resource: *const u8) -> larp_hle::wcheap::Resource {
     // SAFETY: by the contract, the object's header.
     unsafe {
         let count = resource.add(8).cast::<u32>().read_unaligned() as usize;
         let stride = (resource.add(0xC).cast::<u16>().read_unaligned() & 0xFFF) as usize;
-        vi_hle::wcheap::Resource {
+        larp_hle::wcheap::Resource {
             mem_flags: resource.add(0x10).cast::<u16>().read_unaligned(),
             bind: resource.add(0xE).cast::<u16>().read_unaligned(),
             memory: resource.add(0x18).cast::<u64>().read_unaligned() as usize,
@@ -1381,11 +1106,11 @@ pub(crate) unsafe fn resource_at(resource: *const u8) -> vi_hle::wcheap::Resourc
 /// # Safety
 /// `lock` is a lock the title passed to one of its functions, alive for
 /// the call; its resource, if not null, is alive too.
-pub(crate) unsafe fn lock_at(lock: *const u8) -> vi_hle::wcheap::Lock {
+pub(crate) unsafe fn lock_at(lock: *const u8) -> larp_hle::wcheap::Lock {
     // SAFETY: by the contract, the lock's 64 bytes and its resource.
     unsafe {
         let resource = lock.add(0x30).cast::<u64>().read_unaligned() as *const u8;
-        vi_hle::wcheap::Lock {
+        larp_hle::wcheap::Lock {
             ptr: lock.cast::<u64>().read_unaligned() as usize,
             size: lock.add(0x18).cast::<u32>().read_unaligned() as usize,
             mode: lock.add(0x3C).read(),
@@ -1404,7 +1129,7 @@ extern "system" fn ring_locked(ring: usize, lock: *mut u8) -> u64 {
         unsafe { std::mem::transmute(RING_LOCK.load(Ordering::Acquire)) };
     let result = original(ring, lock);
     if result & 0xff != 0 {
-        guard("gbuf_ring_lock_write", || watched_ring_locked(ring, lock));
+        watched_ring_locked(ring, lock);
     }
     result
 }
@@ -1439,7 +1164,7 @@ fn watched_ring_locked(ring: usize, lock: *const u8) {
                 }
             }
             let counter = ring_at.add(0x20).cast::<u64>().read_unaligned();
-            vi_hle::wcheap::watched_ring_locked(name.load(Ordering::Relaxed), ring, member, members, count, counter);
+            larp_hle::wcheap::watched_ring_locked(name.load(Ordering::Relaxed), ring, member, members, count, counter);
         }
         return;
     }
@@ -1453,33 +1178,29 @@ extern "system" fn tex_unlocking(lock: *mut u8) -> u64 {
     // SAFETY: as above, one argument; `rax` is passed back as it comes.
     let original: extern "system" fn(*mut u8) -> u64 =
         unsafe { std::mem::transmute(TEX_UNLOCK.load(Ordering::Acquire)) };
-    guard("tex_unlock", || {
-        // SAFETY: the lock the title passed, alive for this call.
-        let l = unsafe { lock_at(lock) };
-        vi_hle::wcheap::unlocking(l);
-        vi_hle::texevents::unlocking(Some(l.mode));
-    });
+    // SAFETY: the lock the title passed, alive for this call.
+    let l = unsafe { lock_at(lock) };
+    larp_hle::wcheap::unlocking(l);
+    larp_hle::texevents::unlocking(Some(l.mode));
     let result = original(lock);
-    guard("tex_unlock", || vi_hle::texevents::unlocking(None));
+    larp_hle::texevents::unlocking(None);
     result
 }
 
 /// In place of `gbuf_release(buffer)`: a buffer on borrowed memory is told
 /// released (one that owns its memory is told by `gbuf_release_parts`,
 /// which this calls) and a buffer over streamed memory ended, its piece
-/// with it (`vi_gpu::pieces`: this is where the title ends a buffer
+/// with it (`larp_gpu::pieces`: this is where the title ends a buffer
 /// object's resource, from every class's destructor and for an object it
 /// makes again); then the function runs.
 extern "system" fn buffer_released(buffer: *const u8) -> u64 {
     // SAFETY: as above, one argument; `rax` passed back.
     let original: extern "system" fn(*const u8) -> u64 =
         unsafe { std::mem::transmute(BUFFER_RELEASE.load(Ordering::Acquire)) };
-    guard("gbuf_release", || {
-        // SAFETY: the buffer the title passed, alive for this call.
-        let resource = unsafe { resource_at(buffer) };
-        vi_hle::pieces::ended(buffer as usize, resource.memory);
-        vi_hle::wcheap::buffer_releasing(resource);
-    });
+    // SAFETY: the buffer the title passed, alive for this call.
+    let resource = unsafe { resource_at(buffer) };
+    larp_hle::pieces::ended(buffer as usize, resource.memory);
+    larp_hle::wcheap::buffer_releasing(resource);
     original(buffer)
 }
 
@@ -1489,9 +1210,9 @@ extern "system" fn ring_filled(ring: *mut u8, flags: u32, factory: *const u8) ->
     // SAFETY: as above, three arguments; `rax` passed back.
     let original: extern "system" fn(*mut u8, u32, *const u8) -> u64 =
         unsafe { std::mem::transmute(RING_FILL.load(Ordering::Acquire)) };
-    guard("gbuf_ring_fill", || vi_hle::wcheap::ring_filling(true));
+    larp_hle::wcheap::ring_filling(true);
     let result = original(ring, flags, factory);
-    guard("gbuf_ring_fill", || vi_hle::wcheap::ring_filling(false));
+    larp_hle::wcheap::ring_filling(false);
     result
 }
 
@@ -1503,9 +1224,9 @@ extern "system" fn taken_rings_made<const N: usize>(a: u64, b: u64, c: u64, d: u
     // SAFETY: the function as it was; `rax` passed back.
     let original: extern "system" fn(u64, u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(TAKEN_RINGS[N].load(Ordering::Acquire)) };
-    guard("a creation of taken rings", || vi_hle::wcheap::taken_rings_making(true));
+    larp_hle::wcheap::taken_rings_making(true);
     let result = original(a, b, c, d);
-    guard("a creation of taken rings", || vi_hle::wcheap::taken_rings_making(false));
+    larp_hle::wcheap::taken_rings_making(false);
     result
 }
 
@@ -1517,9 +1238,9 @@ extern "system" fn object_rings_made<const N: usize>(a: u64, b: u64, c: u64, d: 
     // SAFETY: the function as it was; `rax` passed back.
     let original: extern "system" fn(u64, u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(OBJECT_RINGS[N].load(Ordering::Acquire)) };
-    guard("a creation of object rings", || vi_hle::wcheap::object_rings_making(true));
+    larp_hle::wcheap::object_rings_making(true);
     let result = original(a, b, c, d);
-    guard("a creation of object rings", || vi_hle::wcheap::object_rings_making(false));
+    larp_hle::wcheap::object_rings_making(false);
     result
 }
 
@@ -1529,12 +1250,10 @@ extern "system" fn buffer_parts_released(parts: *const u8) -> u64 {
     // SAFETY: as above, one argument; `rax` passed back.
     let original: extern "system" fn(*const u8) -> u64 =
         unsafe { std::mem::transmute(RELEASE_PARTS.load(Ordering::Acquire)) };
-    guard("gbuf_release_parts", || {
-        // SAFETY: the parts record the title passed, alive for this call.
-        let (memory, cpu_kind) =
-            unsafe { (parts.add(0x18).cast::<u64>().read_unaligned() as usize, parts.add(0x10).read()) };
-        vi_hle::wcheap::released(memory, cpu_kind);
-    });
+    // SAFETY: the parts record the title passed, alive for this call.
+    let (memory, cpu_kind) =
+        unsafe { (parts.add(0x18).cast::<u64>().read_unaligned() as usize, parts.add(0x10).read()) };
+    larp_hle::wcheap::released(memory, cpu_kind);
     original(parts)
 }
 
@@ -1543,9 +1262,9 @@ extern "system" fn buffer_parts_released(parts: *const u8) -> u64 {
 /// a build we have them for, and has the replacements of `tex_lock` and
 /// `gbuf_create_resource` tell their events (`crate::pieces`): what they
 /// say makes buffers there final for the host copies
-/// (`vi_gpu::wcheap`). Call before the title runs.
+/// (`larp_gpu::wcheap`). Call before the title runs.
 pub fn wcheap_final(blake3_hex: &str, base: usize) {
-    let Some(writes) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.wcheap) else {
+    let Some(writes) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.wcheap) else {
         tracing::warn!("hook: none for this build (write-combined heap): nothing in the write-combined heap is final");
         return;
     };
@@ -1564,7 +1283,7 @@ pub fn wcheap_final(blake3_hex: &str, base: usize) {
     for (i, (name, f, hook, original)) in detours.into_iter().enumerate() {
         // SAFETY: the table is for this exact image (its hash), mapped at
         // `base`, and no title code runs yet.
-        match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} (write-combined heap)", f.rva),
             Err(e) => {
                 tracing::warn!(
@@ -1590,7 +1309,7 @@ pub fn wcheap_final(blake3_hex: &str, base: usize) {
     ];
     for ((f, hook), original) in writes.taken_rings.iter().zip(hooks).zip(&TAKEN_RINGS) {
         // SAFETY: as above.
-        match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
             Ok(()) => tracing::debug!("hook: a creation of taken rings at title+{:#x} (write-combined heap)", f.rva),
             Err(e) => tracing::warn!(
                 "hook: a creation of taken rings at title+{:#x} not placed: {e}; its rings' members are \
@@ -1605,7 +1324,7 @@ pub fn wcheap_final(blake3_hex: &str, base: usize) {
     let hooks = [object_rings_made::<0> as *const () as usize];
     for ((f, hook), original) in writes.object_rings.iter().zip(hooks).zip(&OBJECT_RINGS) {
         // SAFETY: as above.
-        match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
             Ok(()) => tracing::debug!("hook: a creation of object rings at title+{:#x} (write-combined heap)", f.rva),
             Err(e) => tracing::warn!(
                 "hook: a creation of object rings at title+{:#x} not placed: {e}; its rings' members are \
@@ -1622,8 +1341,8 @@ pub fn wcheap_final(blake3_hex: &str, base: usize) {
             global.store(base + rva, Ordering::Relaxed);
             name.store(rva, Ordering::Relaxed);
         }
-        vi_hle::wcheap::watch_rings(vi_hle::wcheap::RingWatch {
-            tls_index: vi_loader::title_tls_index(),
+        larp_hle::wcheap::watch_rings(larp_hle::wcheap::RingWatch {
+            tls_index: larp_loader::title_tls_index(),
             flags_at: watched.thread_flags,
             flags_mask: watched.thread_mask,
             live_counter: base + watched.live_counter,
@@ -1632,7 +1351,7 @@ pub fn wcheap_final(blake3_hex: &str, base: usize) {
         let f = &writes.ring_lock;
         let hook = ring_locked as *const () as usize;
         // SAFETY: as above.
-        match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, &RING_LOCK) } {
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, &RING_LOCK) } {
             Ok(()) => tracing::debug!("hook: gbuf_ring_lock_write at title+{:#x} (write-combined heap, diagnostics)", f.rva),
             Err(e) => tracing::debug!(
                 "hook: gbuf_ring_lock_write at title+{:#x} not placed: {e}; the watched rings' line is empty \
@@ -1642,16 +1361,16 @@ pub fn wcheap_final(blake3_hex: &str, base: usize) {
         }
     }
     // The release of a buffer on borrowed memory: without it no such
-    // buffer is registered (`vi_gpu::wcheap::created_borrowed`), and
+    // buffer is registered (`larp_gpu::wcheap::created_borrowed`), and
     // a piece ends only when its object is made again or the allocator
     // takes its memory back (so too where a failure above left this
     // unplaced).
     let f = &writes.buffer_release;
     let hook = buffer_released as *const () as usize;
     // SAFETY: as above.
-    match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, &BUFFER_RELEASE) } {
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, &BUFFER_RELEASE) } {
         Ok(()) => {
-            vi_hle::wcheap::borrowed_releases_seen();
+            larp_hle::wcheap::borrowed_releases_seen();
             tracing::debug!("hook: gbuf_release at title+{:#x} (write-combined heap; a piece's end)", f.rva);
         }
         Err(e) => tracing::warn!(
@@ -1671,30 +1390,36 @@ static UPSCALER_CAPS: AtomicUsize = AtomicUsize::new(0);
 /// not a Series S, FidelityFX (7) under the same condition on the caps as
 /// its Series S branch (0x40), read after the call (it fills them on first
 /// use), while the settings have DLSS or FSR as the title last took them
-/// (`vi_gpu::dlss` `answers`). FidelityFX is then answered by that.
+/// (`larp_gpu::dlss` `answers`). FidelityFX is then answered by that.
+/// Conversely, when the title picks 7 (Series S's `FFX_FSR4`) while neither
+/// DLSS nor FSR is answering, fall back to 6 (native TAAU) so unsupported
+/// Xbox FSR4 ACO shaders do not fail or stall pipeline compilation.
 extern "system" fn upscaler_mode_picked() -> u32 {
     // SAFETY: what the detour stored before this could be reached: the
     // function as it was, which takes nothing and returns the mode in eax.
     let original: extern "system" fn() -> u32 = unsafe { std::mem::transmute(PICK_MODE.load(Ordering::Acquire)) };
     let picked = original();
-    // On a panic, the title's own pick.
-    guard_or("frame_upscaler_pick_mode", || picked, || {
-        // SAFETY: the title's global, a byte in its mapped image.
-        let caps = unsafe { (UPSCALER_CAPS.load(Ordering::Relaxed) as *const u8).read_volatile() };
-        let answered = if picked == 6 && caps & 0x40 != 0 && vi_hle::dlss::answers() { 7 } else { picked };
-        vi_hle::dlss::mode_picked(picked, answered);
-        answered
-    })
+    // SAFETY: the title's global, a byte in its mapped image.
+    let caps = unsafe { (UPSCALER_CAPS.load(Ordering::Relaxed) as *const u8).read_volatile() };
+    let answered = if picked == 6 && caps & 0x40 != 0 && larp_hle::dlss::answers() {
+        7
+    } else if picked == 7 && !larp_hle::dlss::answers() {
+        6
+    } else {
+        picked
+    };
+    larp_hle::dlss::mode_picked(picked, answered);
+    answered
 }
 
 /// The title's viewport records, as addresses ([`camera_source`]).
-static VIEWPORTS: std::sync::OnceLock<(vi_game::hooks::Viewports, usize, u32)> = std::sync::OnceLock::new();
+static VIEWPORTS: std::sync::OnceLock<(larp_game::hooks::Viewports, usize, u32)> = std::sync::OnceLock::new();
 
 /// The calling thread's block of the title's static thread-local data.
 /// The title's code reads it as slot 0 of the thread's TLS array (it was
 /// built as the process's executable); the loader maps the title as a
 /// library with a TLS index of its own and redirects those loads
-/// (`vi_loader::title_tls_index`), so code of ours that does what a
+/// (`larp_loader::title_tls_index`), so code of ours that does what a
 /// title function does takes the block from that index. Slot 0 is another
 /// module's block: a write at a title offset there lands past its end, in
 /// whatever the heap put behind it.
@@ -1702,7 +1427,7 @@ pub(crate) fn title_tls_block() -> usize {
     let array: usize;
     // SAFETY: reads the TEB's pointer to the calling thread's TLS array.
     unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
-    let index = vi_loader::title_tls_index().unwrap_or(0) as usize;
+    let index = larp_loader::title_tls_index().unwrap_or(0) as usize;
     // SAFETY: the array has a slot for every TLS index of the process.
     unsafe { ((array + index * 8) as *const usize).read() }
 }
@@ -1710,9 +1435,9 @@ pub(crate) fn title_tls_block() -> usize {
 /// The camera of the frame the calling thread draws, from the title's
 /// viewport record: the one `pass_postfx_chain_q` takes its upscaler's
 /// planes and field of view from, picked as it picks it (by the thread's
-/// flags). For frame generation (`vi_gpu::dlssfg`), which checks it
+/// flags). For frame generation (`larp_gpu::dlssfg`), which checks it
 /// against the dispatch.
-fn camera() -> Option<vi_hle::dlssfg::Camera> {
+fn camera() -> Option<larp_hle::dlssfg::Camera> {
     let (v, base, tls_index) = VIEWPORTS.get()?;
     let array: usize;
     // SAFETY: reads the TEB's pointer to the calling thread's TLS array.
@@ -1737,21 +1462,21 @@ fn camera() -> Option<vi_hle::dlssfg::Camera> {
         let record = base + v.table + index as usize * v.record;
         let matrix = ((record + v.camera) as *const [[f32; 4]; 4]).read_volatile();
         let [near, far, fov_degrees, aspect] = ((record + v.perspective) as *const [f32; 4]).read_volatile();
-        Some(vi_hle::dlssfg::Camera { matrix, near, far, fov_degrees, aspect })
+        Some(larp_hle::dlssfg::Camera { matrix, near, far, fov_degrees, aspect })
     }
 }
 
 /// Gives frame generation the title's camera, if this build's viewport
 /// records are known; false if not. Call before the title runs.
 pub fn camera_source(blake3_hex: &str, base: usize) -> bool {
-    let Some(viewports) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.viewports) else {
+    let Some(viewports) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.viewports) else {
         return false;
     };
-    let Some(tls_index) = vi_loader::title_tls_index() else {
+    let Some(tls_index) = larp_loader::title_tls_index() else {
         return false;
     };
     let _ = VIEWPORTS.set((viewports, base, tls_index));
-    vi_hle::dlssfg::set_camera_source(camera);
+    larp_hle::dlssfg::set_camera_source(camera);
     true
 }
 
@@ -1762,11 +1487,11 @@ static FSR_RENDER_SIZE: AtomicUsize = AtomicUsize::new(0);
 static RESET_SIZES: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `frame_reset_cb_output_render_size()`: what the settings ask
-/// of the upscaler is taken (`vi_gpu::dlss` `resetting`), then the function
+/// of the upscaler is taken (`larp_gpu::dlss` `resetting`), then the function
 /// itself, which asks the upscaler's pick and render size, as does every
 /// callback of the reset after it.
 extern "system" fn reset_sizes() {
-    guard("frame_reset_cb_output_render_size", vi_hle::dlss::resetting);
+    larp_hle::dlss::resetting();
     // SAFETY: what the detour stored before this could be reached: the
     // function as it was, which takes nothing and returns nothing.
     let original: extern "system" fn() = unsafe { std::mem::transmute(RESET_SIZES.load(Ordering::Acquire)) };
@@ -1776,22 +1501,21 @@ extern "system" fn reset_sizes() {
 /// In place of `frame_upscaler_fsr_render_size`: the function itself, then
 /// a render size of ours over its results. On a device that is not a
 /// Series S the function gives the output size, which no state of the
-/// title renders at (its own upscaler renders at 0.6667 of the output on
-/// both consoles, its Series S branch here too) and whose render targets
-/// the title's write-combined heap has no room for.
+/// title's own renders at (its own upscaler renders at 0.6667 of the output
+/// on both consoles, its Series S branch here too).
 /// The render size on the path DLSS or FSR answers is the part of the output size
-/// the settings ask for, on the title's grid (`vi_gpu::dlss`
+/// the settings ask for, on the title's grid (`larp_gpu::dlss`
 /// `render_size`); the title's own on its consoles is 0.6667, DLSS Quality.
+/// Native (1.0, DLAA) fits the write-combined heap as `capacities` grows it,
+/// on Series X only: the title asserts at it on a Series S, so `dlss` answers
+/// it there as Quality.
 extern "system" fn fsr_render_size(fsr: usize, width: *mut i32, height: *mut i32, out_width: i32, out_height: i32) -> i32 {
     type Original = extern "system" fn(usize, *mut i32, *mut i32, i32, i32) -> i32;
     // SAFETY: what the detour stored before this could be reached: the
     // function as it was.
     let original: Original = unsafe { std::mem::transmute(FSR_RENDER_SIZE.load(Ordering::Acquire)) };
-    let theirs = original(fsr, width, height, out_width, out_height);
-    // On a panic, the title's own sizes and result.
-    let Some((w, h)) = guard("frame_upscaler_fsr_render_size", || Some(vi_hle::dlss::render_size(out_width, out_height))) else {
-        return theirs;
-    };
+    original(fsr, width, height, out_width, out_height);
+    let (w, h) = larp_hle::dlss::render_size(out_width, out_height);
     // SAFETY: the two results the title's function has just written.
     unsafe {
         width.write(w);
@@ -1801,24 +1525,24 @@ extern "system" fn fsr_render_size(fsr: usize, width: *mut i32, height: *mut i32
 }
 
 /// Detours the title's upscaler pick in the image at `base` so that the
-/// FidelityFX path is taken (`VI_UPSCALER`), and that path's render size;
+/// FidelityFX path is taken (`LARP_UPSCALER`), and that path's render size;
 /// false if not placed, which leaves the pick as it was. Call before the
 /// title runs.
-pub fn upscaler_mode(base: usize, mode: &vi_game::hooks::UpscalerMode) -> bool {
+pub fn upscaler_mode(base: usize, mode: &larp_game::hooks::UpscalerMode) -> bool {
     UPSCALER_CAPS.store(base + mode.caps, Ordering::Relaxed);
     // The render size first: the path is not taken without it.
     let f = &mode.render_size;
     let entry = fsr_render_size as *const () as usize;
     // SAFETY: the table is for this exact image (its hash), mapped at
     // `base`, and no title code runs yet.
-    match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, entry, &FSR_RENDER_SIZE) } {
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, entry, &FSR_RENDER_SIZE) } {
         Ok(()) => tracing::debug!(
-            "hook: frame_upscaler_fsr_render_size at title+{:#x} (VI_UPSCALER): the settings' part of the output size",
+            "hook: frame_upscaler_fsr_render_size at title+{:#x} (LARP_UPSCALER): the settings' part of the output size",
             f.rva
         ),
         Err(e) => {
             println!("dlss           not used: frame_upscaler_fsr_render_size at title+{:#x} not placed: {e}", f.rva);
-            vi_hle::dlss::not_used("a hook of the title's upscaler was not placed");
+            larp_hle::dlss::not_used("a hook of the title's upscaler was not placed");
             return false;
         }
     }
@@ -1826,10 +1550,10 @@ pub fn upscaler_mode(base: usize, mode: &vi_game::hooks::UpscalerMode) -> bool {
     let entry = upscaler_mode_picked as *const () as usize;
     // SAFETY: the table is for this exact image (its hash), mapped at
     // `base`, and no title code runs yet.
-    match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, entry, &PICK_MODE) } {
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, entry, &PICK_MODE) } {
         Ok(()) => {
             tracing::debug!(
-                "hook: frame_upscaler_pick_mode at title+{:#x} (VI_UPSCALER): the FidelityFX path, answered by DLSS or FSR",
+                "hook: frame_upscaler_pick_mode at title+{:#x} (LARP_UPSCALER): the FidelityFX path, answered by DLSS or FSR",
                 f.rva
             );
             // The frame reset last: a change of the settings while the
@@ -1837,11 +1561,11 @@ pub fn upscaler_mode(base: usize, mode: &vi_game::hooks::UpscalerMode) -> bool {
             let f = &mode.reset_sizes;
             let entry = reset_sizes as *const () as usize;
             // SAFETY: as above.
-            match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, entry, &RESET_SIZES) } {
+            match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, entry, &RESET_SIZES) } {
                 Ok(()) => {
-                    vi_hle::dlss::reset_hooked(base + mode.reset_request);
+                    larp_hle::dlss::reset_hooked(base + mode.reset_request);
                     tracing::debug!(
-                        "hook: frame_reset_cb_output_render_size at title+{:#x} (VI_UPSCALER): the settings' \
+                        "hook: frame_reset_cb_output_render_size at title+{:#x} (LARP_UPSCALER): the settings' \
                          upscaler and render size taken at the title's frame reset",
                         f.rva
                     );
@@ -1856,9 +1580,30 @@ pub fn upscaler_mode(base: usize, mode: &vi_game::hooks::UpscalerMode) -> bool {
         }
         Err(e) => {
             println!("dlss           not used: frame_upscaler_pick_mode at title+{:#x} not placed: {e}", f.rva);
-            vi_hle::dlss::not_used("a hook of the title's upscaler was not placed");
+            larp_hle::dlss::not_used("a hook of the title's upscaler was not placed");
             false
         }
+    }
+}
+
+/// Detours `frame_upscaler_pick_mode` alone when neither DLSS nor FSR is
+/// active, so Series S (`FFX_FSR4`) falls back cleanly to the title's native
+/// TAAU (6).
+pub fn upscaler_fallback(base: usize, mode: &larp_game::hooks::UpscalerMode) {
+    UPSCALER_CAPS.store(base + mode.caps, Ordering::Relaxed);
+    let f = &mode.pick;
+    let entry = upscaler_mode_picked as *const () as usize;
+    // SAFETY: the table is for this exact image (its hash), mapped at
+    // `base`, and no title code runs yet.
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, entry, &PICK_MODE) } {
+        Ok(()) => tracing::debug!(
+            "hook: frame_upscaler_pick_mode at title+{:#x} (Series S TAAU fallback)",
+            f.rva
+        ),
+        Err(e) => tracing::warn!(
+            "upscaler: frame_upscaler_pick_mode at title+{:#x} not placed: {e}",
+            f.rva
+        ),
     }
 }
 
@@ -1867,12 +1612,10 @@ static BVH_ALLOC: AtomicUsize = AtomicUsize::new(0);
 static BVH_FREE: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `xmem_alloc_wc_256_or_break(size)`: a host buffer's card address
-/// (`vi_gpu::bvh::structure_block`), or what the function as it was makes, a block of the
+/// (`larp_gpu::bvh::structure_block`), or what the function as it was makes, a block of the
 /// write-combined heap.
-// Not wrapped (`VI_HOOK_CATCH`): the layer's part calls the title's
-// function from inside itself, and no catch may sit around a title call.
 extern "system" fn bvh_alloc(size: u64) -> u64 {
-    vi_hle::bvh::structure_block(size, |size| {
+    larp_hle::bvh::structure_block(size, |size| {
         // SAFETY: the function as it was, which takes the size and returns the address.
         let original: extern "system" fn(u64) -> u64 =
             unsafe { std::mem::transmute(BVH_ALLOC.load(Ordering::Acquire)) };
@@ -1881,14 +1624,12 @@ extern "system" fn bvh_alloc(size: u64) -> u64 {
 }
 
 /// In place of `xmem_free_bvh(memory)`: the layer ends what it holds at the address
-/// (`vi_gpu::bvh::structure_freed`), then the function as it was gives the memory back
+/// (`larp_gpu::bvh::structure_freed`), then the function as it was gives the memory back
 /// unless it was a buffer of the layer's. The function returns nothing (it ends in jumps to
 /// the two frees, or returns what a test left in `rax`; the callers read in the database call
 /// it for nothing back), so 0 stands for it when it does not run.
 extern "system" fn bvh_freed(memory: u64) -> u64 {
-    // On a panic the memory is not given back (it may be a buffer of the
-    // layer's, which the title's free must not see): a leak, not a crash.
-    if !guard("xmem_free_bvh", || vi_hle::bvh::structure_freed(memory)) {
+    if !larp_hle::bvh::structure_freed(memory) {
         return 0;
     }
     // SAFETY: the function as it was, which takes the address; its `rax` is passed back.
@@ -1897,13 +1638,13 @@ extern "system" fn bvh_freed(memory: u64) -> u64 {
 }
 
 /// Detours `xmem_alloc_wc_256_or_break` and `xmem_free_bvh` in the image at `base`, both or
-/// neither (both entries compared first), and gives `vi_gpu::bvh` the structure arena's
+/// neither (both entries compared first), and gives `larp_gpu::bvh` the structure arena's
 /// global and the allocation-failure counts. True when both are in place: only then may the
 /// builder's imports be hooked (`run.rs` `bvh_builder`), so that the title's structure memory
 /// is the layer's buffers exactly when the layer builds the title's structures. Until the
 /// imports are hooked the detours run the functions as they were. Call before the title runs.
 pub fn bvh_memory(blake3_hex: &str, base: usize) -> bool {
-    let hooks = vi_game::hooks::hooks(blake3_hex);
+    let hooks = larp_game::hooks::hooks(blake3_hex);
     let (Some(alloc), Some(free), Some(arena)) =
         (hooks.and_then(|h| h.bvh_alloc), hooks.and_then(|h| h.bvh_free), hooks.and_then(|h| h.bvh_arena))
     else {
@@ -1918,7 +1659,7 @@ pub fn bvh_memory(blake3_hex: &str, base: usize) -> bool {
         tracing::warn!("hook: {name} at title+{:#x} is not the code the table names", f.rva);
         return false;
     }
-    vi_hle::bvh::arena_at(base + arena, hooks.and_then(|h| h.bvh_alloc_fail).map(|rva| base + rva));
+    larp_hle::bvh::arena_at(base + arena, hooks.and_then(|h| h.bvh_alloc_fail).map(|rva| base + rva));
     let placed = [
         ("xmem_alloc_wc_256_or_break", alloc, bvh_alloc as *const () as usize, &BVH_ALLOC),
         ("xmem_free_bvh", free, bvh_freed as *const () as usize, &BVH_FREE),
@@ -1927,7 +1668,7 @@ pub fn bvh_memory(blake3_hex: &str, base: usize) -> bool {
         // SAFETY: the table is for this exact image (its hash), mapped at `base`, its entry
         // compared above, and no title code runs yet. A detour placed before the other fails
         // runs the function as it was until the imports are hooked, which they then are not.
-        match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} (host ray tracing)", f.rva),
             Err(e) => {
                 tracing::warn!("hook: {name} at title+{:#x} not placed: {e}", f.rva);
@@ -1945,20 +1686,16 @@ static VIEW_POOL_FREE: AtomicUsize = AtomicUsize::new(0);
 /// slot is no texture's any more; the slot's record is made to read as no
 /// view and the slot is held back from the title's pool until no list in
 /// flight can name it, when the function as it was pushes it
-/// (`vi_gpu::slotfree`); then the layer is told that the slot holds no
-/// view (`vi_gpu::descriptor`). The function's `rax` was its
+/// (`larp_gpu::slotfree`); then the layer is told that the slot holds no
+/// view (`larp_gpu::descriptor`). The function's `rax` was its
 /// compare-and-exchange's leftover, which no caller reads:
 /// `desc_view_free_slot` and `gbuf_release_parts` return nothing, and
 /// `desc_view_free_slot_nocheck` leaves `rax` as it came when the view has
 /// no slot.
 extern "system" fn view_pool_freed(slot: u64) -> u64 {
-    // Replaced whole (the title's push comes later, from `slotfree`): no
-    // title behaviour to fall back to halfway.
-    guard_replaced("desc_view_pool_free", || {
-        vi_hle::view_slot_freeing(slot);
-        vi_hle::slotfree::defer(slot);
-        vi_hle::view_slot_freed(slot);
-    });
+    larp_hle::view_slot_freeing(slot);
+    larp_hle::slotfree::defer(slot);
+    larp_hle::view_slot_freed(slot);
     0
 }
 
@@ -1967,15 +1704,15 @@ extern "system" fn view_pool_freed(slot: u64) -> u64 {
 /// no device call does. Call before the title runs.
 pub fn view_pool_free(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "a freed view slot is found by the sweep of the buffer views picked by index";
-    let Some(f) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.view_pool_free) else {
+    let Some(f) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.view_pool_free) else {
         tracing::warn!("hook: none for this build (desc_view_pool_free): {WITHOUT}");
         return;
     };
     // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
     // code runs yet.
-    match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, view_pool_freed as *const () as usize, &VIEW_POOL_FREE) } {
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, view_pool_freed as *const () as usize, &VIEW_POOL_FREE) } {
         Ok(()) => {
-            vi_hle::slotfree::placed(VIEW_POOL_FREE.load(Ordering::Acquire));
+            larp_hle::slotfree::placed(VIEW_POOL_FREE.load(Ordering::Acquire));
             tracing::debug!("hook: desc_view_pool_free at title+{:#x} (freed view slots, held back from the pool)", f.rva);
         }
         Err(e) => tracing::warn!("hook: desc_view_pool_free at title+{:#x} not placed: {e}; {WITHOUT}", f.rva),
@@ -1983,9 +1720,9 @@ pub fn view_pool_free(blake3_hex: &str, base: usize) {
 }
 
 /// In place of `tex_stream_band_from_thresholds(d2, thresholds, n, scale)`:
-/// the title's band (`vi_game::hooks` `Hooks::stream_band` has its
+/// the title's band (`larp_game::hooks` `Hooks::stream_band` has its
 /// rule), less the levels the texture detail asks for
-/// (`vi_hle::cardmem::texture_drop`), at least 0.
+/// (`larp_hle::cardmem::texture_drop`), at least 0.
 ///
 /// The title asks for a texture's levels by band, one mip level a band, 3
 /// the finest, from its distance against thresholds four times apart (two
@@ -2010,8 +1747,7 @@ extern "system" fn stream_band(d2: f32, thresholds: *const f32, n: u32, scale: f
         thresholds.iter().position(|&t| t > x).unwrap_or(n as usize)
     };
     let band = 3u32.saturating_sub(i as u32);
-    // On a panic, the title's band (no levels dropped).
-    band.saturating_sub(guard("tex_stream_band_from_thresholds", vi_hle::cardmem::texture_drop))
+    band.saturating_sub(larp_hle::cardmem::texture_drop())
 }
 
 /// Replaces the title's band choice of streamed textures in the image at
@@ -2019,15 +1755,15 @@ extern "system" fn stream_band(d2: f32, thresholds: *const f32, n: u32, scale: f
 /// detail of the menu then takes effect. Call before the title runs.
 pub fn stream_band_choice(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "the texture detail option does nothing";
-    let Some(f) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.stream_band) else {
+    let Some(f) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.stream_band) else {
         tracing::warn!("hook: none for this build (tex_stream_band_from_thresholds): {WITHOUT}");
         return;
     };
     // SAFETY: the table is for this exact image (its hash), mapped at `base`, its entry compared by
     // the call; the replacement has the function's signature and no title code runs yet.
-    match unsafe { vi_loader::replace(base + f.rva, f.entry, stream_band as *const () as usize) } {
+    match unsafe { larp_loader::replace(base + f.rva, f.entry, stream_band as *const () as usize) } {
         Ok(()) => {
-            vi_hle::cardmem::texture_drop_placed();
+            larp_hle::cardmem::texture_drop_placed();
             tracing::debug!("hook: tex_stream_band_from_thresholds at title+{:#x} replaced (texture detail)", f.rva);
         }
         Err(e) => tracing::warn!("hook: tex_stream_band_from_thresholds at title+{:#x} not replaced: {e}; {WITHOUT}", f.rva),
@@ -2042,13 +1778,13 @@ static SETTINGS_UPDATE: AtomicUsize = AtomicUsize::new(0);
 static SETTINGS_ASK: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `frame_settings_mgr_apply(manager, settings, flag)`: the
-/// layer's settings go into the block (`vi_hle::settings`), then the
+/// layer's settings go into the block (`larp_hle::settings`), then the
 /// function applies it. Every reader of the settings reads them from the
 /// block this makes current.
 extern "system" fn settings_applied(manager: usize, settings: usize, flag: u32) -> u64 {
     // SAFETY: the title's settings block, 0x6F8 bytes, which it is about to
     // read whole on this thread.
-    guard("frame_settings_mgr_apply", || unsafe { vi_hle::settings::applying(settings as *mut u8) });
+    unsafe { larp_hle::settings::applying(settings as *mut u8) };
     // SAFETY: the function as it was, with its own arguments.
     let original: extern "system" fn(usize, usize, u32) -> u64 =
         unsafe { std::mem::transmute(SETTINGS_APPLY.load(Ordering::Acquire)) };
@@ -2056,12 +1792,12 @@ extern "system" fn settings_applied(manager: usize, settings: usize, flag: u32) 
 }
 
 /// In place of `frame_settings_mgr_update(manager)`, in a diagnostics
-/// build: counted (`vi_hle::settings`). The function takes its one
+/// build: counted (`larp_hle::settings`). The function takes its one
 /// argument in rcx and returns in al.
 #[cfg(feature = "diagnostics")]
 extern "system" fn settings_updated(manager: usize) -> u64 {
     // SAFETY: the title's settings manager.
-    guard("frame_settings_mgr_update", || unsafe { vi_hle::settings::updating(manager) });
+    unsafe { larp_hle::settings::updating(manager) };
     // SAFETY: the function as it was, with its argument.
     let original: extern "system" fn(usize) -> u64 = unsafe { std::mem::transmute(SETTINGS_UPDATE.load(Ordering::Acquire)) };
     original(manager)
@@ -2070,12 +1806,12 @@ extern "system" fn settings_updated(manager: usize) -> u64 {
 /// In place of `frame_settings_mgr_needs_update(manager)`, the condition
 /// of the update's node: a change of the layer's settings that takes
 /// effect in this run goes to the manager's set first
-/// (`vi_hle::settings::asking`), then the condition answers with what
+/// (`larp_hle::settings::asking`), then the condition answers with what
 /// the set left pending. One argument in rcx; `al` returned.
 extern "system" fn settings_asked(manager: usize) -> u64 {
     // SAFETY: the title's settings manager, at the entry of its update's
     // condition.
-    guard("frame_settings_mgr_needs_update", || unsafe { vi_hle::settings::asking(manager) });
+    unsafe { larp_hle::settings::asking(manager) };
     // SAFETY: the function as it was, with its argument.
     let original: extern "system" fn(usize) -> u64 = unsafe { std::mem::transmute(SETTINGS_ASK.load(Ordering::Acquire)) };
     original(manager)
@@ -2086,32 +1822,31 @@ static RAIN_PREPARE: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `pass_rain_collision_render_prepare_q(phase)`: the function
 /// copies the phase's view for its depth draws, then the layer copies the
-/// height range that goes with that view (`vi_hle::rainrange`).
+/// height range that goes with that view (`larp_hle::rainrange`).
 extern "system" fn rain_collision_prepared(phase: usize) -> u64 {
     // SAFETY: the function as it was, with its own argument.
     let original: extern "system" fn(usize) -> u64 = unsafe { std::mem::transmute(RAIN_PREPARE.load(Ordering::Acquire)) };
     let result = original(phase);
     // SAFETY: the rain collision phase object, whose prepare this is.
-    guard("pass_rain_collision_render_prepare_q", || unsafe { vi_hle::rainrange::prepared(phase) });
+    unsafe { larp_hle::rainrange::prepared(phase) };
     result
 }
 
 /// In place of `pass_rain_collision_phase_get()` at the height map build's
 /// two calls: the load after each reads the copy's top or bottom.
 extern "system" fn rain_height_range_read() -> usize {
-    // Replaced at its call: no title behaviour to fall back to here.
-    guard_replaced("pass_rain_collision_phase_get (height map build)", vi_hle::rainrange::read)
+    larp_hle::rainrange::read()
 }
 
 /// Detours the rain collision phase's prepare and retargets the height
 /// map build's two reads of the phase's height range in the image at
 /// `base`, if it is a build we have them for: the build then turns a
 /// frame's depth into heights with the range that depth was drawn with,
-/// not with what the next tick has made of it (`vi_hle::rainrange`).
+/// not with what the next tick has made of it (`larp_hle::rainrange`).
 /// Call before the title runs.
 pub fn rain_height_range(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "the height map's build reads the range as the tick leaves it (heights off for a frame when it changes)";
-    let Some(r) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.rain_height_range.as_ref()) else {
+    let Some(r) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.rain_height_range.as_ref()) else {
         tracing::warn!("hook: none for this build (rain height range): {WITHOUT}");
         return;
     };
@@ -2122,12 +1857,12 @@ pub fn rain_height_range(blake3_hex: &str, base: usize) {
             return;
         }
     }
-    vi_hle::rainrange::hooked(r);
+    larp_hle::rainrange::hooked(r);
     let f = &r.prepare;
     // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
     // code runs yet.
     match unsafe {
-        vi_loader::detour(base + f.rva, f.entry, f.rip_relative, rain_collision_prepared as *const () as usize, &RAIN_PREPARE)
+        larp_loader::detour(base + f.rva, f.entry, f.rip_relative, rain_collision_prepared as *const () as usize, &RAIN_PREPARE)
     } {
         Ok(()) => tracing::debug!("hook: pass_rain_collision_render_prepare_q at title+{:#x} (the height range copied with the view)", f.rva),
         Err(e) => {
@@ -2135,45 +1870,28 @@ pub fn rain_height_range(blake3_hex: &str, base: usize) {
             return;
         }
     }
-    let mut changed: Vec<usize> = Vec::new();
     for site in &r.reads {
         // SAFETY: a direct call of this exact image, compared above; the hook has the called
         // function's signature; no title code runs yet.
-        match unsafe { vi_loader::call_site(base + site.rva, &site.bytes, rain_height_range_read as *const () as usize) } {
-            Ok(()) => {
-                changed.push(site.rva);
-                tracing::debug!("hook: the height map build's call at title+{:#x} reads the copied height range", site.rva);
-            }
-            Err(e) => {
-                // Its two reads would be of different ranges: the calls
-                // changed already are put back (it was a panic here).
-                tracing::error!(
-                    "hook: the height map build's call at title+{:#x} not changed after it was compared: {e}; the \
-                     calls changed before it are put back: {WITHOUT}",
-                    site.rva
-                );
-                for s in r.reads.iter().filter(|s| changed.contains(&s.rva)) {
-                    // SAFETY: the 5 bytes this loop wrote a moment ago at a call of this
-                    // image, put back as they were; no title code runs yet.
-                    let now = unsafe { std::slice::from_raw_parts((base + s.rva) as *const u8, 5) }.to_vec();
-                    if let Err(e) = unsafe { vi_loader::patch(base + s.rva, &now, &s.bytes) } {
-                        tracing::error!("hook: the height map build's call at title+{:#x} not put back: {e}", s.rva);
-                    }
-                }
-                return;
-            }
+        match unsafe { larp_loader::call_site(base + site.rva, &site.bytes, rain_height_range_read as *const () as usize) } {
+            Ok(()) => tracing::debug!("hook: the height map build's call at title+{:#x} reads the copied height range", site.rva),
+            Err(e) => panic!(
+                "the height map build's call at title+{:#x} not changed after it was compared: {e}; its two reads would \
+                 be of different ranges",
+                site.rva
+            ),
         }
     }
 }
 
 /// Detours the title's settings apply and its settings manager's update
 /// in the image at `base`, if it is a build we have them for: the layer's
-/// settings (the settings file and the menu, `vi_hle::settings`,
-/// among them the frame-rate cap of `VI_FRAME_RATE`) reach the title
+/// settings (the settings file and the menu, `larp_hle::settings`,
+/// among them the frame-rate cap of `LARP_FRAME_RATE`) reach the title
 /// at its own points. Call before the title runs, after the settings are
 /// loaded.
 pub fn settings(blake3_hex: &str, base: usize) {
-    let Some(m) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.settings.as_ref()) else {
+    let Some(m) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.settings.as_ref()) else {
         tracing::warn!("hook: none for this build (frame_settings_mgr_apply): the title's settings are not changed");
         return;
     };
@@ -2181,7 +1899,7 @@ pub fn settings(blake3_hex: &str, base: usize) {
     // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
     // code runs yet.
     match unsafe {
-        vi_loader::detour(base + f.rva, f.entry, f.rip_relative, settings_applied as *const () as usize, &SETTINGS_APPLY)
+        larp_loader::detour(base + f.rva, f.entry, f.rip_relative, settings_applied as *const () as usize, &SETTINGS_APPLY)
     } {
         Ok(()) => tracing::debug!("hook: frame_settings_mgr_apply at title+{:#x} (settings)", f.rva),
         Err(e) => {
@@ -2192,7 +1910,7 @@ pub fn settings(blake3_hex: &str, base: usize) {
     let f = &m.needs_update;
     // SAFETY: as above.
     let live = match unsafe {
-        vi_loader::detour(base + f.rva, f.entry, f.rip_relative, settings_asked as *const () as usize, &SETTINGS_ASK)
+        larp_loader::detour(base + f.rva, f.entry, f.rip_relative, settings_asked as *const () as usize, &SETTINGS_ASK)
     } {
         Ok(()) => {
             tracing::debug!("hook: frame_settings_mgr_needs_update at title+{:#x} (settings changed while the title runs)", f.rva);
@@ -2208,17 +1926,152 @@ pub fn settings(blake3_hex: &str, base: usize) {
         let f = &m.update;
         // SAFETY: as above.
         match unsafe {
-            vi_loader::detour(base + f.rva, f.entry, f.rip_relative, settings_updated as *const () as usize, &SETTINGS_UPDATE)
+            larp_loader::detour(base + f.rva, f.entry, f.rip_relative, settings_updated as *const () as usize, &SETTINGS_UPDATE)
         } {
             Ok(()) => tracing::debug!("hook: frame_settings_mgr_update at title+{:#x} (counted)", f.rva),
             Err(e) => tracing::debug!("settings: frame_settings_mgr_update at title+{:#x} not placed: {e}; its calls are not counted", f.rva),
         }
     }
-    vi_hle::settings::hooked(m, live);
+    larp_hle::settings::hooked(m, live);
+}
+
+/// Leaves out the darker vignette when aiming or moving fast in the image at `base` when the
+/// `aim_vignette` option asks (`larp_game::hooks::AimVignette`), if it is a build we have it
+/// for: the `jne rel8` ahead of each of the exposure spot meter's two blocks becomes a
+/// `jmp rel8`. Both guards are compared before either is written. Call before the title runs.
+///
+/// From Darner's vi_patch (crates/darner-loader/src/vi_patch.rs, GPL-3.0, TrustNo1,
+/// git.gtahub.st/trustno1/Darner, release v2026.12.04.01), one of ZiZc3's VI-Patch effects.
+pub fn aim_vignette(blake3_hex: &str, base: usize) {
+    use larp_game::settings::ScreenEffect;
+    if larp_hle::settings::screen_effect_kept(ScreenEffect::AimVignette) {
+        return;
+    }
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.aim_vignette.as_ref()) else {
+        tracing::warn!("hook: none for this build (aim and speed vignette): the aim_vignette option does nothing");
+        return;
+    };
+    for (rva, bytes) in p.guards {
+        // SAFETY: the table is for this exact image (its hash), mapped at `base`; a read of
+        // its code.
+        let found = unsafe { std::slice::from_raw_parts((base + rva) as *const u8, bytes.len()) };
+        if found != bytes {
+            tracing::warn!(
+                "hook: aim and speed vignette not left out: title+{rva:#x} is {found:02x?}, expected {bytes:02x?}"
+            );
+            return;
+        }
+    }
+    let [aim, fast] = p.jumps();
+    let [(_, a), (_, f)] = p.guards;
+    let jne = |g: &[u8]| [g[g.len() - 2], g[g.len() - 1]];
+    let jmp = |g: &[u8]| [0xEB, g[g.len() - 1]];
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, both guards
+    // compared above, and no title code runs yet; each write is a whole `jne rel8` made a
+    // `jmp rel8` with the same displacement, and the second's failure puts the first back.
+    let done = unsafe {
+        larp_loader::patch(base + aim, &jne(a), &jmp(a)).and_then(|()| {
+            larp_loader::patch(base + fast, &jne(f), &jmp(f)).inspect_err(|_| {
+                let _ = larp_loader::patch(base + aim, &jmp(a), &jne(a));
+            })
+        })
+    };
+    match done {
+        Ok(()) => tracing::info!(
+            "hook: aim and speed vignette left out (aim_vignette): jne -> jmp at title+{aim:#x} and title+{fast:#x}"
+        ),
+        Err(e) => tracing::warn!("hook: aim and speed vignette not left out: {e}"),
+    }
+}
+
+/// The title's camera selector as it was, the accessor of the object that
+/// holds the view mode, and the mode's offset in it
+/// (`larp_game::hooks::FirstPerson`).
+static FIRST_PERSON_SELECT: AtomicUsize = AtomicUsize::new(0);
+static FIRST_PERSON_STATE: AtomicUsize = AtomicUsize::new(0);
+static FIRST_PERSON_MODE_AT: AtomicUsize = AtomicUsize::new(0);
+
+/// At the entry of the title's camera selector, on its camera thread: the
+/// view mode is held at first person or given back
+/// (`larp_hle::firstperson`).
+extern "C" fn first_person_selecting() {
+    // SAFETY: the title's own accessor, which takes no arguments, called on the camera thread
+    // as the title calls it.
+    let state = unsafe { std::mem::transmute::<usize, extern "C" fn() -> usize>(FIRST_PERSON_STATE.load(Ordering::Acquire)) }();
+    if state != 0 {
+        // SAFETY: the live object whose view mode the title's own test reads.
+        unsafe { larp_hle::firstperson::selecting((state + FIRST_PERSON_MODE_AT.load(Ordering::Acquire)) as *mut u32) };
+    }
+}
+
+/// In place of the camera selector, whose arguments are not known: the
+/// flags and every register a caller may pass something in are kept over
+/// [`first_person_selecting`] (called with its shadow space, the stack on
+/// 16 bytes), then the selector as it was runs with them.
+#[unsafe(naked)]
+extern "C" fn first_person_select() {
+    core::arch::naked_asm!(
+        "pushfq",
+        "push rax",
+        "push rcx",
+        "push rdx",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "sub rsp, 0x88",
+        "movups [rsp + 0x20], xmm0",
+        "movups [rsp + 0x30], xmm1",
+        "movups [rsp + 0x40], xmm2",
+        "movups [rsp + 0x50], xmm3",
+        "movups [rsp + 0x60], xmm4",
+        "movups [rsp + 0x70], xmm5",
+        "call {selecting}",
+        "movups xmm0, [rsp + 0x20]",
+        "movups xmm1, [rsp + 0x30]",
+        "movups xmm2, [rsp + 0x40]",
+        "movups xmm3, [rsp + 0x50]",
+        "movups xmm4, [rsp + 0x60]",
+        "movups xmm5, [rsp + 0x70]",
+        "add rsp, 0x88",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdx",
+        "pop rcx",
+        "pop rax",
+        "popfq",
+        "jmp qword ptr [rip + {original}]",
+        selecting = sym first_person_selecting,
+        original = sym FIRST_PERSON_SELECT,
+    )
+}
+
+/// Detours the title's camera selector in the image at `base`, if it is a
+/// build we have it for: the `first_person` option (the settings file, the
+/// menu's row, F7) then switches the title's first-person view. Call
+/// before the title runs.
+pub fn first_person(blake3_hex: &str, base: usize) {
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.first_person.as_ref()) else {
+        tracing::warn!("hook: none for this build (camera selector): the first-person option does nothing");
+        return;
+    };
+    FIRST_PERSON_STATE.store(base + p.view_state, Ordering::Release);
+    FIRST_PERSON_MODE_AT.store(p.view_mode_at, Ordering::Release);
+    let f = &p.select;
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
+    // code runs yet; the hook keeps the selector's registers and stack.
+    match unsafe {
+        larp_loader::detour(base + f.rva, f.entry, f.rip_relative, first_person_select as *const () as usize, &FIRST_PERSON_SELECT)
+    } {
+        Ok(()) => tracing::debug!("hook: the camera selector at title+{:#x} (first-person view, F7 or the menu)", f.rva),
+        Err(e) => tracing::warn!("hook: the camera selector at title+{:#x} not placed: {e}; the first-person option does nothing", f.rva),
+    }
 }
 
 /// Mip streaming's decisions as they were, for the diagnostics counts
-/// (`vi_gpu::texevents::mips`): add entry, eligible, lower caps,
+/// (`larp_gpu::texevents::mips`): add entry, eligible, lower caps,
 /// records' expiry, handle release, record init, owner band (the swap-in's
 /// count is taken by its replacement, `crate::mips`).
 #[cfg(feature = "diagnostics")]
@@ -2238,12 +2091,12 @@ unsafe fn mip_original<F: Copy>(i: usize) -> F {
 /// (0 added, 1 the job's pages, 2 its ring) passed back.
 #[cfg(feature = "diagnostics")]
 extern "system" fn mip_add_entry(job: u64, texinfo: u64, target: u64, prio: u64) -> u64 {
-    use vi_hle::texevents::mips;
+    use larp_hle::texevents::mips;
     // SAFETY: the function as it was (`mip_counts`).
     let original: extern "system" fn(u64, u64, u64, u64) -> u64 = unsafe { mip_original(0) };
-    let queued = guard("tex_mip_job_add_entry_q", || mips::queued(texinfo as usize));
+    let queued = mips::queued(texinfo as usize);
     let outcome = original(job, texinfo, target, prio);
-    guard("tex_mip_job_add_entry_q", || mips::asked(texinfo as usize, target as u8, queued, outcome as u32));
+    mips::asked(texinfo as usize, target as u8, queued, outcome as u32);
     outcome
 }
 
@@ -2255,16 +2108,14 @@ extern "system" fn mip_eligible(class: u64, slot: u64, job: u64, target: u64, fo
     // SAFETY: the function as it was (`mip_counts`).
     let original: extern "system" fn(u64, u64, u64, u64, u64) -> u64 = unsafe { mip_original(1) };
     let result = original(class, slot, job, target, force);
-    guard("tex_mip_request_eligible_q", || {
-        vi_hle::texevents::mips::eligible(
-            class as u32,
-            slot as u16,
-            job as usize,
-            target as u8,
-            force as u8 != 0,
-            result as u8 != 0,
-        )
-    });
+    larp_hle::texevents::mips::eligible(
+        class as u32,
+        slot as u16,
+        job as usize,
+        target as u8,
+        force as u8 != 0,
+        result as u8 != 0,
+    );
     result
 }
 
@@ -2282,7 +2133,7 @@ extern "system" fn mip_lower_caps(saved: u64, shortfall: u64, lo: u64, hi: u64) 
     };
     let before = read();
     let result = original(saved, shortfall, lo, hi);
-    guard("tex_stream_budget_lower_caps", || vi_hle::texevents::mips::lowered(shortfall as i64, read().wrapping_sub(before)));
+    larp_hle::texevents::mips::lowered(shortfall as i64, read().wrapping_sub(before));
     result
 }
 
@@ -2292,9 +2143,9 @@ extern "system" fn mip_lower_caps(saved: u64, shortfall: u64, lo: u64, hi: u64) 
 extern "system" fn mip_expire(map: u64) -> u64 {
     // SAFETY: the function as it was (`mip_counts`).
     let original: extern "system" fn(u64) -> u64 = unsafe { mip_original(3) };
-    guard("tex_stream_records_expire_q", || vi_hle::texevents::mips::expiring(true));
+    larp_hle::texevents::mips::expiring(true);
     let result = original(map);
-    guard("tex_stream_records_expire_q", || vi_hle::texevents::mips::expiring(false));
+    larp_hle::texevents::mips::expiring(false);
     result
 }
 
@@ -2306,7 +2157,7 @@ extern "system" fn mip_release(handle: u64) -> u64 {
     let original: extern "system" fn(u64) -> u64 = unsafe { mip_original(4) };
     // SAFETY: the title's handle dword, alive through its own call.
     if handle != 0 && unsafe { (handle as *const u32).read_unaligned() } & 0x1FFF_FFFF != 0 {
-        guard("tex_stream_handle_release", vi_hle::texevents::mips::released);
+        larp_hle::texevents::mips::released();
     }
     original(handle)
 }
@@ -2317,7 +2168,7 @@ extern "system" fn mip_release(handle: u64) -> u64 {
 extern "system" fn mip_record_init(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) -> u64 {
     // SAFETY: the function as it was (`mip_counts`).
     let original: extern "system" fn(u64, u64, u64, u64, u64, u64, u64) -> u64 = unsafe { mip_original(5) };
-    guard("tex_stream_record_init_q", vi_hle::texevents::mips::record_made);
+    larp_hle::texevents::mips::record_made();
     original(a, b, c, d, e, f, g)
 }
 
@@ -2329,21 +2180,21 @@ extern "system" fn mip_set_band(owner: u64, band: u64) -> u64 {
     let original: extern "system" fn(u64, u64) -> u64 = unsafe { mip_original(6) };
     // SAFETY: the title's owner, alive through its own call.
     let old = if owner != 0 { (unsafe { (owner as *const u8).add(13).read() } >> 4) & 7 } else { 4 };
-    guard("tex_stream_owner_set_band", || vi_hle::texevents::mips::band_set(old, band as u8));
+    larp_hle::texevents::mips::band_set(old, band as u8);
     original(owner, band)
 }
 
 /// Diagnostics builds: detours mip streaming's decisions and the stream
 /// records' life in the image at `base`, if it is a build we have them
 /// for, for the counts that follow each mip slot and the stream memory's
-/// state (`vi_gpu::texevents::mips`). Call before the title runs.
+/// state (`larp_gpu::texevents::mips`). Call before the title runs.
 #[cfg(feature = "diagnostics")]
 pub fn mip_counts(blake3_hex: &str, base: usize) {
-    let Some(m) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.mip_counts) else {
+    let Some(m) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.mip_counts) else {
         tracing::debug!("hook: none for this build (mip counts): mip slots are not followed");
         return;
     };
-    vi_hle::texevents::mips::hooked(vi_hle::texevents::mips::Globals {
+    larp_hle::texevents::mips::hooked(larp_hle::texevents::mips::Globals {
         slots: base + m.slots,
         classes: base + m.classes,
         limits: base + m.limits,
@@ -2358,7 +2209,7 @@ pub fn mip_counts(blake3_hex: &str, base: usize) {
         mip_bias: base + m.mip_bias,
         motion: base + m.motion,
     });
-    let detours: [(&str, &vi_game::hooks::Function, usize); 7] = [
+    let detours: [(&str, &larp_game::hooks::Function, usize); 7] = [
         ("tex_mip_job_add_entry_q", &m.add_entry, mip_add_entry as *const () as usize),
         ("tex_mip_request_eligible_q", &m.eligible, mip_eligible as *const () as usize),
         ("tex_stream_budget_lower_caps", &m.lower_caps, mip_lower_caps as *const () as usize),
@@ -2370,7 +2221,7 @@ pub fn mip_counts(blake3_hex: &str, base: usize) {
     for (i, (name, f, hook)) in detours.into_iter().enumerate() {
         // SAFETY: the table is for this exact image (its hash), mapped at
         // `base`, and no title code runs yet.
-        match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, &MIP_COUNTS[i]) } {
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, &MIP_COUNTS[i]) } {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} (mip counts)", f.rva),
             Err(e) => tracing::debug!("hook: {name} at title+{:#x} not placed: {e} (mip counts)", f.rva),
         }
@@ -2378,52 +2229,46 @@ pub fn mip_counts(blake3_hex: &str, base: usize) {
 }
 
 /// `tex_bink_writeback_frame_planes` as it was, and where its player's
-/// fields are (`vi_game::hooks::VideoPlanes`).
+/// fields are (`larp_game::hooks::VideoPlanes`).
 static WRITEBACK: AtomicUsize = AtomicUsize::new(0);
 static VIDEO_FIELDS: [AtomicUsize; 9] = [const { AtomicUsize::new(0) }; 9];
 
 /// In place of `tex_bink_writeback_frame_planes(player)`: the function
 /// itself (it only writes cache lines back), then, as it decides, the
 /// present planes of the set just decoded are told to the texture events
-/// (`vi_gpu::texevents::video_written`) with their window-A pointers,
+/// (`larp_gpu::texevents::video_written`) with their window-A pointers,
 /// or why it did nothing. Wrapped: one argument in rcx, nothing read above
 /// its return address; the other argument registers are passed on as they
 /// come and `rax` is passed back.
 extern "system" fn planes_written_back(player: u64, b: u64, c: u64, d: u64) -> u64 {
+    use larp_hle::texevents::VideoSkip;
     // SAFETY: the function as it was.
     let original: extern "system" fn(u64, u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(WRITEBACK.load(Ordering::Acquire)) };
     let result = original(player, b, c, d);
-    guard("tex_bink_writeback_frame_planes", || planes_told(player));
-    result
-}
-
-/// [`planes_written_back`]'s part after the title's function.
-fn planes_told(player: u64) {
-    use vi_hle::texevents::VideoSkip;
     let field = |i: usize| VIDEO_FIELDS[i].load(Ordering::Relaxed);
     let [no_textures_at, state_at, playing, set_at, sets_at, set_stride, plane_stride, sets, planes] =
         std::array::from_fn(field);
     let p = player as *const u8;
     if p.is_null() {
-        return;
+        return result;
     }
     // SAFETY: the player the title passed, alive through its own call; the
     // offsets are the build's (`VideoPlanes`).
     let (no_textures, state) = unsafe { (p.add(no_textures_at).read(), p.add(state_at).read()) };
     if no_textures != 0 {
-        vi_hle::texevents::video_skipped(VideoSkip::NoTextures);
-        return;
+        larp_hle::texevents::video_skipped(VideoSkip::NoTextures);
+        return result;
     }
     if usize::from(state) != playing {
-        vi_hle::texevents::video_skipped(VideoSkip::NotPlaying);
-        return;
+        larp_hle::texevents::video_skipped(VideoSkip::NotPlaying);
+        return result;
     }
     // SAFETY: as above.
     let set = unsafe { p.add(set_at).cast::<u32>().read_unaligned() };
     if set as usize >= sets {
-        vi_hle::texevents::video_skipped(VideoSkip::SetIndex);
-        return;
+        larp_hle::texevents::video_skipped(VideoSkip::SetIndex);
+        return result;
     }
     let mut present = Vec::with_capacity(planes);
     for plane in 0..planes {
@@ -2436,7 +2281,8 @@ fn planes_told(player: u64) {
             present.push((plane as u32, buffer as usize));
         }
     }
-    vi_hle::texevents::video_written(pager_windows(), player as usize, set, &present);
+    larp_hle::texevents::video_written(pager_windows(), player as usize, set, &present);
+    result
 }
 
 /// Detours the video player's write-back of a decoded frame's planes in
@@ -2444,10 +2290,10 @@ fn planes_told(player: u64) {
 /// windows are known (`streamed_final` placed its detours: the plane
 /// pointers are window-A addresses): each plane of the set just decoded
 /// goes up whole into the host textures at its window-B address
-/// (`vi_gpu::texevents`). Call after `streamed_final`, before the
+/// (`larp_gpu::texevents`). Call after `streamed_final`, before the
 /// title runs.
 pub fn video_planes(blake3_hex: &str, base: usize) {
-    let Some(v) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.video_planes) else {
+    let Some(v) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.video_planes) else {
         tracing::warn!("hook: none for this build (video planes): video planes get no statement of their write-back (texture events)");
         return;
     };
@@ -2476,7 +2322,7 @@ pub fn video_planes(blake3_hex: &str, base: usize) {
     // SAFETY: the table is for this exact image (its hash), mapped at
     // `base`, and no title code runs yet.
     match unsafe {
-        vi_loader::detour(base + f.rva, f.entry, f.rip_relative, planes_written_back as *const () as usize, &WRITEBACK)
+        larp_loader::detour(base + f.rva, f.entry, f.rip_relative, planes_written_back as *const () as usize, &WRITEBACK)
     } {
         Ok(()) => tracing::debug!("hook: tex_bink_writeback_frame_planes at title+{:#x} (texture events)", f.rva),
         Err(e) => tracing::warn!(
@@ -2530,7 +2376,6 @@ extern "system" fn speech_line_play(line: usize, params: usize) -> u64 {
         (names, ((params + 96) as *const u32).read(), ((params + 404) as *const u8).read())
     };
     let result = original(line, params);
-    guard("aud_speech_line_play_q", || {
     // SAFETY: as above; the sound the function stored, live unless its state is 6.
     let (sound, owner) = unsafe {
         let sound = ((line + 24) as *const usize).read();
@@ -2548,7 +2393,6 @@ extern "system" fn speech_line_play(line: usize, params: usize) -> u64 {
         owner = format_args!("{owner:#x}"),
         "speech line"
     );
-    });
     result
 }
 
@@ -2574,7 +2418,7 @@ extern "system" fn speech_prepare_sound(owner: usize, slot: usize, a3: usize) ->
     // SAFETY: the function as it was.
     let original: extern "system" fn(usize, usize, usize) -> u64 = unsafe { std::mem::transmute(PREPARE_SOUND.load(Ordering::Acquire)) };
     let result = original(owner, slot, a3);
-    guard("aud_speech_prepare_sound_q", || speech_prepared("prepare", owner, slot, result as u32));
+    speech_prepared("prepare", owner, slot, result as u32);
     result
 }
 
@@ -2583,7 +2427,7 @@ extern "system" fn speech_prepare_with_dsp(owner: usize, slot: usize, a3: usize)
     // SAFETY: the function as it was.
     let original: extern "system" fn(usize, usize, usize) -> u64 = unsafe { std::mem::transmute(PREPARE_WITH_DSP.load(Ordering::Acquire)) };
     let result = original(owner, slot, a3);
-    guard("aud_speech_prepare_with_dsp_q", || speech_prepared("prepare with DSP presets", owner, slot, result as u32));
+    speech_prepared("prepare with DSP presets", owner, slot, result as u32);
     result
 }
 
@@ -2592,11 +2436,11 @@ extern "system" fn speech_prepare_with_dsp(owner: usize, slot: usize, a3: usize)
 /// Call before the title runs.
 #[cfg(feature = "diagnostics")]
 pub fn speech(blake3_hex: &str, base: usize) {
-    let Some(s) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.speech) else {
+    let Some(s) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.speech) else {
         tracing::warn!("hook: none for this build (speech): no speech lines are logged");
         return;
     };
-    let hooks: [(&str, vi_game::hooks::Function, usize, &AtomicUsize); 3] = [
+    let hooks: [(&str, larp_game::hooks::Function, usize, &AtomicUsize); 3] = [
         ("aud_speech_line_play_q", s.line_play, speech_line_play as *const () as usize, &LINE_PLAY),
         ("aud_speech_prepare_sound_q", s.prepare_sound, speech_prepare_sound as *const () as usize, &PREPARE_SOUND),
         ("aud_speech_prepare_with_dsp_q", s.prepare_with_dsp, speech_prepare_with_dsp as *const () as usize, &PREPARE_WITH_DSP),
@@ -2604,9 +2448,25 @@ pub fn speech(blake3_hex: &str, base: usize) {
     for (name, f, hook, original) in hooks {
         // SAFETY: the table is for this exact image (its hash), mapped at
         // `base`, and no title code runs yet.
-        match unsafe { vi_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} (speech lines)", f.rva),
             Err(e) => tracing::warn!("hook: {name} at title+{:#x} not placed: {e} (speech lines)", f.rva),
         }
+    }
+}
+
+#[cfg(test)]
+mod backbuffer_budget_tests {
+    use super::backbuffer_budget_for;
+
+    #[test]
+    fn budgets_match_the_title_at_every_listed_output() {
+        // Series X stock (two 4K buffers) and Series S stock (1080p + the UI plane's 4K set).
+        assert_eq!(backbuffer_budget_for(3840, 2160), Some(0x0400_0000));
+        assert_eq!(backbuffer_budget_for(1920, 1080), Some(0x0520_0000));
+        assert_eq!(backbuffer_budget_for(2560, 1440), Some(0x05E0_0000));
+        assert_eq!(backbuffer_budget_for(1664, 936), Some(0x04E0_0000));
+        assert_eq!(backbuffer_budget_for(1280, 720), Some(0x0480_0000));
+        assert_eq!(backbuffer_budget_for(0, 0), None);
     }
 }

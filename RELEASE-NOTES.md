@@ -1,21 +1,21 @@
-# Vi 1.2.6.5-rc.2 · Automatic engine selection
+# VI 1.2.7.0-local
 
-Auto is the default in **VI Settings → System → Game Profile → Engine runtime**. The Play and Prepare buttons use the same choice. The manual option for Vi 1.2.3.1 is labeled **GTX**.
+The **Current Vi** entry runs the upgraded native renderer through the VI launcher. **Auto** and **GTX** remain in the engine menu. GTX uses the same bundled 1.2.3.1 Strict runtime and its own save and cache paths.
 
-- Auto uses **Current Vi** on a GPU with the required DXR capability. It also starts with Current Vi when the launcher's probe cannot establish the adapter capability.
-- For a single NVIDIA adapter that reports a DXR tier below 1.1, Auto selects **GTX**, the bundled **Vi 1.2.3.1 Full NVIDIA (Strict Pipeline Preparation)**, when the current runtime needs inline ray queries. The older engine uses Series S and its own settings, saves and shader cache.
-- Settings and the preparation window show the GPU model and dedicated VRAM.
-- Startup reports distinguish failed pipelines from pending work and identify Windows error 225 when access to a file is blocked.
-- The package contains the native engine from v1.2.6.4 and the engine, graphics libraries and shaders from the published v1.2.3.1 release. Each engine has a corresponding source archive.
+## Startup and controls
 
-## Verification
+- Play validates the managed files and prepares the recorded and observed startup pipelines. Window handoff requires a successful readiness receipt, completed cache writes and the launcher acknowledgment.
+- Prepare / verify cache uses the same pipeline checks with isolated title data.
+- Current VI uses cache-native-v2 and the existing Current Vi save directory.
+- F1 opens VI settings. F2 toggles configured frame generation. F3 controls mouse capture. F6 controls the camera. F9 and F10 control the VI performance display.
+- Series S uses compatible upscaler modes. The new Current Vi build is intended for NVIDIA RTX on Windows x64-v3.
 
-The launcher tests cover automatic routing, old settings migration, save isolation, strict pipeline receipts and existing scheduler options. Auto selected Current Vi with the bundled Agility SDK on RTX 3080. Selection of the older engine was verified with simulated GTX capabilities. A complete run and image quality on a physical GTX remain unverified. If a launch uses the older package's inline ray-query shaders, those shaders still require DXR 1.1.
+Runtime checks and measured observations are recorded in runtime-verification.json.
 
-## Download
+## Source
 
-Extract the Windows NVIDIA Offline FULL ZIP into the Vi application folder. Keep your own game files, saves, settings and caches. The package includes the application and its two runtimes. See INSTALL.md and INSTALL-fa.md for details.
+The Current VI engine includes the renderer from [VODKA v0.4.15](https://github.com/skuza-oss/vodka/tree/v0.4.15) and the validated local-title layout. Original source and contributor notices are retained under the GPL and the accompanying component licenses.
 
 ## فارسی
 
-در این انتشار آزمایشی، **Auto** پیش‌فرض لانچر است. روی کارت NVIDIA که DXR پایین‌تر از 1.1 گزارش می‌کند، اگر موتور فعلی به RayQuery نیاز داشته باشد، لانچر گزینهٔ **GTX** را انتخاب می‌کند و نسخهٔ **1.2.3.1 Full NVIDIA (Strict)** را اجرا می‌کند. مدل کارت و ظرفیت VRAM در تنظیمات و پنجرهٔ آماده‌سازی نمایش داده می‌شوند. مسیر موتور فعلی روی RTX 3080 تأیید شد و انتخاب نسخهٔ قدیمی با شبیه‌سازی قابلیت GTX آزموده شد. تأیید بازی و تصویر روی GTX واقعی باقی مانده است.
+موتور جدید از گزینهٔ **Current Vi** و همان لانچر اجرا می‌شود. Play قبل از نمایش بازی، پایپ‌لاین‌های شروع و نوشتن کش روی دیسک را بررسی می‌کند. مسیر کش موتور جدید **cache-native-v2** است و تنظیمات و سیوهای Current Vi از مسیر قبلی خوانده می‌شوند.

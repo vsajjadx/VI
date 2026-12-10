@@ -1,5 +1,5 @@
 //! More recording threads than the title's build has: eight, or what
-//! `VI_SUBRENDER_WORKERS` asks (6 to 8; 5 leaves the title as it is).
+//! `LARP_SUBRENDER_WORKERS` asks (6 to 8; 5 leaves the title as it is).
 //!
 //! The title records its parallel render phases on five threads, a count
 //! compiled into it: its per-thread data are static arrays of five (by the
@@ -11,14 +11,14 @@
 //!
 //! 1. Every such array is moved to memory near the image with room behind
 //!    it, and every instruction that addresses it is aimed there
-//!    (`vi_loader::move_data`, which finds them itself and refuses on
+//!    (`larp_loader::move_data`, which finds them itself and refuses on
 //!    a count the build's table does not give). The first elements stay as
 //!    they are laid out, so the title's code for its own five is unchanged.
 //! 2. An added thread gets an index byte the build never used
-//!    (`vi_game::subrender`, `added`), so its elements lie in that
+//!    (`larp_game::subrender`, `added`), so its elements lie in that
 //!    room, and the title's indexed code serves it as written.
 //! 3. The setters that change "all six" are detoured to a thunk that runs
-//!    each again for every added element (`vi_loader`, `replay`), from
+//!    each again for every added element (`larp_loader`, `replay`), from
 //!    the first start of the recording threads on.
 //! 4. What the title counts or encodes by thread: the count itself, the
 //!    index byte a thread is given, the waiter's tag in a task's budget
@@ -32,7 +32,7 @@
 //!    longer and the added elements lie behind its end, or the array is
 //!    used at its end. Where the title builds or rewrites an array element
 //!    by element, with code written out for five, the added elements are
-//!    done right after its last (`vi_loader::call_after`): the same
+//!    done right after its last (`larp_loader::call_after`): the same
 //!    call, or a copy of the last element where the title makes them alike.
 //!
 //! Async compute is turned off by the title's own switch: each recording
@@ -40,32 +40,16 @@
 //! track slots for all its contexts (the render thread's and five threads'
 //! two each are eleven).
 //!
-//! What the twelve are (headless lookup 6 Dec, `re\notes\lookup-6dec-
-//! async-slots.md`): every context takes a context index from a 16-bit
-//! mask (title+0x75E7EB8, `FUN_145eb21b0`; freed by `FUN_1424751c0`), kept
-//! at context+0x12190 and used as the place in a 12-entry array of every
-//! texture's state record (+0x50, the epoch the context last touched it)
-//! and by some 460 other instructions; a second context takes an id 5 to
-//! 10 from a byte mask set to 0x3F (title+0x75E7C15, `FUN_141c2b790`),
-//! which names its timeline in the async queue object (six arrays of
-//! 0x210), its fence object (a table of eleven at title+0x68929D0) and the
-//! range test of the fence waits (ids 5 to 10). An empty mask is not
-//! refused: the index becomes -1 and the id 4 (a compute queue's). Eight
-//! recorders with async compute need 18 indices and 9 ids: both masks
-//! overflow their types, so the growth is two allocators replaced and
-//! every table above made longer. `VI_ASYNC_COMPUTE=1` asks for it and,
-//! until that growth is in the table for this build, says what is missing
-//! and leaves async compute off; `report` counts the title's async
-//! decisions and reads the masks and the recorders' contexts every 5 s
-//! ([`async_watch`]).
-//!
 //! After the arrays are moved, a step that fails leaves the title's count
 //! at five: the moved arrays alone change nothing it does.
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::sync::{OnceLock, RwLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use vi_game::subrender::{Act, By, Fill, Subrender, Table};
+use larp_game::subrender::{Act, By, Fill, Subrender, Table};
 
 /// The build's recording threads, and the elements it has by slot.
 const BUILT: usize = 5;
@@ -122,28 +106,94 @@ impl Live {
     }
 }
 
+const SHARDS: usize = 64;
+const TRACK_CACHE_LEN: usize = 256;
+const VIEW_CACHE_LEN: usize = 64;
+
+#[derive(Default)]
+struct RecordHasher(u64);
+
+impl Hasher for RecordHasher {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_usize(byte as usize);
+        }
+    }
+
+    fn write_usize(&mut self, word: usize) {
+        self.0 = (self.0.rotate_left(5) ^ word as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type RecordMap<K, V> = HashMap<K, V, BuildHasherDefault<RecordHasher>>;
+
+#[repr(align(64))]
+struct Shard<K, V>(RwLock<Option<RecordMap<K, V>>>);
+
+impl<K: Copy + Eq + Hash, V: Copy> Shard<K, V> {
+    const EMPTY: Self = Self(RwLock::new(None));
+
+    fn get(&self, key: K) -> Option<V> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&key).copied()
+    }
+
+    #[cold]
+    fn get_or_make(&self, key: K, make: impl FnOnce() -> V) -> V {
+        if let Some(value) = self.get(key) {
+            return value;
+        }
+        let mut map = self.0.write().unwrap_or_else(|e| e.into_inner());
+        *map.get_or_insert_with(Default::default).entry(key).or_insert_with(make)
+    }
+}
+
+fn cache_slot(hash: u64, len: usize) -> usize {
+    // Take high bits so regularly spaced records don't all hit one slot.
+    (hash.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - len.ilog2())) as usize
+}
+
+type TrackCells = [AtomicU64; 6];
+type ViewKey = (usize, usize, usize);
+
+thread_local! {
+    static TRACK_CACHE: [Cell<(usize, Option<&'static TrackCells>)>; TRACK_CACHE_LEN] =
+        const { [const { Cell::new((0, None)) }; TRACK_CACHE_LEN] };
+    static VIEW_CACHE: [Cell<(ViewKey, usize)>; VIEW_CACHE_LEN] =
+        const { [const { Cell::new(((0, 0, 0), 0)) }; VIEW_CACHE_LEN] };
+}
+
 /// The pointers a texture's state record would hold for the queue slots
 /// behind the build's five (two for each: `first_use_rec`, `worker_xrec`),
 /// by the record's address. A record's cells are never taken away: the
 /// title clears a record it allocates, and so are they then.
-static TRACK: std::sync::RwLock<Option<std::collections::HashMap<usize, &'static [std::sync::atomic::AtomicU64; 6]>>> = std::sync::RwLock::new(None);
+static TRACK: [Shard<usize, &'static TrackCells>; SHARDS] = [const { Shard::EMPTY }; SHARDS];
 
 /// Where record `entry` keeps pointer `kind` (0, 1) of queue slot `slot`
 /// (5 to 7).
-extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const std::sync::atomic::AtomicU64 {
+extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const AtomicU64 {
     let at = ((slot - BUILT) * 2 + kind).min(5);
-    if let Some(cells) = TRACK.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry)) {
-        return &cells[at];
-    }
-    let mut map = TRACK.write().unwrap_or_else(|e| e.into_inner());
-    let cells = *map.get_or_insert_with(Default::default).entry(entry).or_insert_with(|| Box::leak(Box::new([const { std::sync::atomic::AtomicU64::new(0) }; 6])));
+    let cells = TRACK_CACHE.with(|cache| {
+        let cached = &cache[cache_slot((entry >> 4) as u64, TRACK_CACHE_LEN)];
+        let (key, cells) = cached.get();
+        if key == entry && let Some(cells) = cells {
+            return cells;
+        }
+        let cells = TRACK[(entry >> 6) & (SHARDS - 1)]
+            .get_or_make(entry, || Box::leak(Box::new([const { AtomicU64::new(0) }; 6])));
+        cached.set((entry, Some(cells)));
+        cells
+    });
     &cells[at]
 }
 
 /// After the title cleared a record it just allocated (`entry`).
 fn track_made(entry: usize, _: usize) {
-    if let Some(cells) = TRACK.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry)) {
-        for cell in cells.iter() {
+    if let Some(cells) = TRACK[(entry >> 6) & (SHARDS - 1)].get(entry) {
+        for cell in cells {
             cell.store(0, Ordering::Relaxed);
         }
     }
@@ -156,7 +206,7 @@ struct View([u8; 32]);
 
 /// An added thread's views of the shadow maps' depth targets, by the row,
 /// the thread and the target.
-static SHADOW_VIEWS: std::sync::RwLock<Option<std::collections::HashMap<(usize, usize, usize), usize>>> = std::sync::RwLock::new(None);
+static SHADOW_VIEWS: [Shard<ViewKey, usize>; SHARDS] = [const { Shard::EMPTY }; SHARDS];
 
 /// The view of target `index` of the row at `row` for the thread whose
 /// index byte is `scaled / 16`. The title's five views of a target differ
@@ -166,10 +216,20 @@ static SHADOW_VIEWS: std::sync::RwLock<Option<std::collections::HashMap<(usize, 
 /// again at every use so that it follows the title's making the views anew.
 extern "C" fn shadow_view(row: usize, scaled: usize, index: usize) -> usize {
     let key = (row, scaled >> 4, index);
-    let known = SHADOW_VIEWS.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&key).copied());
-    let view = known.unwrap_or_else(|| {
-        let mut map = SHADOW_VIEWS.write().unwrap_or_else(|e| e.into_inner());
-        *map.get_or_insert_with(Default::default).entry(key).or_insert_with(|| Box::leak(Box::new(View([0; 32]))) as *mut View as usize)
+    let view = VIEW_CACHE.with(|cache| {
+        let mut hash = RecordHasher::default();
+        hash.write_usize(row >> 3);
+        hash.write_usize(key.1);
+        hash.write_usize(index);
+        let cached = &cache[cache_slot(hash.finish(), VIEW_CACHE_LEN)];
+        let (known, view) = cached.get();
+        if known == key && view != 0 {
+            return view;
+        }
+        let shard = (hash.finish() >> 48) as usize & (SHARDS - 1);
+        let view = SHADOW_VIEWS[shard].get_or_make(key, || Box::into_raw(Box::new(View([0; 32]))) as usize);
+        cached.set((key, view));
+        view
     });
     unsafe {
         let first = *((*(row as *const usize) + index * 8) as *const usize);
@@ -178,27 +238,69 @@ extern "C" fn shadow_view(row: usize, scaled: usize, index: usize) -> usize {
     view
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clearing_reused_record_preserves_cached_cells() {
+        let entry = 0x1234_5680;
+        let cells: [&AtomicU64; 6] = std::array::from_fn(|n| {
+            // SAFETY: track_cell returns a cell in the record's leaked allocation.
+            unsafe { &*track_cell(entry, BUILT + n / 2, n % 2) }
+        });
+        for cell in cells {
+            cell.store(17, Ordering::Relaxed);
+        }
+        std::thread::spawn(move || track_made(entry, 0)).join().unwrap();
+        for (n, cell) in cells.into_iter().enumerate() {
+            assert_eq!(cell.load(Ordering::Relaxed), 0);
+            assert_eq!(std::ptr::from_ref(cell), track_cell(entry, BUILT + n / 2, n % 2));
+        }
+    }
+
+    #[test]
+    fn cached_shadow_view_is_copied_again_for_each_use() {
+        let original = [1u8; 32];
+        let replacement = [2u8; 32];
+        let mut targets = [original.as_ptr() as usize];
+        let target = targets.as_mut_ptr();
+        let row = target as usize;
+        let row = std::ptr::from_ref(&row) as usize;
+
+        let view = shadow_view(row, BUILT * 16, 0);
+        // SAFETY: shadow_view returns a live 32-byte view, read here by its owner.
+        assert_eq!(unsafe { (view as *const [u8; 32]).read() }, original);
+        // SAFETY: target points to the first slot of targets above.
+        unsafe { target.write(replacement.as_ptr() as usize) };
+        assert_eq!(shadow_view(row, BUILT * 16, 0), view);
+        // SAFETY: the same view was refreshed by shadow_view.
+        assert_eq!(unsafe { (view as *const [u8; 32]).read() }, replacement);
+        assert_ne!(shadow_view(row, (BUILT + 1) * 16, 0), view);
+    }
+}
+
 unsafe extern "C" {
-    fn vi_shadow_view_r12();
-    fn vi_shadow_view_r15();
-    fn vi_track_load_first();
-    fn vi_track_store_first();
-    fn vi_track_clear_second();
-    fn vi_track_load_second();
-    fn vi_track_store_second();
-    fn vi_track_clear_first();
+    fn larp_shadow_view_r12();
+    fn larp_shadow_view_r15();
+    fn larp_track_load_first();
+    fn larp_track_store_first();
+    fn larp_track_clear_second();
+    fn larp_track_load_second();
+    fn larp_track_store_second();
+    fn larp_track_clear_first();
 }
 
 // One routine for each of the six instructions (`track_slots`), called in
 // its place: the instruction itself for a slot below five, else the same
-// on the cell `track_cell` gives. `vi_track_cell` takes the record,
+// on the cell `track_cell` gives. `larp_track_cell` takes the record,
 // the slot and the kind on the stack, returns the cell in rax and keeps
 // every other register and the flags; the two that clear keep the flags
 // themselves, the others stand before a `test` or a `cmp`.
 std::arch::global_asm!(
     "
-    .globl vi_track_cell
-vi_track_cell:
+    .globl larp_track_cell
+larp_track_cell:
     pushfq
     push rbp
     mov rbp, rsp
@@ -237,8 +339,8 @@ vi_track_cell:
     popfq
     ret
 
-    .globl vi_shadow_view
-vi_shadow_view:
+    .globl larp_shadow_view
+larp_shadow_view:
     pushfq
     push rbp
     mov rbp, rsp
@@ -277,8 +379,8 @@ vi_shadow_view:
     popfq
     ret
 
-    .globl vi_shadow_view_r12
-vi_shadow_view_r12:
+    .globl larp_shadow_view_r12
+larp_shadow_view_r12:
     pushfq
     cmp eax, 80
     jae 1f
@@ -289,14 +391,14 @@ vi_shadow_view_r12:
 1:  push rdx
     push rax
     push rcx
-    call vi_shadow_view
+    call larp_shadow_view
     lea rsp, [rsp + 24]
     mov r12, rax
     popfq
     ret
 
-    .globl vi_shadow_view_r15
-vi_shadow_view_r15:
+    .globl larp_shadow_view_r15
+larp_shadow_view_r15:
     pushfq
     cmp eax, 80
     jae 1f
@@ -307,14 +409,14 @@ vi_shadow_view_r15:
 1:  push rdx
     push rax
     push rcx
-    call vi_shadow_view
+    call larp_shadow_view
     lea rsp, [rsp + 24]
     mov r15, rax
     popfq
     ret
 
-    .globl vi_track_load_first
-vi_track_load_first:
+    .globl larp_track_load_first
+larp_track_load_first:
     cmp edi, 5
     jae 1f
     mov r12, [r13 + rdi*8]
@@ -323,14 +425,14 @@ vi_track_load_first:
     push r13
     push rdi
     push 0
-    call vi_track_cell
+    call larp_track_cell
     lea rsp, [rsp + 24]
     mov r12, [rax]
     pop rax
     ret
 
-    .globl vi_track_store_first
-vi_track_store_first:
+    .globl larp_track_store_first
+larp_track_store_first:
     cmp edi, 5
     jae 1f
     mov [r13 + rdi*8], r12
@@ -339,14 +441,14 @@ vi_track_store_first:
     push r13
     push rdi
     push 0
-    call vi_track_cell
+    call larp_track_cell
     lea rsp, [rsp + 24]
     mov [rax], r12
     pop rax
     ret
 
-    .globl vi_track_clear_second
-vi_track_clear_second:
+    .globl larp_track_clear_second
+larp_track_clear_second:
     pushfq
     cmp edi, 5
     jae 1f
@@ -357,15 +459,15 @@ vi_track_clear_second:
     push r13
     push rdi
     push 1
-    call vi_track_cell
+    call larp_track_cell
     lea rsp, [rsp + 24]
     mov qword ptr [rax], 0
     pop rax
     popfq
     ret
 
-    .globl vi_track_load_second
-vi_track_load_second:
+    .globl larp_track_load_second
+larp_track_load_second:
     cmp r12d, 5
     jae 1f
     mov rbx, [r14 + r12*8 + 0x28]
@@ -374,14 +476,14 @@ vi_track_load_second:
     push r14
     push r12
     push 1
-    call vi_track_cell
+    call larp_track_cell
     lea rsp, [rsp + 24]
     mov rbx, [rax]
     pop rax
     ret
 
-    .globl vi_track_store_second
-vi_track_store_second:
+    .globl larp_track_store_second
+larp_track_store_second:
     cmp r12d, 5
     jae 1f
     mov [r14 + r12*8 + 0x28], rbx
@@ -390,14 +492,14 @@ vi_track_store_second:
     push r14
     push r12
     push 1
-    call vi_track_cell
+    call larp_track_cell
     lea rsp, [rsp + 24]
     mov [rax], rbx
     pop rax
     ret
 
-    .globl vi_track_clear_first
-vi_track_clear_first:
+    .globl larp_track_clear_first
+larp_track_clear_first:
     pushfq
     cmp r12d, 5
     jae 1f
@@ -408,7 +510,7 @@ vi_track_clear_first:
     push r14
     push r12
     push 0
-    call vi_track_cell
+    call larp_track_cell
     lea rsp, [rsp + 24]
     mov qword ptr [rax], 0
     pop rax
@@ -451,7 +553,7 @@ extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 
         // thread; the table of handles is ours, 16 long.
         let create: extern "system" fn(u32) -> usize = unsafe { std::mem::transmute(live.base + s.semaphore_create) };
         live.added_elements(s.wait_semaphores, |element, _| unsafe { (element as *mut usize).write(create(0)) });
-        vi_loader::replay_for(live.added);
+        larp_loader::replay_for(live.added);
     });
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(RUN_PHASES.load(Ordering::Acquire)) };
@@ -639,16 +741,16 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
 }
 
 /// The recording threads to run, if more than the build's: what
-/// `VI_SUBRENDER_WORKERS` asks for, else `most`.
+/// `LARP_SUBRENDER_WORKERS` asks for, else `most`.
 fn asked(most: usize) -> Option<usize> {
-    let Ok(text) = std::env::var("VI_SUBRENDER_WORKERS") else {
+    let Ok(text) = std::env::var("LARP_SUBRENDER_WORKERS") else {
         return (most > BUILT).then_some(most);
     };
     match text.trim().parse::<usize>() {
         Ok(n) if n == BUILT => None,
         Ok(n) if (BUILT + 1..=most).contains(&n) => Some(n),
         _ => {
-            tracing::warn!("recording threads: VI_SUBRENDER_WORKERS={text} is not {BUILT} to {most}; the title keeps its {BUILT}");
+            tracing::warn!("recording threads: LARP_SUBRENDER_WORKERS={text} is not {BUILT} to {most}; the title keeps its {BUILT}");
             None
         }
     }
@@ -660,33 +762,28 @@ fn asked(most: usize) -> Option<usize> {
 /// instructions would keep an address this aims elsewhere) and before the
 /// title runs.
 pub fn recording_threads(blake3_hex: &str, base: usize) {
-    threads(blake3_hex, base);
-    async_watch(blake3_hex, base);
-}
-
-fn threads(blake3_hex: &str, base: usize) {
-    let Some(s) = vi_game::hooks::hooks(blake3_hex).and_then(|h| h.subrender) else {
+    let Some(s) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.subrender) else {
         tracing::warn!("hook: none for this build (recording threads); the title keeps its {BUILT}");
         return;
     };
     // Eight at most: a recording thread's context takes a bit of a byte.
-    let Some(threads) = asked((BUILT + s.added.len().min(vi_loader::MAX_ADDED)).min(8)) else { return };
+    let Some(threads) = asked((BUILT + s.added.len().min(larp_loader::MAX_ADDED)).min(8)) else { return };
     let added = &s.added[..threads - BUILT];
-    let Some(tls) = vi_loader::title_tls_index() else {
+    let Some(tls) = larp_loader::title_tls_index() else {
         tracing::warn!("recording threads: the title's TLS index is not known; the title keeps its {BUILT}");
         return;
     };
     let highest = *s.added.iter().max().unwrap_or(&0);
 
     // 1. The arrays.
-    let moved: Vec<vi_loader::Moved> = s
+    let moved: Vec<larp_loader::Moved> = s
         .tables
         .iter()
-        .map(|t| vi_loader::Moved { rva: t.rva as u32, len: t.len as u32, room: room(t, highest) as u32, sites: t.sites, extra: t.extra, fields: t.fields })
+        .map(|t| larp_loader::Moved { rva: t.rva as u32, len: t.len as u32, room: room(t, highest) as u32, sites: t.sites, extra: t.extra, fields: t.fields })
         .collect();
     // SAFETY: the table is for this exact image (its hash), mapped at
     // `base`; no title code has run and no hook is placed.
-    let homes = match unsafe { vi_loader::move_data(base, &moved) } {
+    let homes = match unsafe { larp_loader::move_data(base, &moved) } {
         Ok(homes) => homes,
         Err(e) => {
             tracing::warn!("recording threads: the title's arrays not moved: {e}; the title keeps its {BUILT}");
@@ -719,11 +816,11 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     // each detour decodes the function it is placed in, and no title code
     // runs yet.
     let patch = |what: &str, rva: usize, old: &[u8], new: &[u8]| unsafe {
-        vi_loader::patch(base + rva, old, new).map_err(|e| format!("{what} at title+{rva:#x} not patched: {e}"))
+        larp_loader::patch(base + rva, old, new).map_err(|e| format!("{what} at title+{rva:#x} not patched: {e}"))
     };
     let ends = |starts: &[usize]| -> Result<Vec<(usize, usize)>, String> {
         let rvas: Vec<u32> = starts.iter().map(|&f| f as u32).collect();
-        unsafe { vi_loader::function_ends(base, &rvas) }
+        unsafe { larp_loader::function_ends(base, &rvas) }
             .iter()
             .zip(starts)
             .map(|(end, &start)| end.map(|end| (base + start, base + end as usize)).ok_or(format!("title+{start:#x} is no function of the image")))
@@ -731,9 +828,9 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     };
     let detour = |what: &str, rva: usize, hook: usize, original: &AtomicUsize| -> Result<(), String> {
         let (start, end) = ends(&[rva])?[0];
-        unsafe { vi_loader::detour_found(start, end, hook, original) }.map_err(|e| format!("{what} at title+{rva:#x} not placed: {e}"))
+        unsafe { larp_loader::detour_found(start, end, hook, original) }.map_err(|e| format!("{what} at title+{rva:#x} not placed: {e}"))
     };
-    let with_last = |site: &vi_game::subrender::Site, last: &[u8]| -> Vec<u8> {
+    let with_last = |site: &larp_game::subrender::Site, last: &[u8]| -> Vec<u8> {
         let mut new = site.old.to_vec();
         let at = new.len() - last.len();
         new[at..].copy_from_slice(last);
@@ -741,12 +838,12 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     };
 
     // 3. The setters.
-    vi_loader::replay_bytes(tls, s.flag_at, s.index_at);
+    larp_loader::replay_bytes(tls, s.flag_at, s.index_at);
     let dirty = LIVE.get().map_or(0, |live| live.homes[s.dirty_words]);
-    vi_loader::replay_dirty(std::array::from_fn(|row| dirty + s.tables[s.dirty_words].rows[row]));
+    larp_loader::replay_dirty(std::array::from_fn(|row| dirty + s.tables[s.dirty_words].rows[row]));
     let starts: Vec<usize> = s.replay.iter().map(|&(start, _)| start).collect();
     let functions: Vec<(usize, usize, u32)> = ends(&starts)?.iter().zip(s.replay).map(|(&(start, end), &(_, dirty))| (start, end, dirty)).collect();
-    let failed = unsafe { vi_loader::replay_install(&functions) };
+    let failed = unsafe { larp_loader::replay_install(&functions) };
     if let Some((at, e)) = failed.first() {
         return Err(format!("{} of {} setters not detoured, the first at {at:#x}: {e}", failed.len(), s.replay.len()));
     }
@@ -764,10 +861,10 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     let size = (async_queue_size(s) as u32).to_le_bytes();
     patch("the async queue's size", q.alloc.rva, q.alloc.old, &with_last(&q.alloc, &size))?;
     patch("the async queue's size", q.free.rva, q.free.old, &with_last(&q.free, &size))?;
-    unsafe { vi_loader::call_site(base + q.construct.rva, &q.construct.bytes, async_queue as *const () as usize) }
+    unsafe { larp_loader::call_site(base + q.construct.rva, &q.construct.bytes, async_queue as *const () as usize) }
         .map_err(|e| format!("the async queue's constructor call not replaced: {e}"))?;
     for (k, b) in s.built.iter().enumerate() {
-        unsafe { vi_loader::call_after(base + b.call.rva, &b.call.bytes, built, k) }
+        unsafe { larp_loader::call_after(base + b.call.rva, &b.call.bytes, built, k) }
             .map_err(|e| format!("the call at title+{:#x} not replaced: {e}", b.call.rva))?;
     }
     for (site, size) in s.grown {
@@ -778,9 +875,9 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     detour("the reset of an array", s.reset.0, reset as *const () as usize, &RESET)?;
 
     // 4. Counted or encoded by thread.
-    unsafe { vi_loader::call_stub(base + s.tag_index.rva, s.tag_index.old, &tag_stub(s)) }
+    unsafe { larp_loader::call_stub(base + s.tag_index.rva, s.tag_index.old, &tag_stub(s)) }
         .map_err(|e| format!("the waiter's tag at title+{:#x} not patched: {e}", s.tag_index.rva))?;
-    unsafe { vi_loader::call_stub(base + s.index_store.rva, s.index_store.old, &index_store_stub(s)) }
+    unsafe { larp_loader::call_stub(base + s.index_store.rva, s.index_store.old, &index_store_stub(s)) }
         .map_err(|e| format!("the index byte's store at title+{:#x} not patched: {e}", s.index_store.rva))?;
     // Every rank the table of ours has an entry for; the title fills as
     // many as it has threads and the rest stay 0, which is what a rank
@@ -789,201 +886,33 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
         patch("a rank bound", bound.rva, bound.old, &with_last(bound, &[(BUILT + s.added.len() - 1) as u8]))?;
     }
     let routines: [unsafe extern "C" fn(); 6] = [
-        vi_track_load_first,
-        vi_track_store_first,
-        vi_track_clear_second,
-        vi_track_load_second,
-        vi_track_store_second,
-        vi_track_clear_first,
+        larp_track_load_first,
+        larp_track_store_first,
+        larp_track_clear_second,
+        larp_track_load_second,
+        larp_track_store_second,
+        larp_track_clear_first,
     ];
     for (site, routine) in s.track_slots.iter().zip(routines) {
         // `jmp [rip]` and the routine's address: the title's call of the
         // stub goes on into the routine, which returns to the title.
         let mut stub = vec![0xFF, 0x25, 0, 0, 0, 0];
         stub.extend((routine as usize as u64).to_le_bytes());
-        unsafe { vi_loader::call_stub(base + site.rva, site.old, &stub) }
+        unsafe { larp_loader::call_stub(base + site.rva, site.old, &stub) }
             .map_err(|e| format!("a state record's slot at title+{:#x} not patched: {e}", site.rva))?;
     }
-    let views: [unsafe extern "C" fn(); 2] = [vi_shadow_view_r12, vi_shadow_view_r15];
+    let views: [unsafe extern "C" fn(); 2] = [larp_shadow_view_r12, larp_shadow_view_r15];
     for (site, routine) in s.shadow_views.iter().zip(views) {
         let mut stub = vec![0xFF, 0x25, 0, 0, 0, 0];
         stub.extend((routine as usize as u64).to_le_bytes());
-        unsafe { vi_loader::call_stub(base + site.rva, site.old, &stub) }
+        unsafe { larp_loader::call_stub(base + site.rva, site.old, &stub) }
             .map_err(|e| format!("a shadow map's view at title+{:#x} not patched: {e}", site.rva))?;
     }
-    unsafe { vi_loader::call_after(base + s.track_made.rva, &s.track_made.bytes, track_made, 0) }
+    unsafe { larp_loader::call_after(base + s.track_made.rva, &s.track_made.bytes, track_made, 0) }
         .map_err(|e| format!("the state record's clearing at title+{:#x} not replaced: {e}", s.track_made.rva))?;
     patch("the contexts' slot mask", s.context_slots.rva, s.context_slots.old, &with_last(&s.context_slots, &[((1u32 << threads) - 1) as u8]))?;
     detour("frame_run_render_phases", s.run_phases, run_phases as *const () as usize, &RUN_PHASES)?;
-    if async_mode() == AsyncMode::On {
-        // The growth the eight recorders' contexts need is not in the
-        // table for this build (module notes): what keeps async compute
-        // on would hand out index -1 and id 4.
-        tracing::warn!(
-            "async compute: VI_ASYNC_COMPUTE=1 with {threads} recorders needs {} context indices (the title has 12, \
-             a 16-bit mask) and {} second-context ids (the title has 6, ids 5-10 of a byte mask); the growth (both \
-             allocators, the state records' epoch array, the async queue's timelines, the fence table and its range \
-             test) is not in place for this build: async compute stays off",
-            2 * (threads + 1),
-            threads + 1
-        );
-    }
     patch("async compute's switch", s.async_compute.rva, s.async_compute.old, &with_last(&s.async_compute, &[0]))?;
     patch("the count", s.count.rva, s.count.old, &with_last(&s.count, &(threads as u32).to_le_bytes()))?;
     Ok(s.replay.len())
-}
-
-/// `VI_ASYNC_COMPUTE`: unset, `report` or `1` (module notes).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AsyncMode {
-    Off,
-    Report,
-    On,
-}
-
-fn async_mode() -> AsyncMode {
-    static MODE: OnceLock<AsyncMode> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("VI_ASYNC_COMPUTE").as_deref().map(str::trim) {
-        Err(_) | Ok("") | Ok("0") => AsyncMode::Off,
-        Ok("report") => AsyncMode::Report,
-        Ok("1") => AsyncMode::On,
-        Ok(other) => {
-            tracing::warn!("async compute: VI_ASYNC_COMPUTE={other} is not report or 1; off");
-            AsyncMode::Off
-        }
-    })
-}
-
-/// The title's addresses the watch reads (this build only: placed where
-/// the recording threads' table is known for the build's hash), offsets in
-/// the image: the query "may this pass kind run async" (`FUN_14522dda0(mask)
-/// -> bool`, 16 callers), the async switch byte, the mask of the pass kinds
-/// it lets run async, the two masks of free slots, the recorders' count and
-/// their table (by thread, 64 bytes: +0x28 the graphics context, +0x30 the
-/// second one).
-const ASYNC_QUERY_RVA: usize = 0x522_DDA0;
-const ASYNC_SWITCH_RVA: usize = 0xA94_3959;
-const ASYNC_KINDS_RVA: usize = 0x76B_8FE0;
-const SECOND_IDS_RVA: usize = 0x75E_7C15;
-const CONTEXT_INDICES_RVA: usize = 0x75E_7EB8;
-const RECORDERS_COUNT_RVA: usize = 0x9C3_D660;
-const RECORDERS_RVA: usize = 0x9C3_D670;
-
-static ASYNC_QUERY: AtomicUsize = AtomicUsize::new(0);
-static WATCH_BASE: AtomicUsize = AtomicUsize::new(0);
-/// Since the last line: queries, answered async, would be async with the
-/// switch on (the title's own first test: every kind asked is in its mask).
-static QUERIES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
-/// When the last line was printed, in ms from the first query.
-static LINE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// In place of the title's "may this pass kind run async" query: the
-/// query, counted, and every 5 s the line.
-extern "system" fn async_query(mask: usize, b: usize, c: usize, d: usize) -> u64 {
-    // SAFETY: the address the detour stored, of the function's moved start.
-    let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(ASYNC_QUERY.load(Ordering::Acquire)) };
-    let result = original(mask, b, c, d);
-    let base = WATCH_BASE.load(Ordering::Relaxed);
-    use std::sync::atomic::Ordering::Relaxed;
-    QUERIES[0].fetch_add(1, Relaxed);
-    if result & 0xFF != 0 {
-        QUERIES[1].fetch_add(1, Relaxed);
-    }
-    // SAFETY: a 32-bit global of the image.
-    let kinds = unsafe { ((base + ASYNC_KINDS_RVA) as *const u32).read_volatile() };
-    if !kinds & mask as u32 == 0 {
-        QUERIES[2].fetch_add(1, Relaxed);
-    }
-    async_line(base);
-    result
-}
-
-/// The watch's line, at most every 5 s: the queries since the last, the
-/// free slots of the two masks, and the recorders' contexts read now.
-fn async_line(base: usize) {
-    use std::sync::atomic::Ordering::Relaxed;
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
-    let last = LINE_MS.load(Relaxed);
-    if now < last + 5_000 || LINE_MS.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
-        return;
-    }
-    let q = QUERIES.each_ref().map(|c| c.swap(0, Relaxed));
-    // SAFETY: globals of the image, and the recorders' table (moved or
-    // not) with the contexts the title made, which live as long as it runs;
-    // each pointer is tested before it is read through.
-    let (switch, ids_free, indices_free, recorders, past, outside) = unsafe {
-        let switch = ((base + ASYNC_SWITCH_RVA) as *const u8).read_volatile();
-        let ids = ((base + SECOND_IDS_RVA) as *const u8).read_volatile();
-        let indices = ((base + CONTEXT_INDICES_RVA) as *const u16).read_volatile();
-        let recorders = ((base + RECORDERS_COUNT_RVA) as *const u32).read_volatile().min(16) as usize;
-        let table = LIVE
-            .get()
-            .and_then(|live| live.table.tables.iter().position(|t| t.rva == RECORDERS_RVA).map(|i| live.homes[i]))
-            .unwrap_or(base + RECORDERS_RVA);
-        let (mut past, mut outside) = (0u32, 0u32);
-        for k in 0..recorders {
-            let row = table + k * 64;
-            for (at, second) in [(0x28, false), (0x30, true)] {
-                let context = (row as *const u8).add(at).cast::<usize>().read_volatile();
-                if context == 0 {
-                    continue;
-                }
-                let index = ((context + 0x12190) as *const u32).read_volatile();
-                if index >= 12 && index != 0x8080_8080 {
-                    past += 1;
-                }
-                if second {
-                    let id = ((context + 0x12300) as *const u8).read_volatile();
-                    if !(5..=10).contains(&id) {
-                        outside += 1;
-                    }
-                }
-            }
-        }
-        (switch, ids.count_ones(), indices.count_ones(), recorders, past, outside)
-    };
-    tracing::info!(
-        "async compute (VI_ASYNC_COMPUTE={:?}): {recorders} recorders, the title's switch {switch}; in 5 s: {} \
-         queries of a pass kind's async, {} answered async, {} would be with the switch on (the title's pass-kind \
-         mask); free now: second-context ids {ids_free} of 6 (5-10), context indices {indices_free} of 12; with \
-         async on these recorders need {} ids and {} indices; must be 0: recorders' contexts with an index past \
-         the 12-entry tables {past}, second contexts with an id outside 5-10 {outside} (the lists and dispatches \
-         a frame on the title's compute queues: the compute queue line)",
-        async_mode(),
-        q[0],
-        q[1],
-        q[2],
-        recorders + 1,
-        2 * (recorders + 1),
-    );
-}
-
-/// `VI_ASYNC_COMPUTE` set: the title's async query counted
-/// ([`async_query`]), for the build whose recording threads' table is
-/// known. Placed after the arrays moved, before the title runs.
-fn async_watch(blake3_hex: &str, base: usize) {
-    if async_mode() == AsyncMode::Off {
-        return;
-    }
-    if vi_game::hooks::hooks(blake3_hex).and_then(|h| h.subrender).is_none() {
-        tracing::warn!("async compute: no table for this build; VI_ASYNC_COMPUTE has no watch");
-        return;
-    }
-    WATCH_BASE.store(base, Ordering::Relaxed);
-    // SAFETY: the image at `base` is this build (its hash); no title code
-    // has run; the detour decodes the function it is placed in.
-    let placed = unsafe { vi_loader::function_ends(base, &[ASYNC_QUERY_RVA as u32]) }
-        .first()
-        .copied()
-        .flatten()
-        .ok_or_else(|| "no function there".to_string())
-        .and_then(|end| unsafe {
-            vi_loader::detour_found(base + ASYNC_QUERY_RVA, base + end as usize, async_query as *const () as usize, &ASYNC_QUERY)
-                .map_err(|e| e.to_string())
-        });
-    match placed {
-        Ok(()) => tracing::info!("async compute: the title's async query watched (VI_ASYNC_COMPUTE={:?})", async_mode()),
-        Err(e) => tracing::warn!("async compute: the title's async query at title+{ASYNC_QUERY_RVA:#x} not watched: {e}"),
-    }
 }

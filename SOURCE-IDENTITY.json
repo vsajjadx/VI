@@ -1,26 +1,33 @@
 {
-  "distribution_version": "1.2.6.5-rc.2",
-  "distribution_tag": "v1.2.6.5-rc.2",
-  "baseline_release_commit": "3018607b30faf2cb6673790c90d8baec46e1d517",
-  "engine_build_source_snapshot": "a216f8a37e7134f2e9c73912c8b394f9d715b419",
-  "engine_source_tree": "19c0e88bcdfc1a5aa42916412d5fb46aaf944815",
-  "engine_sha256": "2868772321b2de3c8ee221afac271c9c3cf1813a4babf151c954d16e3d14210d",
-  "engine_bytes": 21637120,
+  "distribution_version": "1.2.7.0-local",
+  "distribution_tag": null,
+  "baseline_release_commit": "67e1dab24fb6d954114bba3360258a96608f2dad",
+  "renderer_origin": {
+    "version": "v0.4.15",
+    "commit": "7c48fd881afb6aaca5a5056d15de48be23c5f0e1",
+    "imported_compatibility_snapshot": "062d175fe7a443caa399ef2930b065d1d3969767"
+  },
+  "engine_family": "vi-native-v2",
+  "engine_source_tree": "a3ea575db77f70c1503de61634a0eb48deca4f13",
+  "engine_target": "x86_64-pc-windows-msvc",
+  "engine_target_cpu": "x86-64-v3",
+  "engine_sha256": "005b838666647f3d64960246d657d0e3f59880eeabe1dbb4cb3ed863004096a4",
+  "engine_bytes": 27484672,
   "engine_component_version": "0.1.0",
-  "launcher_source_tree": "33f667e0bb03a613bc9ae75add3941f3deff973c",
-  "launcher_component_version": "1.2.6.5",
+  "launcher_source_tree": "46f4cccd53845806cb7b47a452920c3afec7428f",
+  "launcher_component_version": "1.2.7.0",
   "launcher_binaries": {
     "GTA-VI.exe": {
-      "bytes": 2588160,
-      "sha256": "3fe9cd050bf3a48193172a9145908995ccc2d7cff2fb6c8eb2248cc3782620d8"
+      "bytes": 2601472,
+      "sha256": "674ce42ff61c383ea6c1b2762dbc832fa63dcba11267f3eed7a42ef071f2c659"
     },
     "VI-Settings.exe": {
-      "bytes": 2588160,
-      "sha256": "a474ee91cadba062e4d6afdcddacf73de9717b230f3fb555b2e201d94b53b730"
+      "bytes": 2601472,
+      "sha256": "00c152b695fcdd82132a9f3a3c506f701004de1f622c1e581793b465a5a61601"
     },
     "bin/VI-Runner.exe": {
-      "bytes": 103424,
-      "sha256": "978de107b65cf4c4bffade405f265ec2a3abd6bf995ed631b2d56be471b6a1bd"
+      "bytes": 109056,
+      "sha256": "b6818cc728032da147f71a7b1498632bb06934baf301209739dc9e21f18c70eb"
     }
   },
   "legacy_runtime": {
