@@ -54,6 +54,8 @@ pub(crate) struct Pending {
     /// ([`Pending::make`]): the title's creation of it queues it no more
     /// ([`queue`]), the first draw or dispatch with it does.
     warmed: AtomicBool,
+    /// Keep a learned, required pipeline ready without counting a draw.
+    retain_for_prefetch: AtomicBool,
     /// Include this deferred pipeline in the bounded completion diagnostics.
     late_deferred: AtomicBool,
     /// Draws and dispatches dropped while it was being made: how many, the
@@ -82,6 +84,7 @@ impl Pending {
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
+            retain_for_prefetch: AtomicBool::new(false),
             late_deferred: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
@@ -101,6 +104,7 @@ impl Pending {
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
+            retain_for_prefetch: AtomicBool::new(false),
             late_deferred: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
@@ -143,12 +147,12 @@ impl Pending {
         // and released again, 102,687 in 43 to 47 s of the menu's hold
         // (two runs: 17 GB of blobs read). A draw asking for it
         // since makes it now; one asking later finds it released.
-        let warming = !self.computes() && self.asked.load(Ordering::Relaxed) == u64::MAX;
+        let warming = !self.computes() && !self.requested_for_use();
         let (mut made, passed) = super::blobs::unless_on_disk(warming && !crate::startup::active(), host);
         if passed {
             let released = {
                 let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-                let asked = self.asked.load(Ordering::Relaxed) != u64::MAX;
+                let asked = self.requested_for_use();
                 if !asked {
                     self.warmed.store(true, Ordering::Relaxed);
                     self.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
@@ -174,7 +178,7 @@ impl Pending {
         let compute = made.is_some() && self.computes();
         let keep = made.is_none() || compute || {
             let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-            let asked = self.asked.load(Ordering::Relaxed) != u64::MAX;
+            let asked = self.requested_for_use();
             if !asked {
                 self.warmed.store(true, Ordering::Relaxed);
                 self.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
@@ -212,6 +216,10 @@ impl Pending {
                 "pipeline: made after draws or dispatches with it were dropped while it was being made"
             );
         }
+    }
+
+    fn requested_for_use(&self) -> bool {
+        self.asked.load(Ordering::Relaxed) != u64::MAX || self.retain_for_prefetch.load(Ordering::Relaxed)
     }
 
     /// Whether it is a compute pipeline.
@@ -658,6 +666,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let waited = started.elapsed();
+    learn_required_wait(p, waited, frame);
     if waited >= Duration::from_millis(50) {
         let kind = if p.computes() {
             "compute"
@@ -676,6 +685,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
             .map_or(0, |g| g.targets.NumRenderTargets);
         tracing::info!(
             ms = waited.as_millis() as u64,
+            key = %p.key,
             kind,
             rts,
             made_here = made_here_flag,
@@ -693,6 +703,18 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     } else {
         IN_WAIT.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn learn_required_wait(p: &Pending, elapsed: Duration, frame: u64) {
+    if elapsed < Duration::from_millis(8) || p.base.is_some() || !crate::startup::handed_off()
+        || !p.made.get().is_some_and(Option::is_some)
+    {
+        return;
+    }
+    let ms = elapsed.as_millis() as u64;
+    if super::required::note(p.key(), ms) {
+        tracing::info!(ms, frame, key = %p.key, "Vi learned a required PSO stall");
     }
 }
 
@@ -953,6 +975,9 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
         }
     }
     let kept = p.made.get().is_some();
+    if kept {
+        learn_required_wait(p, started.elapsed(), frame);
+    }
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         tracing::debug!(
@@ -1044,8 +1069,34 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     let p = shared(p);
     if !lazy_pipelines() && !super::warm::active() {
         queue(&p);
+    } else if super::warm::active() && crate::startup::handed_off() && super::required::wanted(p.key()) {
+        prefetch(&p);
     }
     p
+}
+
+fn prefetch(p: &Arc<Pending>) {
+    if p.made.get().is_none() && workers() && !p.retain_for_prefetch.swap(true, Ordering::Relaxed) {
+        tracing::debug!(key = %p.key, "Vi queues a learned required PSO");
+        start(p, QUEUED);
+    }
+}
+
+fn prefetch_after_handoff() {
+    let Some(path) = super::warm::prefetch_path() else { return };
+    let keys = super::required::begin(path);
+    if !super::warm::active() || keys.is_empty() {
+        return;
+    }
+    let candidates: Vec<_> = {
+        let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(pipelines) = shared.as_ref() else { return };
+        keys.iter().filter_map(|key| pipelines.get(key).cloned()).collect()
+    };
+    tracing::info!(known = keys.len(), created = candidates.len(), "Vi learned required PSO prefetch");
+    for candidate in candidates {
+        prefetch(&candidate);
+    }
 }
 
 /// Queues every pipeline the list of earlier runs names
@@ -1342,6 +1393,7 @@ fn finish_managed_startup() -> Result<bool, String> {
     HOLD.store(false, Ordering::Release);
     println!("VI_PRESTART_UI_ACKNOWLEDGED");
     std::io::stdout().flush().map_err(|error| error.to_string())?;
+    prefetch_after_handoff();
     Ok(true)
 }
 
@@ -1498,13 +1550,17 @@ fn wait(p: &Pending, frame: u64) {
     } else {
         until_made(p, left);
     }
-    let waited = started.elapsed().min(left);
+    let elapsed = started.elapsed();
+    let waited = elapsed.min(left);
     {
         let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
         // A frame that began meanwhile has its own budget.
         if spent.0 == frame {
             spent.1 = spent.1.saturating_sub(left - waited);
         }
+    }
+    if p.lasting() {
+        learn_required_wait(p, elapsed, frame);
     }
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(

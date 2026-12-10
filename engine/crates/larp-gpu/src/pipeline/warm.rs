@@ -47,6 +47,13 @@ pub(super) fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
+pub(super) fn prefetch_path() -> Option<PathBuf> {
+    let profile = PROFILE.get()?;
+    let driver = driver()?;
+    let key = blake3::Hasher::new().update(profile.as_bytes()).update(driver.as_bytes()).finalize();
+    Some(super::blobs::dir()?.join(format!("vi-required-v1-{}.txt", &key.to_hex()[..24])))
+}
+
 /// Called once at the first title pipeline creation, when its device exists.
 pub(super) fn select() -> bool {
     let Some(worker) = CHECK.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };

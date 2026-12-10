@@ -989,6 +989,7 @@ mod blobs;
 mod created;
 pub(crate) mod host;
 mod late_wait;
+mod required;
 mod warm;
 pub(crate) mod samplers;
 mod make;
