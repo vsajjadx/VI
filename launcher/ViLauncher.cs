@@ -83,7 +83,8 @@ internal sealed class ViLauncher : Form
     };
     private readonly ComboBox dlss = Choice(Upscalers);
     private readonly ComboBox framegenType = Choice(
-        new Option("Auto (native DLSS / VI FG 2x)", "auto"), new Option("Native DLSS FG", "dlss"), new Option("VI FG 2x", "fsr"));
+        new Option("Auto (native DLSS / VI FG 2×)", "auto"), new Option("Native DLSS FG", "dlss"),
+        new Option("VI FG 2×", "fsr"), new Option("Lemon FG", "lemon"));
     private readonly ComboBox framegen = Choice(new Option("Off", "0"), new Option("2×", "2"));
     private readonly ComboBox fps = Choice(
         new Option("Uncapped", "1000"), new Option("Display refresh / VSync", "0"),
@@ -282,7 +283,9 @@ internal sealed class ViLauncher : Form
         resolution.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         dlss.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         fps.SelectedIndexChanged+=(o,e)=>UpdateAdvancedDependencies();
-        foreach(string key in new[]{"VI_HDR","VI_PERF_SIZE","VI_DS_TRIGGERS","VI_DS_HAPTICS"}){
+        ComboBox hdrChoice;
+        if(advancedChoices.TryGetValue("VI_HDR",out hdrChoice))hdrChoice.SelectedIndexChanged+=(o,e)=>UpdateFramegenChoices();
+        foreach(string key in new[]{"VI_PERF_SIZE","VI_DS_TRIGGERS","VI_DS_HAPTICS"}){
             ComboBox b;if(advancedChoices.TryGetValue(key,out b))b.SelectedIndexChanged+=(o,e)=>UpdateAdvancedDependencies();
         }
         framegenReady.CheckedChanged += (sender,args) => UpdateAdvancedDependencies();
@@ -375,7 +378,6 @@ internal sealed class ViLauncher : Form
         var box=Choice(values);box.Name=key;SelectValue(box,startupOptions[key]);advancedChoices.Add(key,box);
         string help=spec.Help;
         if(ViRuntime.NativeMode&&key=="VI_NATIVE_rt_directional_shadows")help+=" Native VI uses the game default for Low to prevent blocky tiles.";
-        if(ViRuntime.NativeMode&&key=="VI_NO_TEARING")help="Native composed presentation option. Does not fix in-game shadow flicker.";
         if(ViRuntime.NativeMode&&key=="VI_KEPT_MIPS_MB")help="Native VI supports none or 1 GiB from this list. Smaller caps may cause texture flicker.";
         if(ViRuntime.NativeMode&&!ViRuntime.NativeV2&&key=="VI_DS_LIGHTBAR")help="Native static colors; dynamic and amber use native default.";
         ListRow(grid,row,spec.Label,box,help);
@@ -441,7 +443,7 @@ internal sealed class ViLauncher : Form
         var options=SettingsList();
         if(!ViRuntime.NativeMode)ListRow(options,0,"Output resolution",resolution,"Resolution applied at the next launch.");
         ListExtra(options,1,"VI_FULLSCREEN");
-        ListRow(options,2,"Frame rate limit",fps,"Limit the game's native frame rate.");
+        ListRow(options,2,"Frame rate limit",fps,"Uncapped lets the game run as fast as it can. Display refresh / VSync follows the display setting.");
         ListExtra(options,3,"VI_NATIVE_sync_interval");
         ListExtra(options,4,"VI_NO_TEARING");
         ListExtra(options,5,"VI_STRETCH");
@@ -464,14 +466,16 @@ internal sealed class ViLauncher : Form
     private void BuildFramesPage(){
         var outer=PageList(framesPage);
         var gen=Section("Frame generation");var grid=SettingsList();
-        ListRow(grid,0,"Generator",framegenType,"VI FG 2× requires SDR. Supported NVIDIA GPUs can also use native DLSS frame generation.");
+        ListRow(grid,0,"Generator",framegenType,ViRuntime.FgAvailable("lemon")
+            ?"Lemon FG supports 2×, 3×, 4× and 6× in SDR, with or without upscaling."
+            :"VI FG 2× requires SDR. Supported NVIDIA GPUs can also use native DLSS frame generation.");
         ListRow(grid,1,"Multiplier",framegen,"Number of displayed frames per rendered frame.");
         if(ViRuntime.HasNvidia)ListExtra(grid,3,"VI_REFLEX");
         gen.Controls.Add(grid,0,1);
         framegenHotkeyPanel=new Panel{AutoSize=true,Dock=DockStyle.Top,BackColor=Color.Transparent};
         framegenReady.Text="Enable F2 frame generation hotkey";
         framegenHotkeyPanel.Controls.Add(framegenReady);gen.Controls.Add(framegenHotkeyPanel,0,2);
-        fgUnavailable=Caption("Frame generation requires an external upscaler.");fgUnavailable.Visible=false;gen.Controls.Add(fgUnavailable,0,3);
+        fgUnavailable=Caption("");fgUnavailable.Visible=false;gen.Controls.Add(fgUnavailable,0,3);
         outer.Controls.Add(gen,0,0);
     }
     private enum LauncherPage{System,Graphics,Mouse,Saves}
@@ -1609,24 +1613,33 @@ internal sealed class ViLauncher : Form
     }
 
     private void UpdateFramegenChoices(){
-        bool externalUpscaler=ViRuntime.SupportsFramegen(Value(resolution),Value(dlss));
         if(updatingFramegen)return;
         updatingFramegen=true;
         try{
-            int max=ViRuntime.MaxFg(Value(framegenType),false);
-            bool supported=externalUpscaler&&max>=2;
-            int wanted=framegen.SelectedItem==null?0:Number(framegen);
-            if(framegen.Items.Count!=max){
-                framegen.Items.Clear();framegen.Items.Add(new Option("Off","0"));
-                for(int n=2;n<=max;n++)framegen.Items.Add(new Option(n+"x",n.ToString(CultureInfo.InvariantCulture)));
-                SelectValue(framegen,(max<2?0:Math.Min(wanted,max)).ToString(CultureInfo.InvariantCulture));
-            }else if(wanted>max)SelectValue(framegen,max.ToString(CultureInfo.InvariantCulture));
-            framegen.Enabled=framegenType.Enabled=framegenReady.Enabled=supported;
-            ShowRow(framegen,supported);ShowRow(framegenType,supported);
+            string generator=Value(framegenType);
+            string upscaler=Value(dlss);
+            bool externalUpscaler=ViRuntime.SupportsFramegen(Value(resolution),upscaler);
+            bool lemonAvailable=ViRuntime.FgAvailable("lemon");
+            bool lemonHdr=lemonAvailable&&generator=="lemon"&&SelectedOption("VI_HDR")=="1";
+            int[] multipliers=ViRuntime.FramegenMultipliers(generator).ToArray();
+            bool supported=ViRuntime.SupportsFramegen(Value(resolution),upscaler,generator)&&multipliers.Length>1;
+            var choices=multipliers.Select(n=>n.ToString(CultureInfo.InvariantCulture));
+            if(!framegen.Items.Cast<Option>().Select(o=>o.Value).SequenceEqual(choices)){
+                int wanted=framegen.SelectedItem==null?0:Number(framegen);
+                framegen.Items.Clear();
+                foreach(string value in choices)framegen.Items.Add(new Option(value=="0"?"Off":value+"×",value));
+                int restored=multipliers.LastOrDefault(n=>n<=wanted);
+                SelectValue(framegen,restored.ToString(CultureInfo.InvariantCulture));
+            }
+            framegenType.Enabled=supported||lemonAvailable;
+            framegen.Enabled=framegenReady.Enabled=supported&&!lemonHdr;
+            ShowRow(framegen,supported);ShowRow(framegenType,supported||lemonAvailable);
             if(framegenHotkeyPanel!=null)framegenHotkeyPanel.Visible=supported;
             if(fgUnavailable!=null){
-                fgUnavailable.Text=externalUpscaler?"Frame generation is unavailable on this system.":"Select DLSS or FSR in Display & upscaling.";
-                fgUnavailable.Visible=!supported;
+                fgUnavailable.Text=lemonHdr?"Turn off HDR10 in Display & upscaling to use Lemon FG.":
+                    externalUpscaler?"Frame generation is unavailable on this system.":
+                    lemonAvailable?"Choose Lemon FG or enable DLSS or FSR upscaling.":"Select DLSS or FSR in Display & upscaling.";
+                fgUnavailable.Visible=!supported||lemonHdr;
             }
             ShowOption("VI_DLSS_PRESET",ViRuntime.IsDlss(Value(dlss)));
             ShowOption("VI_NATIVE_upscaler_sharpening",externalUpscaler);
@@ -1675,7 +1688,7 @@ internal sealed class ViLauncher : Form
             Resolution = Value(resolution),
             Dlss = Value(dlss),
             FramegenType = Value(framegenType),
-            Framegen = ViRuntime.SupportsFramegen(Value(resolution),Value(dlss)) ? Number(framegen) : 0,
+            Framegen = ViRuntime.SupportsFramegen(Value(resolution),Value(dlss),Value(framegenType)) ? Number(framegen) : 0,
             Fps = Number(fps),
             PrestartVersion = 1,
             FpsHud = Value(advancedChoices["VI_PERF_SIZE"]) != "0",

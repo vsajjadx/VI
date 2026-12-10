@@ -793,7 +793,7 @@ pub fn persist_live_values(values: &[(&str, u32)]) {
             Err(error) => return Err(error),
         };
         let mut lines: Vec<String> = prior.lines()
-            .filter(|line| line.split_once('=').is_none_or(|(key, _)| !values.iter().any(|&(name, _)| key == name)))
+            .filter(|line| line.split_once('=').is_none_or(|(key, _)| !values.iter().any(|&(name, _)| key.trim().eq_ignore_ascii_case(name))))
             .map(str::to_owned)
             .collect();
         lines.extend(values.iter().map(|(key, value)| format!("{key}={value}")));

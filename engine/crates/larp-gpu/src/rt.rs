@@ -34,7 +34,9 @@
 //! by its card address: a build's or a copy's destination is used as it is, inside the block
 //! it lies in, and an update is in place. A build or copy is refused, and counted, when the host's size is
 //! larger than the range the title gave it (the arena's size entry for a range it handed out,
-//! the block's size for a block) or when the address is in no such range ([`range_at`]). The
+//! the block's size for a block) or when the address is in no such range ([`range_at`]). A
+//! bottom-level clone that exceeds a valid guest range can use a separate host slab range;
+//! its guest address remains its name, including for subsequent updates and frees. The
 //! title's free (`xmem_free_bvh`, [`freed`]) of an arena range ends the layer's record of the
 //! structure there and lets the arena have it back; of a block, releases the buffer once the
 //! submissions in flight have run, and every record in it ends. The title's order (the fills
@@ -850,15 +852,13 @@ impl Refusal {
 
 /// The layer's record of a host structure, by its name in [`MAP`].
 struct Structure {
-    /// The buffer it lies in: the [`Block`] of the title's structure memory its name lies in, or
-    /// its [`Slab`]'s ([`lease`](Structure::lease)).
+    /// The title's [`Block`] or a host [`Slab`] ([`lease`](Structure::lease)).
     resource: ID3D12Resource,
-    /// Its card address: its name for one the title allocates, its range's for a prebuilt one.
+    /// The card address of its block or slab range.
     gpu: u64,
     /// The host's size of it.
     size: u64,
-    /// Its range of a [`Slab`]: a prebuilt structure's (made by a rehydrate). `None`: one the
-    /// title allocates.
+    /// A prebuilt structure's range, or the backing of an oversized bottom-level clone.
     lease: Option<Arc<Lease>>,
     /// One the title allocates in a reserved [`Block`]: the span of its bytes ([`placed`]), held
     /// by the record, the top levels built over it ([`Holds`]) and every list and heap slot that
@@ -1281,6 +1281,15 @@ fn keep_span(list: &HostList, span: &Option<Arc<Span>>) {
         && list.first(Arc::as_ptr(span) as usize)
     {
         list.hold(Box::new(span.clone()));
+    }
+}
+
+/// Hold a slab range itself so it cannot be reused while a list references it.
+fn keep_lease(list: &HostList, lease: &Option<Arc<Lease>>) {
+    if let Some(lease) = lease
+        && list.first(Arc::as_ptr(lease) as usize)
+    {
+        list.hold(Box::new(lease.clone()));
     }
 }
 
@@ -1758,14 +1767,35 @@ fn range_at(dest: u64) -> Option<(ID3D12Resource, u64, Option<(Arc<Sparse>, u64)
     Some((block.resource.clone(), range, block.sparse.clone().map(|s| (s, dest - base))))
 }
 
-/// Where a build or copy of the title's at `dest` goes: its block's buffer, when the host's
-/// size `need` fits the range the title gave it ([`range_at`]), with the span of its `need`
-/// bytes in a reserved block: taken here, so that they are mapped before the list that writes
-/// them runs (a chunk is mapped before the first build into it: mapping a tile into an
-/// acceleration structure invalidates its contents). Else refused, counted, and the record at
-/// `dest` ends (the title's structure there is not built); refused too where no heap memory can
-/// be had for the span (counted by `crate::sparse`). `what`: the kind of call, for the line.
-fn placed(dest: u64, need: u64, what: &'static str) -> Option<(ID3D12Resource, Option<Arc<Span>>)> {
+#[derive(Debug, PartialEq, Eq)]
+enum Backing {
+    Missing,
+    Oversized,
+    Guest,
+    Lease,
+}
+
+fn choose_backing(range: u64, need: u64, can_relocate: bool) -> Backing {
+    match (range, can_relocate) {
+        (0, _) => Backing::Missing,
+        (range, _) if need <= range => Backing::Guest,
+        (_, true) => Backing::Lease,
+        _ => Backing::Oversized,
+    }
+}
+
+struct Placement {
+    resource: ID3D12Resource,
+    gpu: u64,
+    span: Option<Arc<Span>>,
+    lease: Option<Arc<Lease>>,
+    guest_size: u64,
+}
+
+/// Use the title's range when the host structure fits. A full-size bottom-level clone with a
+/// valid guest destination may instead use a leased host range. Every other oversized write
+/// is refused. A reserved block's span is mapped before the list that writes it runs.
+fn placed(dest: u64, need: u64, what: &'static str, can_relocate: bool) -> Option<Placement> {
     let refuse = |why: Option<usize>| {
         if let Some(why) = why {
             C[why].fetch_add(1, Ordering::Relaxed);
@@ -1773,28 +1803,46 @@ fn placed(dest: u64, need: u64, what: &'static str) -> Option<(ID3D12Resource, O
         map().as_mut().and_then(|m| gone(m, dest));
         None
     };
-    match range_at(dest) {
-        None | Some((_, 0, _)) => refuse(Some(C_UNPLACED)),
-        Some((_, range, _)) if need > range => {
-            static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
-                tracing::warn!(
-                    at = format_args!("{dest:#x}"),
-                    host = need,
-                    range,
-                    what,
-                    "host ray tracing: a structure's host size is larger than the range the title gave it; refused \
-                     (the first 8 are said)"
-                );
-            }
-            refuse(Some(C_LARGER))
+    let Some((block, range, sparse)) = range_at(dest) else {
+        return refuse(Some(C_UNPLACED));
+    };
+    match choose_backing(range, need, can_relocate) {
+        Backing::Missing => return refuse(Some(C_UNPLACED)),
+        Backing::Guest => {
+            let span = match sparse {
+                Some((sparse, at)) => match sparse.span(at, need) {
+                    Some(span) => Some(Arc::new(span)),
+                    None => return refuse(None),
+                },
+                None => None,
+            };
+            return Some(Placement { resource: block, gpu: dest, span, lease: None, guest_size: range });
         }
-        Some((block, _, None)) => Some((block, None)),
-        Some((block, _, Some((sparse, at)))) => match sparse.span(at, need) {
-            Some(span) => Some((block, Some(Arc::new(span)))),
-            None => refuse(None),
-        },
+        Backing::Lease => {
+            if let Some(lease) = Lease::take(need) {
+                return Some(Placement {
+                    resource: lease.resource.clone(),
+                    gpu: lease.gpu,
+                    span: None,
+                    lease: Some(Arc::new(lease)),
+                    guest_size: range,
+                });
+            }
+        }
+        Backing::Oversized => {}
     }
+    static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
+        tracing::warn!(
+            at = format_args!("{dest:#x}"),
+            host = need,
+            range,
+            what,
+            "host ray tracing: a structure's host size is larger than the range the title gave it; refused \
+             (the first 8 are said)"
+        );
+    }
+    refuse(Some(C_LARGER))
 }
 
 /// Streamed memory's range `[base, base + len)` was reserved (`crate::pager::open`): a
@@ -2186,6 +2234,8 @@ struct Job {
     /// A build's in a reserved block: the span of its destination's bytes, and the bytes it was
     /// taken for ([`placed`]).
     span: Option<(Arc<Span>, u64)>,
+    /// An update's existing host backing when an oversized clone was moved out of the arena.
+    relocated: Option<Arc<Lease>>,
     /// A build's: its range of the title's scratch buffer, the host address and the bytes
     /// ([`title_scratch`]). `None` for a rehydrate's: the title gives a rehydrate no scratch,
     /// and the layer's own is used.
@@ -2235,18 +2285,32 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             // input"), not a full build's: the title updates a compacted structure in the range
             // it allocated at the compacted size. An update with no structure to update is made
             // a full build ([`record_jobs`]) and needs a full build's.
-            let standing = (job.flags & 0x20 != 0)
-                .then(|| map_read().as_ref().and_then(|m| m.get(&dest)).filter(|s| s.top == job.top && s.updatable).map(|s| s.size))
-                .flatten();
-            let (need, what) = match standing {
-                Some(size) => (size, "an update"),
+            let standing = if job.flags & 0x20 != 0 {
+                map_read()
+                    .as_ref()
+                    .and_then(|m| m.get(&dest))
+                    .filter(|s| s.top == job.top && s.updatable)
+                    .map(|s| (s.size, s.lease.clone()))
+            } else {
+                None
+            };
+            let (need, what) = match &standing {
+                Some((size, _)) => (*size, "an update"),
                 None if job.flags & 0x20 != 0 => (job.info.ResultDataMaxSizeInBytes, "an update with no structure, a full build"),
                 None => (job.info.ResultDataMaxSizeInBytes, "a build"),
             };
-            let Some((block, span)) = placed(dest, need, what) else { continue };
+            if let Some((_, Some(lease))) = standing.filter(|_| !job.top) {
+                if range_at(dest).is_none_or(|(_, range, _)| range == 0) {
+                    C[C_UNPLACED].fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                job.relocated = Some(lease);
+            } else {
+                let Some(placement) = placed(dest, need, what, false) else { continue };
+                job.block = Some(placement.resource);
+                job.span = placement.span.map(|span| (span, need));
+            }
             let Some(scratch) = title_scratch(dest, scratches[i as usize], &ordered_scratches) else { continue };
-            job.block = Some(block);
-            job.span = span.map(|s| (s, need));
             job.scratch = Some(scratch);
             jobs.push(job);
         }
@@ -2415,8 +2479,8 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
 /// In place of the DLL's `CopyRaytracingAccelerationStructure(list, dest, source, mode)`: a
 /// copy in the compacting mode (D3D12's, 1) of a source built with `ALLOW_COMPACTION` whose
 /// compacted size the card has written compacts the host structure to that size; any other
-/// copy is a clone, counted by why. The copy is made at its destination, in its block, when
-/// its size fits the range the title gave it ([`placed`]).
+/// copy is a clone, counted by why. A bottom-level clone can use a separate host range if
+/// the title's destination is too small ([`placed`]).
 pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     if off() {
         ready();
@@ -2458,15 +2522,17 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 n
             })
             .flatten();
-        (compact, compact.unwrap_or(from.size))
+        (compact, compact.unwrap_or(from.size), from.top, from.gpu)
     });
-    let Some((compact, size)) = sized else {
+    let Some((compact, size, source_top, source_gpu)) = sized else {
         C[C_COPY_WITHOUT].fetch_add(1, Ordering::Relaxed);
         map().as_mut().and_then(|m| gone(m, dest));
         return;
     };
-    // At the destination, in its block, when it fits the range the title gave it.
-    let Some((block, span)) = placed(dest, size, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
+    let what = if compact.is_some() { "a compaction copy" } else { "a copy" };
+    // A clone has a known full size even if the driver cannot compact this source.
+    let can_relocate = !source_top && compact.is_none() && matches!(mode, CLONE | COMPACT);
+    let Some(placement) = placed(dest, size, what, can_relocate) else {
         return;
     };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
@@ -2477,6 +2543,19 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             gone(m, dest);
             return;
         };
+        let Placement { resource, gpu, span, lease, guest_size } = placement;
+        if compact.is_none() && gpu == from.gpu {
+            return;
+        }
+        let sized_now = match compact {
+            Some(expected) => from.compactable && from.compacted_size() == Some(expected),
+            None => from.size == size,
+        };
+        if from.top != source_top || from.gpu != source_gpu || !sized_now {
+            // Neither backing may receive a copy sized for a different source.
+            C[C_COPY_WITHOUT].fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let (from_gpu, top, holds) = (from.gpu, from.top, from.holds.clone());
         // A compacted structure takes updates as its source did (D3D12 keeps in it what an
         // update needs while ALLOW_UPDATE is set, and an update's output needs its input's
@@ -2492,17 +2571,17 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             C[C_COMPACTED_TO].fetch_add(n, Ordering::Relaxed);
         }
         let (from_resource, from_span) = (from.resource.clone(), from.span.clone());
+        let from_lease = from.lease.clone();
         let (from_range, ranges) = (from.range.clone(), from.ranges.clone());
         let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else {
             gone(m, dest);
             return;
         };
-        let (resource, gpu) = (block, dest);
         // The copy's positions: the destination's own range again where it holds them, else a
-        // new one.
+        // new one. Earlier TLASes can still hold positions of a different host address.
         let fits = |s: &Structure| s.range.as_ref().zip(from_range.as_ref()).is_some_and(|(d, f)| d.len >= f.len);
         let range = from_range.as_ref().and_then(|f| {
-            let own = m.get(&dest).filter(|s| s.top == top && fits(s)).and_then(|s| s.range.clone());
+            let own = m.get(&dest).filter(|s| s.top == top && s.gpu == gpu && fits(s)).and_then(|s| s.range.clone());
             own.or_else(|| allocate(f.len, f.triangles, f.array))
         });
         if top && from_range.is_some() && range.is_none() {
@@ -2553,6 +2632,27 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         l.keep(&resource);
         keep_span(l, &from_span);
         keep_span(l, &span);
+        keep_lease(l, &from_lease);
+        keep_lease(l, &lease);
+        if !top && matches!(mode, CLONE | COMPACT) {
+            static SAID: [std::sync::atomic::AtomicU32; 2] =
+                [const { std::sync::atomic::AtomicU32::new(0) }; 2];
+            let relocated = lease.is_some();
+            let said = &SAID[usize::from(relocated)];
+            if said.load(Ordering::Relaxed) < 8 && said.fetch_add(1, Ordering::Relaxed) < 8 {
+                tracing::info!(
+                    source = format_args!("{source:#x}"),
+                    dest = format_args!("{dest:#x}"),
+                    requested = if mode == COMPACT { "compact" } else { "clone" },
+                    recorded = if compact.is_some() { "compact" } else { "clone" },
+                    backing = if relocated { "host slab" } else { "guest range" },
+                    source_backing = if from_lease.is_some() { "host slab" } else { "guest range" },
+                    host = size,
+                    range = guest_size,
+                    "host ray tracing: recorded a bottom-level structure copy"
+                );
+            }
+        }
         put(
             m,
             dest,
@@ -2560,7 +2660,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 resource,
                 gpu,
                 size,
-                lease: None,
+                lease,
                 span,
                 top,
                 updatable,
@@ -2618,6 +2718,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default(),
         block: None,
         span: None,
+        relocated: None,
         scratch: None,
         posts: Vec::new(),
         #[cfg(feature = "diagnostics")]
@@ -3469,9 +3570,16 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // structure, [`Lease`]): into the mapped one's range where that is one and large
             // enough (the console's rehydrate is in place too, at the same address), else into
             // a new range, and the mapped one's goes back when the new one replaces it.
-            let placed = match &job.block {
-                Some(block) => Some((block.clone(), job.dest, None)),
-                None => match mapped.filter(|s| s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes && s.5.is_some()) {
+            let placed = match (&job.relocated, &job.block) {
+                (Some(lease), _) => {
+                    // This placement is for a refit of the leased source only.
+                    if !updating {
+                        continue;
+                    }
+                    Some((lease.resource.clone(), lease.gpu, Some(lease.clone())))
+                }
+                (None, Some(block)) => Some((block.clone(), job.dest, None)),
+                (None, None) => match mapped.filter(|s| s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes && s.5.is_some()) {
                     Some(s) => {
                         C[C_IN_PLACE].fetch_add(1, Ordering::Relaxed);
                         Some((s.3, s.4, s.5))
@@ -3486,6 +3594,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 gone(m, job.dest);
                 continue;
             };
+            // A remap between sizing and recording must not turn a refit into a write to
+            // the wrong physical address.
+            if updating && !m.get(&job.dest).is_some_and(|s| s.gpu == gpu && s.top == job.top && s.updatable) {
+                continue;
+            }
             // In a reserved block the build writes only bytes its span was taken for at the call
             // ([`built`]): an update the structure there no longer takes is a full build here,
             // larger than the standing structure the span covers, and is refused as a structure
@@ -3525,11 +3638,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             l.keep(&resource);
             let span = job.span.as_ref().map(|s| s.0.clone());
             keep_span(l, &span);
-            // (a prebuilt structure's range: not handed out again before this list has run,
-            // should its memory be taken back first)
-            if let Some(lease) = &lease {
-                l.hold(Box::new(lease.clone()));
-            }
+            keep_lease(l, &lease);
             let (holds, ranges) = instances.map_or((None, None), |(_, holds, ranges)| {
                 (Some(holds.clone()), Some(ranges.clone()))
             });
@@ -3821,9 +3930,21 @@ impl BuildBatch {
 #[cfg(test)]
 mod build_batch_tests {
     use super::{
-        BuildBatch, InstanceBatch, InstanceWait, changed_position_views, instance_table, ordered_scratch_addresses, scratch_range,
+        Backing, BuildBatch, InstanceBatch, InstanceWait, changed_position_views, choose_backing, instance_table,
+        ordered_scratch_addresses, scratch_range,
     };
     use std::sync::Arc;
+
+    #[test]
+    fn oversized_bottom_level_clone_requires_a_valid_guest_range() {
+        let host = 62_848;
+        let guest = 39_936;
+        assert_eq!(choose_backing(guest, host, true), Backing::Lease);
+        assert_eq!(choose_backing(guest, host, false), Backing::Oversized);
+        assert_eq!(choose_backing(0, host, true), Backing::Missing);
+        assert_eq!(choose_backing(host, host, true), Backing::Guest);
+        assert_eq!(choose_backing(host, host, false), Backing::Guest);
+    }
 
     #[test]
     fn scratch_ranges_follow_address_order_and_ignore_duplicate_starts() {

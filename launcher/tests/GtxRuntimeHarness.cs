@@ -14,6 +14,8 @@ internal static class GtxRuntimeHarness
     [STAThread]
     public static void Main(string[] args)
     {
+        TestFrameRate(AppDomain.CurrentDomain.BaseDirectory);
+        if (args.Length == 1 && args[0] == "--frame-rate-only") return;
         Check(new ViSettings().EngineRuntime == ViRuntime.AutoRuntime, "new settings default to Auto");
         Check(ViRuntime.NormalizeEngineRuntime("native") == ViRuntime.AutoRuntime, "previous preview default migrates to Auto");
         Check(ViRuntime.SelectEngineRuntime("auto", true, true) == ViRuntime.LegacyRuntime, "NVIDIA without inline DXR selects 1.2.3.1 Strict");
@@ -26,6 +28,9 @@ internal static class GtxRuntimeHarness
             "0.2.16.25 cannot be chosen as a fallback");
         var settings = new ViSettings { EngineRuntime = ViRuntime.LegacyRuntime };
         Check(ViRuntime.UsesLegacyRuntime(ViRuntime.CopySettings(settings)), "exact legacy selection survives settings serialization");
+        Check(!ViRuntime.FgAvailable("lemon") && ViRuntime.MaxFg("lemon")==1 &&
+            ViRuntime.NativeGenerator("lemon","NVIDIA GeForce GTX 1080")=="fsr",
+            "legacy packages retain the existing FG choices without exposing Lemon");
         Check(!ViRuntime.UsesLegacyRuntime(new ViSettings { EngineRuntime = "../custom" }), "unknown selections cannot choose a runtime path");
 
         const string failure = "VI_PRESTART_RESULT total=60619 ready=60555 existing_failures=0 unexpected_failures=64 pending=0";
@@ -97,14 +102,33 @@ internal static class GtxRuntimeHarness
         string ack = log + ".ack";
         Environment.SetEnvironmentVariable("LARP_SHADER_REPLACE", "off");
         Environment.SetEnvironmentVariable("VI_COMPUTE_QUEUE", "compute");
+        Environment.SetEnvironmentVariable("VI_FG_RESUME_MULTIPLIER", "6");
         var play = ViRuntime.LegacyStartInfo(root, game, data, log, ack);
         Check(play.WorkingDirectory == bin && play.Arguments.Contains(Path.Combine(bin, "VI-Engine.exe")), "launch uses the exact legacy engine and DLL directory");
         Check(play.Arguments.Contains((char)34 + "series-s" + (char)34), "legacy mode selects the audited Series S route");
         var env = play.EnvironmentVariables;
         Check(env["LARP_SHADER_REPLACE"] == shaders && env["VI_COMPUTE_QUEUE"] == null, "inherited flags cannot replace shaders or enable native experiments");
+        Check(env["VI_FG_RESUME_MULTIPLIER"] == null, "legacy launch cannot inherit Current VI's Lemon resume factor");
         Check(env["LARP_DATA_DIR"] == data && env["LARP_CACHE_DIR"].EndsWith("cache-vi-1.2.3.1"), "legacy data and cache have their own paths");
         Check(env["LARP_VI_PRESTART"] == "1" && env["LARP_VI_START_ACK"] == ack && env["LARP_VI_PREPARE_ONLY"] == null, "Play requests the strict release and UI acknowledgement");
         env = ViRuntime.LegacyStartInfo(root, game, data, log, null).EnvironmentVariables;
         Check(env["LARP_VI_PREPARE_ONLY"] == "1" && env["LARP_VI_DISCOVERY_ONLY"] == "1" && env["LARP_VI_START_ACK"] == null, "Prepare uses discovery without launching the game window");
+    }
+
+    private static void TestFrameRate(string root)
+    {
+        string game = Path.Combine(root,"game_scarlett_master.exe");
+        string data = Path.Combine(root,"data");
+        string log = Path.Combine(root,"test.log");
+        var env = ViRuntime.LegacyStartInfo(root,game,data,log,null).EnvironmentVariables;
+        Check(env["LARP_FRAME_RATE"] == "1000" && env["LARP_NO_TEARING"] == "0",
+            "GTX selects the pinned engine's uncapped override and unlocked presentation by default");
+        env = ViRuntime.LegacyStartInfo(root,game,data,log,null,60,true).EnvironmentVariables;
+        Check(env["LARP_FRAME_RATE"] == "60" && env["LARP_NO_TEARING"] == "1",
+            "GTX forwards an explicit frame rate and flicker-protection choice");
+        env = ViRuntime.LegacyStartInfo(root,game,data,log,null,120).EnvironmentVariables;
+        Check(env["LARP_FRAME_RATE"] == "120","GTX forwards rates only the environment supports");
+        env = ViRuntime.LegacyStartInfo(root,game,data,log,null,0).EnvironmentVariables;
+        Check(env["LARP_FRAME_RATE"] == null,"GTX leaves its in-game cap alone for the Current VI display-refresh selection");
     }
 }

@@ -1,26 +1,24 @@
-# VI v1.2.7.0
+# VI v1.2.7.1-rc.5
 
-## What changed
+Windows NVIDIA offline prerelease for Current VI and the bundled GTX runtime.
 
-- Current VI prepares the recorded color and depth mesh pipelines that previously caused severe waits. Full preparation also builds exact additional native pipeline blobs for attachment layouts observed in the catalog.
-- Compute, indirect execution, and rendering passes with required effects preserve their commands. Eligible draws in an established gameplay scene share an 8 ms wait budget while pipeline compilation continues in the background.
-- Settings now opens on System. Graphics, Controls, and Saves show the relevant options together. Preparation progress and error dialogs use the VI theme, and long error reports can be copied.
-- Auto selects the appropriate engine. GTX remains the bundled VI 1.2.3.1 Strict runtime and uses its own settings, saves, and cache.
+- Current VI supports Lemon frame generation at 2×, 3×, 4× and 6× in SDR. The 3×, 4× and 6× modes reduce double exposure where reprojected samples disagree at moving edges.
+- Uncapped is the default. The native title uses its 1000 FPS setting for this mode. Immediate presentation is preferred on supported displays.
+- L2 + Share/Create opens F1, Circle/B closes it, L1 + Share/Create toggles the FPS overlay, and R1 + Share/Create switches the first-person camera. F1 exposes the frame-generation method and multiplier at the top of Picture.
+- Lemon ignores off-screen warped samples to prevent stretched edge bands during camera turns. Strong coherent panning no longer replaces every interpolated slot with the new real frame as if it were a hard cut.
+- Lemon 3×, 4× and 6× keep the older warped sample where motion is ambiguous, avoiding an abrupt flip at the midpoint. A single delayed title frame no longer alters the expected presentation interval.
+- Oversized ray-tracing geometry copies can use a separate host allocation when the guest range is too small. This preserves geometry that would otherwise be absent from ray-traced shadows.
+- Fixed a startup crash on the audited Series X 1.0.2.1 executable when the game creates its back buffers and 4K UI surfaces.
+- The launcher defaults to PlayStation button icons and can select Auto, PlayStation, Xbox or Keyboard. The GTX alternate remains the bundled VI 1.2.3.1 Strict runtime.
 
-## Tested on NVIDIA GeForce RTX 3080
+## Verification
 
-- Completed all 84,167 required startup pipelines and the launcher handoff. Full preparation also checked 3,114 additional exact candidates and wrote 2,653 missing native blobs.
-- Tested 12 minutes and 30 seconds of active gameplay at 1080p on Series S, with DLSS Quality and frame generation off. Across 25,944 steady gameplay intervals, the prior 13.8-second freeze did not recur. The longest remaining interval was 511.8 ms.
-- The full launch reached game handoff in about 192 seconds on the test system. Warm-launch timing and GTX gameplay were outside this test run.
+The 1080p D3D12 tests passed at all four Lemon multipliers on an RTX 3080. They checked moving geometry, still HUD content, scene cuts and a regression for translucent silhouettes in crossing motion. The input tests cover R1 + Share, including button release and standalone R1. The controller suite and title-layout regression also passed. The GPU tests also cover the former midpoint flip in pixels with unresolved motion. The back-buffer regression test covers the exact audited Series X instruction and its original counterpart. In-game motion quality and intermittent hitches remain under investigation. A diagnostic run recorded an 84 ms present interval with about 0.18 ms spent in the DXGI call itself.
 
 ## Install
 
-Open [INSTALL.md](INSTALL.md) or [INSTALL-fa.md](INSTALL-fa.md). The runtime ZIP contains the launcher and renderer. Use your own compatible game files and keep your existing saves, settings, and caches when updating.
-
-The package identity has changed for v1.2.7.0. A prior local prepared receipt may trigger one full revalidation. Compatible native pipeline blobs can still be reused.
-
-See [runtime-verification.json](runtime-verification.json) for the exact tested binary and measurements and [COPYING-NOTICES.txt](COPYING-NOTICES.txt) for source and vendor notices. The corresponding source archives are Vi-Source-1.2.7.0.zip and Vi-Legacy-Source-1.2.3.1.zip.
+Close the game before updating the runtime. Extract the offline ZIP and use your own compatible game files. Keep your personal data and saves. See INSTALL.md or INSTALL-fa.md and verify the downloads against SHA256SUMS.txt. The release includes corresponding source for both runtime engines.
 
 ## فارسی
 
-این نسخه پایپ‌لاین‌های ضروری و حالت‌های ثبت‌شدهٔ مشابه را در آماده‌سازی کامل پیش از بازی می‌سازد. در ۱۲ دقیقه و ۳۰ ثانیه بازی روی RTX 3080، فریز قبلی ۱۳٫۸ ثانیه‌ای تکرار نشد. بیشترین فاصلهٔ ثبت‌شدهٔ بین فریم‌ها ۵۱۱٫۸ میلی‌ثانیه بود. راهنمای [نصب فارسی](INSTALL-fa.md) مسیر حفظ فایل‌های شخصی و کش را توضیح می‌دهد.
+این پیش‌انتشار حالت Uncapped، کنترل منوی F1 با دسته، تغییر نمای اول‌شخص با R1 + Share و اصلاح ردِ نیمه‌شفاف Lemon در حالت‌های ۳×، ۴× و ۶× را دارد. هر چهار ضریب در آزمایش GPU بررسی شده‌اند. بررسی گیرهای پراکنده در خود بازی ادامه دارد.

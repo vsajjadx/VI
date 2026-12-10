@@ -2522,12 +2522,7 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
             }
         }
     };
-    let began = std::time::Instant::now();
-    let read = crate::host::host()
-        .zip(hosted.made())
-        .and_then(|(host, texture)| host.read_now(texture, &plan.parts, plan.total));
-    add(WAIT_US, began.elapsed().as_micros() as u64);
-    let Some(bytes) = read else {
+    let Some(bytes) = read_card(&hosted, &plan.parts, plan.total) else {
         premise(NOT_READ, || format!("level {level} of loaded handle {handle:#x} could not be read back from the card"));
         return None;
     };
@@ -2535,6 +2530,19 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
     // SAFETY: the read-back buffer's bytes hold each footprint.
     let bytes = unsafe { tight(bytes.as_ptr(), &plan.parts, plan.rows, plan.row_bytes) };
     Some(plan.image(bytes))
+}
+
+fn read_card(
+    hosted: &Hosted,
+    parts: &[(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)],
+    total: u64,
+) -> Option<Vec<u8>> {
+    let began = std::time::Instant::now();
+    let read = crate::host::host()
+        .zip(hosted.made())
+        .and_then(|(host, texture)| host.read_now(texture, parts, total));
+    add(WAIT_US, began.elapsed().as_micros() as u64);
+    read
 }
 
 /// The first `len` bytes of loaded handle `handle`'s memory as the title
@@ -2556,22 +2564,47 @@ pub fn memory_start(handle: u64, len: usize) -> Option<Vec<u8>> {
         premise(NOT_READ, || format!("the memory of loaded handle {handle:#x} asked for: it has no texture"));
         return None;
     };
-    let len = len.min(layout.size as usize);
+    let size = usize::try_from(layout.size).ok()?;
+    let len = len.min(size);
     let three_d = layout.desc.dimension == larp_formats::texture::Dimension::Tex3d;
     let slices = if three_d { 1 } else { layout.slices };
-    let mut tiled = vec![0u8; layout.size as usize];
-    for level in 0..layout.desc.mips.min(layout.mips.len() as u32) {
-        let mut image = None;
+    // The first slice starts earliest. Still check each slice separately when retiling.
+    let levels: Vec<_> = (0..layout.desc.mips.min(layout.mips.len() as u32))
+        .filter(|&level| slices != 0 && place(&layout, level, 0).0 < len as u64)
+        .collect();
+    let mut tiled = Vec::new();
+    tiled.try_reserve_exact(size).ok()?;
+    tiled.resize(size, 0u8);
+    let card = if let Some((hosted, batch)) = plan_card_prefix(handle, &levels) {
+        let parts: Vec<_> = batch.levels.iter().flat_map(|plan| plan.parts.iter().copied()).collect();
+        tracing::debug!(handle, levels = levels.len(), subresources = parts.len(), bytes = batch.total, "mips: read back a loaded texture prefix together");
+        // The large allocation may fail while individual mips still fit.
+        // read_now only returns after retiring any work it actually submitted.
+        read_card(&hosted, &parts, batch.total).map(|bytes| (batch, bytes))
+    } else {
+        None
+    };
+    for (index, level) in levels.into_iter().enumerate() {
+        let i = if let Some((batch, bytes)) = &card {
+            let plan = &batch.levels[index];
+            // SAFETY: each rebased footprint was checked when packed. A successful
+            // read returns the whole buffer.
+            let tight = unsafe { tight(bytes.as_ptr(), &plan.parts, plan.rows, plan.row_bytes) };
+            add(IMAGES_CARD, 1);
+            plan.image(tight)
+        } else {
+            level_image(handle, level)?
+        };
+        let slice_bytes = (i.row_bytes as usize).checked_mul(i.rows as usize)?;
         for slice in 0..slices {
             if place(&layout, level, slice).0 >= len as u64 {
                 continue;
             }
-            if image.is_none() {
-                image = Some(level_image(handle, level)?);
-            }
-            let i = image.as_ref()?;
-            let slice_bytes = i.row_bytes as usize * i.rows as usize;
-            let rows = if three_d { i.bytes.get(..) } else { i.bytes.get(slice as usize * slice_bytes..) };
+            let rows = if three_d {
+                i.bytes.get(..)
+            } else {
+                (slice as usize).checked_mul(slice_bytes).and_then(|start| i.bytes.get(start..))
+            };
             let put = rows.map(|rows| layout.tile(&mut tiled, level, slice, rows, i.row_bytes as usize, slice_bytes));
             if !matches!(put, Some(Ok(()))) {
                 premise(NOT_READ, || {
@@ -2583,6 +2616,69 @@ pub fn memory_start(handle: u64, len: usize) -> Option<Vec<u8>> {
     }
     tiled.truncate(len);
     Some(tiled)
+}
+
+/// Plan only card-resident levels. Otherwise leave landing, upload memory and
+/// premise reporting to `level_image` as usual. The returned texture stays live
+/// while the graphics queue copies it, without holding the handles' lock.
+fn plan_card_prefix(handle: u64, levels: &[u32]) -> Option<(Arc<Hosted>, ReadBatch)> {
+    if levels.len() < 2 {
+        return None;
+    }
+    let source = || with_mips(|m| {
+        let r = record(m, handle).ok()?;
+        let l = r.loaded.as_ref()?;
+        if l.objects != 0 || !l.sent || l.unsent.is_some() || l.landing.is_some() {
+            return None;
+        }
+        let (_, shape, hosted) = r.shown.as_ref()?;
+        Some((shape.clone(), hosted.clone()))
+    });
+    let (shape, hosted) = source()?;
+    let mut batch = ReadBatch::default();
+    for &level in levels {
+        batch.push(plan(&shape, &hosted, level)?)?;
+    }
+    // Footprint queries may touch many subresources. Keep them outside MIPS,
+    // then recheck the read-only texture before submitting its copies.
+    let still_ready = source().is_some_and(|(current_shape, current_hosted)| {
+        Arc::ptr_eq(&shape, &current_shape) && Arc::ptr_eq(&hosted, &current_hosted)
+    });
+    still_ready.then_some((hosted, batch))
+}
+
+/// Keep combined readbacks within the current pooled-buffer size in `heaps`.
+/// Larger requests keep the original per-level allocation and reads.
+const MAX_PREFIX_READBACK: u64 = 32 << 20;
+
+#[derive(Default)]
+struct ReadBatch {
+    levels: Vec<Plan>,
+    total: u64,
+}
+
+impl ReadBatch {
+    fn push(&mut self, mut plan: Plan) -> Option<()> {
+        let base = placement_offset(self.total)?;
+        let end = base.checked_add(plan.total).filter(|&end| end <= MAX_PREFIX_READBACK)?;
+        for (_, part) in &mut plan.parts {
+            let pitch = u64::from(part.Footprint.RowPitch);
+            let row_bytes = u64::from(plan.row_bytes);
+            let rows = u64::from(plan.rows).checked_mul(u64::from(part.Footprint.Depth))?;
+            let span = rows.checked_sub(1)?.checked_mul(pitch)?.checked_add(row_bytes)?;
+            if row_bytes > pitch || part.Offset % PLACEMENT != 0 || part.Offset.checked_add(span)? > plan.total {
+                return None;
+            }
+            part.Offset = base.checked_add(part.Offset)?;
+        }
+        self.levels.push(plan);
+        self.total = end;
+        Some(())
+    }
+}
+
+fn placement_offset(end: u64) -> Option<u64> {
+    Some(end.checked_add(PLACEMENT - 1)? & !(PLACEMENT - 1))
 }
 
 /// A level's subresources, one per slice, and their footprints packed in a
@@ -2624,7 +2720,7 @@ fn plan(shape: &Shape, hosted: &Hosted, level: u32) -> Option<Plan> {
         let sub = subresource(shape, hosted, level, slice)?;
         let mut f = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
         let mut bytes = 0u64;
-        total = total.next_multiple_of(PLACEMENT);
+        total = placement_offset(total)?;
         // SAFETY: outputs for one subresource.
         unsafe {
             host.device.GetCopyableFootprints(d, sub, 1, total, Some(&mut f), Some(&mut rows), Some(&mut row_bytes), Some(&mut bytes));
@@ -2632,7 +2728,7 @@ fn plan(shape: &Shape, hosted: &Hosted, level: u32) -> Option<Plan> {
         if bytes == u64::MAX || bytes == 0 {
             return None;
         }
-        total += bytes;
+        total = total.checked_add(bytes)?;
         parts.push((sub, f));
     }
     let host_level = level.checked_sub(base)?;
@@ -3021,5 +3117,77 @@ mod kept_limit_tests {
         assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
         assert_eq!(kept_limit(7680 << 20, Some(0)), 0);
         assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
+    }
+}
+
+#[cfg(test)]
+mod prefix_readback_tests {
+    use super::*;
+
+    fn plan(parts: &[(u32, u64)], total: u64, rows: u32, row_bytes: u32, depth: u32) -> Plan {
+        Plan {
+            parts: parts.iter().map(|&(sub, offset)| {
+                (sub, D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: offset,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Depth: depth, RowPitch: 256, ..Default::default() },
+                })
+            }).collect(),
+            total,
+            rows,
+            row_bytes,
+            width: row_bytes,
+            height: rows,
+            depth,
+        }
+    }
+
+    #[test]
+    fn combined_mips_extract_the_same_rows_as_separate_readbacks() {
+        let plans = [
+            plan(&[(0, 0), (3, 1024)], 1283, 2, 3, 1),
+            plan(&[(1, 0), (4, 512)], 517, 1, 5, 1),
+            plan(&[(2, 0)], 773, 2, 5, 2),
+        ];
+        let mut batch = ReadBatch::default();
+        let mut combined = vec![0xFF; 3333];
+        let mut expected = Vec::new();
+        for (index, plan) in plans.into_iter().enumerate() {
+            let mut separate = vec![0xFF; plan.total as usize];
+            for (part_index, (_, part)) in plan.parts.iter().enumerate() {
+                for row in 0..(plan.rows * part.Footprint.Depth) as usize {
+                    let start = part.Offset as usize + row * part.Footprint.RowPitch as usize;
+                    let value = (10 * index + 4 * part_index + row) as u8;
+                    separate[start..start + plan.row_bytes as usize].fill(value);
+                }
+            }
+            // SAFETY: the separate buffer contains every original footprint.
+            expected.push(unsafe { tight(separate.as_ptr(), &plan.parts, plan.rows, plan.row_bytes) });
+            batch.push(plan).unwrap();
+            let base = batch.levels[index].parts[0].1.Offset as usize;
+            combined[base..base + separate.len()].copy_from_slice(&separate);
+        }
+        assert_eq!(batch.total, 3333);
+        assert_eq!(batch.levels[1].parts[0].1.Offset, 1536);
+        assert_eq!(batch.levels[1].parts[1].1.Offset, 2048);
+        assert_eq!(batch.levels[2].parts[0].1.Offset, 2560);
+        for (index, plan) in batch.levels.iter().enumerate() {
+            // SAFETY: every rebased footprint was checked when packed.
+            let actual = unsafe { tight(combined.as_ptr(), &plan.parts, plan.rows, plan.row_bytes) };
+            assert_eq!(actual, expected[index]);
+            assert!(!actual.contains(&0xFF));
+        }
+        assert_eq!(expected[2], [20u8; 5].into_iter().chain([21; 5]).chain([22; 5]).chain([23; 5]).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn combined_readback_rejects_bad_spans_and_bounds_its_size() {
+        let mut batch = ReadBatch::default();
+        assert!(batch.push(plan(&[(0, 0)], 256, 2, 1, 1)).is_none());
+        assert!(batch.push(plan(&[(0, 1)], 257, 1, 1, 1)).is_none());
+        assert!(batch.push(plan(&[(0, 0)], u64::MAX, 1, 1, 1)).is_none());
+        batch.push(plan(&[(0, 0)], MAX_PREFIX_READBACK - 1, 1, 1, 1)).unwrap();
+        assert!(batch.push(plan(&[(1, 0)], 1, 1, 1, 1)).is_none());
+        assert_eq!(batch.total, MAX_PREFIX_READBACK - 1);
+        assert_eq!(batch.levels.len(), 1);
     }
 }

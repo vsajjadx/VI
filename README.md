@@ -1,8 +1,8 @@
-# VI 1.2.7.0-local
+# VI 1.2.7.1-rc.5
 
 VI incorporates the [Larp-derived engine](https://github.com/gamingwithhomie/larp). Original copyright, license and provenance notices remain in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt).
 
-This local build integrates a new Current VI renderer into the existing VI launcher. The original GTX alternate and automatic engine choice remain available. Current VI validates the recorded startup pipelines, waits for completed cache writes and opens the game after the launcher handoff.
+This prerelease integrates a new Current VI renderer into the existing VI launcher. The original GTX alternate and automatic engine choice remain available. Current VI validates the recorded startup pipelines, waits for completed cache writes and opens the game after the launcher handoff.
 
 The runtime package uses your own game files and keeps the existing personal data directory.
 
@@ -10,7 +10,7 @@ The runtime package uses your own game files and keeps the existing personal dat
 
 - **engine/** contains the native source. **launcher/** contains Settings, Play and Runner sources. The corresponding source for the bundled v1.2.3.1 engine is a separate release asset.
 - **SOURCE-IDENTITY.json** identifies the engine snapshots, launcher source tree and binary checksums.
-- The distribution version is **1.2.7.0-local**. The launcher file version is **1.2.7.0**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
+- The distribution version is **1.2.7.1-rc.5**. The launcher file version is **1.2.7.0**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
 - **.gitattributes** preserves source bytes. Do not normalize line endings when reproducing cache identities.
 
 See [RELEASE-NOTES.md](RELEASE-NOTES.md) for the selection rules, installation and the verification scope.
@@ -59,3 +59,5 @@ The new Current VI renderer derives from [VODKA v0.4.15](https://github.com/skuz
 Proprietary graphics libraries in the binary distribution keep their respective vendor terms; they are not relicensed under the engine's GPL.
 
 Earlier integration notes and the old package-layout validation scripts are retained in [docs/history/v0.2.16.34](docs/history/v0.2.16.34). They document their historical build and are not the current release instructions.
+
+The Direct3D 12 Lemon frame-generation adaptation derives from the shadPS4 and Lemon projects. Its upstream revision and GPL-3.0-or-later notice are recorded in SOURCE-IDENTITY.json and the shader source.

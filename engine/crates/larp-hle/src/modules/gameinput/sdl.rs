@@ -36,7 +36,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::{
     A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, Packets, PadState, RIGHT,
-    RIGHT_SHOULDER, RIGHT_STICK, Rumbler, Source, UP, VIEW, X, Y, host, lock,
+    RIGHT_SHOULDER, RIGHT_STICK, Rumbler, SHARE, Source, UP, VIEW, X, Y, host, lock,
 };
 
 /// The thread's period. XInput is read at each poll (`super::POLL`, 8 ms);
@@ -56,17 +56,18 @@ const RUMBLE_RESEND: Duration = Duration::from_secs(1);
 const TRIGGER_DOWN: i16 = 16384;
 
 const SDL_INIT_GAMEPAD: u32 = 0x2000;
+const SDL_BUTTON_BACK: c_int = 4;
+const SDL_BUTTON_TOUCHPAD: c_int = 20;
 
 /// `SDL_GamepadButton` by position (south: Xbox A, PlayStation cross), and
-/// our bit for it. Touchpad click (20) maps to `VIEW` alongside Back (4),
-/// matching native PlayStation HID (`super::playstation`). Not given to the
-/// title: guide, paddles, misc.
+/// our bit for it. PlayStation Back is Create/Share; touchpad click is View.
+/// Guide, paddles and miscellaneous buttons are omitted.
 const BUTTONS: [(c_int, u32); 15] = [
     (0, A), // south
     (1, B), // east
     (2, X), // west
     (3, Y), // north
-    (4, VIEW),
+    (SDL_BUTTON_BACK, VIEW),
     (6, MENU), // start
     (7, LEFT_STICK),
     (8, RIGHT_STICK),
@@ -76,7 +77,7 @@ const BUTTONS: [(c_int, u32); 15] = [
     (12, DOWN),
     (13, LEFT),
     (14, RIGHT),
-    (20, VIEW), // touchpad click
+    (SDL_BUTTON_TOUCHPAD, VIEW),
 ];
 /// `SDL_GamepadAxis`: left x and y, right x and y, left and right trigger.
 const AXES: usize = 6;
@@ -364,6 +365,7 @@ struct Pad {
     id: u32,
     gamepad: Gamepad,
     name: String,
+    is_playstation: bool,
     raw: Raw,
     /// The speeds being held, and when they were last sent.
     rumble: Option<((u16, u16), Instant)>,
@@ -376,19 +378,19 @@ struct Raw {
     axes: [i16; AXES],
 }
 
-fn buttons_from(mut pressed: impl FnMut(c_int) -> bool) -> u32 {
+fn buttons_from(is_playstation: bool, mut pressed: impl FnMut(c_int) -> bool) -> u32 {
     BUTTONS
         .iter()
         .filter(|&&(button, _)| pressed(button))
-        .fold(0, |all, (_, bit)| all | bit)
+        .fold(0, |all, &(button, bit)| all | if is_playstation && button == SDL_BUTTON_BACK { SHARE } else { bit })
 }
 
 impl Raw {
-    fn read(api: &Api, gamepad: Gamepad) -> Raw {
+    fn read(api: &Api, gamepad: Gamepad, is_playstation: bool) -> Raw {
         // SAFETY: an open gamepad and SDL's button and axis numbers.
         unsafe {
             Raw {
-                buttons: buttons_from(|button| (api.get_gamepad_button)(gamepad, button)),
+                buttons: buttons_from(is_playstation, |button| (api.get_gamepad_button)(gamepad, button)),
                 axes: std::array::from_fn(|axis| (api.get_gamepad_axis)(gamepad, axis as c_int)),
             }
         }
@@ -421,7 +423,11 @@ impl Raw {
     /// What is down, in [`Packets`]' layout: XInput's button bits, the
     /// triggers past half way above them.
     fn down(&self) -> u32 {
-        u32::from(host::xinput_buttons(self.buttons))
+        let mut buttons = self.buttons;
+        if buttons & SHARE != 0 {
+            buttons = (buttons & !SHARE) | VIEW;
+        }
+        u32::from(host::xinput_buttons(buttons))
             | u32::from(self.axes[4] >= TRIGGER_DOWN) << 16
             | u32::from(self.axes[5] >= TRIGGER_DOWN) << 17
     }
@@ -523,11 +529,12 @@ impl Thread<'_> {
             let name = unsafe { text((self.api.get_gamepad_name)(gamepad)) };
             let is_playstation = is_playstation_name(&name);
             tracing::info!(slot, is_playstation, "host pads: connected: {name}");
-            let raw = Raw::read(&self.api, gamepad);
+            let raw = Raw::read(&self.api, gamepad, is_playstation);
             self.pads[slot] = Some(Pad {
                 id,
                 gamepad,
                 name,
+                is_playstation,
                 raw,
                 rumble: None,
             });
@@ -548,7 +555,7 @@ impl Thread<'_> {
             let Some(pad) = pad else {
                 continue;
             };
-            let raw = Raw::read(&self.api, pad.gamepad);
+            let raw = Raw::read(&self.api, pad.gamepad, pad.is_playstation);
             if raw != pad.raw {
                 pad.raw = raw;
                 self.changes[slot] = self.changes[slot].wrapping_add(1);
@@ -556,7 +563,7 @@ impl Thread<'_> {
                     state: raw.state(),
                     down: raw.down(),
                     changes: self.changes[slot],
-                    is_playstation: is_playstation_name(&pad.name),
+                    is_playstation: pad.is_playstation,
                 });
             }
         }
@@ -636,30 +643,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn touchpad_click_and_back_both_map_to_view() {
-        const SDL_GAMEPAD_BUTTON_BACK: c_int = 4;
-        const SDL_GAMEPAD_BUTTON_TOUCHPAD: c_int = 20;
-
-        assert_eq!(buttons_from(|b| b == SDL_GAMEPAD_BUTTON_TOUCHPAD), VIEW);
-        assert_eq!(buttons_from(|b| b == SDL_GAMEPAD_BUTTON_BACK), VIEW);
+    fn playstation_share_is_distinct_from_touchpad_and_generic_back() {
+        assert_eq!(buttons_from(true, |b| b == SDL_BUTTON_TOUCHPAD), VIEW);
+        assert_eq!(buttons_from(true, |b| b == SDL_BUTTON_BACK), SHARE);
+        assert_eq!(buttons_from(false, |b| b == SDL_BUTTON_BACK), VIEW);
         assert_eq!(
-            buttons_from(|b| b == SDL_GAMEPAD_BUTTON_TOUCHPAD || b == SDL_GAMEPAD_BUTTON_BACK),
-            VIEW
+            buttons_from(true, |b| matches!(b, SDL_BUTTON_TOUCHPAD | SDL_BUTTON_BACK)),
+            SHARE | VIEW
         );
 
-        let raw = Raw {
-            buttons: buttons_from(|b| b == SDL_GAMEPAD_BUTTON_TOUCHPAD),
-            axes: [0; AXES],
-        };
-        assert_eq!(raw.state().buttons, VIEW);
-        // XINPUT_GAMEPAD_BACK (0x0020) is reflected in edge-line `down()`.
-        assert_eq!(raw.down(), 0x0020);
+        for buttons in [SHARE, VIEW, SHARE | VIEW] {
+            let raw = Raw { buttons, axes: [0; AXES] };
+            assert_eq!(raw.state().buttons, buttons);
+            // Both physical controls count as Back in the packet diagnostics.
+            assert_eq!(raw.down(), 0x0020);
+        }
     }
 
     #[test]
     fn unmapped_sdl_buttons_do_not_leak_bits() {
         // Guide (5), Misc1 (15), Paddles (16..=19), Misc2+ (21..=25).
-        assert_eq!(buttons_from(|b| matches!(b, 5 | 15..=19 | 21..=25)), 0);
-        assert_eq!(buttons_from(|b| b == 0 || b == 6 || b == 20), A | MENU | VIEW);
+        assert_eq!(buttons_from(false, |b| matches!(b, 5 | 15..=19 | 21..=25)), 0);
+        assert_eq!(buttons_from(false, |b| matches!(b, 0 | 6 | SDL_BUTTON_TOUCHPAD)), A | MENU | VIEW);
     }
 }

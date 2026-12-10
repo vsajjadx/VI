@@ -120,6 +120,16 @@ mod tests {
     }
 
     #[test]
+    fn audited_image_uses_its_own_series_x_backbuffer_operand() {
+        let capacities = hooks::hooks(STOCK_1_0_2_1).unwrap().capacities.as_ref().unwrap();
+        let stock = capacities.backbuffer_budget_sites(STOCK_1_0_2_1);
+        let audited = capacities.backbuffer_budget_sites(AUDITED_LOCAL_1_0_2_1);
+        assert_eq!(audited[0], stock[0]);
+        assert_eq!(audited[1], (0x247_AD4A, 0xB9, 0x0120_0000));
+        assert_eq!(stock[1], (0x247_AD4A, 0xB9, 0x0400_0000));
+    }
+
+    #[test]
     fn denoiser_patches_match_lengths() {
         for build in KNOWN_BUILDS {
             for patch in build.denoiser_filters.iter().chain(build.denoiser_histories) {
