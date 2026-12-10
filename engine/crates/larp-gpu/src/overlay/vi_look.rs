@@ -379,7 +379,7 @@ pub(super) fn paint(panel:&Panel,w:u32,h:u32)->Option<Picture>{
     let head=font(HEAD_FACE,34.,600);
     c.text(x(34.),y(48.),"VI",font(TITLE_FACE,60.,600),WHITE);
     c.text(x(135.),y(50.),"SETTINGS",head,IVORY);
-    c.text_right(x(1540.),y(50.),"Vi",small,LILAC);
+    c.text_right(x(1540.),y(50.),"VI",small,LILAC);
     if let Some(restart)=panel.rows.first()?.spans.get(1) {
         let focused=restart.tone==Tone::Value;
         c.rect(x(1570.),y(20.),x(1810.),y(76.),if focused{IVORY}else{INK},if focused{1.0}else{0.65},true);

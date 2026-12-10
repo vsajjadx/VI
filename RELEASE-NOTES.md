@@ -1,14 +1,14 @@
 # VI 1.2.7.0-local
 
-The **Current Vi** entry runs the upgraded native renderer through the VI launcher. **Auto** and **GTX** remain in the engine menu. GTX uses the same bundled 1.2.3.1 Strict runtime and its own save and cache paths.
+The **Current VI** entry runs the upgraded native renderer through the VI launcher. **Auto** and **GTX** remain in the engine menu. GTX uses the same bundled 1.2.3.1 Strict runtime and its own save and cache paths.
 
 ## Startup and controls
 
 - Play validates the managed files and prepares the recorded and observed startup pipelines. Window handoff requires a successful readiness receipt, completed cache writes and the launcher acknowledgment.
 - Prepare / verify cache uses the same pipeline checks with isolated title data.
-- Current VI uses cache-native-v2 and the existing Current Vi save directory.
+- Current VI uses cache-native-v2 and the existing title save directory.
 - F1 opens VI settings. F2 toggles configured frame generation. F3 controls mouse capture. F6 controls the camera. F9 and F10 control the VI performance display.
-- Series S uses compatible upscaler modes. The new Current Vi build is intended for NVIDIA RTX on Windows x64-v3.
+- Series S runs DLAA and FSR Native selections in Quality mode and retains the saved choice. The local Current VI build targets Windows x64-v3.
 
 Runtime checks and measured observations are recorded in runtime-verification.json.
 
@@ -18,4 +18,4 @@ The Current VI engine includes the renderer from [VODKA v0.4.15](https://github.
 
 ## فارسی
 
-موتور جدید از گزینهٔ **Current Vi** و همان لانچر اجرا می‌شود. Play قبل از نمایش بازی، پایپ‌لاین‌های شروع و نوشتن کش روی دیسک را بررسی می‌کند. مسیر کش موتور جدید **cache-native-v2** است و تنظیمات و سیوهای Current Vi از مسیر قبلی خوانده می‌شوند.
+موتور جدید از گزینهٔ **Current VI** و همان لانچر اجرا می‌شود. Play قبل از نمایش بازی، پایپ‌لاین‌های شروع و نوشتن کش روی دیسک را بررسی می‌کند. مسیر کش موتور جدید **cache-native-v2** است و تنظیمات و سیوها از مسیر قبلی خوانده می‌شوند.

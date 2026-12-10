@@ -18,12 +18,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "Vi\0"
-            VALUE "FileDescription", "Vi\0"
+            VALUE "CompanyName", "VI\0"
+            VALUE "FileDescription", "VI\0"
             VALUE "FileVersion", VI_RESOURCE_VERSION_STRING
-            VALUE "InternalName", "Vi\0"
+            VALUE "InternalName", "VI\0"
             VALUE "OriginalFilename", "VI-Engine.exe\0"
-            VALUE "ProductName", "Vi\0"
+            VALUE "ProductName", "VI\0"
             VALUE "ProductVersion", VI_RESOURCE_VERSION_STRING
             VALUE "Comments", "Attribution: COPYING-NOTICES.txt\0"
         END

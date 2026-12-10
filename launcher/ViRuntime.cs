@@ -741,8 +741,8 @@ internal static class ViRuntime {
 
     internal static string EngineRuntimeName(string selected)
     {
-        if (selected == LegacyRuntime) return "Vi 1.2.3.1 Full NVIDIA (Strict)";
-        return "Current Vi";
+        if (selected == LegacyRuntime) return "VI 1.2.3.1 Full NVIDIA (Strict)";
+        return "Current VI";
     }
 
     internal static bool UsesLegacyRuntime(ViSettings settings)
@@ -1215,7 +1215,7 @@ internal static class ViRuntime {
     // startup gate or acknowledgements. Never manufacture a preparation receipt.
     internal static bool NativeMode{get{return ViCompatibility.HasNativeMetadata(Root);}}
     internal static bool OfficialNativeMode{get{return NativeMode||ViCompatibility.HasOfficialMetadata(Root);}}
-    internal static string NativeEngineName{get{return "Vi";}}
+    internal static string NativeEngineName{get{return "VI";}}
     private static string NativeCache(ViSettings s){
         string selected=Cache(s);
         if(!NativeV2)return ViCompatibility.NativeCacheDirectory(selected,NativeMode);

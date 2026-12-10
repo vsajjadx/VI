@@ -1,6 +1,6 @@
-# Vi 1.2.7.0-local
+# VI 1.2.7.0-local
 
-Vi is a modified build of the [Larp-derived engine](https://github.com/gamingwithhomie/larp). Original copyright, license and provenance notices remain in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt).
+VI incorporates the [Larp-derived engine](https://github.com/gamingwithhomie/larp). Original copyright, license and provenance notices remain in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt).
 
 This local build integrates a new Current VI renderer into the existing VI launcher. The original GTX alternate and automatic engine choice remain available. Current VI validates the recorded startup pipelines, waits for completed cache writes and opens the game after the launcher handoff.
 

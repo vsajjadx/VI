@@ -68,18 +68,18 @@ internal static class ViLaunchHandoff
     internal static void Dismiss(Form owner,Form preparation,bool hideOwner)
     {
         if(owner==null||owner.IsDisposed||!owner.IsHandleCreated)
-            throw new InvalidOperationException("Vi preparation window is no longer available.");
+            throw new InvalidOperationException("VI preparation window is no longer available.");
         if(owner.InvokeRequired){
             owner.Invoke(new Action(()=>Dismiss(owner,preparation,hideOwner)));
             return;
         }
         if(preparation!=null&&!preparation.IsDisposed){
             preparation.TopMost=false;preparation.Hide();
-            if(preparation.Visible)throw new InvalidOperationException("Vi preparation window did not hide.");
+            if(preparation.Visible)throw new InvalidOperationException("VI preparation window did not hide.");
         }
         if(hideOwner){
             owner.TopMost=false;owner.Hide();
-            if(owner.Visible)throw new InvalidOperationException("Vi launcher window did not hide.");
+            if(owner.Visible)throw new InvalidOperationException("VI launcher window did not hide.");
         }
     }
 }
@@ -95,7 +95,7 @@ internal sealed class ViCompileView : UserControl
     internal long FailedPipelines=-1, PendingPipelines=-1;
     internal string Stage="Checking local runtime", Detail="All processing takes place on this PC.";
     internal bool Discovery, Failed;
-    internal ViCompileView(){DoubleBuffered=true;ResizeRedraw=true;BackColor=Bg;ForeColor=Fore;AccessibleName="Vi offline pipeline preparation";}
+    internal ViCompileView(){DoubleBuffered=true;ResizeRedraw=true;BackColor=Bg;ForeColor=Fore;AccessibleName="VI offline pipeline preparation";}
     internal void Reset(string text)
     {
         Done=Total=Loaded=Compiled=Cached=Written=FailedPipelines=PendingPipelines=-1;
@@ -148,7 +148,7 @@ internal sealed class ViCompileView : UserControl
                 }else{Discovery=false;Stage="Preparing recorded pipelines";Detail="Verifying the known set before starting the game.";}
             }else if(line.StartsWith("Creating a new local pipeline cache",StringComparison.Ordinal)){
                 Discovery=true;Done=Total=-1;Stage="First-run cache discovery";Detail="A fresh cache learns the title's pipelines during initialization.";
-            }else if(line.StartsWith("Starting Vi",StringComparison.Ordinal)||line=="VI_TITLE_STARTED"){
+            }else if(line.StartsWith("Starting VI",StringComparison.OrdinalIgnoreCase)||line=="VI_TITLE_STARTED"){
                 Done=Total=-1;Stage="Initializing game";Detail="The engine is preparing the initial title startup.";
             }else if(line.StartsWith("Offline dependencies verified",StringComparison.Ordinal)){
                 Stage="Offline runtime ready";Detail=line;
@@ -172,7 +172,7 @@ internal sealed class ViCompileView : UserControl
     {
         base.OnPaint(e);Graphics g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.Clear(Bg);
         int w=ClientSize.Width,h=ClientSize.Height,m=26,inner=Math.Max(1,w-m*2);
-        Draw(g,"Vi",brand,Accent,new Rectangle(m,17,100,38),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
+        Draw(g,"VI",brand,Accent,new Rectangle(m,17,100,38),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
         Draw(g,ViRuntime.GraphicsAdapterLabel,small,Muted,new Rectangle(m+72,18,Math.Max(1,inner-72),36),TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
         Draw(g,Stage,heading,Fore,new Rectangle(m,70,inner,36),TextFormatFlags.Left|TextFormatFlags.VerticalCenter);
         long remain=PendingPipelines>=0?PendingPipelines:!Failed&&Total>0&&Done>=0?Math.Max(0,Total-Done):-1;

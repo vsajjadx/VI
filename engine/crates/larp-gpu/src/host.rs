@@ -14988,7 +14988,7 @@ extern "system" fn window_proc(
     if let Some(handled) = window_input(hwnd.0, message, wparam.0, lparam.0) {
         return LRESULT(handled);
     }
-    let lparam = if message == WM_SETTEXT { LPARAM(w!("Vi").as_ptr() as isize) } else { lparam };
+    let lparam = if message == WM_SETTEXT { LPARAM(w!("VI").as_ptr() as isize) } else { lparam };
     // SAFETY: the default handling for our window; the caption is static UTF-16.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
@@ -15599,7 +15599,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("Vi"),
+            w!("VI"),
             style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

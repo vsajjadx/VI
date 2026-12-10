@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Web.Script.Serialization;
 
@@ -21,6 +22,11 @@ internal static class NativeV2Harness
         string game = Path.Combine(root, "game_scarlett_master.exe");
         File.WriteAllText(game, "launcher fixture");
         string data = Path.Combine(root, "data");
+        var launcher = typeof(ViLauncher).Assembly;
+        Check(((AssemblyTitleAttribute)Attribute.GetCustomAttribute(launcher,typeof(AssemblyTitleAttribute))).Title=="VI Settings" &&
+            ((AssemblyProductAttribute)Attribute.GetCustomAttribute(launcher,typeof(AssemblyProductAttribute))).Product=="VI" &&
+            ViRuntime.EngineRuntimeName("current")=="Current VI" && ViRuntime.CurrentRuntime=="current",
+            "uppercase VI display branding preserves engine selection keys");
         string cache = ViRuntime.NativeV2CacheDirectory(Path.Combine(root, "my-cache"));
         Check(ViRuntime.NativeV2 && ViRuntime.NativeMode, "explicit metadata selects second native adapter");
         Check(cache == Path.Combine(root,"cache-native-v2"),"new native cache namespace is separate");

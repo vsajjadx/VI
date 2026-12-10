@@ -92,7 +92,7 @@ internal static class ViRunner
                         }
                     }
                     if (code != 0 && ShouldReportExit(titleStarted, HasSetting("START_ACK"), acknowledged, discovery))
-                        MessageBox.Show("Vi exited with code " + code + ".\n" + log, "Vi",
+                        MessageBox.Show("VI exited with code " + code + ".\n" + log, "VI",
                             MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return code;
                 }

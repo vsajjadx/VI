@@ -762,7 +762,7 @@ fn when_text(when: When) -> (&'static str, Tone) {
 }
 
 fn title_bar(s: &State, page: usize) -> [Row; 2] {
-    let mut header = vec![span(1, "Vi Settings", Tone::Heading)];
+    let mut header = vec![span(1, "VI Settings", Tone::Heading)];
     if restart_available() {
         let label = if s.menu.restart == Some(true) { "Confirm restart" } else { "Restart now" };
         let tone = if s.menu.restart.is_some() { Tone::Value } else { Tone::Text };

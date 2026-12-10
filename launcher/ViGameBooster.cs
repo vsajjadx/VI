@@ -102,7 +102,7 @@ internal static class ViGameBooster
         var samples=new List<Sample>();
         var requested=new List<Sample>();
         try {
-            if(progress!=null)progress("Vi Game Booster: checking background CPU and RAM...");
+            if(progress!=null)progress("VI Game Booster: checking background CPU and RAM...");
             samples=Snapshot(browsers,media,stores);
             Thread.Sleep(350);
             double elapsed=Math.Max(1.0,timer.Elapsed.TotalMilliseconds);
@@ -130,7 +130,7 @@ internal static class ViGameBooster
             var wait=Stopwatch.StartNew();
             while(requested.Any(Same)&&wait.ElapsedMilliseconds<2500)Thread.Sleep(100);
             foreach(var s in requested)messages.Add(s.Name+" PID "+s.Process.Id+": "+(Same(s)?"still running; no forced close":"closed"));
-            if(progress!=null)progress("Vi Game Booster: "+requested.Count+" close request(s); continuing with pipeline preparation.");
+            if(progress!=null)progress("VI Game Booster: "+requested.Count+" close request(s); continuing with pipeline preparation.");
         }catch(Exception e){messages.Add("Booster skipped remaining work: "+e.GetType().Name+": "+e.Message);}
         finally{
             foreach(var s in samples)s.Process.Dispose();

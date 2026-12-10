@@ -15,9 +15,9 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 #if DIRECT_PLAY
-[assembly: AssemblyTitle("Vi")]
+[assembly: AssemblyTitle("VI")]
 #else
-[assembly: AssemblyTitle("Vi Settings")]
+[assembly: AssemblyTitle("VI Settings")]
 #endif
 
 
@@ -56,7 +56,7 @@ internal sealed class ViLauncher : Form
     private readonly Dictionary<string, ComboBox> advancedChoices = new Dictionary<string, ComboBox>(StringComparer.Ordinal);
     private Dictionary<string, string> startupOptions;
     private readonly ComboBox runtime = Choice(new Option("Auto", ViRuntime.AutoRuntime),
-        new Option("Current Vi", ViRuntime.CurrentRuntime),
+        new Option("Current VI", ViRuntime.CurrentRuntime),
         new Option("GTX", ViRuntime.LegacyRuntime));
     private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X (experimental)", "series-x"));
     private readonly ComboBox resolution = Choice();
@@ -83,7 +83,7 @@ internal sealed class ViLauncher : Form
     };
     private readonly ComboBox dlss = Choice(Upscalers);
     private readonly ComboBox framegenType = Choice(
-        new Option("Auto (native DLSS / Vi Fg X2)", "auto"), new Option("Native DLSS FG", "dlss"), new Option("Vi Fg X2", "fsr"));
+        new Option("Auto (native DLSS / VI FG 2x)", "auto"), new Option("Native DLSS FG", "dlss"), new Option("VI FG 2x", "fsr"));
     private readonly ComboBox framegen = Choice(new Option("Off", "0"), new Option("2×", "2"));
     private readonly ComboBox fps = Choice(
         new Option("Uncapped", "1000"), new Option("Display refresh / VSync", "0"),
@@ -187,14 +187,14 @@ internal sealed class ViLauncher : Form
             Application.Run(new ViLauncher());
 #endif
         } catch (Exception error) {
-            MessageBox.Show(error.Message, "Vi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(error.Message, "VI", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
     private ViLauncher(bool directPlay = false)
     {
         this.directPlay = directPlay;
-        Text = directPlay ? "Vi" : "Vi Settings";
+        Text = directPlay ? "VI" : "VI Settings";
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Verdana", 10);
         BackColor = Background;
@@ -221,7 +221,7 @@ internal sealed class ViLauncher : Form
         tabs.BackColor=Color.Transparent;
         tabs.Padding = new Padding(22, 0, 22, 5);
         var header=new PlumPanel{Dock=DockStyle.Top,Height=66,Padding=new Padding(24,9,24,0)};
-        var heading=new Label{Text="Vi / SETTINGS",Dock=DockStyle.Left,AutoSize=true,Font=new Font("Bahnschrift SemiBold Condensed",29),ForeColor=Foreground,BackColor=Color.Transparent};
+        var heading=new Label{Text="VI / SETTINGS",Dock=DockStyle.Left,AutoSize=true,Font=new Font("Bahnschrift SemiBold Condensed",29),ForeColor=Foreground,BackColor=Color.Transparent};
         var graphicsInfo = new Label {
             Name = "graphicsAdapterInfo", AccessibleName = "GPU and VRAM",
             Text = ViRuntime.GraphicsAdapterLabel, Dock = DockStyle.Fill, AutoEllipsis = true,
@@ -332,7 +332,7 @@ internal sealed class ViLauncher : Form
             MaximizeBox = false;
             ClientSize = new Size(620, 430);
             TopMost = true;
-            status.Text = "Preparing Vi pipelines before opening the game.";
+            status.Text = "Preparing VI pipelines before opening the game.";
             Shown += async (sender, args) => {
                 try { await StartPlay(); }
                 catch (Exception error) { ShowError(error); }
@@ -351,7 +351,7 @@ internal sealed class ViLauncher : Form
             return;
         }
         try {
-            if (ViRuntime.IsPrepared(settings)) status.Text = "Existing Vi cache found. The engine validates and warms pipelines at startup.";
+            if (ViRuntime.IsPrepared(settings)) status.Text = "Existing VI cache found. The engine validates and warms pipelines at startup.";
         } catch (System.Security.SecurityException) {
             status.Text = "Shader preparation status is unavailable.";
         } catch (UnauthorizedAccessException) {
@@ -401,10 +401,10 @@ internal sealed class ViLauncher : Form
         var box=Choice(values);box.Name=key;SelectValue(box,startupOptions[key]);advancedChoices.Add(key,box);
         bool available=!ViRuntime.NativeMode||ViRuntime.NativeOptionSupported(key);
         if(!available)box.Enabled=false;
-        string help=available?spec.Help:"Not implemented by Vi. Saved preference is preserved; not applied.";
-        if(ViRuntime.NativeMode&&key=="VI_NATIVE_rt_directional_shadows")help+=" Low is rejected by native Vi (blocky tiles); game default is used.";
+        string help=available?spec.Help:"Preference saved for a compatible engine.";
+        if(ViRuntime.NativeMode&&key=="VI_NATIVE_rt_directional_shadows")help+=" Native VI uses the game default for Low to prevent blocky tiles.";
         if(ViRuntime.NativeMode&&key=="VI_NO_TEARING")help="Native composed presentation option. Does not fix in-game shadow flicker.";
-        if(ViRuntime.NativeMode&&key=="VI_KEPT_MIPS_MB")help="Native Vi supports none or 1 GiB from this list; smaller caps may cause texture flicker.";
+        if(ViRuntime.NativeMode&&key=="VI_KEPT_MIPS_MB")help="Native VI supports none or 1 GiB from this list. Smaller caps may cause texture flicker.";
         if(ViRuntime.NativeMode&&!ViRuntime.NativeV2&&key=="VI_DS_LIGHTBAR")help="Native static colors; dynamic and amber use native default.";
         ListRow(grid,row,spec.Label,box,help);
         if(Array.Exists(ViQuality.Rows,r=>r.Key==key))box.SelectedIndexChanged+=(o,e)=>UpdateQualityPreset();
@@ -470,7 +470,7 @@ internal sealed class ViLauncher : Form
         ListExtra(list,4,"VI_NATIVE_taa");
         card.Controls.Add(list,0,1);outer.Controls.Add(card,0,0);
         var gen=Section("FRAME GENERATION");var grid=SettingsList();
-        ListRow(grid,0,"Generator",framegenType,"Vi Fg X2 uses independent FSR 3.1.6 optical flow (SDR, 2x). Native DLSS FG is available only on supported GPUs. All offered runtime files are bundled.");
+        ListRow(grid,0,"Generator",framegenType,"VI FG 2x uses FSR 3.1.6 optical flow (SDR). Native DLSS FG is available on supported GPUs. All offered runtime files are bundled.");
         ListRow(grid,1,"Multiplier",framegen,"Generated frames improve presentation rate, not native render FPS.");
         if(ViRuntime.HasNvidia)ListExtra(grid,3,"VI_REFLEX");
         if(ViRuntime.HasRtx&&ViRuntime.HasRayReconstruction)ListExtra(grid,4,"VI_DLSS_RR");
@@ -871,7 +871,7 @@ internal sealed class ViLauncher : Form
             return;
         }
         if (key == (int)Keys.F1 || key == (int)Keys.F2 || key == (int)Keys.F3 || key == (int)Keys.F9 || key == (int)Keys.F10 || key == (int)Keys.F11 || key == (int)Keys.F12) {
-            status.Text = BindingName(key) + " is reserved by Vi.";
+            status.Text = BindingName(key) + " is reserved by VI.";
             return;
         }
         var existing = Array.Find(BindingActions, entry => Array.IndexOf(GetBindings(entry), key) >= 0);
@@ -1223,7 +1223,7 @@ internal sealed class ViLauncher : Form
     {
         if(busy)return;
         using(var dialog=new FolderBrowserDialog()){
-            dialog.Description="Choose local storage for Vi cache (existing compatible entries are reused)";
+            dialog.Description="Choose local storage for the VI cache. Compatible entries are reused.";
             if(Directory.Exists(cacheDirectory))dialog.SelectedPath=cacheDirectory;
             if(dialog.ShowDialog(this)==DialogResult.OK){
                 cacheDirectory=ViRuntime.SelectCacheLocation(dialog.SelectedPath);
@@ -1234,13 +1234,13 @@ internal sealed class ViLauncher : Form
 
     private void EditBooster()
     {
-        using (var dialog = new Form { Text = "Vi Game Booster", StartPosition = FormStartPosition.CenterParent,
+        using (var dialog = new Form { Text = "VI Game Booster", StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
             ClientSize = new Size(480, 290), Font = Font, BackColor = Background, ForeColor = Foreground })
         {
             var panel = Grid(1); panel.Dock = DockStyle.Fill; panel.Padding = new Padding(18);
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            var note = Caption("Vi checks RAM and CPU before Play. Selected apps are asked to close normally. Unsaved-work prompts and apps that refuse to close are left alone.");
+            var note = Caption("VI checks RAM and CPU before Play. Selected apps are asked to close normally. Unsaved-work prompts and apps that refuse to close are left alone.");
             note.MaximumSize = new Size(430,0); panel.Controls.Add(note,0,0);
             var browsers = Toggle("Web browsers (Chrome, Edge, Firefox, Brave, Opera)"); browsers.Checked=boosterBrowsers;
             var media = Toggle("Media players (VLC, Spotify, foobar2000)"); media.Checked=boosterMedia;
@@ -1369,7 +1369,7 @@ internal sealed class ViLauncher : Form
         var outer=PageList(nativeBindingsPage);
         var head=Section("NATIVE CONTROL LAYOUT");
         var list=SettingsList();
-        ListRow(list,0,"Native controls profile",nativeProfile,"The same Modern, Classic and Custom layouts available in F1. Selecting a preset replaces native bindings, not the Vi controller mapping.");
+        ListRow(list,0,"Native controls profile",nativeProfile,"The same Modern, Classic and Custom layouts available in F1. Selecting a preset replaces the Native layout bindings.");
         SelectValue(nativeProfile,ViNativeControls.Profile(nativeBindings));
         head.Controls.Add(list,0,1);
         var buttons=ButtonRow();buttons.WrapContents=true;
@@ -1386,7 +1386,7 @@ internal sealed class ViLauncher : Form
             if(syncingSettings)return;
             string wanted=Value(nativeProfile);
             if(wanted==null||wanted==ViNativeControls.Profile(nativeBindings))return;
-            if(wanted!="custom"&&MessageBox.Show(this,"Replace the native bindings with this preset?","Vi / Native controls",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){
+            if(wanted!="custom"&&MessageBox.Show(this,"Replace the native bindings with this preset?","VI / Native controls",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){
                 RefreshNativeBindings();return;
             }
             ViNativeControls.ApplyProfile(nativeBindings,wanted);if(wanted!="custom")nativePresetChanged=true;RefreshNativeBindings();
@@ -1401,7 +1401,7 @@ internal sealed class ViLauncher : Form
             bind.Click+=(o,e)=>{
                 int key=ReadBinding(this,row.Label);
                 if(key==0)return;
-                if(ViNativeControls.Reserved(key)){status.Text="This hotkey is reserved by Vi.";return;}
+                if(ViNativeControls.Reserved(key)){status.Text="This hotkey is reserved by VI.";return;}
                 ViNativeControls.Bind(nativeBindings,row,key);RefreshNativeBindings();
             };
             var clear=ActionButton("Clear");clear.Dock=DockStyle.Top;clear.AccessibleName="Clear "+row.Label;
@@ -1426,7 +1426,7 @@ internal sealed class ViLauncher : Form
         }finally{syncingSettings=was;}
     }
     private void ResetNativeBindings(bool standard){
-        if(MessageBox.Show(this,"Restore this native control preset, including mouse sensitivity and camera defaults?","Vi / Native controls",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        if(MessageBox.Show(this,"Restore this native control preset, including mouse sensitivity and camera defaults?","VI / Native controls",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         ViNativeControls.Reset(nativeBindings,standard);nativePresetChanged=true;
         lookSlider.Value=100;aimSlider.Value=100;mouseSensitivity=100;mouseAimSensitivity=100;
         mouseKeyboard.Checked=SelectedOption("VI_MOUSE_CAPTURE")!="0";
@@ -1448,7 +1448,7 @@ internal sealed class ViLauncher : Form
         var buttons = ButtonRow();
         AddAction(buttons,"Export save",async () => await Run("Exporting save...", "Save exported to the Saves folder.", ViRuntime.ExportSave));
         AddAction(buttons,"Import ZIP...",async () => {
-            using (var pick = new OpenFileDialog { Filter = "Vi save archives (*.zip)|*.zip", CheckFileExists = true })
+            using (var pick = new OpenFileDialog { Filter = "VI save archives (*.zip)|*.zip", CheckFileExists = true })
             {
                 if (pick.ShowDialog(this) != DialogResult.OK) return;
                 string selected = ViRuntime.EffectiveEngineRuntime(ReadSettings());
@@ -1477,7 +1477,7 @@ internal sealed class ViLauncher : Form
         var outer=PageList(debugPage);
         BuildPaths(outer);
         var platform=Section("GAME PROFILE");var settings=SettingsList();
-        ListRow(settings,0,"Engine runtime",runtime,"Auto selects GTX when a single NVIDIA adapter lacks DXR 1.1 and Current Vi requires it. GTX runs Vi 1.2.3.1 Full NVIDIA (Strict) with separate settings, saves and shader cache. Play and Prepare use the same selection.");
+        ListRow(settings,0,"Engine runtime",runtime,"Auto selects GTX when a single NVIDIA adapter lacks DXR 1.1 and Current VI requires it. GTX runs VI 1.2.3.1 Full NVIDIA (Strict) with separate settings, saves and shader cache. Play and Prepare use the same selection.");
         ListRow(settings,1,"Console profile",profile,"Choose the console profile for the current engine. Its non-1080p local Series X modes are experimental.");
         platform.Controls.Add(settings,0,1);outer.Controls.Add(platform,0,1);
         var cache=Section("LOCAL PIPELINE CACHE");
@@ -1512,7 +1512,7 @@ internal sealed class ViLauncher : Form
     private void OpenPreparationWindow()
     {
         if(directPlay||preparationWindow!=null)return;
-        preparationWindow=new Form { Text="Vi / Pipeline preparation", ClientSize=new Size(620,430),
+        preparationWindow=new Form { Text="VI / Pipeline preparation", ClientSize=new Size(620,430),
             FormBorderStyle=FormBorderStyle.FixedDialog, MaximizeBox=false, MinimizeBox=false,
             ControlBox=false, StartPosition=FormStartPosition.CenterParent, BackColor=Background, ShowInTaskbar=false };
         compileView=new ViCompileView{Dock=DockStyle.Fill};
@@ -1702,7 +1702,7 @@ internal sealed class ViLauncher : Form
 
     private Task StartPlay()
     {
-        return Run("Preparing Vi pipelines before opening the game.", "Game started.", ViRuntime.Play, true);
+        return Run("Preparing VI pipelines before opening the game.", "Game started.", ViRuntime.Play, true);
     }
 
     private ViSettings SettingsForSave(){
@@ -1828,7 +1828,7 @@ internal sealed class ViLauncher : Form
     private void ShowError(Exception error)
     {
         status.Text = error.Message;
-        MessageBox.Show(this, error.Message, "Vi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        MessageBox.Show(this, error.Message, "VI", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
