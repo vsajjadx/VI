@@ -1022,6 +1022,8 @@ extern "system" fn present(
     // still held a submission at a present" (once).
     release_held(true, Releaser::Present);
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    let drawn = crate::draw::drawn();
+    let title_present = crate::frame::sample_title_present(frame, drawn);
     if frame.is_power_of_two() {
         let (draws, dispatches) = crate::list::take_counts();
         let (drawn, dispatched) = {
@@ -1046,7 +1048,7 @@ extern "system" fn present(
             tracing::debug!(hits, misses, "shaders: from the cache and translated so far");
         }
     }
-    crate::capture::frame_drew(frame, crate::draw::drawn());
+    crate::capture::frame_drew(frame, drawn);
     #[cfg(feature = "diagnostics")]
     if crate::capture::listed(frame) {
         crate::capture::dump_targets(frame);
@@ -1087,7 +1089,7 @@ extern "system" fn present(
                 })
                 .collect();
             let reflex = crate::reflex::present_begin();
-            let shown = host.present(&texture, &over, frame);
+            let shown = host.present(&texture, &over, title_present);
             crate::reflex::present_end(reflex);
             #[cfg(feature = "diagnostics")]
             blinks(frame, resource, shown);

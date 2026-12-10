@@ -32,6 +32,9 @@ internal static class GtxRuntimeHarness
         using (var view = new ViCompileView())
         {
             view.Reset();
+            view.Observe("VI_STARTUP_PROGRESS 102 of 104 pipelines; pending=2 loaded=100 compiled=0 optional_total=4 optional_done=2");
+            Check(view.Stage == "Preparing additional pipelines" && view.Done == 102 && view.Total == 104,
+                "optional precompilation displays its active stage and unfinished work");
             view.Observe(failure);
             Check(view.Failed && view.FailedPipelines == 64 && view.PendingPipelines == 0,
                 "GTX receipt shows 64 failures and zero pending");

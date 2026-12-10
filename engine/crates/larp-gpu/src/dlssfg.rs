@@ -823,6 +823,7 @@ struct Presenting {
     retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
     /// The pictures still to show of the title's last frame, with their times.
     waiting: VecDeque<(Instant, Shown)>,
+    title_present: crate::frame::TitlePresent,
     /// The title's last present, and the time between its presents.
     last: Option<Instant>,
     interval: Duration,
@@ -860,6 +861,7 @@ impl Presenting {
             refused: None,
             retiring: Vec::new(),
             waiting: VecDeque::new(),
+            title_present: crate::frame::TitlePresent::default(),
             last: None,
             interval: Duration::from_micros(33_333),
             anew: true,
@@ -999,6 +1001,9 @@ impl Presenting {
         // SAFETY: our swap chain, whose current buffer a list on the queue writes.
         let result = unsafe { self.swap_chain.Present(0, crate::host::present_flags()) };
         crate::host::presented(result);
+        if result.0 == 0 && shown == Shown::Kept {
+            self.title_present.succeeded();
+        }
         if result.is_ok() {
             PRESENTED.fetch_add(1, Relaxed);
         }
@@ -1216,6 +1221,7 @@ pub(crate) fn present(
     window: [u32; 2],
     format: DXGI_FORMAT,
     plain: bool,
+    title_present: crate::frame::TitlePresent,
 ) -> bool {
     let target = wanted();
     // DLSS: Streamline generates, presents and paces.
@@ -1256,6 +1262,7 @@ pub(crate) fn present(
     }
     // What still waits is shown in the window as it was when it was made.
     p.catch_up(host);
+    p.title_present = title_present;
     // Even a present with no captured inputs must free finished slots.
     p.reap();
     p.window = (window, format);

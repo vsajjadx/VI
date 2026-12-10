@@ -19,10 +19,11 @@
 //!   whose hash does not match is counted as damaged and taken as absent.
 //! - Entries are written by sharded workers below normal priority, to a
 //!   temporary name and renamed when complete: a
-//!   file under an entry's name is always whole. The one lock shared with
-//!   creation is the map of blobs still queued, held for a lookup, an
-//!   insert or a removal and never over a disk call. What the queue holds
+//!   file under an entry's name is always whole. Queue locks are held for
+//!   cache lookups and bookkeeping, never for a disk call. What the queue holds
 //!   when the process is killed is lost and compiled again by the next run.
+//!   After managed handoff, the same writer can also extract the blob from
+//!   a live PSO. A small queue keeps extraction off the renderer's ready path.
 //! - The host refuses a blob of another adapter, driver or vkd3d-proton
 //!   build (`D3D12_ERROR_ADAPTER_NOT_FOUND`, `D3D12_ERROR_DRIVER_VERSION_MISMATCH`,
 //!   also for a blob it finds damaged) or of another description
@@ -433,6 +434,26 @@ thread_local! {
     /// This thread makes a pipeline only for its blob ([`unless_on_disk`]),
     /// and whether [`pipeline`] passed one over because it had one.
     static WARMING: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+    static OPTIONAL_FILL: std::cell::Cell<Option<OptionalFill>> = const { std::cell::Cell::new(None) };
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum OptionalFill {
+    Cached,
+    Written,
+    Unavailable,
+}
+
+/// A separate startup job can fill an ordinary exact cache entry without
+/// changing the required creation or persistence accounting.
+pub(super) fn fill_optional_blob(make: impl FnOnce()) -> OptionalFill {
+    let previous = OPTIONAL_FILL.replace(Some(OptionalFill::Unavailable));
+    unless_on_disk(true, make);
+    OPTIONAL_FILL.replace(previous).unwrap_or(OptionalFill::Unavailable)
+}
+
+pub(super) fn filling_optional_blob() -> bool {
+    OPTIONAL_FILL.get().is_some()
 }
 
 /// `make`'s result and whether it was passed over: with `warming`, a
@@ -551,6 +572,7 @@ struct Counts {
     /// Entries in the writer's queue now, and the most at once.
     queue: AtomicU64,
     queue_peak: AtomicU64,
+    deferred_skipped: AtomicU64,
     write: Timed,
     get_blob: Timed,
     read: Timed,
@@ -571,6 +593,7 @@ static COUNTS: Counts = Counts {
     blob_failed: AtomicU64::new(0),
     queue: AtomicU64::new(0),
     queue_peak: AtomicU64::new(0),
+    deferred_skipped: AtomicU64::new(0),
     write: Timed::new(),
     get_blob: Timed::new(),
     read: Timed::new(),
@@ -589,6 +612,52 @@ pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 /// pipeline of the same name meanwhile is given this one.
 static QUEUED: Mutex<Option<HashMap<String, Arc<[u8]>>>> = Mutex::new(None);
 
+#[derive(Clone, Copy)]
+enum CacheStage {
+    CachedCreate,
+    FreshCreate,
+    Extract,
+}
+
+fn native_thread_cpu_us() -> Option<u64> {
+    if !crate::startup::handed_off() {
+        return None;
+    }
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: our own thread and four writable FILETIME values.
+    let ok = unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) };
+    let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    (ok != 0).then(|| ticks(kernel).saturating_add(ticks(user)) / 10)
+}
+
+fn note_slow_stage(stage: CacheStage, name: &str, elapsed: Duration, cpu_start: Option<u64>, ok: bool) {
+    if !crate::startup::handed_off() || elapsed < Duration::from_millis(100) {
+        return;
+    }
+    static LAST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    let last = &LAST[stage as usize];
+    let now = crate::host::now_ms().saturating_add(1);
+    // Always report second-scale calls. Rate-limit ordinary slow calls by stage.
+    if elapsed < Duration::from_secs(1)
+        && last.fetch_update(Relaxed, Relaxed, |previous| {
+            (previous == 0 || now.saturating_sub(previous) >= 1_000).then_some(now)
+        }).is_err()
+    {
+        return;
+    }
+    let stage = match stage {
+        CacheStage::CachedCreate => "cached_create",
+        CacheStage::FreshCreate => "fresh_create",
+        CacheStage::Extract => "extract",
+    };
+    let cpu_us = cpu_start.and_then(|start| native_thread_cpu_us().map(|end| end.saturating_sub(start)));
+    tracing::info!(stage, blob_key = name, shaders = %label_now(), ms = elapsed.as_millis() as u64, cpu_us, ok,
+        "Vi slow native PSO cache stage");
+}
+
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
 /// if there is one, else (or if the host refuses it) by `create(None)`,
 /// its blob then queued for the writer. Returned at once in every case.
@@ -597,6 +666,9 @@ pub(crate) fn pipeline(
     kind: &str,
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
+    if filling_optional_blob() {
+        return optional_pipeline(name, create);
+    }
     if kind != "compute" && pass_over_if_on_disk(name) {
         return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
     }
@@ -604,14 +676,17 @@ pub(crate) fn pipeline(
     let began = Instant::now();
     let (found, replace) = match read(name) {
         Found::Blob(blob) => {
+            let cpu_start = native_thread_cpu_us();
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
                 create(Some(&blob))
             };
+            let elapsed = created.elapsed();
+            note_slow_stage(CacheStage::CachedCreate, name, elapsed, cpu_start, made.is_ok());
             match made {
                 Ok(pso) => {
-                    COUNTS.with_blob[kind].add(created.elapsed());
+                    COUNTS.with_blob[kind].add(elapsed);
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
                     LOADED.fetch_add(1, Relaxed);
                     crate::host::trail(|| {
@@ -656,12 +731,16 @@ pub(crate) fn pipeline(
             ("its blob damaged".to_owned(), true)
         }
     };
+    let cpu_start = native_thread_cpu_us();
     let created = Instant::now();
-    let pso = {
+    let made = {
         let _call = call("make", name);
-        create(None)?
+        create(None)
     };
-    COUNTS.without[kind].add(created.elapsed());
+    let elapsed = created.elapsed();
+    note_slow_stage(CacheStage::FreshCreate, name, elapsed, cpu_start, made.is_ok());
+    let pso = made?;
+    COUNTS.without[kind].add(elapsed);
     MADE.fetch_add(1, Relaxed);
     crate::host::trail(|| {
         format!(
@@ -676,7 +755,39 @@ pub(crate) fn pipeline(
         }
         return Ok(pso);
     }
-    let asked = Instant::now();
+    if crate::startup::handed_off() {
+        queue_extraction(name, &pso);
+    } else if let Some(blob) = extract(name, &pso) {
+        queue(name, blob, replace);
+    }
+    Ok(pso)
+}
+
+fn optional_pipeline(
+    name: &str,
+    create: impl FnOnce(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
+) -> windows::core::Result<ID3D12PipelineState> {
+    if on_disk(name) {
+        OPTIONAL_FILL.set(Some(OptionalFill::Cached));
+        WARMING.set((true, true));
+        return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
+    }
+    let Some(dir) = entries() else {
+        return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
+    };
+    let pso = {
+        let _call = call("optional startup", name);
+        create(None)?
+    };
+    if let Ok(blob) = read_host_blob(&pso)
+        && !blob.is_empty() && write(dir, disk_index(dir), name, &blob, false, false)
+    {
+        OPTIONAL_FILL.set(Some(OptionalFill::Written));
+    }
+    Ok(pso)
+}
+
+fn read_host_blob(pso: &ID3D12PipelineState) -> windows::core::Result<Arc<[u8]>> {
     let getting = larp_tracy::zone!("pipeline blob: get from the host");
     // SAFETY: a live pipeline; the blob is copied out before it is let go.
     let blob = unsafe { pso.GetCachedBlob() }.map(|blob| {
@@ -685,19 +796,29 @@ pub(crate) fn pipeline(
         Arc::<[u8]>::from(bytes)
     });
     drop(getting);
-    COUNTS.get_blob.add(asked.elapsed());
+    blob
+}
+
+fn extract(name: &str, pso: &ID3D12PipelineState) -> Option<Arc<[u8]>> {
+    let cpu_start = native_thread_cpu_us();
+    let asked = Instant::now();
+    let blob = read_host_blob(pso);
+    let elapsed = asked.elapsed();
+    COUNTS.get_blob.add(elapsed);
+    note_slow_stage(CacheStage::Extract, name, elapsed, cpu_start, blob.as_ref().is_ok_and(|blob| !blob.is_empty()));
     match blob {
-        Ok(blob) if !blob.is_empty() => queue(name, blob, replace),
+        Ok(blob) if !blob.is_empty() => Some(blob),
         Ok(_) => {
             COUNTS.blob_failed.fetch_add(1, Relaxed);
+            None
         }
         Err(e) => {
             if COUNTS.blob_failed.fetch_add(1, Relaxed) == 0 {
                 tracing::warn!(error = %e, "pipeline blobs: the host gave none for a pipeline, it is compiled again by the next run");
             }
+            None
         }
     }
-    Ok(pso)
 }
 
 /// What the writer is given.
@@ -705,9 +826,16 @@ enum Job {
     /// An entry: written unless one is there already, or over it
     /// (`replace`: the one there was refused or damaged).
     Entry { name: String, blob: Arc<[u8]>, replace: bool },
+    /// A freshly created gameplay PSO to extract and write on the same shard.
+    Extract { name: String, pso: ID3D12PipelineState },
     /// The list of the title's creations, and the counts' line after it.
     Created,
 }
+
+/// Names held until their extraction and write have finished. If this
+/// queue is full the new PSO can still render and the cache can be retried.
+const MAX_DEFERRED_EXTRACTIONS: usize = 16;
+static DEFERRED_EXTRACTIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 static FLUSH: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 static CREATED_DIRS: OnceLock<RwLock<HashSet<PathBuf>>> = OnceLock::new();
@@ -744,15 +872,45 @@ fn ensure_parent_dir(parent: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn reserve_extraction(pending: &mut Vec<String>, name: &str) -> bool {
+    if pending.len() >= MAX_DEFERRED_EXTRACTIONS || pending.iter().any(|key| key == name) {
+        return false;
+    }
+    pending.push(name.to_owned());
+    true
+}
+
+fn queue_extraction(name: &str, pso: &ID3D12PipelineState) {
+    let mut pending = DEFERRED_EXTRACTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    if !reserve_extraction(&mut pending, name) {
+        COUNTS.deferred_skipped.fetch_add(1, Relaxed);
+        return;
+    }
+    count_job();
+    let sent = send(Job::Extract { name: name.to_owned(), pso: pso.clone() });
+    drop(pending);
+    if !sent {
+        COUNTS.write_failed.fetch_add(1, Relaxed);
+        finish_extraction(name);
+    }
+}
+
+fn finish_extraction(name: &str) {
+    DEFERRED_EXTRACTIONS.lock().unwrap_or_else(|e| e.into_inner()).retain(|key| key != name);
+    finish_job();
+}
+
+fn count_job() {
+    COUNTS.queue_peak.fetch_max(COUNTS.queue.fetch_add(1, Relaxed) + 1, Relaxed);
+}
+
 /// Hands `blob` to the writer.
 fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
     let mut queued = QUEUED.lock().unwrap_or_else(|e| e.into_inner());
     queued
         .get_or_insert_with(HashMap::new)
         .insert(name.to_owned(), Arc::clone(&blob));
-    COUNTS
-        .queue_peak
-        .fetch_max(COUNTS.queue.fetch_add(1, Relaxed) + 1, Relaxed);
+    count_job();
     // Keep insertion and submission in the same order for jobs sharing a key.
     let sent = send(Job::Entry {
         name: name.to_owned(),
@@ -775,6 +933,10 @@ fn forget(name: &str, blob: &Arc<[u8]>) {
     {
         queued.remove(name);
     }
+    finish_job();
+}
+
+fn finish_job() {
     if COUNTS.queue.fetch_sub(1, AcqRel) == 1 {
         let (lock, done) = &FLUSH;
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -802,11 +964,20 @@ fn send(job: Job) -> bool {
                     match job {
                         Job::Entry { name, blob, replace } => {
                             if let Some(dir) = entries() {
-                                write(dir, disk_index(dir), &name, &blob, replace);
+                                write(dir, disk_index(dir), &name, &blob, replace, true);
                             } else if crate::startup::active() {
                                 COUNTS.write_failed.fetch_add(1, Relaxed);
                             }
                             forget(&name, &blob);
+                        }
+                        Job::Extract { name, pso } => {
+                            if let Some(blob) = extract(&name, &pso) && let Some(dir) = entries() {
+                                // This blob comes from an exact, successful fresh creation.
+                                // Publish it even if a duplicate request found a stale entry.
+                                write(dir, disk_index(dir), &name, &blob, true, true);
+                            }
+                            drop(pso);
+                            finish_extraction(&name);
                         }
                         Job::Created => {
                             save_created();
@@ -826,14 +997,14 @@ fn send(job: Job) -> bool {
         return false;
     }
     let index = match &job {
-        Job::Entry { name, .. } => shard(name, writers.len()),
+        Job::Entry { name, .. } | Job::Extract { name, .. } => shard(name, writers.len()),
         Job::Created => 0,
     };
     writers[index].send(job).is_ok()
 }
 
 /// Writes to a unique temporary path beside the entry, then renames it when whole.
-fn write(dir: &Path, index: &DiskIndex, name: &str, blob: &[u8], replace: bool) {
+fn write(dir: &Path, index: &DiskIndex, name: &str, blob: &[u8], replace: bool, required: bool) -> bool {
     let _zone = larp_tracy::zone!("pipeline blob: write");
     let path = path_of(dir, name);
     let key = parse_hex(name);
@@ -841,7 +1012,7 @@ fn write(dir: &Path, index: &DiskIndex, name: &str, blob: &[u8], replace: bool) 
         if let Some(key) = key {
             index.insert(key);
         }
-        return;
+        return true;
     }
     let began = Instant::now();
     let seq = TMP_SEQ.fetch_add(1, Relaxed);
@@ -882,20 +1053,26 @@ fn write(dir: &Path, index: &DiskIndex, name: &str, blob: &[u8], replace: bool) 
         drop(file);
         std::fs::rename(&tmp, &path)
     })();
-    COUNTS.write.add(began.elapsed());
+    if required {
+        COUNTS.write.add(began.elapsed());
+    }
     match written {
         Ok(()) => {
             if let Some(key) = key {
                 index.insert(key);
             }
-            COUNTS.written.fetch_add(1, Relaxed);
-            COUNTS.written_bytes.fetch_add((HEADER + blob.len()) as u64, Relaxed);
+            if required {
+                COUNTS.written.fetch_add(1, Relaxed);
+                COUNTS.written_bytes.fetch_add((HEADER + blob.len()) as u64, Relaxed);
+            }
+            true
         }
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
-            if COUNTS.write_failed.fetch_add(1, Relaxed) == 0 {
+            if required && COUNTS.write_failed.fetch_add(1, Relaxed) == 0 {
                 tracing::warn!(error = %e, path = %path.display(), "pipeline blobs: an entry was not written");
             }
+            false
         }
     }
 }
@@ -1001,6 +1178,7 @@ fn say(at: &str) {
         no_blob_from_host = COUNTS.blob_failed.load(Relaxed),
         queue_now = COUNTS.queue.load(Relaxed),
         queue_peak = COUNTS.queue_peak.load(Relaxed),
+        deferred_skipped = COUNTS.deferred_skipped.load(Relaxed),
         writes = %COUNTS.write.text(),
         get_cached_blob = %COUNTS.get_blob.text(),
         reads = %COUNTS.read.text(),
@@ -1044,7 +1222,7 @@ mod tests {
         assert!(validated_payload(&std::fs::read(&path)?).is_none());
 
         index.remove(&key);
-        write(&root, &index, name, b"repaired", true);
+        assert!(write(&root, &index, name, b"repaired", true, true));
         assert!(index.contains(&key));
         let mut bytes = std::fs::read(&path)?;
         assert_eq!(validated_payload(&bytes), Some(b"repaired".as_slice()));
@@ -1053,7 +1231,7 @@ mod tests {
 
         std::fs::remove_file(&path)?;
         std::fs::remove_dir(path.parent().unwrap())?;
-        write(&root, &index, name, b"recreated directory", false);
+        assert!(write(&root, &index, name, b"recreated directory", false, false));
         assert_eq!(
             validated_payload(&std::fs::read(&path)?),
             Some(b"recreated directory".as_slice())
@@ -1063,6 +1241,35 @@ mod tests {
         std::fs::remove_dir(path.parent().unwrap())?;
         std::fs::remove_dir(other_path.parent().unwrap())?;
         std::fs::remove_dir(root)
+    }
+
+    #[test]
+    fn optional_blob_errors_do_not_change_required_persistence_accounting() -> std::io::Result<()> {
+        let blocked = std::env::temp_dir().join(format!("larp-optional-blocked-{}", std::process::id()));
+        std::fs::write(&blocked, b"a regular file, not a cache directory")?;
+        let index = DiskIndex::scan(&blocked);
+        let failed = COUNTS.write_failed.load(Acquire);
+        let no_blob = COUNTS.blob_failed.load(Acquire);
+        assert!(!write(&blocked, &index, "01000000000000000000000000000000", b"optional", false, false));
+        assert_eq!(COUNTS.write_failed.load(Acquire), failed);
+        assert_eq!(COUNTS.blob_failed.load(Acquire), no_blob);
+        assert!(matches!(fill_optional_blob(|| ()), OptionalFill::Unavailable));
+        assert!(!filling_optional_blob());
+        std::fs::remove_file(blocked)
+    }
+
+    #[test]
+    fn gameplay_extraction_queue_deduplicates_and_bounds_live_handles() {
+        let mut pending = Vec::new();
+        assert!(reserve_extraction(&mut pending, "one"));
+        assert!(!reserve_extraction(&mut pending, "one"));
+        for i in 1..MAX_DEFERRED_EXTRACTIONS {
+            assert!(reserve_extraction(&mut pending, &format!("entry {i}")));
+        }
+        assert!(!reserve_extraction(&mut pending, "next"));
+        pending.retain(|name| name != "one");
+        assert!(reserve_extraction(&mut pending, "next"));
+        assert_eq!(pending.len(), MAX_DEFERRED_EXTRACTIONS);
     }
 
     #[test]

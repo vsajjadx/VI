@@ -817,8 +817,10 @@ static PHASES_CREATE: AtomicUsize = AtomicUsize::new(0);
 extern "system" fn phases_created() -> u64 {
     // SAFETY: the function as it was; it takes no argument.
     let original: extern "system" fn() -> u64 = unsafe { std::mem::transmute(PHASES_CREATE.load(Ordering::Acquire)) };
+    larp_gpu::frame::world_phases_rebuilding(true);
     let result = original();
     larp_hle::modules::d3d12x::wait_until_all_made();
+    larp_gpu::frame::world_phases_rebuilding(false);
     result
 }
 
@@ -849,9 +851,11 @@ static INGAME_TICK: AtomicUsize = AtomicUsize::new(0);
 extern "system" fn ingame_ticking(state: usize) -> usize {
     // SAFETY: the function as it was; its caller passes the state alone.
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(INGAME_TICK.load(Ordering::Acquire)) };
+    let epoch = larp_gpu::frame::world_tick_started();
     larp_hle::reflex::tick_begin();
     let result = original(state);
     larp_hle::reflex::tick_end();
+    larp_gpu::frame::world_tick_finished(epoch);
     result
 }
 
@@ -880,7 +884,7 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
 /// before the title runs.
 pub fn reflex(blake3_hex: &str, base: usize) {
     let hooks = larp_game::hooks::hooks(blake3_hex);
-    const NO_TICK: &str = "Reflex's markers have no simulation and its sleep is not called";
+    const NO_TICK: &str = "no audited world-ready signal or simulation marker";
     const NO_POST: &str = "no present carries its tick's frame number, and a change of upscaler waits for the next start";
     let places = [
         ("frame_game_state_ingame_tick_q", hooks.and_then(|h| h.ingame_tick), ingame_ticking as *const () as usize, &INGAME_TICK, NO_TICK),

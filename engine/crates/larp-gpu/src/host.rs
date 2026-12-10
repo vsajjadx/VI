@@ -13048,7 +13048,9 @@ fn wait_long(event: HANDLE, what: &str) {
 /// does not end, a fence nothing signals) or not; a removed device found
 /// after that ends the run ([`wait_long`]).
 fn wait_card(event: HANDLE, what: &'static str) {
-    let _noted = crate::stall::doing(crate::stall::Doing::CardWait, 0);
+    use crate::stall::Doing;
+    let cause = if what == "the relay" { Doing::RelayFence } else { Doing::CardWait };
+    let _noted = crate::stall::doing_in(cause, 0, what);
     if cardwait::mode() != cardwait::Mode::Off {
         cardwait::wait(event, what, || {
             #[cfg(feature = "diagnostics")]
@@ -13927,8 +13929,9 @@ impl Host {
         &self,
         shown: &crate::resource::HostTexture,
         over: &[std::sync::Arc<crate::resource::HostTexture>],
-        frame: u64,
+        title_present: crate::frame::TitlePresent,
     ) -> Option<bool> {
+        let frame = title_present.frame;
         let _zone = larp_tracy::zone!("present: copy and Present");
         let texture = &shown.texture;
         // SAFETY: a live resource.
@@ -14027,7 +14030,7 @@ impl Host {
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
-        if crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now) {
+        if crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now, title_present) {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
@@ -14159,7 +14162,14 @@ impl Host {
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
-                presented(p.swap_chain.Present(0, present_flags()));
+                let result = {
+                    let _wait = crate::stall::doing(crate::stall::Doing::PresentCall, frame);
+                    p.swap_chain.Present(0, present_flags())
+                };
+                presented(result);
+                if result.0 == 0 {
+                    title_present.succeeded();
+                }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
                 }
@@ -15052,7 +15062,7 @@ pub fn display_mode_status() -> String {
 
 /// For the procedure of a window (the title's, through `larp-hle`, or
 /// ours), before anything else sees `message`: handles our display-mode
-/// message, topmost Z-order maintenance on `WM_ACTIVATE`, and Alt+Enter in
+/// message, foreground Z-order maintenance, and Alt+Enter in
 /// the window the picture is shown in. Returns `true` when `message` was
 /// consumed and should go no further. The swap chain is not touched: its
 /// buffers keep the title's size and stretch to the window, as they do to
@@ -15061,9 +15071,16 @@ pub fn display_mode_status() -> String {
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
     let shown = SHOWN_IN.load(Ordering::Acquire);
     if message == WM_APP_BORDERLESS && hwnd as usize == shown {
-        if wparam == REFIT {
-            refit_borderless(HWND(hwnd));
-            return true;
+        match wparam {
+            REFIT => {
+                refit_borderless(HWND(hwnd));
+                return true;
+            }
+            SYNC_Z_ORDER => {
+                reconcile_borderless_z_order(HWND(hwnd));
+                return true;
+            }
+            _ => {}
         }
         let is_borderless = WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         let want_windowed = wparam == usize::from(ASKED_WINDOWED);
@@ -15072,9 +15089,16 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
         }
         return true;
     }
+    if message == WM_TIMER && hwnd as usize == shown && wparam == BORDERLESS_Z_ORDER_TIMER {
+        // SAFETY: this is our one-shot timer on the presentation window's thread.
+        let _ = unsafe { KillTimer(Some(HWND(hwnd)), BORDERLESS_Z_ORDER_TIMER) };
+        reconcile_borderless_z_order(HWND(hwnd));
+        return true;
+    }
     let watched = matches!(
         message,
-        WM_ACTIVATE | WM_SIZE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_WINDOWPOSCHANGED
+        WM_ACTIVATE | WM_ACTIVATEAPP | WM_SETFOCUS | WM_SHOWWINDOW | WM_SIZE
+            | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_WINDOWPOSCHANGED
     );
     let borderless = if watched && hwnd as usize == shown {
         WINDOWED
@@ -15088,86 +15112,36 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
     };
     if let Some((topmost, letterboxed, monitor)) = borderless {
         let window = HWND(hwnd);
-        let z_only = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        // SAFETY: the shown window and the backdrop, on the shown window's
-        // thread; Z-order, visibility and plain queries only.
-        unsafe {
-            match message {
-                WM_ACTIVATE => {
-                    let active = (wparam & 0xFFFF) != WA_INACTIVE as usize;
-                    let minimized = (wparam >> 16) & 0xFFFF != 0;
-                    if active {
-                        if topmost {
-                            let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, z_only);
-                        }
-                        if letterboxed
-                            && !minimized
-                            && !IsIconic(window).as_bool()
-                            && let Some(backdrop) = backdrop()
-                        {
-                            let _ = SetWindowPos(
-                                backdrop,
-                                Some(window),
-                                0,
-                                0,
-                                0,
-                                0,
-                                z_only | SWP_SHOWWINDOW,
-                            );
-                        }
-                    } else {
-                        if topmost {
-                            if let Some(backdrop) = backdrop() {
-                                let _ = SetWindowPos(
-                                    backdrop,
-                                    Some(HWND_NOTOPMOST),
-                                    0,
-                                    0,
-                                    0,
-                                    0,
-                                    z_only,
-                                );
-                            }
-                            let _ = SetWindowPos(window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, z_only);
-                        }
-                        if minimized {
-                            hide_backdrop();
-                        }
-                    }
-                }
-                // A minimized game leaves no black monitor behind.
-                WM_SIZE if wparam == SIZE_MINIMIZED as usize => hide_backdrop(),
-                // Back from minimized: the activation came while still iconic,
-                // so show the backdrop here. Not a refit: that would size the
-                // window again and loop through WM_SIZE.
-                WM_SIZE if letterboxed => {
-                    if let Some(backdrop) = backdrop() {
-                        let _ = SetWindowPos(
-                            backdrop,
-                            Some(window),
-                            0,
-                            0,
-                            0,
-                            0,
-                            z_only | SWP_SHOWWINDOW,
-                        );
-                    }
-                }
-                // The title's own procedure may still move the window for these:
-                // fit again once it has.
-                WM_DISPLAYCHANGE | WM_DPICHANGED => post_refit(window),
-                WM_WINDOWPOSCHANGED => {
-                    use windows::Win32::Graphics::Gdi::{
-                        MONITOR_DEFAULTTONEAREST, MonitorFromWindow,
-                    };
-                    if !IsIconic(window).as_bool()
-                        && MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST).0 as isize != monitor
-                    {
-                        post_refit(window);
-                    }
-                }
-                _ => {}
+        match message {
+            WM_ACTIVATE if (wparam & 0xFFFF) == WA_INACTIVE as usize => {
+                set_borderless_z_order(window, topmost, letterboxed, false);
+                schedule_borderless_z_order(window, true);
             }
+            WM_ACTIVATEAPP | WM_SHOWWINDOW if wparam == 0 => {
+                set_borderless_z_order(window, topmost, letterboxed, false);
+                schedule_borderless_z_order(window, true);
+            }
+            WM_ACTIVATE | WM_ACTIVATEAPP | WM_SETFOCUS | WM_SHOWWINDOW => {
+                schedule_borderless_z_order(window, true);
+            }
+            WM_SIZE if wparam == SIZE_MINIMIZED as usize => {
+                set_borderless_z_order(window, topmost, letterboxed, false);
+            }
+            WM_SIZE if letterboxed || topmost => schedule_borderless_z_order(window, false),
+            // The title's own procedure may still move the window for these.
+            WM_DISPLAYCHANGE | WM_DPICHANGED => post_refit(window),
+            WM_WINDOWPOSCHANGED => {
+                use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+                // SAFETY: a plain query of our presentation window.
+                if unsafe { !IsIconic(window).as_bool()
+                    && MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST).0 as isize != monitor }
+                {
+                    post_refit(window);
+                } else if topmost && is_topmost(window) != borderless_foreground(window) {
+                    schedule_borderless_z_order(window, false);
+                }
+            }
+            _ => {}
         }
         return false;
     }
@@ -15218,6 +15192,63 @@ static BACKDROP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 /// `WM_APP_BORDERLESS` parameter: fit an already borderless window again
 /// ([`refit_borderless`]).
 const REFIT: usize = 3;
+const SYNC_Z_ORDER: usize = 4;
+const BORDERLESS_Z_ORDER_TIMER: usize = 0x5649_5A4F;
+
+fn borderless_foreground(hwnd: HWND) -> bool {
+    // SAFETY: these are plain queries of the presentation window.
+    !crate::startup::active()
+        && unsafe { GetForegroundWindow() == hwnd && IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+}
+
+fn is_topmost(hwnd: HWND) -> bool {
+    // SAFETY: a plain query of the presentation window's extended style.
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0 }
+}
+
+fn schedule_borderless_z_order(hwnd: HWND, settle: bool) {
+    // SAFETY: these target our presentation window and run on its message-loop thread.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_APP_BORDERLESS, WPARAM(SYNC_Z_ORDER), LPARAM(0));
+        if settle {
+            // Activation and the shell's Z-order updates can complete after the posted message.
+            // One later check also covers the startup handoff from the cloaked window.
+            let _ = SetTimer(Some(hwnd), BORDERLESS_Z_ORDER_TIMER, 100, None);
+        }
+    }
+}
+
+fn reconcile_borderless_z_order(hwnd: HWND) {
+    let fit = WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        .filter(|window| window.hwnd == hwnd.0 as usize)
+        .map(|window| (window.topmost, window.letterboxed));
+    if let Some((topmost, letterboxed)) = fit {
+        set_borderless_z_order(hwnd, topmost, letterboxed, borderless_foreground(hwnd));
+    }
+}
+
+fn set_borderless_z_order(hwnd: HWND, topmost: bool, letterboxed: bool, foreground: bool) {
+    let desired = topmost && foreground;
+    let changed = desired != is_topmost(hwnd);
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if !foreground {
+        hide_backdrop();
+    }
+    // SAFETY: the presentation and backdrop HWNDs belong to this window thread.
+    unsafe {
+        if changed {
+            let after = if desired { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            if let Err(error) = SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags) {
+                tracing::debug!(%error, desired, "display mode: could not reconcile fullscreen Z-order");
+            }
+        }
+        if foreground && letterboxed && let Some(background) = backdrop()
+            && (changed || !IsWindowVisible(background).as_bool())
+        {
+            let _ = SetWindowPos(background, Some(hwnd), 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
+        }
+    }
+}
 
 /// Fits `(sw, sh)` inside `(mw, mh)` preserving aspect ratio; returns `(ox, oy, w, h)`.
 /// Bars of at most 1% of the monitor's side are not kept: stretching that
@@ -15258,7 +15289,7 @@ fn hide_backdrop() {
 }
 
 /// Asks the shown window's thread to fit the borderless window again.
-fn post_refit(hwnd: HWND) {
+pub(crate) fn post_refit(hwnd: HWND) {
     // SAFETY: posts to our presentation window; handled on its own thread (`alt_enter`).
     let _ = unsafe { PostMessageW(Some(hwnd), WM_APP_BORDERLESS, WPARAM(REFIT), LPARAM(0)) };
 }
@@ -15385,15 +15416,16 @@ fn switch_borderless(hwnd: HWND) {
     // SAFETY: our caller's window, on its own thread; plain calls on it.
     unsafe {
         if let Some(was) = was.filter(|w| w.hwnd == hwnd.0 as usize) {
+            let _ = KillTimer(Some(hwnd), BORDERLESS_Z_ORDER_TIMER);
             hide_backdrop();
             SetWindowLongPtrW(hwnd, GWL_STYLE, was.style);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, was.ex_style);
             let _ = SetWindowPlacement(hwnd, &was.placement);
             // The frame put back is drawn; clear HWND_TOPMOST if composed flip set it.
             let (z_after, flags) = if was.topmost {
-                (Some(HWND_NOTOPMOST), SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED)
+                (Some(HWND_NOTOPMOST), SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED)
             } else {
-                (None, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED)
+                (None, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED)
             };
             let _ = SetWindowPos(hwnd, z_after, 0, 0, 0, 0, flags);
             tracing::debug!("display mode: window restored to windowed");
@@ -15428,6 +15460,7 @@ fn switch_borderless(hwnd: HWND) {
             letterboxed: fit.letterboxed,
             monitor: fit.monitor,
         });
+        schedule_borderless_z_order(hwnd, true);
     }
 }
 
@@ -15451,6 +15484,8 @@ fn refit_borderless(hwnd: HWND) {
             w.letterboxed = fit.letterboxed;
             w.monitor = fit.monitor;
         }
+        drop(windowed);
+        schedule_borderless_z_order(hwnd, true);
     }
 }
 
@@ -15523,7 +15558,7 @@ fn fit_borderless(hwnd: HWND) -> Option<Fit> {
         // no WA_INACTIVE would come to clear it. WM_ACTIVATE promotes it once
         // the game is activated. HWND_NOTOPMOST is HWND_TOP for a window that
         // is not topmost, and clears it for one a refit no longer wants topmost.
-        let foreground = GetForegroundWindow() == hwnd;
+        let foreground = borderless_foreground(hwnd);
         let (z_after, z_flags) = match (foreground, topmost) {
             (false, _) => (None, SWP_NOZORDER),
             (true, true) => (Some(HWND_TOPMOST), SET_WINDOW_POS_FLAGS(0)),
@@ -15536,7 +15571,7 @@ fn fit_borderless(hwnd: HWND) -> Option<Fit> {
             m.top + oy,
             fit_w,
             borderless_h,
-            SWP_NOOWNERZORDER | SWP_FRAMECHANGED | z_flags,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | z_flags,
         );
         if letterboxed {
             // Made inside the Per-Monitor v2 scope above, so it measures
@@ -15549,7 +15584,8 @@ fn fit_borderless(hwnd: HWND) -> Option<Fit> {
                     m.top,
                     mw,
                     mh,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER
+                        | if foreground { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW },
                 );
             }
         } else {

@@ -37,9 +37,9 @@ internal static class NativeV2Harness
             ViRuntime.NativeV2SettingsKey("water_quality")=="water_quality","restore engine-specific setting name");
         Check(!ViRuntime.NativeOptionSupported("VI_COMPUTE_WAITS") &&
             ViRuntime.NativeOptionSupported("VI_NATIVE_object_detail_distance"),"keep unsupported experimental scheduling disabled");
-        Check(ViRuntime.NativeOptionSupported("VI_PIPELINE_WAIT_MS") && ViRuntime.NativeV2PipelineWait("0")=="8" &&
-            ViRuntime.NativeV2PipelineWait("16")=="8" && ViRuntime.NativeV2PipelineWait("2")=="2",
-            "existing late graphics wait setting caps Current VI at 8 ms");
+        Check(!ViRuntime.NativeOptionSupported("VI_PIPELINE_WAIT_MS") &&
+            ViRuntime.NormalizeAdvanced(new Dictionary<string,string>{{"VI_PIPELINE_WAIT_MS","16"}})["VI_PIPELINE_WAIT_MS"]=="16",
+            "Current VI preserves the saved wait preference for compatible engines without applying it");
 
         var s = ViRuntime.Load();
         s.GamePath = game;
@@ -52,6 +52,7 @@ internal static class NativeV2Harness
         s.AdvancedOptions["VI_DS_TRIGGERS"] = "0";
         s.AdvancedOptions["VI_DS_LIGHTBAR"] = "amber";
         s.AdvancedOptions["VI_DS_TRIGGER_STRENGTH"] = "weak";
+        s.AdvancedOptions["VI_DS_TOUCHPAD"] = "split";
         s.AdvancedOptions["VI_EXPOSURE"] = "+0.25";
         var ini = ViRuntime.NativeV2IniValues(s,ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 3080"));
         Check(ini["upscaler"]=="dlss" && ini["upscaler_mode"]=="quality" && ini["frame_rate"]=="0","engine INI accepts existing display and frame-rate settings");
@@ -62,6 +63,7 @@ internal static class NativeV2Harness
         start.EnvironmentVariables["LARP_DRIVE_BENCH"]="1";
         start.EnvironmentVariables["VI_EXIT_WHEN"]="stale";
         start.EnvironmentVariables["VI_EXPOSURE"]="+1.0";
+        start.EnvironmentVariables["VI_PIPELINE_WAIT_MS"]="4";
         start.EnvironmentVariables["LARP_PIPELINE_WAIT_MS"]="500";
         string bindings=Path.Combine(data,"vi-bindings.ini");
         ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
@@ -79,17 +81,15 @@ internal static class NativeV2Harness
         Check(start.EnvironmentVariables["VI_DS_TRIGGERS"]=="0" &&
             start.EnvironmentVariables["VI_DS_LIGHTBAR"]=="amber" &&
             start.EnvironmentVariables["VI_DS_TRIGGER_STRENGTH"]=="weak","restore native DualSense settings with supported environment keys");
+        Check(ViRuntime.NativeOptionSupported("VI_DS_TOUCHPAD") && start.EnvironmentVariables["VI_DS_TOUCHPAD"]=="split",
+            "forward the selected PlayStation touchpad mode");
         Check(start.EnvironmentVariables["LARP_DRIVE_BENCH"]==null &&
             start.EnvironmentVariables["VI_EXIT_WHEN"]==null,"remove inherited automation switches");
         Check(start.EnvironmentVariables["VI_EXPOSURE"]==null,"an inherited environment cannot freeze live exposure");
-        Check(start.EnvironmentVariables["VI_PIPELINE_WAIT_MS"]=="8" &&
-            start.EnvironmentVariables["LARP_PIPELINE_WAIT_MS"]==null,"Current VI Play defaults to the 8 ms renderer budget");
-        s.AdvancedOptions["VI_PIPELINE_WAIT_MS"]="4";
-        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
-        Check(start.EnvironmentVariables["VI_PIPELINE_WAIT_MS"]=="4","preserve a lower explicit Play budget");
-        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings,true);
-        Check(start.EnvironmentVariables["VI_PIPELINE_WAIT_MS"]==null && start.EnvironmentVariables["VI_PRESTART"]=="1",
-            "Prepare does not use the bounded in-play wait budget");
+        Check(start.EnvironmentVariables["VI_PIPELINE_WAIT_MS"]==null &&
+            start.EnvironmentVariables["LARP_PIPELINE_WAIT_MS"]==null &&
+            start.EnvironmentVariables["VI_PRESTART"]=="1",
+            "Current VI clears inherited wait overrides and retains strict startup");
 
         s.AdvancedOptions["VI_CONTROL_LAYOUT"]="native";
         s.AdvancedOptions["VI_WHEEL_MODE"]="native";

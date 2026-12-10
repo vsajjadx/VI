@@ -88,7 +88,7 @@ internal static class ViLaunchHandoff
 }
 internal sealed class ViCompileView : UserControl
 {
-    internal static readonly Color WindowColor=Color.FromArgb(69,36,86);
+    internal static readonly Color WindowColor=ViDialog.WindowColor;
     internal static readonly Size CompactSize=new Size(420,136);
     private static readonly Color Track=Color.FromArgb(105,60,117), Accent=Color.FromArgb(253,116,175),
         Fore=Color.White, Muted=Color.FromArgb(225,200,232), ErrorColor=Color.FromArgb(255,169,185);
@@ -104,9 +104,6 @@ internal sealed class ViCompileView : UserControl
     internal string Stage="Checking runtime";
     internal bool Discovery, Failed;
     internal ViCompileView(){DoubleBuffered=true;ResizeRedraw=true;BackColor=WindowColor;ForeColor=Fore;AccessibleName="VI pipeline preparation";AccessibleRole=AccessibleRole.ProgressBar;}
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
 
     [DllImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -125,16 +122,7 @@ internal sealed class ViCompileView : UserControl
 
     internal static bool ApplyCaptionTheme(IntPtr window)
     {
-        if(SystemInformation.HighContrast)return false;
-        const int useImmersiveDarkMode=20, earlyImmersiveDarkMode=19, captionColor=35, textColor=36;
-        int dark=1, caption=ColorTranslator.ToWin32(WindowColor), text=ColorTranslator.ToWin32(Fore);
-        try{
-            if(DwmSetWindowAttribute(window,useImmersiveDarkMode,ref dark,sizeof(int))!=0)
-                DwmSetWindowAttribute(window,earlyImmersiveDarkMode,ref dark,sizeof(int));
-            return DwmSetWindowAttribute(window,captionColor,ref caption,sizeof(int))==0
-                &&DwmSetWindowAttribute(window,textColor,ref text,sizeof(int))==0;
-        }catch(DllNotFoundException){return false;}
-        catch(EntryPointNotFoundException){return false;}
+        return ViDialog.ApplyCaptionTheme(window);
     }
 
     internal void Reset()
@@ -185,7 +173,12 @@ internal sealed class ViCompileView : UserControl
                 PendingPipelines=startup?ViPreparationGate.Number(line,"pending"):-1;
                 if(startup){
                     Loaded=ViPreparationGate.Number(line,"loaded");Compiled=ViPreparationGate.Number(line,"compiled");
-                    Stage=Discovery?"Discovering pipelines":Compiled>0?"Compiling pipelines":"Restoring cache";
+                    long optionalTotal=ViPreparationGate.Number(line,"optional_total");
+                    long optionalDone=ViPreparationGate.Number(line,"optional_done");
+                    if(Discovery)Stage="Discovering pipelines";
+                    else if(optionalDone>=0&&optionalTotal>optionalDone&&PendingPipelines==optionalTotal-optionalDone)
+                        Stage="Preparing additional pipelines";
+                    else Stage=Compiled>0?"Compiling pipelines":"Restoring cache";
                 }else{Discovery=false;Stage="Preparing pipelines";}
             }else if(line.StartsWith("Creating a new local pipeline cache",StringComparison.Ordinal)){
                 Discovery=true;Done=Total=-1;Stage="Discovering pipelines";

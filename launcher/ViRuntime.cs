@@ -713,7 +713,6 @@ internal static class ViRuntime {
             string value;
             old.TryGetValue(spec.Key,out value);
             if(spec.Key=="VI_EXPOSURE"&&spec.Values.Contains("+"+value))value="+"+value;
-            if(spec.Key=="VI_PIPELINE_WAIT_MS"&&NativeV2)value=NativeV2PipelineWait(value);
             result[spec.Key]=spec.Normalize(value,false);
         }
         return result;
@@ -1254,10 +1253,9 @@ internal static class ViRuntime {
     internal static bool NativeOptionSupported(string key){
         if(!NativeV2)return NativeAdapterKeys.Contains(key)||(key.StartsWith("VI_NATIVE_",StringComparison.Ordinal)&&NativeSettingsKeys.Contains(key.Substring(10)));
         if(key=="VI_COMPUTE_QUEUE"||key=="VI_COMPUTE_WAITS")return false;
-        return NativeAdapterKeys.Contains(key)||key=="VI_DLSS_RR"||key=="VI_NATIVE_CONTROL_keyboard_driving"||key=="VI_DS_TRIGGER_STRENGTH"||key=="VI_PIPELINE_WAIT_MS"||
+        return NativeAdapterKeys.Contains(key)||key=="VI_DLSS_RR"||key=="VI_NATIVE_CONTROL_keyboard_driving"||key=="VI_DS_TRIGGER_STRENGTH"||key=="VI_DS_TOUCHPAD"||
             key.StartsWith("VI_NATIVE_",StringComparison.Ordinal)&&NativeV2SettingsKeys.Contains(NativeV2SettingsKey(key.Substring(10)));
     }
-    internal static string NativeV2PipelineWait(string value){return value=="2"||value=="4"?value:"8";}
     internal static Dictionary<string,string> NativeAdvancedIni(ViSettings s){
         var a=s.AdvancedOptions;
         var d=new Dictionary<string,string>();
@@ -1539,7 +1537,7 @@ internal static class ViRuntime {
             s.AdvancedOptions["VI_NATIVE_CONTROL_vehicle_auto_center"]=value=="off"?"0":value=="on"?"1":value;
     }
 
-    internal static void ConfigureNativeEnvironment(ProcessStartInfo start,ViSettings s,string cache,string bindings,bool prepareOnly=false){
+    internal static void ConfigureNativeEnvironment(ProcessStartInfo start,ViSettings s,string cache,string bindings){
         // Keep the new engine's own defaults. No inherited VI/GPU experimental switches.
         var env=start.EnvironmentVariables;
         foreach(string key in env.Keys.Cast<string>().Where(ViCompatibility.IsEngineEnvironmentVariable).ToArray())env.Remove(key);
@@ -1563,7 +1561,6 @@ internal static class ViRuntime {
         bool mouse=s.MouseKeyboard&&s.AdvancedOptions["VI_MOUSE_CAPTURE"]!="0";
         if(mouse||NativeV2)env["VI_MNK_BINDINGS"]=bindings;
         if(NativeV2){
-            if(!prepareOnly)env["VI_PIPELINE_WAIT_MS"]=NativeV2PipelineWait(s.AdvancedOptions["VI_PIPELINE_WAIT_MS"]);
             env["VI_MNK"]=mouse?"1":"0";
             env["VI_MOUSE_CAPTURE"]=mouse?s.AdvancedOptions["VI_MOUSE_CAPTURE"]:"0";
             env["VI_NO_MODS"]="1";
@@ -1573,6 +1570,7 @@ internal static class ViRuntime {
             if(s.AdvancedOptions["VI_DS_LIGHTBAR"]!="default"&&s.AdvancedOptions["VI_DS_LIGHTBAR"]!="dynamic")
                 env["VI_DS_LIGHTBAR"]=s.AdvancedOptions["VI_DS_LIGHTBAR"];
             env["VI_DS_TRIGGER_STRENGTH"]=s.AdvancedOptions["VI_DS_TRIGGER_STRENGTH"];
+            if(s.AdvancedOptions["VI_DS_TOUCHPAD"]!="auto")env["VI_DS_TOUCHPAD"]=s.AdvancedOptions["VI_DS_TOUCHPAD"];
         }
         if(s.AdvancedOptions["VI_DLSS_PRESET"]!="default")env["VI_DLSS_PRESET"]=s.AdvancedOptions["VI_DLSS_PRESET"].ToUpperInvariant();
         foreach(var kv in NativeAdvancedEnvironment(s))env[kv.Key]=kv.Value;
@@ -1650,7 +1648,7 @@ internal static class ViRuntime {
         if(NativeV2)WriteIni(bindings,NativeV2BindingValues(s));
         else if(s.AdvancedOptions["VI_CONTROL_LAYOUT"]=="vi")WriteAtomic(bindings,NativeBindingText(s));
         else if(!File.Exists(bindings))File.Copy(ViCompatibility.BindingsForRead(Data,Path.Combine(Path.GetDirectoryName(EnginePath),"bindings.ini")),bindings);
-        ConfigureNativeEnvironment(start,s,cache,bindings,only);
+        ConfigureNativeEnvironment(start,s,cache,bindings);
         if(NativeV2){
             var rendererEntries=verifiedPackage
                 .Where(e=>e.path.StartsWith("bin/",StringComparison.OrdinalIgnoreCase)||e.path=="VI-Native.json")

@@ -812,6 +812,7 @@ fn new_list(
     if allocator.is_null() {
         return E_INVALIDARG;
     }
+    crate::pipeline::bound(pipeline);
     tracing::debug!(kind, "command lists: made");
     let list = Box::new(List {
         object: if crate::device::newer() {
@@ -881,6 +882,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     if allocator.is_null() {
         return E_INVALIDARG;
     }
+    crate::pipeline::bound(pipeline);
     larp_tracy::title_thread_name("title: records lists");
     let _zone = larp_tracy::zone!("list: reset");
     // Every submission of the list has run (submissions are waited for).

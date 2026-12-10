@@ -1,26 +1,26 @@
-# VI 1.2.7.0-local
+# VI v1.2.7.0
 
-The **Current VI** entry runs the upgraded native renderer through the VI launcher. **Auto** and **GTX** remain in the engine menu. GTX uses the same bundled 1.2.3.1 Strict runtime and its own save and cache paths.
+## What changed
 
-## Startup and controls
+- Current VI prepares the recorded color and depth mesh pipelines that previously caused severe waits. Full preparation also builds exact additional native pipeline blobs for attachment layouts observed in the catalog.
+- Compute, indirect execution, and rendering passes with required effects preserve their commands. Eligible draws in an established gameplay scene share an 8 ms wait budget while pipeline compilation continues in the background.
+- Settings now opens on System. Graphics, Controls, and Saves show the relevant options together. Preparation progress and error dialogs use the VI theme, and long error reports can be copied.
+- Auto selects the appropriate engine. GTX remains the bundled VI 1.2.3.1 Strict runtime and uses its own settings, saves, and cache.
 
-- Play validates the managed files and prepares the recorded and observed startup pipelines. Window handoff requires a successful readiness receipt, completed cache writes and the launcher acknowledgment.
-- Prepare / verify cache uses the same pipeline checks with isolated title data.
-- After a full successful preparation, Play can reuse a matching local receipt. The renderer verifies the pipelines it needs for the opening frames on the active D3D12 device. A changed engine, graphics profile, driver, or invalidated prepared cache triggers full preparation.
-- The preparation window shows pipeline progress and system CPU and RAM load beside the VI logo.
-- Current VI uses cache-native-v2 and the existing title save directory.
-- F1 opens VI settings. F2 toggles configured frame generation. F3 controls mouse capture. F6 controls the camera. F9 and F10 control the VI performance display.
-- In SDR, FSR 2× uses VI's existing shadPS4-derived FSR 3.1.6 implementation, including its scene-cut handling and separate interface composition.
-- After startup, eligible late graphics pipelines share an 8 ms wait budget per rendered frame. If the limit is reached, the compile continues in the background and subsequent draws use the compiled pipeline. Dependent rendering passes keep their required synchronization.
-- Gameplay compiler jobs run at lower priority. On hybrid CPUs, Windows can prefer efficiency cores. Preparation uses the normal worker pool.
-- Series S runs DLAA and FSR Native selections in Quality mode and retains the saved choice. The local Current VI build targets Windows x64-v3.
+## Tested on NVIDIA GeForce RTX 3080
 
-Runtime checks and measured observations are recorded in runtime-verification.json.
+- Completed all 84,167 required startup pipelines and the launcher handoff. Full preparation also checked 3,114 additional exact candidates and wrote 2,653 missing native blobs.
+- Tested 12 minutes and 30 seconds of active gameplay at 1080p on Series S, with DLSS Quality and frame generation off. Across 25,944 steady gameplay intervals, the prior 13.8-second freeze did not recur. The longest remaining interval was 511.8 ms.
+- The full launch reached game handoff in about 192 seconds on the test system. Warm-launch timing and GTX gameplay were outside this test run.
 
-## Source
+## Install
 
-The Current VI engine includes the renderer from [VODKA v0.4.15](https://github.com/skuza-oss/vodka/tree/v0.4.15) and the validated local-title layout. Original source and contributor notices are retained under the GPL and the accompanying component licenses.
+Open [INSTALL.md](INSTALL.md) or [INSTALL-fa.md](INSTALL-fa.md). The runtime ZIP contains the launcher and renderer. Use your own compatible game files and keep your existing saves, settings, and caches when updating.
+
+The package identity has changed for v1.2.7.0. A prior local prepared receipt may trigger one full revalidation. Compatible native pipeline blobs can still be reused.
+
+See [runtime-verification.json](runtime-verification.json) for the exact tested binary and measurements and [COPYING-NOTICES.txt](COPYING-NOTICES.txt) for source and vendor notices. The corresponding source archives are Vi-Source-1.2.7.0.zip and Vi-Legacy-Source-1.2.3.1.zip.
 
 ## فارسی
 
-موتور جدید از گزینهٔ **Current VI** و همان لانچر اجرا می‌شود. Play قبل از نمایش بازی، پایپ‌لاین‌های شروع و نوشتن کش روی دیسک را بررسی می‌کند. مسیر کش موتور جدید **cache-native-v2** است و تنظیمات و سیوها از مسیر قبلی خوانده می‌شوند.
+این نسخه پایپ‌لاین‌های ضروری و حالت‌های ثبت‌شدهٔ مشابه را در آماده‌سازی کامل پیش از بازی می‌سازد. در ۱۲ دقیقه و ۳۰ ثانیه بازی روی RTX 3080، فریز قبلی ۱۳٫۸ ثانیه‌ای تکرار نشد. بیشترین فاصلهٔ ثبت‌شدهٔ بین فریم‌ها ۵۱۱٫۸ میلی‌ثانیه بود. راهنمای [نصب فارسی](INSTALL-fa.md) مسیر حفظ فایل‌های شخصی و کش را توضیح می‌دهد.

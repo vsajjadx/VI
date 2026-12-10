@@ -99,18 +99,19 @@ internal sealed class ViLauncher : Form
     private readonly Button boosterOptions = ActionButton("Booster apps...");
     private bool boosterBrowsers, boosterMedia, boosterLaunchers;
     private readonly CheckBox mouseKeyboard = Toggle("Enable mouse and keyboard");
-    private readonly Button graphicsTab = MenuTab("DISPLAY");
-    private readonly Button advancedTab = MenuTab("GRAPHICS");
-    private readonly Button framesTab = MenuTab("FRAME GENERATION");
-    private readonly Button mouseTab = MenuTab("CONTROLS");
-    private readonly Button debugTab = MenuTab("SYSTEM");
-    private readonly Button savesTab = MenuTab("SAVES");
+    private readonly Button graphicsTab = MenuTab("Graphics");
+    private readonly Button displayTab = MenuTab("Display & upscaling");
+    private readonly Button advancedTab = MenuTab("Quality");
+    private readonly Button framesTab = MenuTab("Frame generation");
+    private readonly Button mouseTab = MenuTab("Controls");
+    private readonly Button debugTab = MenuTab("System");
+    private readonly Button savesTab = MenuTab("Saves");
+    private readonly Panel graphicsWorkspace = new Panel { Dock = DockStyle.Fill };
     private readonly Panel framesPage = new Panel{Dock=DockStyle.Fill,AutoScroll=true,Visible=false};
     private readonly Panel qualityPages = new Panel{Dock=DockStyle.Fill};
     private readonly Panel inputPage = new Panel{Dock=DockStyle.Fill,AutoScroll=true,Visible=false};
     private readonly Panel mappingPage = new Panel{Dock=DockStyle.Fill};
     private readonly Dictionary<string,Panel> qualityGroups = new Dictionary<string,Panel>();
-    private readonly Dictionary<string,Button> qualityTabs = new Dictionary<string,Button>();
     private readonly ComboBox quality = Choice(new Option("Optimized (VI)","optimized"),new Option("Low","low"),new Option("Medium","medium"),new Option("High","high"),new Option("Ultra (experimental)","ultra"),new Option("Custom","custom"));
     private readonly Dictionary<Control,ChoiceRow> listRows = new Dictionary<Control,ChoiceRow>();
     private bool updatingQuality;
@@ -118,9 +119,6 @@ internal sealed class ViLauncher : Form
     private Panel framegenHotkeyPanel;
     private sealed class ChoiceRow{internal TableLayoutPanel Grid;internal int Row;internal Label Title;}
 
-    private readonly Panel detailPane = new PlumPanel { Dock=DockStyle.Right,Width=340,Padding=new Padding(24,16,24,16) };
-    private readonly Label detailTitle = new Label { Dock=DockStyle.Top,Height=60,ForeColor=Foreground,Font=new Font("Bahnschrift SemiBold Condensed",21),AutoEllipsis=true };
-    private readonly Label detailBody = new Label { Dock=DockStyle.Fill,ForeColor=Foreground,Font=new Font("Verdana",10),Padding=new Padding(0,20,0,0) };
     private readonly Panel advancedPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, AutoScroll = true, Visible = false };
     private readonly Panel savesPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, Visible = false };
     private readonly Panel graphicsPage = new Panel { Dock = DockStyle.Fill, BackColor = Background };
@@ -154,14 +152,12 @@ internal sealed class ViLauncher : Form
     private readonly ProgressBar progress = new ProgressBar {
         Dock = DockStyle.Top, Height = 10, Visible = false, Margin = new Padding(0, 4, 0, 0)
     };
-    private readonly ToolTip help = new ToolTip { Active=false };
+    private readonly ToolTip help = new ToolTip { AutoPopDelay=10000, InitialDelay=450, ReshowDelay=150 };
     private readonly System.Windows.Forms.Timer progressTimer = new System.Windows.Forms.Timer { Interval = 130 };
     private readonly System.Windows.Forms.Timer controllerTimer = new System.Windows.Forms.Timer { Interval = 33 };
     private readonly ViControllerInput controllerInput = new ViControllerInput();
     private uint controllerState;
 
-    private TableLayoutPanel paths;
-    private TableLayoutPanel graphics;
     private FlowLayoutPanel actions;
     private readonly ConcurrentQueue<string> progressUpdates = new ConcurrentQueue<string>(); private ViCompileView compileView; private Form preparationWindow;
     private bool busy;
@@ -187,7 +183,7 @@ internal sealed class ViLauncher : Form
             Application.Run(new ViLauncher());
 #endif
         } catch (Exception error) {
-            MessageBox.Show(error.Message, "VI", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            ViDialog.Show(error.Message, "VI", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -203,7 +199,7 @@ internal sealed class ViLauncher : Form
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Font;
         var area=Screen.PrimaryScreen.WorkingArea;
-        ClientSize = new Size(Math.Min(1300,Math.Max(900,area.Width-80)),Math.Min(800,Math.Max(640,area.Height-90)));
+        ClientSize = new Size(Math.Min(1080,Math.Max(900,area.Width-80)),Math.Min(715,Math.Max(620,area.Height-90)));
         MinimumSize = SizeFromClientSize(new Size(900,620));
 
         var settings = ViRuntime.Load();
@@ -218,10 +214,9 @@ internal sealed class ViLauncher : Form
         var content = new PlumPanel { Dock = DockStyle.Fill, TabIndex = 0 };
         var pages = new PlumPanel { Dock = DockStyle.Fill, TabIndex = 1 };
         var tabs = ButtonRow();
-        tabs.BackColor=Color.Transparent;
-        tabs.Padding = new Padding(22, 0, 22, 5);
-        var header=new PlumPanel{Dock=DockStyle.Top,Height=66,Padding=new Padding(24,9,24,0)};
-        var heading=new Label{Text="VI / SETTINGS",Dock=DockStyle.Left,AutoSize=true,Font=new Font("Bahnschrift SemiBold Condensed",29),ForeColor=Foreground,BackColor=Color.Transparent};
+        tabs.Padding = new Padding(17, 0, 17, 2);
+        var header=new Panel{Dock=DockStyle.Top,Height=51,Padding=new Padding(18,0,18,0),BackColor=Color.Transparent};
+        var heading=new Label{Text="VI Settings",Dock=DockStyle.Left,AutoSize=false,Width=150,TextAlign=ContentAlignment.MiddleLeft,Font=new Font("Bahnschrift SemiBold Condensed",22),ForeColor=Foreground,BackColor=Color.Transparent};
         var graphicsInfo = new Label {
             Name = "graphicsAdapterInfo", AccessibleName = "GPU and VRAM",
             Text = ViRuntime.GraphicsAdapterLabel, Dock = DockStyle.Fill, AutoEllipsis = true,
@@ -231,50 +226,27 @@ internal sealed class ViLauncher : Form
         help.SetToolTip(graphicsInfo, graphicsInfo.Text);
         header.Controls.Add(graphicsInfo);
         header.Controls.Add(heading);
-        var divider=new Panel{Dock=DockStyle.Top,Height=2,BackColor=Accent};
-        detailPane.Controls.Add(detailBody);detailPane.Controls.Add(divider);detailPane.Controls.Add(detailTitle);
         tabs.TabIndex = 0;
-        graphicsTab.AccessibleRole = mouseTab.AccessibleRole = advancedTab.AccessibleRole = savesTab.AccessibleRole = debugTab.AccessibleRole = framesTab.AccessibleRole = AccessibleRole.PageTab;
         graphicsTab.Click += (sender, args) => SelectPage(LauncherPage.Graphics);
         mouseTab.Click += (sender, args) => SelectPage(LauncherPage.Mouse);
-        debugTab.Click += (sender, args) => SelectPage(LauncherPage.Debug);
-        advancedTab.Click += (sender, args) => SelectPage(LauncherPage.Advanced);
+        debugTab.Click += (sender, args) => SelectPage(LauncherPage.System);
         savesTab.Click += (sender, args) => SelectPage(LauncherPage.Saves);
-        framesTab.Click+=(sender,args)=>SelectPage(LauncherPage.Frames);
-        foreach(var tab in new[]{graphicsTab,advancedTab,framesTab,mouseTab,debugTab,savesTab})tabs.Controls.Add(tab);
+        foreach(var tab in new[]{debugTab,graphicsTab,mouseTab,savesTab})tabs.Controls.Add(tab);
         tabs.WrapContents=true;
-        pages.Controls.Add(graphicsPage);
-        pages.Controls.Add(mousePage);
-        pages.Controls.Add(advancedPage);
-        pages.Controls.Add(savesPage);
-        pages.Controls.Add(debugPage);
-        pages.Controls.Add(framesPage);
+        foreach(var page in new[]{debugPage,graphicsWorkspace,mousePage,savesPage})pages.Controls.Add(page);
         content.Controls.Add(pages);
-        content.Controls.Add(detailPane);
         content.Controls.Add(tabs);
         content.Controls.Add(header);
         Controls.Add(content);
-        // Keep the full controller editor wide; other pages use list + help.
-        detailTitle.Text="Start settings";
-        detailBody.Text="Choose your game and rendering profile. Changes requiring resource rebuilds are applied only before the game starts. F1 contains live settings.";
-        foreach(var page in new[]{graphicsPage,advancedPage,savesPage,debugPage,mousePage,framesPage,inputPage,mappingPage,qualityPages})page.BackColor=Color.Transparent;
-
-        var outer = Grid(1);
-        outer.Padding = new Padding(22, 10, 22, 6);
-        outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        graphicsPage.AutoScroll = true;
-        graphicsPage.Controls.Add(outer);
+        foreach(var page in new[]{graphicsWorkspace,graphicsPage,advancedPage,savesPage,debugPage,mousePage,framesPage,inputPage,mappingPage,qualityPages})page.BackColor=Color.Transparent;
 
         SuspendLayout();
-        BuildGraphics(outer);
-        BuildAdvancedPage();
-        BuildFramesPage();
+        BuildGraphicsWorkspace();
         BuildMousePage();
         BuildControlPreferences();
         BuildSavesPage();
         BuildDebugPage();
-        InstallContextHelp(pages);
-        SelectPage(LauncherPage.Graphics);
+        SelectPage(LauncherPage.System);
         BuildFooter();
         ResumeLayout(true);
 
@@ -310,10 +282,9 @@ internal sealed class ViLauncher : Form
         resolution.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         dlss.SelectedIndexChanged += (sender, args) => UpdateFramegenChoices();
         fps.SelectedIndexChanged+=(o,e)=>UpdateAdvancedDependencies();
-        foreach(string key in new[]{"VI_HDR","VI_PERF_SIZE","VI_DS_TRIGGERS","VI_NATIVE_water_reflection_ssr","VI_NATIVE_tree_tessellation_enabled"}){
+        foreach(string key in new[]{"VI_HDR","VI_PERF_SIZE","VI_DS_TRIGGERS","VI_DS_HAPTICS"}){
             ComboBox b;if(advancedChoices.TryGetValue(key,out b))b.SelectedIndexChanged+=(o,e)=>UpdateAdvancedDependencies();
         }
-        ComboBox mfg;if(advancedChoices.TryGetValue("VI_MFG_UNLOCKER",out mfg))mfg.SelectedIndexChanged+=(o,e)=>UpdateFramegenChoices();
         framegenReady.CheckedChanged += (sender,args) => UpdateAdvancedDependencies();
         mouseKeyboard.CheckedChanged += (sender,args) => UpdateAdvancedDependencies();
 
@@ -363,7 +334,7 @@ internal sealed class ViLauncher : Form
 
     private void BuildPaths(TableLayoutPanel outer)
     {
-        paths = Card(3);
+        var paths = Card(3);
         paths.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         paths.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         paths.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -385,36 +356,31 @@ internal sealed class ViLauncher : Form
         return grid;
     }
     private void ListRow(TableLayoutPanel grid,int row,string label,ComboBox box,string description){
-        box.AccessibleName=label;box.Margin=new Padding(4,4,0,4);
-        var title=new Label{Text=label,AutoSize=false,Height=38,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Foreground,Font=new Font("Verdana",10),Padding=new Padding(10,0,0,0),Margin=new Padding(0,3,0,3)};
+        box.AccessibleName=label;box.AccessibleDescription=description;box.Margin=new Padding(4,3,0,3);
+        var title=new Label{Text=label,AutoEllipsis=true,Height=30,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Foreground,Padding=new Padding(4,0,0,0),Margin=new Padding(0,1,0,1)};
         while(grid.RowStyles.Count<=row)grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         grid.Controls.Add(title,0,row);grid.Controls.Add(box,1,row);
         listRows[box]=new ChoiceRow{Grid=grid,Row=row,Title=title};
         help.SetToolTip(box,description);
-        box.Enter+=(o,e)=>{title.BackColor=Selection;title.ForeColor=AccentInk;ShowDetail(box);};
+        help.SetToolTip(title,label+"\n"+description);
+        box.Enter+=(o,e)=>{title.BackColor=Selection;title.ForeColor=AccentInk;};
         box.Leave+=(o,e)=>{title.BackColor=Color.Transparent;title.ForeColor=Foreground;};
-        box.SelectedIndexChanged+=(o,e)=>{if(box.Focused)ShowDetail(box);};
     }
-    private void ListExtra(TableLayoutPanel grid,int row,string key){
+    private bool ListExtra(TableLayoutPanel grid,int row,string key){
+        if(ViRuntime.NativeMode&&!ViRuntime.NativeOptionSupported(key))return false;
         ViOptionSpec spec=Array.Find(ViOptionSpec.All,v=>v.Key==key);
         if(spec==null)throw new InvalidOperationException("Unknown option "+key);
         var values=new Option[spec.Values.Length];
         for(int i=0;i<values.Length;i++)values[i]=new Option(spec.Labels[i],spec.Values[i]);
         var box=Choice(values);box.Name=key;SelectValue(box,startupOptions[key]);advancedChoices.Add(key,box);
-        if(ViRuntime.NativeV2&&key=="VI_PIPELINE_WAIT_MS"){
-            FilterChoices(box,value=>ViRuntime.NativeV2PipelineWait(value)==value);
-            SelectValue(box,ViRuntime.NativeV2PipelineWait(startupOptions[key]));
-        }
-        bool available=!ViRuntime.NativeMode||ViRuntime.NativeOptionSupported(key);
-        if(!available)box.Enabled=false;
-        string help=available?spec.Help:"Preference saved for a compatible engine.";
-        if(ViRuntime.NativeV2&&key=="VI_PIPELINE_WAIT_MS")help="Current VI shares this wait budget across eligible late graphics work after pipeline preparation. Default: 8 ms per frame.";
+        string help=spec.Help;
         if(ViRuntime.NativeMode&&key=="VI_NATIVE_rt_directional_shadows")help+=" Native VI uses the game default for Low to prevent blocky tiles.";
         if(ViRuntime.NativeMode&&key=="VI_NO_TEARING")help="Native composed presentation option. Does not fix in-game shadow flicker.";
         if(ViRuntime.NativeMode&&key=="VI_KEPT_MIPS_MB")help="Native VI supports none or 1 GiB from this list. Smaller caps may cause texture flicker.";
         if(ViRuntime.NativeMode&&!ViRuntime.NativeV2&&key=="VI_DS_LIGHTBAR")help="Native static colors; dynamic and amber use native default.";
         ListRow(grid,row,spec.Label,box,help);
         if(Array.Exists(ViQuality.Rows,r=>r.Key==key))box.SelectedIndexChanged+=(o,e)=>UpdateQualityPreset();
+        return true;
     }
     private static void FilterChoices(ComboBox box,Func<string,bool> allowed){
         for(int i=box.Items.Count-1;i>=0;i--)if(!allowed(((Option)box.Items[i]).Value))box.Items.RemoveAt(i);
@@ -438,98 +404,94 @@ internal sealed class ViLauncher : Form
         ComboBox box;return advancedChoices.TryGetValue(key,out box)?Value(box):startupOptions[key];
     }
     private static TableLayoutPanel PageList(Panel page){
-        var outer=Grid(1);outer.Padding=new Padding(22,12,22,10);outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));page.Controls.Add(outer);return outer;
+        var outer=Grid(1);outer.Padding=new Padding(18,6,18,8);outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));page.Controls.Add(outer);return outer;
     }
     private void AddGroup(TableLayoutPanel outer,int row,string title,params string[] keys){
         var card=Section(title);var grid=SettingsList();int i=0;
-        foreach(string key in keys)ListExtra(grid,i++,key);
+        foreach(string key in keys)if(ListExtra(grid,i,key))i++;
+        if(i==0){grid.Dispose();card.Dispose();return;}
         card.Controls.Add(grid,0,1);outer.Controls.Add(card,0,row);
     }
+    private void BuildGraphicsWorkspace(){
+        var tabs=ButtonRow();
+        tabs.Padding=new Padding(18,3,18,0);tabs.WrapContents=true;
+        var buttons=new[]{displayTab,advancedTab,framesTab};
+        var panes=new[]{graphicsPage,advancedPage,framesPage};
+        var body=new Panel{Dock=DockStyle.Fill,BackColor=Color.Transparent};
+        for(int i=0;i<panes.Length;i++){
+            int current=i;
+            tabs.Controls.Add(buttons[i]);body.Controls.Add(panes[i]);
+            panes[i].Visible=i==0;
+            SelectTab(buttons[i],i==0);
+            buttons[i].Click+=(o,e)=>{
+                for(int j=0;j<panes.Length;j++){
+                    panes[j].Visible=j==current;
+                    SelectTab(buttons[j],j==current);
+                }
+            };
+        }
+        graphicsWorkspace.Controls.Add(body);graphicsWorkspace.Controls.Add(tabs);
+        graphicsPage.AutoScroll=true;
+        BuildGraphics(PageList(graphicsPage));
+        BuildAdvancedPage();
+        BuildFramesPage();
+    }
     private void BuildGraphics(TableLayoutPanel outer){
-        graphics=Section("SCREEN");
+        var graphics=Section(ViRuntime.NativeMode?"Display · 1080p":"Display");
         var options=SettingsList();
-        ListRow(options,0,"Output resolution",resolution,"Native output resolution; applied before launch. The local Series X 1080p profile is gameplay-tested; other output sizes are experimental until tested.");
+        if(!ViRuntime.NativeMode)ListRow(options,0,"Output resolution",resolution,"Resolution applied at the next launch.");
         ListExtra(options,1,"VI_FULLSCREEN");
-        ListRow(options,2,"Frame rate limit",fps,"Uncapped keeps the engine limit at 1000 FPS.");
-        ListExtra(options,3,"VI_NATIVE_language");
-        ListExtra(options,4,"VI_NATIVE_gamma");
-        ListExtra(options,5,"VI_EXPOSURE");
-        ListExtra(options,6,"VI_NATIVE_sync_interval");
-        ListExtra(options,7,"VI_STRETCH");
-        // A monitor's HDR mode can be enabled in Windows after installation.
-        // Keep the explicit switch, but only offer brightness when HDR is on.
-        ListExtra(options,8,"VI_HDR");
-        ListExtra(options,9,"VI_HDR_PAPER_WHITE");
-        ListExtra(options,10,"VI_HDR_MAX_NITS");
+        ListRow(options,2,"Frame rate limit",fps,"Limit the game's native frame rate.");
+        ListExtra(options,3,"VI_NATIVE_sync_interval");
+        ListExtra(options,4,"VI_NO_TEARING");
+        ListExtra(options,5,"VI_STRETCH");
         graphics.Controls.Add(options,0,1);
         outer.Controls.Add(graphics,0,0);
-        AddGroup(outer,1,"ON-SCREEN DISPLAY","VI_PERF_SIZE","VI_PANEL_CORNER","VI_PANEL_SCALE","VI_PANEL_OPACITY","VI_PANEL_COLOR","VI_PANEL_SMALL_DETAIL","VI_NATIVE_hud_placement","VI_NATIVE_hud_scale");
-        var hint=Caption("Display settings are independent of overall Graphics Quality.");hint.MaximumSize=new Size(650,0);outer.Controls.Add(hint,0,2);
-    }
-    private void BuildFramesPage(){
-        var outer=PageList(framesPage);
-        var card=Section("UPSCALING");
+
+        var card=Section("Upscaling & anti-aliasing");
         var list=SettingsList();
-        ListRow(list,0,"Upscaler / anti-aliasing",dlss,"DLAA renders at native scale. Other modes trade render resolution for speed.");
+        ListRow(list,0,"Upscaler",dlss,"Native and DLAA modes render at output resolution. Other modes use a lower render resolution.");
         if(ViRuntime.HasRtx&&ViRuntime.HasDlss)ListExtra(list,1,"VI_DLSS_PRESET");
         ListExtra(list,2,"VI_NATIVE_upscaler_sharpening");
         ListExtra(list,3,"VI_NATIVE_scaling_mode");
         ListExtra(list,4,"VI_NATIVE_taa");
-        card.Controls.Add(list,0,1);outer.Controls.Add(card,0,0);
-        var gen=Section("FRAME GENERATION");var grid=SettingsList();
-        ListRow(grid,0,"Generator",framegenType,"VI FG 2x uses FSR 3.1.6 optical flow (SDR). Native DLSS FG is available on supported GPUs. All offered runtime files are bundled.");
-        ListRow(grid,1,"Multiplier",framegen,"Generated frames improve presentation rate, not native render FPS.");
+        if(ViRuntime.HasRtx&&ViRuntime.HasRayReconstruction)ListExtra(list,5,"VI_DLSS_RR");
+        card.Controls.Add(list,0,1);outer.Controls.Add(card,0,1);
+        AddGroup(outer,2,"Brightness & HDR","VI_NATIVE_gamma","VI_EXPOSURE","VI_HDR","VI_HDR_PAPER_WHITE","VI_HDR_MAX_NITS");
+        if(ViRuntime.NativeV2)AddGroup(outer,3,"FPS overlay","VI_PERF_SIZE");
+        else AddGroup(outer,3,"FPS overlay","VI_PERF_SIZE","VI_PANEL_CORNER","VI_PANEL_SCALE","VI_PANEL_OPACITY","VI_PANEL_COLOR","VI_PANEL_SMALL_DETAIL");
+    }
+    private void BuildFramesPage(){
+        var outer=PageList(framesPage);
+        var gen=Section("Frame generation");var grid=SettingsList();
+        ListRow(grid,0,"Generator",framegenType,"VI FG 2× requires SDR. Supported NVIDIA GPUs can also use native DLSS frame generation.");
+        ListRow(grid,1,"Multiplier",framegen,"Number of displayed frames per rendered frame.");
         if(ViRuntime.HasNvidia)ListExtra(grid,3,"VI_REFLEX");
-        if(ViRuntime.HasRtx&&ViRuntime.HasRayReconstruction)ListExtra(grid,4,"VI_DLSS_RR");
         gen.Controls.Add(grid,0,1);
         framegenHotkeyPanel=new Panel{AutoSize=true,Dock=DockStyle.Top,BackColor=Color.Transparent};
         framegenReady.Text="Enable F2 frame generation hotkey";
         framegenHotkeyPanel.Controls.Add(framegenReady);gen.Controls.Add(framegenHotkeyPanel,0,2);
         fgUnavailable=Caption("Frame generation requires an external upscaler.");fgUnavailable.Visible=false;gen.Controls.Add(fgUnavailable,0,3);
-        outer.Controls.Add(gen,0,1);
+        outer.Controls.Add(gen,0,0);
     }
-    private enum LauncherPage{Graphics,Advanced,Frames,Mouse,Debug,Saves}
+    private enum LauncherPage{System,Graphics,Mouse,Saves}
     private void SelectPage(LauncherPage page){
-        graphicsPage.Visible=page==LauncherPage.Graphics;
-        advancedPage.Visible=page==LauncherPage.Advanced;
-        framesPage.Visible=page==LauncherPage.Frames;
+        graphicsWorkspace.Visible=page==LauncherPage.Graphics;
         mousePage.Visible=page==LauncherPage.Mouse;
-        debugPage.Visible=page==LauncherPage.Debug;
+        debugPage.Visible=page==LauncherPage.System;
         savesPage.Visible=page==LauncherPage.Saves;
         SelectTab(graphicsTab,page==LauncherPage.Graphics);
-        SelectTab(advancedTab,page==LauncherPage.Advanced);
-        SelectTab(framesTab,page==LauncherPage.Frames);
         SelectTab(mouseTab,page==LauncherPage.Mouse);
-        SelectTab(debugTab,page==LauncherPage.Debug);
+        SelectTab(debugTab,page==LauncherPage.System);
         SelectTab(savesTab,page==LauncherPage.Saves);
-        detailPane.Visible=page!=LauncherPage.Mouse;
-        detailTitle.Text=page==LauncherPage.Advanced?"Graphics Quality":page==LauncherPage.Frames?"Upscaling & frames":page==LauncherPage.Saves?"Save management":page==LauncherPage.Debug?"System":"Display";
-        detailBody.Text=page==LauncherPage.Advanced?"Quality changes 74 connected graphics settings together. Select Optimized, Low, Medium, High or Ultra. Individual adjustments automatically switch to Custom. Resolution, frame generation and FPS cap stay independent.":page==LauncherPage.Frames?"Configure render scale, anti-aliasing and generated frames separately from graphics quality.":page==LauncherPage.Debug?"Game location, console profile, local shader cache and engine performance.":page==LauncherPage.Saves?"Back up or restore saves explicitly. Graphics presets never change save files.":"Change display mode, resolution, brightness and on-screen indicators.";
         UpdateControllerPolling(ActiveForm==this);
     }
 
-    private static Button MenuTab(string title){return new SlantedTab{Text=title,AccessibleName=title,UseMnemonic=false,AutoSize=true,MinimumSize=new Size(90,36),Padding=new Padding(12,0,12,0),Margin=new Padding(0,0,5,5),FlatStyle=FlatStyle.Flat,Font=new Font("Bahnschrift SemiBold Condensed",13),ForeColor=Foreground};}
+    private static Button MenuTab(string title){return new SlantedTab{Text=title,AccessibleName=title,AccessibleRole=AccessibleRole.PageTab,UseMnemonic=false,AutoSize=true,MinimumSize=new Size(76,31),Padding=new Padding(9,0,9,0),Margin=new Padding(0,0,5,3),FlatStyle=FlatStyle.Flat,Font=new Font("Bahnschrift SemiBold Condensed",12),ForeColor=Foreground};}
     private static void SelectTab(Button tab, bool active)
     {
         var t=tab as SlantedTab;if(t!=null){t.Selected=active;t.Invalidate();}
         else{tab.BackColor=active?Selection:Field;tab.ForeColor=active?AccentInk:Foreground;}
-    }
-    private void ShowDetail(Control c){
-        string label=String.IsNullOrWhiteSpace(c.AccessibleName)?c.Text:c.AccessibleName;
-        string description=help.GetToolTip(c);
-        if(String.IsNullOrWhiteSpace(label))return;
-        detailTitle.Text=label;
-        var combo=c as ComboBox;
-        detailBody.Text=(String.IsNullOrWhiteSpace(description)?"Change this setting, then Save or Play.":description)+(combo==null?"":"\r\n\r\nSELECTED\r\n"+combo.Text+"   ("+(combo.SelectedIndex+1)+" / "+combo.Items.Count+")");
-    }
-    private void InstallContextHelp(Control root){
-        foreach(Control c in root.Controls){
-            if(c is ComboBox||c is CheckBox||c is Button||c is TextBox||c is TrackBar){
-                c.Enter+=(o,e)=>ShowDetail(c);
-                c.MouseEnter+=(o,e)=>{if(!String.IsNullOrWhiteSpace(help.GetToolTip(c)))ShowDetail(c);};
-            }
-            if(c.HasChildren)InstallContextHelp(c);
-        }
     }
 
     protected override void OnActivated(EventArgs args)
@@ -581,36 +543,12 @@ internal sealed class ViLauncher : Form
     private void BuildMousePage()
     {
         var layout = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
-            Padding = new Padding(22, 10, 22, 8)
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+            Padding = new Padding(22, 5, 22, 8)
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        var input = Grid(2);
-        input.BackColor = Surface;
-        input.Padding = new Padding(14, 9, 14, 6);
-        input.Margin = new Padding(0, 0, 0, 8);
-        input.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        input.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        input.RowCount = 4;
-        input.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        input.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        input.RowStyles.Add(new RowStyle(SizeType.Absolute, Font.Height + 26));
-        input.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        input.Controls.Add(mouseKeyboard, 0, 0);
-        input.SetColumnSpan(mouseKeyboard, 2);
-        lookSlider.Value = Math.Max(lookSlider.Minimum, Math.Min(lookSlider.Maximum, mouseSensitivity ?? 100));
-        aimSlider.Value = Math.Max(aimSlider.Minimum, Math.Min(aimSlider.Maximum, mouseAimSensitivity ?? 70));
-        AddExtraChoice(input, 0, 1, "VI_MOUSE_CAPTURE");
-        AddExtraChoice(input, 1, 1, "VI_WHEEL_MODE");
-        input.Controls.Add(SensitivityControl("Look sensitivity", lookSlider), 0, 3);
-        input.Controls.Add(SensitivityControl("Aim sensitivity", aimSlider), 1, 3);
-        lookSlider.ValueChanged += (sender, args) => mouseSensitivity = lookSlider.Value;
-        aimSlider.ValueChanged += (sender, args) => mouseAimSensitivity = aimSlider.Value;
-        layout.Controls.Add(input, 0, 0);
 
         var editor = new TableLayoutPanel {
             Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Surface,
@@ -630,9 +568,10 @@ internal sealed class ViLauncher : Form
         editor.Controls.Add(BuildControllerMap(
             "RT", "RB", "Y", "X", "A", "B",
             "RightUp", "RightLeft", "RightDown", "RightRight", "R3", "Menu"), 2, 0);
-        layout.Controls.Add(editor, 0, 1);
+        layout.Controls.Add(editor, 0, 0);
 
         var buttons = ButtonRow();
+        buttons.WrapContents = true;
         buttons.Controls.Add(clearSlot);
         buttons.Controls.Add(clearAction);
         clearSlot.Click += (sender, args) => SetBinding(selectedBinding, selectedSlot, 0);
@@ -650,7 +589,7 @@ internal sealed class ViLauncher : Form
             mouseAimSensitivity = 70;
             RefreshMouseBindings();
         });
-        layout.Controls.Add(buttons, 0, 2);
+        layout.Controls.Add(buttons, 0, 1);
         mappingPage.Controls.Add(layout);
         RefreshMouseBindings();
     }
@@ -886,7 +825,7 @@ internal sealed class ViLauncher : Form
             int source = Array.IndexOf(GetBindings(existing), key);
             string question = "Move " + BindingName(key) + " from " + BindingSlotName(existing, source)
                 + " to " + BindingSlotName(action, slot) + "?";
-            if (MessageBox.Show(this, question, "Move binding", MessageBoxButtons.YesNo,
+            if (ViDialog.Show(this, question, "Move binding", MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             if (mouseBindings == null) mouseBindings = ViRuntime.DefaultMouseBindings();
             var sourceSlots = ReadBindingSlots(existing);
@@ -1261,20 +1200,6 @@ internal sealed class ViLauncher : Form
         }
     }
 
-    private void AddExtraChoice(TableLayoutPanel grid, int column, int row, string key)
-    {
-        ViOptionSpec spec = Array.Find(ViOptionSpec.All, s => s.Key == key);
-        if (spec == null) throw new InvalidOperationException("Unknown startup option: " + key);
-        var choices = new Option[spec.Values.Length];
-        for (int i = 0; i < choices.Length; ++i) choices[i] = new Option(spec.Labels[i], spec.Values[i]);
-        var box = Choice(choices);
-        box.Name = key;
-        SelectValue(box, startupOptions[key]);
-        advancedChoices.Add(key, box);
-        AddChoice(grid, column, row, spec.Label, box);
-        help.SetToolTip(box, spec.Help);
-    }
-
     private Dictionary<string, string> ReadAdvancedChoices()
     {
         var values = new Dictionary<string, string>(startupOptions,StringComparer.Ordinal);
@@ -1287,58 +1212,70 @@ internal sealed class ViLauncher : Form
     // dependent material/LOD values.
     private void BuildAdvancedPage(){
         advancedPage.AutoScroll=false;
-        var top=Grid(1);top.Padding=new Padding(22,12,22,0);top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        var master=Section("GRAPHICS QUALITY");var list=SettingsList();
-        ListRow(list,0,"Quality",quality,"One preset sets all graphics quality fields together. Optimized restores VI's selected profile. Custom means individual settings differ. Upscaler, output resolution, FG, FPS and controls are unchanged. Ultra is unverified and can cause high VRAM pressure or visual artifacts.");
-        master.Controls.Add(list,0,1);top.Controls.Add(master,0,0);
-        var strip=ButtonRow();strip.WrapContents=true;
-        string[] names={"Lighting","Shadows / RT","Textures","Geometry","Water / FX"};
-        for(int i=0;i<ViQuality.Groups.Length;i++){
-            string group=ViQuality.Groups[i];
-            var tab=MenuTab(names[i]);qualityTabs.Add(group,tab);strip.Controls.Add(tab);
-            tab.Click+=(o,e)=>SelectQualityGroup(group);
+        var top=Grid(1);top.Padding=new Padding(18,6,18,0);top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        var list=SettingsList();
+        var category=Choice(ViQuality.Groups.Select(group=>new Option(group,group)).ToArray());
+        ListRow(list,0,"Quality preset",quality,"Optimized applies VI's tuned settings. Editing any preset setting selects Custom.");
+        ListRow(list,1,"Category",category,"Choose which part of the graphics preset to edit.");
+        top.Controls.Add(list,0,0);
+        foreach(string group in ViQuality.Groups){
             var page=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Visible=false,BackColor=Color.Transparent};
             qualityGroups.Add(group,page);qualityPages.Controls.Add(page);
-            var outer=PageList(page);var card=Section(group.ToUpperInvariant());var grid=SettingsList();int row=0;
+            var outer=PageList(page);var grid=SettingsList();int row=0;
+            var extra=SettingsList();int detailRow=0;
             foreach(var q in ViQuality.Rows){
-                if(q.Group!=group||!ShowQualityField(q.Key))continue;
-                ListExtra(grid,row++,q.Key);
+                if(q.Group!=group)continue;
+                if(ShowQualityField(q.Key)){
+                    if(ListExtra(grid,row,q.Key))row++;
+                }else if(ListExtra(extra,detailRow,q.Key))detailRow++;
             }
-            if(group=="Geometry & detail")ListExtra(grid,row++,"VI_NATIVE_damage_models_enabled");
+            if(group=="Geometry & detail")ListExtra(extra,detailRow++,"VI_NATIVE_damage_models_enabled");
             if(group=="Water & effects"){
                 ListExtra(grid,row++,"VI_NATIVE_motion_blur");
                 ListExtra(grid,row++,"VI_NATIVE_motion_blur_limit");
                 ListExtra(grid,row++,"VI_NATIVE_motion_blur_scale");
             }
             if(group=="Textures & streaming")ListExtra(grid,row++,"VI_NATIVE_texture_level_bias");
-            card.Controls.Add(grid,0,1);outer.Controls.Add(card,0,0);
-            if(group=="Textures & streaming"||group=="Geometry & detail"||group=="Water & effects"){
-                var detail=Section("DETAILED QUALITY");
-                var extra=SettingsList();int j=0;
-                foreach(var q in ViQuality.Rows)if(q.Group==group&&!ShowQualityField(q.Key))ListExtra(extra,j++,q.Key);
-                if(j>0){
-                    var button=ActionButton("Show detailed settings");button.Dock=DockStyle.Top;
-                    extra.Visible=false;
-                    button.Click+=(o,e)=>{extra.Visible=!extra.Visible;button.Text=extra.Visible?"Hide detailed settings":"Show detailed settings";};
-                    detail.Controls.Add(button,0,1);detail.Controls.Add(extra,0,2);outer.Controls.Add(detail,0,1);
-                }
-            }
+            outer.Controls.Add(grid,0,0);
+            if(extra.Controls.Count>0)AddDetailedSettings(outer,1,extra,"Advanced quality");
+            else extra.Dispose();
         }
-        top.Controls.Add(strip,0,1);
         advancedPage.Controls.Add(qualityPages);advancedPage.Controls.Add(top);
+        category.SelectedIndexChanged+=(o,e)=>SelectQualityGroup(Value(category));
         SelectQualityGroup(ViQuality.Groups[0]);
         advancedChoices["VI_NATIVE_motion_blur"].SelectedIndexChanged+=(o,e)=>UpdateAdvancedDependencies();
     }
     private static bool ShowQualityField(string key){
-        // Keep useful player controls; granular per-material/SLod shifts
-        // are preset-managed, not dozens of near-identical menu entries.
-        if(key.StartsWith("VI_NATIVE_texture_distance_")&&key!="VI_NATIVE_texture_distance_all")return false;
-        if(key=="VI_NATIVE_texture_upgrades_a_frame"||key=="VI_NATIVE_lens_flares_screen_res_div_exponent"||key=="VI_NATIVE_hair_gpu_memory_budget")return false;
-        return true;
+        switch(key){
+            case "VI_TEXTURE_DETAIL":
+            case "VI_NATIVE_lighting_quality":
+            case "VI_NATIVE_global_illumination_quality":
+            case "VI_NATIVE_reflection_quality":
+            case "VI_NATIVE_mirror_quality":
+            case "VI_NATIVE_directional_shadow_quality":
+            case "VI_NATIVE_local_shadow_quality":
+            case "VI_NATIVE_rt_directional_shadows":
+            case "VI_NATIVE_rt_local_shadows":
+            case "VI_NATIVE_texture_streaming_quality":
+            case "VI_NATIVE_texture_distance_all":
+            case "VI_NATIVE_tessellation":
+            case "VI_NATIVE_grass_lod":
+            case "VI_NATIVE_object_detail_distance":
+            case "VI_NATIVE_tree_quality":
+            case "VI_NATIVE_vehicle_hd_count":
+            case "VI_NATIVE_water_quality":
+            case "VI_NATIVE_water_reflection_ssr":
+            case "VI_NATIVE_water_simulation_quality":
+            case "VI_NATIVE_particle_quality":
+            case "VI_NATIVE_volumetrics_quality":
+            case "VI_NATIVE_vrs_enabled":
+                return true;
+            default:
+                return false;
+        }
     }
     private void SelectQualityGroup(string group){
         foreach(var pair in qualityGroups)pair.Value.Visible=pair.Key==group;
-        foreach(var pair in qualityTabs)SelectTab(pair.Value,pair.Key==group);
     }
     private void UpdateQualityPreset(){
         if(updatingQuality)return;
@@ -1353,69 +1290,106 @@ internal sealed class ViLauncher : Form
         try{
             ViQuality.Apply(startupOptions,preset);
             foreach(var q in ViQuality.Rows){ComboBox box;if(advancedChoices.TryGetValue(q.Key,out box))SelectValue(box,startupOptions[q.Key]);}
-            status.Text="Quality: "+quality.Text+". "+ViQuality.Rows.Length+" settings selected. Save or Play to apply.";
         }finally{updatingQuality=false;}
-        ShowDetail(quality);
+    }
+
+    private static void AddDetailedSettings(TableLayoutPanel outer,int row,Control settings,string title){
+        var section=Grid(1);section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        var toggle=Toggle(title);
+        settings.Visible=false;
+        toggle.CheckedChanged+=(o,e)=>settings.Visible=toggle.Checked;
+        section.Controls.Add(toggle,0,0);section.Controls.Add(settings,0,1);
+        outer.Controls.Add(section,0,row);
     }
     private void BuildControlPreferences(){
-        var tabs=ButtonRow();tabs.Padding=new Padding(22,8,22,0);tabs.WrapContents=true;
-        var mapping=MenuTab("KEY MAPPING");var input=MenuTab("INPUT / CAMERA");var native=MenuTab("NATIVE BINDINGS");
+        var top=Grid(1);
+        top.Padding=new Padding(22,5,22,0);
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        var activeLayout=SettingsList();
+        ListExtra(activeLayout,0,"VI_CONTROL_LAYOUT");
+        top.Controls.Add(activeLayout,0,0);
+        var tabs=ButtonRow();tabs.WrapContents=true;
+        var mapping=MenuTab("VI KEY MAP");var input=MenuTab("MOUSE & CONTROLLER");var native=MenuTab("NATIVE KEY MAP");
+        mapping.AccessibleRole=input.AccessibleRole=native.AccessibleRole=AccessibleRole.PageTab;
         tabs.Controls.Add(mapping);tabs.Controls.Add(input);tabs.Controls.Add(native);
+        top.Controls.Add(tabs,0,1);
         Action<int> select=page=>{
             mappingPage.Visible=page==0;inputPage.Visible=page==1;nativeBindingsPage.Visible=page==2;
             SelectTab(mapping,page==0);SelectTab(input,page==1);SelectTab(native,page==2);
         };
         mapping.Click+=(o,e)=>select(0);input.Click+=(o,e)=>select(1);native.Click+=(o,e)=>select(2);
         var outer=PageList(inputPage);
-        AddGroup(outer,0,"MOUSE & CAMERA","VI_MOUSE_CAMERA","VI_MAP_MOUSE","VI_MOUSE_INVERT_Y","VI_WHEEL_SCROLL_INVERT","VI_NATIVE_first_person","VI_NATIVE_CONTROL_vehicle_auto_center","VI_NATIVE_CONTROL_keyboard_driving");
-        AddGroup(outer,1,"CONTROLLER","VI_CONTROL_LAYOUT","VI_PROMPTS","VI_DS_TRIGGERS","VI_DS_TRIGGER_STRENGTH","VI_DS_LIGHTBAR","VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_DS_TOUCHPAD");
+        var mouse=Section("MOUSE & KEYBOARD");
+        mouse.Controls.Add(mouseKeyboard,0,1);
+        var mouseSettings=SettingsList();
+        ListExtra(mouseSettings,0,"VI_MOUSE_CAPTURE");
+        ListExtra(mouseSettings,1,"VI_WHEEL_MODE");
+        ListExtra(mouseSettings,2,"VI_MOUSE_CAMERA");
+        ListExtra(mouseSettings,3,"VI_MOUSE_INVERT_Y");
+        ListExtra(mouseSettings,4,"VI_WHEEL_SCROLL_INVERT");
+        if(!ViRuntime.NativeV2)ListExtra(mouseSettings,5,"VI_MAP_MOUSE");
+        mouse.Controls.Add(mouseSettings,0,2);
+        lookSlider.Value=Math.Max(lookSlider.Minimum,Math.Min(lookSlider.Maximum,mouseSensitivity??100));
+        aimSlider.Value=Math.Max(aimSlider.Minimum,Math.Min(aimSlider.Maximum,mouseAimSensitivity??70));
+        lookSlider.ValueChanged+=(sender,args)=>mouseSensitivity=lookSlider.Value;
+        aimSlider.ValueChanged+=(sender,args)=>mouseAimSensitivity=aimSlider.Value;
+        mouse.Controls.Add(SensitivityControl("Look sensitivity",lookSlider),0,3);
+        mouse.Controls.Add(SensitivityControl("Aim sensitivity",aimSlider),0,4);
+        outer.Controls.Add(mouse,0,0);
+        AddGroup(outer,1,"CAMERA & DRIVING","VI_NATIVE_first_person","VI_NATIVE_CONTROL_vehicle_auto_center","VI_NATIVE_CONTROL_keyboard_driving");
+        AddGroup(outer,2,"CONTROLLER","VI_PROMPTS","VI_DS_TRIGGERS","VI_DS_TRIGGER_STRENGTH","VI_DS_LIGHTBAR","VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_DS_TOUCHPAD");
         BuildNativeBindingsPage();
-        mousePage.Controls.Add(inputPage);mousePage.Controls.Add(mappingPage);mousePage.Controls.Add(nativeBindingsPage);mousePage.Controls.Add(tabs);select(0);
+        mousePage.Controls.Add(inputPage);mousePage.Controls.Add(mappingPage);mousePage.Controls.Add(nativeBindingsPage);mousePage.Controls.Add(top);
+        select(SelectedOption("VI_CONTROL_LAYOUT")=="native"?2:0);
     }
     private void BuildNativeBindingsPage(){
         var outer=PageList(nativeBindingsPage);
-        var head=Section("NATIVE CONTROL LAYOUT");
+        var head=Section("PRESETS");
         var list=SettingsList();
-        ListRow(list,0,"Native controls profile",nativeProfile,"The same Modern, Classic and Custom layouts available in F1. Selecting a preset replaces the Native layout bindings.");
+        ListRow(list,0,"Native key preset",nativeProfile,"Selecting a preset replaces the native key bindings.");
         SelectValue(nativeProfile,ViNativeControls.Profile(nativeBindings));
         head.Controls.Add(list,0,1);
-        var buttons=ButtonRow();buttons.WrapContents=true;
-        AddAction(buttons,"Use native layout",()=>{
-            SelectValue(advancedChoices["VI_CONTROL_LAYOUT"],"native");
-            status.Text="Native controls selected for next launch.";
-        });
+        var buttons=ButtonRow();
         AddAction(buttons,"Reset Modern PC",()=>ResetNativeBindings(false));
         AddAction(buttons,"Reset Standard FPS",()=>ResetNativeBindings(true));
         head.Controls.Add(buttons,0,2);
-        var note=Caption("Native bindings are independent of VI's controller diagram. The selected key-binding layout determines which editor F1 shows in-game.");
-        note.MaximumSize=new Size(850,0);head.Controls.Add(note,0,3);outer.Controls.Add(head,0,0);
+        outer.Controls.Add(head,0,0);
         nativeProfile.SelectedIndexChanged+=(o,e)=>{
             if(syncingSettings)return;
             string wanted=Value(nativeProfile);
             if(wanted==null||wanted==ViNativeControls.Profile(nativeBindings))return;
-            if(wanted!="custom"&&MessageBox.Show(this,"Replace the native bindings with this preset?","VI / Native controls",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){
+            if(wanted!="custom"&&ViDialog.Show(this,"Replace the native bindings with this preset?","VI / Native controls",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){
                 RefreshNativeBindings();return;
             }
             ViNativeControls.ApplyProfile(nativeBindings,wanted);if(wanted!="custom")nativePresetChanged=true;RefreshNativeBindings();
         };
-        var card=Section("ACTION BINDINGS");
-        var grid=Grid(3);grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,54));grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,34));grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,12));
-        int i=0;
-        foreach(var row in ViNativeControls.Rows){
-            var label=new Label{Text=row.Label,AutoSize=false,Height=38,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Foreground,Font=new Font("Verdana",10),Padding=new Padding(10,0,0,0),Margin=new Padding(0,3,0,3)};
-            var bind=ActionButton(NativeBindingLabel(row));bind.Dock=DockStyle.Top;bind.AccessibleName=row.Label;nativeBindingButtons[row.Key]=bind;
-            help.SetToolTip(bind,row.Help+" Click to bind a key or mouse button.");
-            bind.Click+=(o,e)=>{
-                int key=ReadBinding(this,row.Label);
-                if(key==0)return;
-                if(ViNativeControls.Reserved(key)){status.Text="This hotkey is reserved by VI.";return;}
-                ViNativeControls.Bind(nativeBindings,row,key);RefreshNativeBindings();
-            };
-            var clear=ActionButton("Clear");clear.Dock=DockStyle.Top;clear.AccessibleName="Clear "+row.Label;
-            clear.Click+=(o,e)=>{ViNativeControls.Bind(nativeBindings,row,null);RefreshNativeBindings();};
-            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));grid.Controls.Add(label,0,i);grid.Controls.Add(bind,1,i);grid.Controls.Add(clear,2,i);i++;
+        string[] driving={"handbrake","horn","radio_wheel","headlights"};
+        var groups=ViNativeControls.Rows.GroupBy(row=>row.Key.StartsWith("flight_",StringComparison.Ordinal)?"AIRCRAFT":driving.Contains(row.Key)?"DRIVING":"MOVEMENT & ACTIONS");
+        int rowHeight=Math.Max(43,Font.Height+26);
+        int groupRow=1;
+        foreach(var group in groups){
+            var card=Section(group.Key);
+            var grid=Grid(3);
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,60));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,40));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            int i=0;
+            foreach(var row in group){
+                var label=new Label{Text=row.Label,AutoEllipsis=true,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Foreground,Margin=new Padding(0,0,8,0)};
+                var bind=ActionButton(NativeBindingLabel(row));bind.Dock=DockStyle.Fill;bind.AccessibleName=row.Label;nativeBindingButtons[row.Key]=bind;
+                help.SetToolTip(bind,row.Help);
+                bind.Click+=(o,e)=>{
+                    int key=ReadBinding(this,row.Label);
+                    if(key==0)return;
+                    if(ViNativeControls.Reserved(key)){status.Text="This hotkey is reserved by VI.";return;}
+                    ViNativeControls.Bind(nativeBindings,row,key);RefreshNativeBindings();
+                };
+                var clear=ActionButton("Clear");clear.Dock=DockStyle.Fill;clear.AccessibleName="Clear "+row.Label;
+                clear.Click+=(o,e)=>{ViNativeControls.Bind(nativeBindings,row,null);RefreshNativeBindings();};
+                grid.RowStyles.Add(new RowStyle(SizeType.Absolute,rowHeight));grid.Controls.Add(label,0,i);grid.Controls.Add(bind,1,i);grid.Controls.Add(clear,2,i);i++;
+            }
+            card.Controls.Add(grid,0,1);outer.Controls.Add(card,0,groupRow++);
         }
-        card.Controls.Add(grid,0,1);outer.Controls.Add(card,0,1);
     }
     private string NativeBindingLabel(ViNativeControls.Row row){
         string raw=ViNativeControls.Value(row,nativeBindings);
@@ -1433,7 +1407,7 @@ internal sealed class ViLauncher : Form
         }finally{syncingSettings=was;}
     }
     private void ResetNativeBindings(bool standard){
-        if(MessageBox.Show(this,"Restore this native control preset, including mouse sensitivity and camera defaults?","VI / Native controls",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        if(ViDialog.Show(this,"Restore this native control preset, including mouse sensitivity and camera defaults?","VI / Native controls",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         ViNativeControls.Reset(nativeBindings,standard);nativePresetChanged=true;
         lookSlider.Value=100;aimSlider.Value=100;mouseSensitivity=100;mouseAimSensitivity=100;
         mouseKeyboard.Checked=SelectedOption("VI_MOUSE_CAPTURE")!="0";
@@ -1448,19 +1422,18 @@ internal sealed class ViLauncher : Form
         var outer = Grid(1);
         outer.Padding = new Padding(22,10,22,6);
         outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        var card = Section("Save management");
-        var description = Caption("Export and import use the engine selected in System. Export creates a ZIP in that engine's Saves folder. Import backs up that engine's save before replacing it.");
-        description.MaximumSize = new Size(820,0);
-        card.Controls.Add(description,0,1);
+        var card = Section("SAVE BACKUPS");
+        var description = Caption("Backups use the engine selected in System.");
         var buttons = ButtonRow();
-        AddAction(buttons,"Export save",async () => await Run("Exporting save...", "Save exported to the Saves folder.", ViRuntime.ExportSave));
-        AddAction(buttons,"Import ZIP...",async () => {
+        buttons.WrapContents = true;
+        AddAction(buttons,"Export ZIP",async () => await Run("Exporting save...", "Save exported to the Saves folder.", ViRuntime.ExportSave));
+        AddAction(buttons,"Restore ZIP…",async () => {
             using (var pick = new OpenFileDialog { Filter = "VI save archives (*.zip)|*.zip", CheckFileExists = true })
             {
                 if (pick.ShowDialog(this) != DialogResult.OK) return;
                 string selected = ViRuntime.EffectiveEngineRuntime(ReadSettings());
                 string engine = ViRuntime.EngineRuntimeName(selected);
-                if (MessageBox.Show(this,"Import this ZIP into " + engine + "? Its current save will be backed up first.",
+                if (ViDialog.Show(this,"Import this ZIP into " + engine + "? Its current save will be backed up first.",
                     "Import save",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning) != DialogResult.OK) return;
                 string archive = pick.FileName;
                 await Run("Validating save...", "Save restored. Previous copy preserved.",
@@ -1474,7 +1447,8 @@ internal sealed class ViLauncher : Form
                 Process.Start("explorer.exe", "\""+folder+"\"");
             } catch (Exception error) { ShowError(error); }
         });
-        card.Controls.Add(buttons,0,2);
+        card.Controls.Add(buttons,0,1);
+        card.Controls.Add(description,0,2);
         outer.Controls.Add(card,0,0);
         savesPage.Controls.Add(outer);
     }
@@ -1482,17 +1456,20 @@ internal sealed class ViLauncher : Form
     private void BuildDebugPage(){
         debugPage.AutoScroll=true;
         var outer=PageList(debugPage);
+        for(int i=0;i<5;i++)outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         BuildPaths(outer);
-        var platform=Section("GAME PROFILE");var settings=SettingsList();
-        ListRow(settings,0,"Engine runtime",runtime,"Auto selects GTX when a single NVIDIA adapter lacks DXR 1.1 and Current VI requires it. GTX runs VI 1.2.3.1 Full NVIDIA (Strict) with separate settings, saves and shader cache. Play and Prepare use the same selection.");
-        ListRow(settings,1,"Console profile",profile,"Choose the console profile for the current engine. Its non-1080p local Series X modes are experimental.");
+        var platform=Section("Engine");var settings=SettingsList();
+        ListRow(settings,0,"Engine selection",runtime,"Auto detects whether to use Current VI or the GTX compatibility engine.");
+        ListRow(settings,1,"Console profile",profile,"Series S uses fewer resources. Series X is experimental.");
         platform.Controls.Add(settings,0,1);outer.Controls.Add(platform,0,1);
-        var cache=Section("LOCAL PIPELINE CACHE");
-        var tools=ButtonRow();tools.WrapContents=true;
-        AddAction(tools,"Prepare / verify cache",async()=>await Run("Verifying all local startup pipelines.","Pipeline cache verified.",ViRuntime.CompileShaders));
-        AddAction(tools,"Cache location",ChooseCacheLocation);
+        var resolved=Caption("");
+        platform.Controls.Add(resolved,0,2);
+        var cache=Section("Cache & logs");
+        var tools=ButtonRow();
+        AddAction(tools,"Verify cache",async()=>await Run("Verifying pipeline cache.","Pipeline cache verified.",ViRuntime.CompileShaders));
+        var cacheLocation=AddAction(tools,"Cache location",ChooseCacheLocation);
         AddAction(tools,"Open logs",OpenLogs);
-        AddAction(tools,"Sync from game",()=>{
+        var sync=AddAction(tools,"Load F1 settings",()=>{
             try{
                 var latest=ViRuntime.Load();
                 var merged=openedSettings==null?latest:ViRuntime.MergeLiveSettings(openedSettings,ReadSettings(),latest);
@@ -1500,20 +1477,31 @@ internal sealed class ViLauncher : Form
                 var baseline=ViRuntime.CopySettings(latest);
                 ApplySavedLiveSettings(merged);
                 openedSettings=baseline;
-                status.Text="F1 settings loaded. Unsaved launcher edits retained.";
+                status.Text="F1 settings loaded.";
             }catch(Exception e){ShowError(e);}
         });
-        cache.Controls.Add(tools,0,1);outer.Controls.Add(cache,0,2);
-        AddGroup(outer,3,"MEMORY & FRAME PACING","VI_NO_TEARING","VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB","VI_PIPELINE_WAIT_MS","VI_PRELOAD_THREADS","VI_NATIVE_async_compute_enabled","VI_NATIVE_transfer_queues_enabled");
-        var perf=Section("ENGINE OPTIMIZATIONS");var grid=SettingsList();int row=0;
-        foreach(string key in new[]{"VI_HEAP_AHEAD","VI_COPY_SLABS","VI_ONE_MAKER","VI_BUFFER_AHEAD","VI_TEXTURE_AT_CACHE","VI_COPY_MEMO","VI_DYNAMIC_DEPTH_BIAS","VI_SETTLE_AT_PRESENT","VI_CULL_FIRST","VI_KEEP_DRAWN_PIPELINES","VI_KEEP_WORLD_LOAD","VI_QUAD_PREWARM","VI_KEPT_MIPS_MB","VI_SUBRENDER_WORKERS","VI_COMPUTE_QUEUE","VI_COMPUTE_WAITS","VI_CARD_TIMES"})ListExtra(grid,row++,key);
-        if(ViRuntime.HasNvidia)ListExtra(grid,row++,"VI_DRIVER_CACHE_TRIM");
-        if(!ViRuntime.Hardware.Known||ViRuntime.Hardware.Wave32)ListExtra(grid,row++,"VI_TILE_ALLOC_PATCH");
-        if(ViRuntime.HasNvidia&&(!ViRuntime.Hardware.Known||!ViRuntime.Hardware.Upload))ListExtra(grid,row++,"VI_NATIVE_nvapi_cvv");
-        perf.Controls.Add(grid,0,1);outer.Controls.Add(perf,0,4);
-        var launch=Section("LAUNCH");var opts=Grid(1);opts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        cache.Controls.Add(tools,0,1);
+        outer.Controls.Add(cache,0,2);
+        var launch=Section("Launch");var opts=Grid(1);opts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         opts.Controls.Add(closeOnLaunch,0,0);opts.Controls.Add(boosterEnabled,0,1);opts.Controls.Add(boosterOptions,0,2);
-        boosterOptions.Click+=(o,e)=>EditBooster();launch.Controls.Add(opts,0,1);outer.Controls.Add(launch,0,5);
+        boosterOptions.Click+=(o,e)=>EditBooster();launch.Controls.Add(opts,0,1);outer.Controls.Add(launch,0,3);
+
+        var tuning=Grid(1);tuning.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        AddGroup(tuning,0,"Memory","VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB");
+        AddGroup(tuning,1,"Scheduling","VI_SUBRENDER_WORKERS","VI_NATIVE_async_compute_enabled","VI_NATIVE_transfer_queues_enabled");
+        AddDetailedSettings(outer,4,tuning,"Advanced engine settings");
+        var tuningSection=tuning.Parent;
+        Action updateEngine=()=>{
+            bool gtx=ViRuntime.UsesLegacyRuntime(new ViSettings{EngineRuntime=Value(runtime)});
+            resolved.Text=gtx?"GTX · Series S · Graphics and controls are configured in-game.":
+                Value(runtime)==ViRuntime.AutoRuntime?"Selected automatically · Current VI":"";
+            resolved.Visible=resolved.Text.Length>0;
+            ShowRow(profile,!gtx);
+            cacheLocation.Visible=sync.Visible=tuningSection.Visible=!gtx;
+            graphicsTab.Visible=mouseTab.Visible=!gtx;
+        };
+        runtime.SelectedIndexChanged+=(o,e)=>updateEngine();
+        updateEngine();
     }
 
     private void OpenPreparationWindow()
@@ -1545,18 +1533,18 @@ internal sealed class ViLauncher : Form
         footer.RowStyles.Add(new RowStyle(SizeType.Absolute, progress.Height + progress.Margin.Vertical));
         footer.Dock = directPlay ? DockStyle.Fill : DockStyle.Bottom;
         footer.BackColor = Surface;
-        footer.Padding = new Padding(22, 13, 22, 13);
+        footer.Padding = new Padding(18, 8, 18, 6);
         footer.TabIndex = 1;
 
         actions = ButtonRow();
         play.Click += async (sender, args) => await StartPlay();
         actions.Controls.Add(play);
-        AddAction(actions, "Save settings", SaveSettings);
+        AddAction(actions, "Save", SaveSettings);
         footer.Controls.Add(actions, 0, 0);
         if (directPlay) actions.Hide();
 
         status.AccessibleName = "Status";
-        status.Height = Font.Height * 2 + 4;
+        status.Height = Font.Height * 2;
         status.Dock = DockStyle.Fill;
         status.Margin = directPlay ? Padding.Empty : new Padding(12, 0, 0, 0);
         footer.Controls.Add(status, 1, 0);
@@ -1614,18 +1602,19 @@ internal sealed class ViLauncher : Form
         resolution.BeginUpdate();
         try{
             resolution.Items.Clear();
-            foreach(var mode in ViRuntime.OutputModes)resolution.Items.Add(new Option(mode[2],mode[0]));
-            SelectValue(resolution,ViRuntime.ResolutionKey(selected));
+            foreach(var mode in ViRuntime.OutputModes)
+                if(!ViRuntime.NativeMode||mode[0]=="1080")resolution.Items.Add(new Option(mode[2],mode[0]));
+            SelectValue(resolution,ViRuntime.NativeMode?"1080":ViRuntime.ResolutionKey(selected));
         }finally{resolution.EndUpdate();}
     }
 
     private void UpdateFramegenChoices(){
-        bool supported=ViRuntime.SupportsFramegen(Value(resolution),Value(dlss));
+        bool externalUpscaler=ViRuntime.SupportsFramegen(Value(resolution),Value(dlss));
         if(updatingFramegen)return;
         updatingFramegen=true;
         try{
             int max=ViRuntime.MaxFg(Value(framegenType),false);
-            supported=supported&&max>=2;
+            bool supported=externalUpscaler&&max>=2;
             int wanted=framegen.SelectedItem==null?0:Number(framegen);
             if(framegen.Items.Count!=max){
                 framegen.Items.Clear();framegen.Items.Add(new Option("Off","0"));
@@ -1635,14 +1624,14 @@ internal sealed class ViLauncher : Form
             framegen.Enabled=framegenType.Enabled=framegenReady.Enabled=supported;
             ShowRow(framegen,supported);ShowRow(framegenType,supported);
             if(framegenHotkeyPanel!=null)framegenHotkeyPanel.Visible=supported;
-            if(fgUnavailable!=null)fgUnavailable.Visible=!supported;
-            bool dlssFg=supported&&(Value(framegenType)=="dlss"||Value(framegenType)=="auto"&&ViRuntime.NativeDlssFg);
-            ShowOption("VI_FG_BACKEND",dlssFg);
-            ShowOption("VI_MFG_UNLOCKER",dlssFg);
+            if(fgUnavailable!=null){
+                fgUnavailable.Text=externalUpscaler?"Frame generation is unavailable on this system.":"Select DLSS or FSR in Display & upscaling.";
+                fgUnavailable.Visible=!supported;
+            }
             ShowOption("VI_DLSS_PRESET",ViRuntime.IsDlss(Value(dlss)));
-            ShowOption("VI_NATIVE_upscaler_sharpening",supported);
-            ShowOption("VI_NATIVE_scaling_mode",!supported);
-            ShowOption("VI_NATIVE_taa",!supported);
+            ShowOption("VI_NATIVE_upscaler_sharpening",externalUpscaler);
+            ShowOption("VI_NATIVE_scaling_mode",!externalUpscaler);
+            ShowOption("VI_NATIVE_taa",!externalUpscaler);
         }finally{updatingFramegen=false;}
         UpdateAdvancedDependencies();
     }
@@ -1661,13 +1650,10 @@ internal sealed class ViLauncher : Form
         }
         var hw=ViRuntime.Hardware;
         ShowOption("VI_DLSS_RR",ViRuntime.IsDlss(Value(dlss))&&(!hw.Known||hw.Dxr));
-        ShowOption("VI_DYNAMIC_DEPTH_BIAS",!hw.Known||hw.DepthBias);
         ShowOption("VI_NATIVE_vrs_enabled",!hw.Known||hw.Vrs);
         foreach(string k in new[]{"VI_NATIVE_rt_directional_shadows","VI_NATIVE_rt_local_shadows","VI_NATIVE_rt_lod_light_shadows","VI_NATIVE_rt_dynamic_shadows","VI_NATIVE_bvh_quality"})
             ShowOption(k,!hw.Known||hw.Dxr);
         bool wide=Value(resolution)=="uw-1440"||Value(resolution)=="sw-1440";
-        ShowOption("VI_NATIVE_hud_placement",true);
-        ShowOption("VI_NATIVE_hud_scale",true);
         ShowOption("VI_STRETCH",wide);
         ShowOption("VI_NATIVE_sync_interval",Value(fps)=="0");
         bool hdr=SelectedOption("VI_HDR")=="1";
@@ -1676,7 +1662,6 @@ internal sealed class ViLauncher : Form
         string perf=SelectedOption("VI_PERF_SIZE");
         foreach(string k in new[]{"VI_PANEL_CORNER","VI_PANEL_SCALE","VI_PANEL_OPACITY","VI_PANEL_COLOR"})ShowOption(k,perf!="0");
         ShowOption("VI_PANEL_SMALL_DETAIL",perf=="1");
-        ShowOption("VI_DS_LIGHTBAR",SelectedOption("VI_DS_TRIGGERS")!="0");
         ShowOption("VI_DS_TRIGGER_STRENGTH",SelectedOption("VI_DS_TRIGGERS")!="0");
         ShowOption("VI_HAPTICS_GAIN_DB",SelectedOption("VI_DS_HAPTICS")!="0");
     }
@@ -1841,7 +1826,7 @@ internal sealed class ViLauncher : Form
     private void ShowError(Exception error)
     {
         status.Text = error.Message;
-        MessageBox.Show(this, error.Message, "VI", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        ViDialog.Show(this, error.Message, "VI", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -1866,28 +1851,18 @@ internal sealed class ViLauncher : Form
         if (disposing) mappingFont.Dispose();
     }
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int enabled, int size);
-
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        if(directPlay){ViCompileView.ApplyCaptionTheme(Handle);return;}
-        int dark = 1;
-        try {
-            if (DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)) != 0)
-                DwmSetWindowAttribute(Handle, 19, ref dark, sizeof(int));
-        } catch (DllNotFoundException) {
-        } catch (EntryPointNotFoundException) {
-        }
+        ViCompileView.ApplyCaptionTheme(Handle);
     }
 
     private static TableLayoutPanel Card(int columns)
     {
         var card = Grid(columns);
         card.BackColor = Color.Transparent;
-        card.Padding = new Padding(10, 9, 10, 14);
-        card.Margin = new Padding(0, 0, 0, 10);
+        card.Padding = new Padding(4, 6, 4, 7);
+        card.Margin = new Padding(0, 0, 0, 5);
         return card;
     }
 
@@ -1896,10 +1871,10 @@ internal sealed class ViLauncher : Form
         var section = Card(1);
         section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         section.Controls.Add(new Label {
-            Text = heading, UseMnemonic=false, AutoSize = true, Font = new Font("Bahnschrift SemiBold Condensed", 18),
-            ForeColor = Foreground, Margin = new Padding(0, 0, 0, 6)
+            Text = heading, UseMnemonic=false, AutoSize = true, Font = new Font("Bahnschrift SemiBold Condensed", 15),
+            ForeColor = Foreground, Margin = new Padding(0, 0, 0, 3)
         }, 0, 0);
-        section.Controls[0].Padding=new Padding(0,2,0,5);
+        section.Controls[0].Padding=new Padding(0,1,0,2);
         return section;
     }
 
@@ -1995,14 +1970,6 @@ internal sealed class ViLauncher : Form
         return result;
     }
 
-    private static void AddChoice(TableLayoutPanel grid, int column, int row, string label, ComboBox box)
-    {
-        box.AccessibleName = label;
-        grid.Controls.Add(Caption(label), column, row);
-        grid.Controls.Add(box, column, row + 1);
-        box.Margin = new Padding(0, 0, column == grid.ColumnCount - 1 ? 0 : 14, row == 0 ? 6 : 0);
-    }
-
     private static string Value(ComboBox box)
     {
         var option = box.SelectedItem as Option;
@@ -2088,7 +2055,6 @@ internal sealed class ViLauncher : Form
 
     private sealed class DarkChoice : ComboBox
     {
-        private bool chevronPressed;
         protected override bool IsInputKey(Keys keyData){
             Keys key=keyData&Keys.KeyCode;
             return key==Keys.Left||key==Keys.Right||base.IsInputKey(keyData);
@@ -2108,11 +2074,6 @@ internal sealed class ViLauncher : Form
 
         protected override void WndProc(ref Message message)
         {
-            if(message.Msg==0x0201&&Enabled&&Items.Count>1&&!DroppedDown){
-                int mouseX=(short)(message.LParam.ToInt64()&0xffff);
-                if(mouseX>=Width-38){Focus();SelectedIndex=(SelectedIndex+Items.Count+(mouseX<Width-20?-1:1))%Items.Count;chevronPressed=true;Invalidate();return;}
-            }
-            if(message.Msg==0x0202&&chevronPressed){chevronPressed=false;return;}
             base.WndProc(ref message);
             bool print = message.Msg == 0x0317 || message.Msg == 0x0318;
             if ((message.Msg != 0x000f && !print) || !IsHandleCreated || Width < 4 || Height < 4) return;
@@ -2126,15 +2087,10 @@ internal sealed class ViLauncher : Form
                 var ink=selected?AccentInk:Enabled?Foreground:Muted;
                 using(var fill=new LinearGradientBrush(ClientRectangle,selected?Selection:Field,selected?Color.FromArgb(213,162,212):Field,0f))
                     graphics.FillRectangle(fill,ClientRectangle);
-                if(SelectedIndex>=0){
-                    string count=Items.Count>1?(SelectedIndex+1)+" / "+Items.Count:"";
-                    int countWidth=Items.Count>1?TextRenderer.MeasureText(count,Font).Width:0;
-                    TextRenderer.DrawText(graphics,GetItemText(SelectedItem),Font,new Rectangle(8,0,Math.Max(0,Width-countWidth-52),Height),ink,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
-                    TextRenderer.DrawText(graphics,count,Font,new Rectangle(Math.Max(0,Width-countWidth-40),0,countWidth,Height),ink,TextFormatFlags.VerticalCenter|TextFormatFlags.Right);
-                }
+                if(SelectedIndex>=0)
+                    TextRenderer.DrawText(graphics,GetItemText(SelectedItem),Font,new Rectangle(8,0,Math.Max(0,Width-width-12),Height),ink,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
                 if(Items.Count>1&&Enabled)using(var arrow=new Pen(ink,1.8f)){
-                    graphics.DrawLines(arrow,new[]{new Point(Width-25,y-4),new Point(Width-29,y),new Point(Width-25,y+4)});
-                    graphics.DrawLines(arrow,new[]{new Point(Width-15,y-4),new Point(Width-11,y),new Point(Width-15,y+4)});
+                    graphics.DrawLines(arrow,new[]{new Point(x-4,y-2),new Point(x,y+2),new Point(x+4,y-2)});
                 }
             }
         }

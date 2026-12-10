@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
+use std::ops::Deref;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use larp_shader::emit::{ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE};
@@ -36,6 +37,13 @@ pub(crate) struct GraphicsState {
     depth_format: DXGI_FORMAT,
     samples: DXGI_SAMPLE_DESC,
     described: OnceLock<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct AttachmentProfile {
+    pub(super) colors: u32,
+    formats: [i32; 8],
+    depth: i32,
 }
 
 impl Default for GraphicsState {
@@ -107,6 +115,34 @@ impl GraphicsState {
         self.depth.DepthEnable.as_bool()
             && self.depth_format != DXGI_FORMAT_UNKNOWN
             && self.targets.NumRenderTargets > 0
+    }
+
+    /// Single-target conventional geometry that writes actual tested depth.
+    /// Procedural fullscreen passes, read-only depth, stencil, and every
+    /// other output layout need their original pipeline before recording.
+    pub(crate) fn is_optional_world_color(&self) -> bool {
+        self.is_depth_tested_geometry()
+            && self.targets.NumRenderTargets == 1
+            && matches!(self.targets.RTFormats[0], DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                | DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
+            && matches!(self.depth_format, DXGI_FORMAT_D16_UNORM | DXGI_FORMAT_D24_UNORM_S8_UINT
+                | DXGI_FORMAT_D32_FLOAT | DXGI_FORMAT_D32_FLOAT_S8X24_UINT)
+            && self.topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE
+            && self.depth.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL
+            && matches!(self.depth.DepthFunc, D3D12_COMPARISON_FUNC_LESS | D3D12_COMPARISON_FUNC_LESS_EQUAL
+                | D3D12_COMPARISON_FUNC_GREATER | D3D12_COMPARISON_FUNC_GREATER_EQUAL)
+            && !self.depth.StencilEnable.as_bool()
+            && !self.depth_bounds
+            && !self.inputs.is_empty()
+    }
+
+    /// State of the recorded single-color mesh pass that writes D16 depth.
+    pub(super) fn is_srgb_d16_depth_pass(&self) -> bool {
+        self.targets.NumRenderTargets == 1
+            && self.targets.RTFormats[0] == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+            && self.depth_format == DXGI_FORMAT_D16_UNORM
+            && self.depth.DepthEnable.as_bool()
+            && self.depth.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL
     }
 }
 
@@ -265,6 +301,26 @@ impl GraphicsState {
 
     fn format_description(&self) -> String {
         use std::fmt::Write as _;
+        let mut out = self.format_nonattachment_prefix();
+        let _ = write!(out, " {:?} {} {:?}", self.targets, self.depth_format.0, self.samples);
+        out
+    }
+
+    /// State shared by two exact attachment descriptions, including sampling.
+    pub(super) fn attachment_profile(&self) -> (String, AttachmentProfile) {
+        use std::fmt::Write as _;
+        let mut shared = self.format_nonattachment_prefix();
+        let _ = write!(shared, " {:?}", self.samples);
+        let attachments = AttachmentProfile {
+            colors: self.targets.NumRenderTargets,
+            formats: self.targets.RTFormats.map(|format| format.0),
+            depth: self.depth_format.0,
+        };
+        (shared, attachments)
+    }
+
+    fn format_nonattachment_prefix(&self) -> String {
+        use std::fmt::Write as _;
         let mut out = String::with_capacity(512);
         let bounds = if self.depth_bounds { " depth-bounds" } else { "" };
         let _ = write!(
@@ -285,11 +341,7 @@ impl GraphicsState {
             );
             let _ = write!(out, "{input:?}");
         }
-        let _ = write!(
-            out,
-            "] {} {} {:?} {} {:?}",
-            self.strip_cut.0, self.topology.0, self.targets, self.depth_format.0, self.samples
-        );
+        let _ = write!(out, "] {} {}", self.strip_cut.0, self.topology.0);
         out
     }
 
@@ -719,12 +771,12 @@ impl Stage {
     }
 }
 
-pub(crate) struct HostPipeline {
+/// Resource binding and command setup that can be prepared before the driver creates the PSO.
+pub(crate) struct PipelineLayout {
     /// A compute pipeline (else graphics).
     pub(crate) compute: bool,
     /// A mesh pipeline (graphics without vertex input).
     pub(crate) mesh: bool,
-    pub(crate) pso: ID3D12PipelineState,
     pub(crate) root: ID3D12RootSignature,
     /// Vertex, then pixel stage, or the compute stage.
     pub(crate) stages: Vec<Stage>,
@@ -757,6 +809,19 @@ pub(crate) struct HostPipeline {
     pub(crate) group_base: Option<(u32, u32)>,
 }
 
+pub(crate) struct HostPipeline {
+    pub(crate) pso: ID3D12PipelineState,
+    pub(crate) layout: Arc<PipelineLayout>,
+}
+
+impl Deref for HostPipeline {
+    type Target = PipelineLayout;
+
+    fn deref(&self) -> &PipelineLayout {
+        &self.layout
+    }
+}
+
 /// Logs a pipeline that gets no host pipeline, once per reason.
 fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline> {
     static SEEN: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
@@ -772,7 +837,13 @@ impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader. With `quad`, the quad mask
     /// variant of the graphics one (`super::quad_pipeline`).
-    pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool) -> Option<HostPipeline> {
+    /// Publishes the binding layout once it is final, before the driver call when possible.
+    pub(crate) fn new(
+        shaders: &[Arc<Shader>],
+        g: Option<&GraphicsState>,
+        quad: bool,
+        publish: impl Fn(Arc<PipelineLayout>),
+    ) -> Option<HostPipeline> {
         let _zone = larp_tracy::zone!("host pipeline", "{shaders:?}");
         // For the report when the host device is removed: what this thread
         // has on disk from here on.
@@ -1082,6 +1153,30 @@ impl HostPipeline {
                 ..Default::default()
             };
             let name = super::blobs::name("compute", &root_blob, &[code_bytes(&code(0))], "");
+            let group_base = bound.first().and_then(|stage| {
+                let (param, _) = stage.user_data?;
+                let base = larp_shader::RootType::Other(larp_shader::emit::USER_GROUP_BASE);
+                let word = stage.translated().host.user_data.iter().find(|u| u.root == base)?;
+                Some((param, word.index))
+            });
+            let layout = Arc::new(PipelineLayout {
+                compute: true,
+                mesh: false,
+                root,
+                stages: bound,
+                name: format!("{shaders:?}"),
+                slots: 0,
+                inputs: Arc::from([]),
+                input_ranges: [(0, 0); 32],
+                rects: RectMode::None,
+                state: String::new(),
+                samples: 1,
+                sample_mask: u32::MAX,
+                quad_stage: false,
+                card_name: OnceLock::new(),
+                group_base,
+            });
+            publish(Arc::clone(&layout));
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
@@ -1104,30 +1199,7 @@ impl HostPipeline {
             };
             tracing::trace!(?shaders, "host pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
-            let group_base = bound.first().and_then(|stage| {
-                let (param, _) = stage.user_data?;
-                let base = larp_shader::RootType::Other(larp_shader::emit::USER_GROUP_BASE);
-                let word = stage.translated().host.user_data.iter().find(|u| u.root == base)?;
-                Some((param, word.index))
-            });
-            return Some(HostPipeline {
-                compute: true,
-                mesh: false,
-                pso,
-                root,
-                stages: bound,
-                name: format!("{shaders:?}"),
-                slots: 0,
-                inputs: Arc::from([]),
-                input_ranges: [(0, 0); 32],
-                rects: RectMode::None,
-                state: String::new(),
-                samples: 1,
-                sample_mask: u32::MAX,
-                quad_stage: false,
-                card_name: std::sync::OnceLock::new(),
-                group_base,
-            });
+            return Some(HostPipeline { pso, layout });
         }
         let Some(g) = g else {
             return refuse("graphics state not kept (plain description)", shaders);
@@ -1163,25 +1235,9 @@ impl HostPipeline {
                 &[code_bytes(&code(0)), code_bytes(&code(1))],
                 &state,
             );
-            // Before the host compiles it: a crash in the driver's compiler
-            // leaves this line without the "made" line after it.
-            tracing::trace!(?shaders, "host pipeline: creating");
-            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, sample_mask, depth_bounds, &name) {
-                Ok(pso) => pso,
-                // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
-                Err(_) if super::blobs::passed_over() => return None,
-                Err(e) => {
-                    tracing::warn!(error = %e, ?shaders, "host mesh pipeline: refused");
-                    host.log_messages();
-                    return None;
-                }
-            };
-            tracing::trace!(?shaders, "host mesh pipeline: made");
-            crate::host::name(&pso, || format!("{shaders:?}"));
-            return Some(HostPipeline {
+            let layout = Arc::new(PipelineLayout {
                 compute: false,
                 mesh: true,
-                pso,
                 root,
                 stages: bound,
                 name: format!("{shaders:?}"),
@@ -1193,9 +1249,26 @@ impl HostPipeline {
                 samples: g.samples.Count.max(1),
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
-                card_name: std::sync::OnceLock::new(),
+                card_name: OnceLock::new(),
                 group_base: None,
             });
+            publish(Arc::clone(&layout));
+            // Before the host compiles it: a crash in the driver's compiler
+            // leaves this line without the "made" line after it.
+            tracing::trace!(?shaders, "host pipeline: creating");
+            let pso = match mesh_pipeline(&host.device, &layout.root, code(0), code(1), g, sample_mask, depth_bounds, &name) {
+                Ok(pso) => pso,
+                // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
+                Err(_) if super::blobs::passed_over() || super::blobs::filling_optional_blob() => return None,
+                Err(e) => {
+                    tracing::warn!(error = %e, ?shaders, "host mesh pipeline: refused");
+                    host.log_messages();
+                    return None;
+                }
+            };
+            tracing::trace!(?shaders, "host mesh pipeline: made");
+            crate::host::name(&pso, || format!("{shaders:?}"));
+            return Some(HostPipeline { pso, layout });
         }
 
         // A pipeline the title makes for rectangles gets a geometry stage
@@ -1286,48 +1359,11 @@ impl HostPipeline {
                 },
             )
         };
-        // Before the host compiles it: a crash in the driver's compiler
-        // leaves this line without the "made" line after it.
-        tracing::trace!(?shaders, "host pipeline: creating");
-        let mut made = make(&desc, &name(rect_gs.as_ref()));
-        if made.is_err() && super::blobs::passed_over() {
-            // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
-            return None;
-        }
-        if made.is_err() && rect_gs.is_some() {
-            // The host refused the geometry stage: once more without it.
-            tracing::warn!(?shaders, "host pipeline: refused with the rectangle geometry stage, made again without it");
-            host.log_messages();
-            desc.GS = D3D12_SHADER_BYTECODE::default();
-            rect_gs = None;
-            made = make(&desc, &name(None));
-        }
-        let pso = match made {
-            Ok(pso) => pso,
-            Err(e) => {
-                tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
-                host.log_messages();
-                return None;
-            }
-        };
-        tracing::trace!(?shaders, "host pipeline: made");
-        crate::host::name(&pso, || format!("{shaders:?}"));
-        tracing::trace!(
-            ?shaders,
-            depth = ?g.depth,
-            depth_bounds,
-            dsv = g.depth_format.0,
-            targets = ?&g.targets.RTFormats[..g.targets.NumRenderTargets.min(8) as usize],
-            blend = ?g.blend.RenderTarget[0],
-            cull = g.rasterizer.CullMode.0,
-            "host pipeline: graphics state"
-        );
         let (inputs, input_ranges) = input_layout(if zero_gs_rect { Vec::new() } else { g.elements() });
-        Some(HostPipeline {
+        let mut layout = Arc::new(PipelineLayout {
             compute: false,
             mesh: false,
-            pso,
-            root,
+            root: root.clone(),
             stages: bound,
             name: format!("{shaders:?}"),
             slots: if zero_gs_rect { 0 } else { g.slots() },
@@ -1343,7 +1379,7 @@ impl HostPipeline {
             samples: g.samples.Count.max(1),
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),
-            card_name: std::sync::OnceLock::new(),
+            card_name: OnceLock::new(),
             group_base: None,
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
@@ -1373,7 +1409,54 @@ impl HostPipeline {
                     b.RenderTargetWriteMask
                 )
             },
-        })
+        });
+
+        // The driver can reject the optional rectangle geometry stage.
+        // Do not publish a layout that may change when we retry without it.
+        let publish_after_creation = rect_gs.is_some();
+        if !publish_after_creation {
+            publish(Arc::clone(&layout));
+        }
+        // Before the host compiles it: a crash in the driver's compiler
+        // leaves this line without the "made" line after it.
+        tracing::trace!(?shaders, "host pipeline: creating");
+        let mut made = make(&desc, &name(rect_gs.as_ref()));
+        if made.is_err() && super::blobs::passed_over() {
+            // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
+            return None;
+        }
+        if made.is_err() && rect_gs.is_some() {
+            // The host refused the geometry stage: once more without it.
+            tracing::warn!(?shaders, "host pipeline: refused with the rectangle geometry stage, made again without it");
+            host.log_messages();
+            desc.GS = D3D12_SHADER_BYTECODE::default();
+            Arc::get_mut(&mut layout).expect("rectangle layout is unpublished").rects = RectMode::None;
+            made = make(&desc, &name(None));
+        }
+        let pso = match made {
+            Ok(pso) => pso,
+            Err(e) => {
+                tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
+                host.log_messages();
+                return None;
+            }
+        };
+        tracing::trace!(?shaders, "host pipeline: made");
+        crate::host::name(&pso, || format!("{shaders:?}"));
+        tracing::trace!(
+            ?shaders,
+            depth = ?g.depth,
+            depth_bounds,
+            dsv = g.depth_format.0,
+            targets = ?&g.targets.RTFormats[..g.targets.NumRenderTargets.min(8) as usize],
+            blend = ?g.blend.RenderTarget[0],
+            cull = g.rasterizer.CullMode.0,
+            "host pipeline: graphics state"
+        );
+        if publish_after_creation {
+            publish(Arc::clone(&layout));
+        }
+        Some(HostPipeline { pso, layout })
     }
 }
 
@@ -2001,6 +2084,38 @@ mod tests {
         // Fullscreen lighting / post-process / UI with DepthEnable=false -> sync.
         g.depth.DepthEnable = false.into();
         assert!(!g.is_depth_tested_geometry());
+    }
+
+    #[test]
+    fn optional_world_color_protects_composites_and_depth_only_passes() {
+        let mut state = GraphicsState::default();
+        state.depth_format = DXGI_FORMAT_D32_FLOAT;
+        state.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        state.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        state.targets.RTFormats[1] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        state.targets.NumRenderTargets = 1;
+
+        assert!(!state.is_optional_world_color()); // Procedural fullscreen vertex shader.
+        push_input(&mut state, "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0);
+        assert!(state.is_optional_world_color());
+
+        state.targets.NumRenderTargets = 2;
+        assert!(!state.is_optional_world_color()); // The recorded black-frame composites.
+        state.targets.NumRenderTargets = 0;
+        assert!(!state.is_optional_world_color()); // Shadow/depth result.
+        state.targets.NumRenderTargets = 1;
+        state.targets.RTFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        assert!(!state.is_optional_world_color()); // HDR or intermediate color.
+        state.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        state.depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        assert!(!state.is_optional_world_color());
+        state.depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+        state.depth.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        assert!(!state.is_optional_world_color());
+        state.depth.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+        assert!(state.is_optional_world_color()); // Reversed Z world geometry.
+        state.depth.StencilEnable = true.into();
+        assert!(!state.is_optional_world_color());
     }
 
     fn push_input(g: &mut GraphicsState, name: &str, index: u32, format: DXGI_FORMAT, slot: u32, offset: u32) {

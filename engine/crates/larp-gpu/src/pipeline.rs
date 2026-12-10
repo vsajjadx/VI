@@ -609,6 +609,9 @@ pub(crate) fn bound(this: This) {
         return;
     }
     let p = pipeline(this);
+    if !p.builder {
+        make::anticipate(&p.host);
+    }
     if p.bound.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
@@ -622,18 +625,16 @@ pub(crate) fn bound(this: This) {
 /// not translate, the host refuses it, or it is still being made (its first
 /// use starts that, see [`make`]).
 pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
-    if this.is_null() {
-        return None;
-    }
-    make::ready(&pipeline(this).host)
+    host_pipeline_for_draw(this, || false)
 }
 
-/// Resolves a pipeline immediately before a graphics command uses it.
-pub(crate) fn draw_pipeline<'a>(this: This, can_defer: impl FnOnce() -> bool) -> Option<&'a host::HostPipeline> {
+/// A direct draw can allow the gameplay deadline if both the pipeline and
+/// its bound resources prove it is ordinary world color geometry.
+pub(crate) fn host_pipeline_for_draw<'a>(this: This, optional: impl FnOnce() -> bool) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;
     }
-    make::ready_draw(&pipeline(this).host, can_defer)
+    make::ready(&pipeline(this).host, optional)
 }
 
 /// Non-blocking peek of a title pipeline's host pipeline for read-only draw
@@ -668,7 +669,7 @@ pub(crate) fn quad_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     let quad = p.quad.get_or_init(|| {
         (!replacement_without_quad(&p.shaders)).then(|| make::shared(make::Pending::quad_of(&p.host)))
     });
-    quad.as_ref().and_then(make::ready)
+    quad.as_ref().and_then(|quad| make::ready(quad, || false))
 }
 
 /// Host pipelines queued and not made yet.
@@ -988,11 +989,11 @@ static FUNCTIONS: Table<24> = {
 mod blobs;
 mod created;
 pub(crate) mod host;
-mod late_wait;
 mod required;
 mod warm;
 pub(crate) mod samplers;
 mod make;
+mod late_wait;
 
 /// Has the blobs' writer append to the lists of the title's creations
 /// (`blobs::save_soon`); called by the host's sweep.

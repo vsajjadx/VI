@@ -5,11 +5,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 
+use super::created::PrefetchCatalog;
+
 const FILE: &str = "vi-prepared-v2.txt";
 const VERSION: &str = "VI_PREPARED_V2";
 const CATALOG: [&str; 3] = ["created-pipelines.bin", "created-shaders.bin", "quad-pipelines.txt"];
 static PROFILE: OnceLock<blake3::Hash> = OnceLock::new();
-static CHECK: Mutex<Option<JoinHandle<Result<Receipt, String>>>> = Mutex::new(None);
+static HINT_SCOPE: OnceLock<blake3::Hash> = OnceLock::new();
+struct Verified {
+    receipt: Receipt,
+    catalog: PrefetchCatalog,
+}
+
+static CHECK: Mutex<Option<JoinHandle<Result<Verified, String>>>> = Mutex::new(None);
+static PREFETCH_CATALOG: Mutex<Option<PrefetchCatalog>> = Mutex::new(None);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 struct Receipt {
@@ -27,6 +36,12 @@ struct Bounds {
 }
 
 pub(super) fn arm(title_hash: &str, console: &str, settings: &Path) {
+    if !crate::host::on_wine() && !crate::pix::capturing()
+        && let Ok(title) = blake3::Hash::from_hex(title_hash)
+    {
+        let scope = blake3::Hasher::new().update(title.as_bytes()).update(console.as_bytes()).finalize();
+        let _ = HINT_SCOPE.set(scope);
+    }
     let Some(profile) = profile(title_hash, console, settings) else { return };
     let _ = PROFILE.set(profile);
     if crate::startup::prepare_only()
@@ -37,8 +52,10 @@ pub(super) fn arm(title_hash: &str, console: &str, settings: &Path) {
     }
     let Ok(worker) = std::thread::Builder::new().name("vi-cache-proof".into()).spawn(move || {
         let receipt = verify(profile)?;
-        super::created::prime_disk()?;
-        Ok(receipt)
+        let wanted = prefetch_paths_for_driver(&receipt.driver)
+            .map_or_else(Default::default, |(path, previous)| super::required::catalog_scores(&path, previous.as_deref()));
+        let catalog = super::created::prime_disk(&wanted)?;
+        Ok(Verified { receipt, catalog })
     }) else { return };
     *CHECK.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
 }
@@ -47,19 +64,36 @@ pub(super) fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
-pub(super) fn prefetch_path() -> Option<PathBuf> {
-    let profile = PROFILE.get()?;
-    let driver = driver()?;
-    let key = blake3::Hasher::new().update(profile.as_bytes()).update(driver.as_bytes()).finalize();
-    Some(super::blobs::dir()?.join(format!("vi-required-v1-{}.txt", &key.to_hex()[..24])))
+pub(super) fn prefetch_paths() -> Option<(PathBuf, Option<PathBuf>)> {
+    prefetch_paths_for_driver(&driver()?)
+}
+
+fn prefetch_paths_for_driver(driver: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+    let dir = super::blobs::dir()?;
+    let filename = |version, scope: &blake3::Hash| {
+        let key = blake3::Hasher::new().update(scope.as_bytes()).update(driver.as_bytes()).finalize();
+        dir.join(format!("vi-required-v{version}-{}.txt", &key.to_hex()[..24]))
+    };
+    // Hints only select exact recipes already in this title's catalog. The
+    // separate receipt still binds the full renderer package and settings.
+    Some((filename(2, HINT_SCOPE.get()?), PROFILE.get().map(|profile| filename(1, profile))))
+}
+
+pub(super) fn take_prefetch_catalog() -> Option<PrefetchCatalog> {
+    PREFETCH_CATALOG.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// Called once at the first title pipeline creation, when its device exists.
-pub(super) fn select() -> bool {
+pub(super) fn select(scores: &super::required::Scores) -> bool {
     let Some(worker) = CHECK.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };
     let result = worker.join().unwrap_or_else(|_| Err("cache validation thread failed".into()));
     match result {
-        Ok(receipt) if driver().as_deref() == Some(receipt.driver.as_str()) => {
+        Ok(Verified { catalog, .. }) if &catalog.exact != scores => {
+            tracing::info!("Vi warm startup uses full preparation because learned PSO scores changed during validation");
+            false
+        }
+        Ok(Verified { receipt, catalog }) if driver().as_deref() == Some(receipt.driver.as_str()) => {
+            *PREFETCH_CATALOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(catalog);
             ACTIVE.store(true, Ordering::Release);
             println!("VI_PRESTART_WARM reused=1 verified={}", receipt.ready);
             true

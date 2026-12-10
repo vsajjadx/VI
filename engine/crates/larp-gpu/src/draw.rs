@@ -1769,7 +1769,7 @@ fn table_constants(
 /// Diagnostics: the hash of the program of `pipeline` translated as `t`.
 #[cfg(feature = "diagnostics")]
 fn program_of(pipeline: usize, t: &crate::pipeline::Translated) -> String {
-    crate::pipeline::host_pipeline(pipeline as This)
+    crate::pipeline::peek_host_pipeline(pipeline as This)
         .and_then(|p| p.stages.iter().find(|s| std::ptr::eq(s.translated(), t)))
         .map_or_else(|| "?".to_owned(), |s| s.shader.hash.to_string())
 }
@@ -3298,7 +3298,9 @@ impl State {
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return false;
         }
-        let Some(p) = self.pipeline_for_draw(list) else {
+        let Some(p) = crate::pipeline::host_pipeline_for_draw(self.pipeline as This, || {
+            !mesh && self.optional_world_draw(list)
+        }) else {
             return false;
         };
         if p.compute || p.mesh != mesh {
@@ -3308,8 +3310,22 @@ impl State {
         self.prepare_with(list, p, indexed)
     }
 
-    fn pipeline_for_draw(&self, list: &HostList) -> Option<&'static HostPipeline> {
-        crate::pipeline::draw_pipeline(self.pipeline as This, || self.topology != RECTANGLES && !list.queries().open())
+    /// Proof from the direct command's live bindings, evaluated only on a
+    /// pending world PSO that already passed the fixed-function checks.
+    fn optional_world_draw(&self, list: &HostList) -> bool {
+        let [color] = self.target_views.as_slice() else { return false };
+        let Some(depth) = self.depth_view else { return false };
+        // The title shares the ordinary triangle-list and triangle-strip
+        // topology values (4 and 5) with Direct3D.
+        matches!(self.topology, 4 | 5)
+            && self.target_handles.len() == 1
+            && !list.queries().open()
+            && color.resource != depth.resource
+            // These cached addresses are filled when the host views resolve.
+            && self.targets.as_slice() == [color.resource as usize]
+            && self.depth != 0 && self.depth == depth.resource as usize
+            && !crate::resource::depth_and_unordered(depth.resource)
+            && !depth.depth_desc().is_some_and(|desc| desc.Flags.contains(D3D12_DSV_FLAG_READ_ONLY_DEPTH))
     }
 
     /// [`State::prepare_for`] when the caller has already resolved `p` and
@@ -4369,7 +4385,7 @@ impl State {
     /// may store.
     #[cfg(feature = "diagnostics")]
     fn view_keys(&self, compute: bool, keys: &mut Vec<ViewKey>) -> bool {
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = crate::pipeline::peek_host_pipeline(self.pipeline as This) else {
             return false;
         };
         let roots = self.roots_ref(compute);
@@ -4511,7 +4527,7 @@ impl State {
         if !crate::passrec::on() {
             return None;
         }
-        let p = crate::pipeline::host_pipeline(self.pipeline as This)?;
+        let p = crate::pipeline::peek_host_pipeline(self.pipeline as This)?;
         let (targets, depth): (&[usize], _) =
             if compute { (&[], None) } else { (&self.targets, Some((self.depth, self.depth_state != DEPTH_READ))) };
         crate::passrec::before(list, p, what, || self.record_views(p, compute), targets, depth)
@@ -4594,7 +4610,7 @@ impl State {
     #[cfg(feature = "diagnostics")]
     fn draw_bytes(&self, list: &HostList, arguments: Option<crate::capture::ByteView>) {
         let Some(wanted) = crate::capture::bytes_wanted() else { return };
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else { return };
+        let Some(p) = crate::pipeline::peek_host_pipeline(self.pipeline as This) else { return };
         let mut arguments = arguments;
         // (The draw's line: the dump's own wait adds one.)
         let op = crate::capture::last_op();
@@ -5088,7 +5104,7 @@ impl State {
     #[cfg(feature = "diagnostics")]
     fn where_text(&self, kind: &str, compute: bool) -> String {
         use std::fmt::Write;
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = crate::pipeline::peek_host_pipeline(self.pipeline as This) else {
             return format!("{kind}: no host pipeline");
         };
         let copy = |s: &crate::shadow::Shadow| {
@@ -5218,7 +5234,7 @@ impl State {
                 out.push(what);
             }
         };
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = crate::pipeline::peek_host_pipeline(self.pipeline as This) else {
             return Vec::new();
         };
         for stage in &p.stages {
@@ -6990,7 +7006,14 @@ impl State {
         self.trace("indexed", indices, first);
         // Indexed rectangles are drawn by the rectangle geometry stage or
         // expanded directly for zero-GS vertex replacements (which take no VB/IB).
-        let rect_mode = self.rect_mode();
+        // Resolve that required pipeline before interpreting an unknown
+        // rectangle mode as unsupported.
+        let rect_mode = if self.topology == RECTANGLES && !crate::pipeline::is_skipped(self.pipeline as This) {
+            crate::pipeline::host_pipeline(self.pipeline as This)
+                .map_or(crate::pipeline::host::RectMode::None, |pipeline| pipeline.rects)
+        } else {
+            crate::pipeline::host::RectMode::None
+        };
         let expand_rects = self.topology == RECTANGLES && rect_mode == crate::pipeline::host::RectMode::ExpandTriangles;
         let lost = self.topology == RECTANGLES && rect_mode == crate::pipeline::host::RectMode::None;
         if lost {
@@ -7077,12 +7100,7 @@ impl State {
         let why = |what: &str| crate::pipeline::note_why(format!("indirect kind {kind}: {what}"));
         #[cfg(not(feature = "diagnostics"))]
         let why = |_: &str| {};
-        let p = if kind == DISPATCH {
-            crate::pipeline::host_pipeline(self.pipeline as This)
-        } else {
-            self.pipeline_for_draw(list)
-        };
-        let Some(p) = p else {
+        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
             return false;

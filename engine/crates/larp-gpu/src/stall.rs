@@ -17,6 +17,8 @@
 //! whom.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// What a thread is doing, as noted in its slot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,11 +51,15 @@ pub(crate) enum Doing {
     PipelineWait,
     /// Making a pipeline on this thread (a draw or dispatch waits for it).
     PipelineMake,
+    /// Background submission relay waiting for a GPU flight.
+    RelayFence,
+    /// The swap chain's actual DXGI Present call.
+    PresentCall,
 }
 
 impl Doing {
     fn from(n: u32) -> Doing {
-        const ALL: [Doing; 12] = [
+        const ALL: [Doing; 14] = [
             Doing::Nothing,
             Doing::Idle,
             Doing::GuardsLock,
@@ -66,6 +72,8 @@ impl Doing {
             Doing::WideWait,
             Doing::PipelineWait,
             Doing::PipelineMake,
+            Doing::RelayFence,
+            Doing::PresentCall,
         ];
         ALL.get(n as usize).copied().unwrap_or(Doing::Nothing)
     }
@@ -147,9 +155,81 @@ fn slot() -> Option<&'static Slot> {
     i.ok().and_then(|i| SLOT.get(i as usize))
 }
 
+const TIMED_WAITS: [Doing; 5] =
+    [Doing::CardWait, Doing::LineWait, Doing::WideWait, Doing::RelayFence, Doing::PresentCall];
+const WAIT_BUDGET: Duration = Duration::from_millis(8);
+const WAIT_REPORT_INTERVAL: Duration = Duration::from_secs(1);
+
+struct WaitSample {
+    frame: u64,
+    detail: u64,
+    context: &'static str,
+    elapsed: Duration,
+}
+
+struct WaitReport {
+    pending: Option<WaitSample>,
+    last_reported: Option<Instant>,
+}
+
+static WAIT_REPORTS: [Mutex<WaitReport>; TIMED_WAITS.len()] =
+    [const { Mutex::new(WaitReport { pending: None, last_reported: None }) }; TIMED_WAITS.len()];
+
+struct TimedWait {
+    index: usize,
+    frame: u64,
+    detail: u64,
+    context: &'static str,
+    started: Instant,
+}
+
+impl TimedWait {
+    fn begin(what: Doing, detail: u64, context: &'static str) -> Option<Self> {
+        let index = TIMED_WAITS.iter().position(|&cause| cause == what)?;
+        if COARSE.load(Relaxed) == 0 || !crate::startup::handed_off() {
+            return None;
+        }
+        Some(Self { index, frame: crate::frame::current(), detail, context, started: Instant::now() })
+    }
+
+    fn finish(&self) {
+        let elapsed = self.started.elapsed();
+        if elapsed < WAIT_BUDGET {
+            return;
+        }
+        // The waiting thread may still hold submission locks. Do not wait
+        // on the reporter or run the logger on this thread.
+        let Ok(mut report) = WAIT_REPORTS[self.index].try_lock() else { return };
+        if report.pending.as_ref().is_none_or(|sample| sample.elapsed < elapsed) {
+            report.pending = Some(WaitSample { frame: self.frame, detail: self.detail, context: self.context, elapsed });
+        }
+    }
+}
+
+fn report_gameplay_waits() {
+    let now = Instant::now();
+    for (&cause, report) in TIMED_WAITS.iter().zip(&WAIT_REPORTS) {
+        let sample = {
+            let mut report = report.lock().unwrap_or_else(|error| error.into_inner());
+            if report.last_reported.is_some_and(|last| now.duration_since(last) < WAIT_REPORT_INTERVAL) {
+                continue;
+            }
+            let Some(sample) = report.pending.take() else { continue };
+            report.last_reported = Some(now);
+            sample
+        };
+        tracing::info!(
+            frame = sample.frame, ?cause, detail = sample.detail, context = sample.context,
+            waited_us = sample.elapsed.as_micros() as u64,
+            "Vi gameplay dependency wait"
+        );
+    }
+}
+
 /// What [`doing`] returns: puts the slot back as it was when dropped.
 pub(crate) struct Noted {
     before: Option<(u32, u64, u64)>,
+    timed: Option<TimedWait>,
     /// The profiler's zone of it (`larp_tracy`).
     #[allow(dead_code)]
     zone: larp_tracy::Zone,
@@ -174,6 +254,8 @@ fn zone(what: Doing) -> larp_tracy::Zone {
         Doing::WideWait => at!("wait: the other threads' refresh jobs"),
         Doing::PipelineWait => at!("pipeline: wait for another thread's"),
         Doing::PipelineMake => at!("pipeline: make here"),
+        Doing::RelayFence => at!("wait: relay GPU fence"),
+        Doing::PresentCall => at!("wait: swap chain Present"),
     })
 }
 
@@ -184,6 +266,9 @@ impl Drop for Noted {
             s.arg.store(arg, Relaxed);
             s.since.store(since, Relaxed);
         }
+        if let Some(timed) = &self.timed {
+            timed.finish();
+        }
     }
 }
 
@@ -191,9 +276,13 @@ impl Drop for Noted {
 /// what this returns is dropped: plain stores into the thread's own cache
 /// line, the time from [`COARSE`].
 pub(crate) fn doing(what: Doing, arg: u64) -> Noted {
+    doing_in(what, arg, "")
+}
+
+pub(crate) fn doing_in(what: Doing, arg: u64, context: &'static str) -> Noted {
     let zone = zone(what);
     let Some(s) = slot() else {
-        return Noted { before: None, zone };
+        return Noted { before: None, timed: None, zone };
     };
     #[cfg(feature = "diagnostics")]
     s.counts[0].store(s.counts[0].load(Relaxed) + 1, Relaxed);
@@ -201,7 +290,7 @@ pub(crate) fn doing(what: Doing, arg: u64) -> Noted {
     s.arg.store(arg, Relaxed);
     s.since.store(coarse(), Relaxed);
     s.what.store(what as u32, Relaxed);
-    Noted { before: Some(before), zone }
+    Noted { before: Some(before), timed: TimedWait::begin(what, arg, context), zone }
 }
 
 /// Diagnostics: notes made ([`doing`]) and locks taken ([`took`]) since
@@ -262,6 +351,7 @@ pub(crate) fn start() {
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 COARSE.store(now_ms(), Relaxed);
                 crate::host::tick();
+                report_gameplay_waits();
                 let now = crate::frame::current();
                 if now != frame {
                     (frame, since, said) = (now, std::time::Instant::now(), 0);

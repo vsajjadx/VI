@@ -11,7 +11,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
@@ -68,6 +68,185 @@ struct Clock {
 
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
 static FRAME: AtomicU64 = AtomicU64::new(0);
+
+const WORLD_PRESENTS: u8 = 3;
+const LIGHTWEIGHT_PRESENTS: u8 = 2;
+// The title's menu/load transitions measure 2–27 successful draws per frame;
+// a rendered world measures several thousand. Use the same host draw counter.
+const WORLD_DRAWS: u64 = 512;
+static WORLD: Mutex<WorldProgress> = Mutex::new(WorldProgress::new());
+static WORLD_READY: AtomicBool = AtomicBool::new(false);
+static GAMEPLAY_PSO_OMISSIONS: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TitlePresent {
+    pub(crate) frame: u64,
+    draws: u64,
+    omitted: u64,
+    epoch: Option<u64>,
+}
+
+struct WorldProgress {
+    epoch: u64,
+    rebuilds: u32,
+    last_tick_at: Option<u64>,
+    last_sample: u64,
+    drawn: u64,
+    omitted: u64,
+    last_present: u64,
+    first_dense_present: u64,
+    dense: u8,
+    lightweight: u8,
+    ready: bool,
+}
+
+impl WorldProgress {
+    const fn new() -> Self {
+        Self {
+            epoch: 0, rebuilds: 0, last_tick_at: None,
+            last_sample: 0, drawn: 0, omitted: 0, last_present: 0, first_dense_present: 0,
+            dense: 0, lightweight: 0, ready: false,
+        }
+    }
+
+    fn reset_evidence(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.last_tick_at = None;
+        self.dense = 0;
+        self.lightweight = 0;
+        self.ready = false;
+    }
+
+    fn rebuilding(&mut self, building: bool) {
+        if building {
+            self.rebuilds += 1;
+        } else {
+            self.rebuilds -= 1;
+        }
+        self.reset_evidence();
+    }
+
+    fn tick_finished(&mut self, epoch: u64, frame: u64) {
+        if self.rebuilds == 0 && self.epoch == epoch {
+            self.last_tick_at = Some(frame);
+        }
+    }
+
+    fn sample(&mut self, frame: u64, drawn: u64, omitted: u64) -> TitlePresent {
+        if frame <= self.last_sample {
+            return TitlePresent { frame, ..TitlePresent::default() };
+        }
+        let (draws, missed) = if frame == self.last_sample.saturating_add(1) {
+            (drawn.saturating_sub(self.drawn), omitted.saturating_sub(self.omitted))
+        } else {
+            (0, 0)
+        };
+        self.last_sample = frame;
+        self.drawn = drawn;
+        self.omitted = omitted;
+        TitlePresent { frame, draws, omitted: missed, epoch: Some(self.epoch) }
+    }
+
+    fn presented(&mut self, TitlePresent { frame, draws, omitted, epoch }: TitlePresent) {
+        if frame <= self.last_present || self.rebuilds != 0 || epoch != Some(self.epoch) {
+            return;
+        }
+        let consecutive = frame == self.last_present.saturating_add(1);
+        self.last_present = frame;
+        // A deadline miss must not itself make an admitted world look like
+        // a sparse menu. Successful draws are still required for admission.
+        let activity = if self.ready { draws.saturating_add(omitted) } else { draws };
+        if activity < WORLD_DRAWS {
+            self.dense = 0;
+            self.lightweight = if consecutive { self.lightweight + 1 } else { 1 };
+            if self.lightweight == LIGHTWEIGHT_PRESENTS {
+                self.reset_evidence();
+            }
+            return;
+        }
+        self.lightweight = 0;
+        if self.ready {
+            return;
+        }
+        if !consecutive || self.dense == 0 {
+            self.first_dense_present = frame;
+            self.dense = 0;
+        }
+        self.dense = self.dense.saturating_add(1);
+        self.ready = self.dense >= WORLD_PRESENTS && self.last_tick_at.is_some_and(|tick| {
+            tick >= self.first_dense_present.saturating_sub(1)
+        });
+    }
+}
+
+fn update_world<T>(update: impl FnOnce(&mut WorldProgress) -> T) -> T {
+    let mut world = WORLD.lock().unwrap_or_else(|error| error.into_inner());
+    let result = update(&mut world);
+    WORLD_READY.store(world.ready, Ordering::Release);
+    result
+}
+
+/// A completed game tick and successive draw-dense presentations establish
+/// gameplay. Sparse presentations or a phase rebuild disarm it; recording
+/// and presentation timing can vary within a continuous scene.
+pub fn world_ready() -> bool {
+    WORLD_READY.load(Ordering::Acquire)
+}
+
+pub fn world_tick_started() -> u64 {
+    update_world(|world| world.epoch)
+}
+
+pub fn world_tick_finished(epoch: u64) {
+    if crate::startup::handed_off() {
+        update_world(|world| world.tick_finished(epoch, crate::queue::presented()));
+    }
+}
+
+pub fn world_phases_rebuilding(rebuilding: bool) {
+    let was_ready = update_world(|world| {
+        let was_ready = world.ready;
+        world.rebuilding(rebuilding);
+        was_ready
+    });
+    if was_ready {
+        tracing::info!("Vi suspended the gameplay PSO deadline for a render phase rebuild");
+    }
+}
+
+/// Taken at the title queue's Present boundary, including those that cannot
+/// be displayed, so a failed Present cannot inflate the next draw count.
+pub(crate) fn sample_title_present(frame: u64, drawn: u64) -> TitlePresent {
+    let omitted = GAMEPLAY_PSO_OMISSIONS.load(Ordering::Relaxed);
+    let mut sample = update_world(|world| world.sample(frame, drawn, omitted));
+    if !crate::startup::handed_off() {
+        sample.epoch = None;
+    }
+    sample
+}
+
+pub(crate) fn note_gameplay_pso_omitted() -> u64 {
+    GAMEPLAY_PSO_OMISSIONS.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+impl TitlePresent {
+    pub(crate) fn succeeded(self) {
+        if self.epoch.is_none() {
+            return;
+        }
+        let (was_ready, ready) = update_world(|world| {
+            let was_ready = world.ready;
+            world.presented(self);
+            (was_ready, world.ready)
+        });
+        let Self { frame, draws, .. } = self;
+        if !was_ready && ready {
+            tracing::info!(frame, draws, presents = WORLD_PRESENTS, "Vi reached the audited gameplay presentation gate");
+        } else if was_ready && !ready {
+            tracing::info!(frame, draws, presents = LIGHTWEIGHT_PRESENTS, "Vi suspended the gameplay PSO deadline for lightweight presents");
+        }
+    }
+}
 
 fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -247,6 +426,92 @@ pub(crate) extern "system" fn statistics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample(world: &mut WorldProgress, frame: u64, draws: u64, omitted: u64) -> TitlePresent {
+        world.sample(frame, world.drawn + draws, world.omitted + omitted)
+    }
+
+    fn played(world: &mut WorldProgress, frame: u64, draws: u64) {
+        let token = sample(world, frame, draws, 0);
+        world.presented(token);
+    }
+
+    #[test]
+    fn menu_and_load_draw_counts_cannot_arm_the_world_even_with_ticks() {
+        let mut world = WorldProgress::new();
+        for (frame, draws) in [(1, 11), (2, 2), (3, 27), (4, 8)] {
+            world.tick_finished(world.epoch, frame - 1);
+            played(&mut world, frame, draws);
+            assert!(!world.ready);
+        }
+
+        world.tick_finished(world.epoch, 4);
+        let first = sample(&mut world, 5, 4012, 0);
+        world.presented(first);
+        world.presented(first); // A frame must never contribute twice.
+        played(&mut world, 6, 6298);
+        assert!(!world.ready);
+        played(&mut world, 7, 7388);
+        assert!(world.ready);
+    }
+
+    #[test]
+    fn admitted_world_stays_armed_through_tick_gaps_and_psos_omitted_at_deadline() {
+        let mut world = WorldProgress::new();
+        world.tick_finished(world.epoch, 0);
+        for frame in 1..=4 {
+            played(&mut world, frame, 4400);
+        }
+        assert!(world.ready);
+
+        for frame in 5..=6 {
+            let token = sample(&mut world, frame, 11, 4000);
+            world.presented(token);
+            assert!(world.ready);
+        }
+        let _failed = sample(&mut world, 7, 6000, 0);
+        played(&mut world, 8, 2);
+        assert!(world.ready);
+        played(&mut world, 9, 11);
+        assert!(!world.ready);
+
+        for frame in 10..=12 {
+            played(&mut world, frame, 4000);
+        }
+        assert!(!world.ready); // The prior scene's tick cannot admit another.
+        world.tick_finished(world.epoch, 12);
+        played(&mut world, 13, 4200);
+        assert!(world.ready);
+    }
+
+    #[test]
+    fn phase_rebuild_and_failed_presents_require_fresh_scene_evidence() {
+        let mut world = WorldProgress::new();
+        world.tick_finished(world.epoch, 0);
+        for frame in 1..=3 {
+            played(&mut world, frame, 4999);
+        }
+        assert!(world.ready);
+        let stale_tick = world.epoch;
+        let delayed = sample(&mut world, 4, 4999, 0);
+        world.rebuilding(true);
+        assert!(!world.ready);
+        world.rebuilding(false);
+        world.tick_finished(stale_tick, 4);
+        world.presented(delayed);
+        played(&mut world, 5, 4000);
+        let _failed = sample(&mut world, 6, 6200, 0);
+        world.tick_finished(world.epoch, 6);
+        let shallow = sample(&mut world, 7, 2, 0);
+        assert_eq!(shallow.draws, 2);
+        world.presented(shallow);
+        played(&mut world, 8, 4400);
+        played(&mut world, 9, 4500);
+        assert!(!world.ready);
+        world.tick_finished(world.epoch, 9);
+        played(&mut world, 10, 4600);
+        assert!(world.ready);
+    }
 
     #[test]
     fn sleep_spin_split_keeps_zero_overhead_and_caps_spin_tail_at_1500us() {

@@ -38,6 +38,7 @@
 //! reading ends at the first record that does not read (one a kill cut
 //! short), and the next append writes over it.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::io::{Seek, SeekFrom, Write};
@@ -49,7 +50,8 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::core::PCSTR;
 
 use super::Shader;
-use super::host::GraphicsState;
+use super::host::{AttachmentProfile, GraphicsState};
+use super::required::{self, MeshHints, MeshRecipe, Scores};
 
 const FILE: &str = "created-pipelines.bin";
 const TAG: &[u8; 8] = b"VICPSOS1";
@@ -246,7 +248,43 @@ fn read_disk(dir: &std::path::Path) -> Disk {
     }
 }
 
-pub(super) fn prime_disk() -> Result<(), String> {
+/// Only the exact recorded recipes and shader containers selected to stay resident.
+pub(super) struct PrefetchCatalog {
+    recipes: HashMap<String, Listed>,
+    containers: HashMap<String, Vec<u8>>,
+    pub exact: Scores,
+    pub mesh: MeshHints,
+}
+
+impl PrefetchCatalog {
+    pub(super) fn pending(&mut self, key: &str) -> Option<super::make::Pending> {
+        let record = self.recipes.remove(key)?;
+        let shaders = record.shaders.iter().map(|(stage, hash)| {
+            self.containers.get(hash).map(|bytes| super::shader(stage, bytes))
+        }).collect::<Option<Vec<_>>>()?;
+        let pipeline = super::make::Pending::new(shaders, record.graphics());
+        if pipeline.key() != key {
+            tracing::warn!(key, actual = %pipeline.key(), "Vi learned PSO catalog recipe no longer matches");
+            return None;
+        }
+        Some(pipeline)
+    }
+}
+
+pub(super) fn mesh_hints(records: &[Listed], scores: &Scores) -> MeshHints {
+    let mut hints = if required::has_expensive_seed(scores) {
+        required::mesh_siblings(scores, records.iter().filter_map(Listed::mesh_recipe))
+    } else {
+        MeshHints::default()
+    };
+    const SRGB_D16_LIMIT: usize = 96;
+    let mut seen = HashSet::new();
+    hints.srgb_d16 = records.iter().rev().filter_map(Listed::srgb_d16_mesh_key)
+        .filter(|key| seen.insert(key.clone())).take(SRGB_D16_LIMIT).collect();
+    hints
+}
+
+pub(super) fn prime_disk(wanted: &Scores) -> Result<PrefetchCatalog, String> {
     let dir = super::blobs::dir().ok_or("no local pipeline store")?;
     let lengths = || -> Result<(u64, u64), String> {
         let len = |file| std::fs::metadata(dir.join(file)).map(|m| m.len()).map_err(|e| e.to_string());
@@ -257,15 +295,37 @@ pub(super) fn prime_disk() -> Result<(), String> {
     if lengths()? != (whole, shaders_whole) {
         return Err("pipeline catalogs changed while checking the prepared cache".into());
     }
+    let mesh = mesh_hints(&records, wanted);
+    let mesh_keys: HashSet<_> = mesh.all_keys().map(String::as_str).collect();
+    let mut keys = HashSet::with_capacity(records.len());
+    let mut recipes = HashMap::new();
+    for record in records {
+        let key = record.key();
+        if wanted.contains_key(&key) || mesh_keys.contains(key.as_str()) {
+            recipes.entry(key.clone()).or_insert(record);
+        }
+        keys.insert(key);
+    }
+    let needed: HashSet<_> = recipes.values()
+        .flat_map(|record| record.shaders.iter().map(|(_, hash)| hash.as_str()))
+        .collect();
+    let mut containers = HashMap::new();
+    let mut shader_keys = HashSet::with_capacity(shaders.len());
+    for (key, bytes) in shaders {
+        if needed.contains(key.as_str()) {
+            containers.insert(key.clone(), bytes);
+        }
+        shader_keys.insert(key);
+    }
     let disk = Disk {
-        keys: records.iter().map(Listed::key).collect(),
+        keys,
         whole,
-        shaders: shaders.into_keys().collect(),
+        shaders: shader_keys,
         shaders_whole,
         quads,
     };
     DISK.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(disk);
-    Ok(())
+    Ok(PrefetchCatalog { recipes, containers, exact: wanted.clone(), mesh })
 }
 
 pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
@@ -377,6 +437,31 @@ pub(crate) struct Listed {
 }
 
 impl Listed {
+    fn mesh_stages(&self) -> Option<(&str, Option<&str>)> {
+        self.state.as_ref()?;
+        let mut mesh = None;
+        let mut pixel = None;
+        for (stage, hash) in &self.shaders {
+            match *stage {
+                "mesh" if mesh.is_none() => mesh = Some(hash.as_str()),
+                "pixel" if pixel.is_none() => pixel = Some(hash.as_str()),
+                _ => return None,
+            }
+        }
+        Some((mesh?, pixel))
+    }
+
+    fn mesh_recipe(&self) -> Option<MeshRecipe<'_>> {
+        let (mesh, pixel) = self.mesh_stages()?;
+        Some(MeshRecipe { key: self.key(), mesh, pixel })
+    }
+
+    fn srgb_d16_mesh_key(&self) -> Option<String> {
+        self.mesh_stages()?.1?;
+        let graphics = self.graphics()?;
+        graphics.is_srgb_d16_depth_pass().then(|| self.key_for(Some(&graphics)))
+    }
+
     /// The graphics state the title's call made of these subobjects.
     pub(crate) fn graphics(&self) -> Option<Box<GraphicsState>> {
         let mut graphics = Box::new(GraphicsState::default());
@@ -412,8 +497,108 @@ impl Listed {
 
     /// The key the title pipeline has across runs (`make::key_of`).
     pub(crate) fn key(&self) -> String {
-        super::make::key_of(self.shaders.iter().map(|(stage, hash)| (*stage, hash.as_str())), self.graphics().as_deref())
+        self.key_for(self.graphics().as_deref())
     }
+
+    fn key_for(&self, graphics: Option<&GraphicsState>) -> String {
+        super::make::key_of(self.shaders.iter().map(|(stage, hash)| (*stage, hash.as_str())), graphics)
+    }
+}
+
+const MAX_SRGB_D16_PREDICTIONS: usize = 4096;
+const MIN_ATTACHMENT_WITNESSES: usize = 2;
+
+struct AttachmentRecipe<'a> {
+    record: &'a Listed,
+    pair: (&'a str, &'a str),
+    graphics: Box<GraphicsState>,
+    shared_state: String,
+    attachments: AttachmentProfile,
+}
+
+#[derive(Default)]
+struct PairAttachments<'view, 'catalog> {
+    six: HashSet<AttachmentProfile>,
+    srgb_d16: HashMap<AttachmentProfile, &'view AttachmentRecipe<'catalog>>,
+}
+
+struct PredictedPass<'a> {
+    source: &'a Listed,
+    target: &'a Listed,
+    key: String,
+}
+
+/// Candidate PSOs for optional full startup preparation. Callers must pass the
+/// checked title catalog and must keep these outside the observed recipe list.
+pub(super) fn predict_srgb_d16(records: &[Listed], containers: &HashMap<String, Vec<u8>>) -> Vec<super::make::Pending> {
+    let candidates = predict_srgb_d16_records(records, MAX_SRGB_D16_PREDICTIONS);
+    candidates.into_iter().filter_map(|candidate| {
+        let shaders = candidate.source.shaders.iter().map(|(stage, hash)| {
+            containers.get(hash).map(|container| super::shader(stage, container))
+        }).collect::<Option<Vec<_>>>()?;
+        let pipeline = super::make::Pending::new(shaders, Some(candidate.target.graphics()?));
+        (pipeline.key() == candidate.key).then_some(pipeline)
+    }).collect()
+}
+
+fn predict_srgb_d16_records(records: &[Listed], limit: usize) -> Vec<PredictedPass<'_>> {
+    let recipes: Vec<_> = records.iter().filter_map(|record| {
+        let (mesh, pixel) = record.mesh_stages()?;
+        let pair = (mesh, pixel?);
+        let graphics = record.graphics()?;
+        if graphics.targets.NumRenderTargets != 6 && !graphics.is_srgb_d16_depth_pass() {
+            return None;
+        }
+        let (shared_state, attachments) = graphics.attachment_profile();
+        Some(AttachmentRecipe { record, pair, graphics, shared_state, attachments })
+    }).collect();
+
+    // Each distinct mesh/pixel pair is at most one witness per transition.
+    let mut by_pair = HashMap::<_, PairAttachments<'_, '_>>::new();
+    let mut existing = HashSet::new();
+    for recipe in &recipes {
+        let group = by_pair.entry((recipe.shared_state.as_str(), recipe.pair)).or_default();
+        if recipe.attachments.colors == 6 {
+            group.six.insert(recipe.attachments);
+        } else {
+            existing.insert(recipe.record.key_for(Some(&recipe.graphics)));
+            group.srgb_d16.insert(recipe.attachments, recipe);
+        }
+    }
+    let mut witnesses = HashMap::<_, (usize, _)>::new();
+    for ((state, _), group) in by_pair {
+        for from in group.six {
+            for (&to, &record) in &group.srgb_d16 {
+                witnesses.entry((state, from, to)).or_insert((0, record)).0 += 1;
+            }
+        }
+    }
+    let mut transitions = HashMap::<_, Vec<_>>::new();
+    for ((state, from, to), (count, record)) in witnesses {
+        if count >= MIN_ATTACHMENT_WITNESSES {
+            transitions.entry((state, from)).or_default().push((count, to, record));
+        }
+    }
+    for targets in transitions.values_mut() {
+        targets.sort_unstable_by_key(|&(count, to, _)| (Reverse(count), to));
+    }
+
+    // Recent recorded source recipes take priority. For a known transition,
+    // copy its entire recorded target state and keep the source's stage order.
+    let mut predictions = Vec::new();
+    for recipe in recipes.iter().rev().filter(|recipe| recipe.attachments.colors == 6) {
+        let Some(targets) = transitions.get(&(recipe.shared_state.as_str(), recipe.attachments)) else { continue };
+        for &(_, _, target) in targets {
+            if predictions.len() == limit {
+                return predictions;
+            }
+            let key = recipe.record.key_for(Some(&target.graphics));
+            if existing.insert(key.clone()) {
+                predictions.push(PredictedPass { source: recipe.record, target: target.record, key });
+            }
+        }
+    }
+    predictions
 }
 
 /// An input layout's names and elements from a record's data.
@@ -555,4 +740,66 @@ pub(crate) fn checked_catalog() -> Result<(Vec<Listed>, HashMap<String, Vec<u8>>
 pub(crate) fn list() -> Vec<Listed> {
     let Some(dir) = super::blobs::dir() else { return Vec::new() };
     parse(&std::fs::read(dir.join(FILE)).unwrap_or_default()).0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB};
+
+    fn mesh_pass(id: u64, writes: bool) -> Listed {
+        let mut depth = vec![0; size_of::<D3D12_DEPTH_STENCIL_DESC>()];
+        depth[..4].copy_from_slice(&1u32.to_le_bytes());
+        depth[4..8].copy_from_slice(&u32::from(writes).to_le_bytes());
+        let mut targets = vec![0; size_of::<D3D12_RT_FORMAT_ARRAY>()];
+        targets[..4].copy_from_slice(&DXGI_FORMAT_R8G8B8A8_UNORM_SRGB.0.to_le_bytes());
+        targets[32..36].copy_from_slice(&1u32.to_le_bytes());
+        Listed {
+            shaders: vec![("mesh", format!("{id:016x}")), ("pixel", "0000000000000011".into())],
+            state: Some(vec![(11, depth), (15, targets), (16, DXGI_FORMAT_D16_UNORM.0.to_le_bytes().to_vec())]),
+        }
+    }
+
+    #[test]
+    fn resident_mesh_pass_selects_exact_recent_records_without_learning_and_is_bounded() {
+        let mut records: Vec<_> = (0..100).map(|id| mesh_pass(id, true)).collect();
+        records.push(mesh_pass(99, true)); // Duplicate catalog entry cannot consume a slot.
+        records.push(mesh_pass(100, false));
+        let mut depth_only = mesh_pass(101, true);
+        depth_only.shaders.pop();
+        records.push(depth_only);
+
+        let hints = mesh_hints(&records, &Scores::default());
+        assert!(hints.keys.is_empty());
+        assert_eq!(hints.srgb_d16, records[4..100].iter().rev().map(Listed::key).collect::<Vec<_>>());
+    }
+
+    fn six_target_mesh(id: u64, writes: bool) -> Listed {
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM};
+        let mut pass = mesh_pass(id, writes);
+        let fields = pass.state.as_mut().unwrap();
+        let targets = &mut fields[1].1;
+        for format in targets[..24].chunks_exact_mut(4) {
+            format.copy_from_slice(&DXGI_FORMAT_R8G8B8A8_UNORM.0.to_le_bytes());
+        }
+        targets[32..36].copy_from_slice(&6u32.to_le_bytes());
+        fields[2].1 = DXGI_FORMAT_D32_FLOAT.0.to_le_bytes().to_vec();
+        pass
+    }
+
+    #[test]
+    fn attachment_prediction_requires_distinct_witnesses_and_preserves_exact_target_state() {
+        let mut records = vec![six_target_mesh(1, true), mesh_pass(1, true), six_target_mesh(1, true),
+            mesh_pass(1, true), six_target_mesh(3, true), six_target_mesh(3, true),
+            six_target_mesh(4, true), six_target_mesh(5, false)];
+        assert!(predict_srgb_d16_records(&records, 100).is_empty());
+
+        records.extend([six_target_mesh(2, true), mesh_pass(2, true)]);
+        let predictions = predict_srgb_d16_records(&records, 100);
+        assert_eq!(predictions.iter().map(|candidate| candidate.key.as_str()).collect::<Vec<_>>(),
+            [mesh_pass(4, true).key(), mesh_pass(3, true).key()]);
+        let expected = mesh_pass(4, true).graphics().unwrap();
+        assert_eq!(predictions[0].target.graphics().unwrap().describe(), expected.describe());
+        assert_eq!(predict_srgb_d16_records(&records, 1)[0].key, mesh_pass(4, true).key());
+    }
 }

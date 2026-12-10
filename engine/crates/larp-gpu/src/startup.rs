@@ -168,6 +168,10 @@ pub(crate) fn release_window() -> Result<(), String> {
     drop(windows);
     // SAFETY: root was the title's own swap-chain window. Focus is best effort.
     unsafe { SetForegroundWindow(root); }
+    // The initial borderless fit may have run while the game was cloaked and
+    // could not take foreground Z-order. Refit on the window's thread after
+    // handoff so composed and letterboxed modes cover the taskbar when active.
+    crate::host::post_refit(windows::Win32::Foundation::HWND(root));
     HANDED_OFF.store(true, Ordering::Release);
     println!("VI_WINDOW_RELEASED");
     Ok(())

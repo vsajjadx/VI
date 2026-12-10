@@ -1,6 +1,13 @@
 use std::time::Duration;
 
-/// One wait allowance shared by all graphics recording threads in the same frame.
+pub(super) const GAMEPLAY_WAIT_LIMIT: Duration = Duration::from_millis(8);
+
+/// An unfinished job receives its allowance once, including queue and compiler time.
+pub(super) fn remaining_for_job(requested_us: u64, now_us: u64) -> Duration {
+    GAMEPLAY_WAIT_LIMIT.saturating_sub(Duration::from_micros(now_us.saturating_sub(requested_us)))
+}
+
+/// One wait allowance shared by all recording threads in the same frame.
 pub(super) struct FrameBudget {
     frame: u64,
     spent: Duration,
@@ -34,6 +41,15 @@ impl FrameBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unfinished_job_consumes_its_allowance_once_even_before_native_creation() {
+        assert_eq!(remaining_for_job(10_000, 10_000), GAMEPLAY_WAIT_LIMIT);
+        assert_eq!(remaining_for_job(10_000, 13_500), Duration::from_micros(4_500));
+        assert_eq!(remaining_for_job(10_000, 18_000), Duration::ZERO);
+        assert_eq!(remaining_for_job(10_000, 20_000_000), Duration::ZERO);
+        assert_eq!(remaining_for_job(0, 40_000), Duration::ZERO);
+    }
 
     #[test]
     fn simultaneous_draws_share_one_wait_and_reuse_unused_time() {
