@@ -399,9 +399,14 @@ internal sealed class ViLauncher : Form
         var values=new Option[spec.Values.Length];
         for(int i=0;i<values.Length;i++)values[i]=new Option(spec.Labels[i],spec.Values[i]);
         var box=Choice(values);box.Name=key;SelectValue(box,startupOptions[key]);advancedChoices.Add(key,box);
+        if(ViRuntime.NativeV2&&key=="VI_PIPELINE_WAIT_MS"){
+            FilterChoices(box,value=>ViRuntime.NativeV2PipelineWait(value)==value);
+            SelectValue(box,ViRuntime.NativeV2PipelineWait(startupOptions[key]));
+        }
         bool available=!ViRuntime.NativeMode||ViRuntime.NativeOptionSupported(key);
         if(!available)box.Enabled=false;
         string help=available?spec.Help:"Preference saved for a compatible engine.";
+        if(ViRuntime.NativeV2&&key=="VI_PIPELINE_WAIT_MS")help="Current VI shares this wait budget across eligible late graphics work after pipeline preparation. Default: 8 ms per frame.";
         if(ViRuntime.NativeMode&&key=="VI_NATIVE_rt_directional_shadows")help+=" Native VI uses the game default for Low to prevent blocky tiles.";
         if(ViRuntime.NativeMode&&key=="VI_NO_TEARING")help="Native composed presentation option. Does not fix in-game shadow flicker.";
         if(ViRuntime.NativeMode&&key=="VI_KEPT_MIPS_MB")help="Native VI supports none or 1 GiB from this list. Smaller caps may cause texture flicker.";
@@ -1686,7 +1691,7 @@ internal sealed class ViLauncher : Form
             AdvancedOptions = ReadAdvancedChoices(),
             CloseOnLaunch = closeOnLaunch.Checked,
             FocusPlayOnStart = focusPlay.Checked,
-            FramegenReady = framegenReady.Checked && ViRuntime.SupportsFramegen(Value(resolution),Value(dlss)),
+            FramegenReady = framegenReady.Checked && (ViRuntime.NativeV2 || ViRuntime.SupportsFramegen(Value(resolution),Value(dlss))),
             MouseKeyboard = mouseKeyboard.Checked,
             MouseBindings = mouseBindings,
             NativeBindings = nativeBindings,

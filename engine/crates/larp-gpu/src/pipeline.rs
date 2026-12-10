@@ -628,6 +628,14 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(&pipeline(this).host)
 }
 
+/// Resolves a pipeline immediately before a graphics command uses it.
+pub(crate) fn draw_pipeline<'a>(this: This, can_defer: impl FnOnce() -> bool) -> Option<&'a host::HostPipeline> {
+    if this.is_null() {
+        return None;
+    }
+    make::ready_draw(&pipeline(this).host, can_defer)
+}
+
 /// Non-blocking peek of a title pipeline's host pipeline for read-only draw
 /// probes so they never queue or trigger a pipeline wait before `prepare`.
 pub(crate) fn peek_host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
@@ -980,6 +988,7 @@ static FUNCTIONS: Table<24> = {
 mod blobs;
 mod created;
 pub(crate) mod host;
+mod late_wait;
 pub(crate) mod samplers;
 mod make;
 

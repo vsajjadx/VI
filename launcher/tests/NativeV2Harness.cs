@@ -37,6 +37,9 @@ internal static class NativeV2Harness
             ViRuntime.NativeV2SettingsKey("water_quality")=="water_quality","restore engine-specific setting name");
         Check(!ViRuntime.NativeOptionSupported("VI_COMPUTE_WAITS") &&
             ViRuntime.NativeOptionSupported("VI_NATIVE_object_detail_distance"),"keep unsupported experimental scheduling disabled");
+        Check(ViRuntime.NativeOptionSupported("VI_PIPELINE_WAIT_MS") && ViRuntime.NativeV2PipelineWait("0")=="8" &&
+            ViRuntime.NativeV2PipelineWait("16")=="8" && ViRuntime.NativeV2PipelineWait("2")=="2",
+            "existing late graphics wait setting caps Current VI at 8 ms");
 
         var s = ViRuntime.Load();
         s.GamePath = game;
@@ -59,6 +62,7 @@ internal static class NativeV2Harness
         start.EnvironmentVariables["LARP_DRIVE_BENCH"]="1";
         start.EnvironmentVariables["VI_EXIT_WHEN"]="stale";
         start.EnvironmentVariables["VI_EXPOSURE"]="+1.0";
+        start.EnvironmentVariables["LARP_PIPELINE_WAIT_MS"]="500";
         string bindings=Path.Combine(data,"vi-bindings.ini");
         ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
         Check(start.EnvironmentVariables["VI_DATA_DIR"]==data &&
@@ -78,6 +82,14 @@ internal static class NativeV2Harness
         Check(start.EnvironmentVariables["LARP_DRIVE_BENCH"]==null &&
             start.EnvironmentVariables["VI_EXIT_WHEN"]==null,"remove inherited automation switches");
         Check(start.EnvironmentVariables["VI_EXPOSURE"]==null,"an inherited environment cannot freeze live exposure");
+        Check(start.EnvironmentVariables["VI_PIPELINE_WAIT_MS"]=="8" &&
+            start.EnvironmentVariables["LARP_PIPELINE_WAIT_MS"]==null,"Current VI Play defaults to the 8 ms renderer budget");
+        s.AdvancedOptions["VI_PIPELINE_WAIT_MS"]="4";
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        Check(start.EnvironmentVariables["VI_PIPELINE_WAIT_MS"]=="4","preserve a lower explicit Play budget");
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings,true);
+        Check(start.EnvironmentVariables["VI_PIPELINE_WAIT_MS"]==null && start.EnvironmentVariables["VI_PRESTART"]=="1",
+            "Prepare does not use the bounded in-play wait budget");
 
         s.AdvancedOptions["VI_CONTROL_LAYOUT"]="native";
         s.AdvancedOptions["VI_WHEEL_MODE"]="native";
@@ -115,8 +127,54 @@ internal static class NativeV2Harness
             savedRequest.AdvancedOptions["VI_NATIVE_CONTROL_keyboard_driving"]=="0","F1 input choices survive another launch");
         File.WriteAllText(live,"upscaler=dlss\nupscaler_mode=balanced\n");
         Check(ViRuntime.Load().Dlss=="balanced","an actual native upscaler change is read back");
+        TestFramegen(root,s,cache,bindings);
         TestRestart(root);
         Console.WriteLine("NATIVE_V2_TESTS_OK");
+    }
+
+    private static void TestFramegen(string root,ViSettings s,string cache,string bindings)
+    {
+        string bin=Path.Combine(root,"bin");
+        string dlss=Path.Combine(bin,"dlss");
+        string fsr=Path.Combine(bin,"fsr");
+        Directory.CreateDirectory(dlss);
+        Directory.CreateDirectory(fsr);
+        File.WriteAllText(Path.Combine(dlss,"nvngx_dlss.dll"),"fixture inventory");
+        File.WriteAllText(Path.Combine(fsr,"amd_fidelityfx_loader_dx12.dll"),"fixture inventory");
+        File.WriteAllText(Path.Combine(fsr,"amd_fidelityfx_upscaler_dx12.dll"),"fixture inventory");
+
+        s.Dlss="quality";
+        s.FramegenType="fsr";
+        s.Framegen=0;
+        s.FramegenReady=true;
+        var start=new ProcessStartInfo(ViRuntime.EnginePath){UseShellExecute=false};
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        Check(start.EnvironmentVariables["VI_FG_HOTKEY"]=="0","FG hotkey requires an available generator");
+
+        File.WriteAllText(Path.Combine(fsr,"amd_fidelityfx_framegeneration_dx12.dll"),"fixture inventory");
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        var ini=ViRuntime.NativeV2IniValues(s,ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 3080"));
+        Check(ini["upscaler"]=="dlss" && ini["upscaler_mode"]=="quality" && ini["frame_generator"]=="fsr" &&
+            ini["frame_generation"]=="off" && start.EnvironmentVariables["VI_FG_HOTKEY"]=="1" &&
+            start.EnvironmentVariables["VI_FRAME_GENERATION"]==null,
+            "DLSS Quality with FSR starts FG off and enables F2 without freezing the runtime setting");
+
+        s.Framegen=2;
+        s.FramegenReady=false;
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        ini=ViRuntime.NativeV2IniValues(s,ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 3080"));
+        Check(ini["frame_generation"]=="2x" && start.EnvironmentVariables["VI_FG_HOTKEY"]=="0",
+            "explicitly disabled F2 stays off even when startup FG is on");
+
+        s.Framegen=0;
+        s.FramegenReady=true;
+        s.Dlss="fsr-quality";
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        Check(start.EnvironmentVariables["VI_FG_HOTKEY"]=="1","FSR upscaling also allows the FSR FG hotkey");
+        s.Dlss="off";
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        Check(s.FramegenReady && start.EnvironmentVariables["VI_FG_HOTKEY"]=="0",
+            "stock upscaling gates F2 while preserving the saved hotkey preference");
     }
 
     private static void TestRestart(string root)

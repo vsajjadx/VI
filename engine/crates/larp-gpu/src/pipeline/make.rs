@@ -36,6 +36,9 @@ use std::time::{Duration, Instant};
 
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
+use super::late_wait::FrameBudget;
+
+mod worker_cpu;
 
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
@@ -51,6 +54,8 @@ pub(crate) struct Pending {
     /// ([`Pending::make`]): the title's creation of it queues it no more
     /// ([`queue`]), the first draw or dispatch with it does.
     warmed: AtomicBool,
+    /// Include this deferred pipeline in the bounded completion diagnostics.
+    late_deferred: AtomicBool,
     /// Draws and dispatches dropped while it was being made: how many, the
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
@@ -77,6 +82,7 @@ impl Pending {
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
+            late_deferred: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             base: None,
@@ -95,6 +101,7 @@ impl Pending {
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
+            late_deferred: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             base: Some(base.clone()),
@@ -182,10 +189,18 @@ impl Pending {
             RELEASED.fetch_add(1, Ordering::Relaxed);
             drop(made);
         }
-        {
+        let late_deferred = {
             let (lock, done) = &DONE;
             let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
             done.notify_all();
+            self.late_deferred.load(Ordering::Relaxed)
+        };
+        if late_deferred && let Some(made) = self.made.get() {
+            if made.is_some() {
+                tracing::info!(key = %self.key, "Vi deferred PSO ready");
+            } else {
+                tracing::warn!(key = %self.key, "Vi deferred PSO failed");
+            }
         }
         #[cfg(feature = "diagnostics")]
         if let Some((count, first, last)) = self.dropped.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -229,6 +244,16 @@ impl Pending {
             && self
                 .graphics_state()
                 .is_some_and(GraphicsState::is_depth_tested_geometry)
+    }
+
+    /// Translations already available to the render thread with no
+    /// externally visible writes other than the render/depth targets.
+    fn shaders_only_write_targets(&self) -> bool {
+        self.shaders.iter().all(|shader| {
+            shader.translated.get().and_then(Option::as_ref).is_some_and(|t| {
+                !t.stores && !t.stores_by_address && !t.stores_images && !t.replaced
+            })
+        })
     }
 
     /// Its shaders with the title's names for them, from their containers
@@ -345,6 +370,14 @@ pub(crate) fn peek(p: &Arc<Pending>) -> Option<&HostPipeline> {
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
+    ready_for_use(p, None::<fn() -> bool>)
+}
+
+pub(crate) fn ready_draw(p: &Arc<Pending>, can_defer: impl FnOnce() -> bool) -> Option<&HostPipeline> {
+    ready_for_use(p, Some(can_defer))
+}
+
+fn ready_for_use(p: &Arc<Pending>, can_defer: Option<impl FnOnce() -> bool>) -> Option<&HostPipeline> {
     if let Some(made) = p.made.get() {
         if p.asked.load(Ordering::Relaxed) == u64::MAX {
             let frame = crate::frame::current();
@@ -365,8 +398,32 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         // The next start makes the variant with its pipeline ([`listed`]).
         super::created::note_quad(&base.key);
     }
+    let cull = p.shaders.iter().any(|shader| shader.cull);
+    let managed_draw = can_defer.is_some() && crate::startup::handed_off() && !bulk_building();
+    if managed_draw
+        && !cull
+        && !wait_all_graphics()
+        && p.is_async_geometry()
+        && can_defer.is_some_and(|test| test())
+        && workers()
+    {
+        // A timeout leaves the same job with the worker and changes no
+        // completion state.
+        start(p, REQUESTED);
+        wait_late_draw(p, frame);
+        if let Some(made) = p.made.get() {
+            return made.as_ref();
+        }
+        if p.shaders_only_write_targets() {
+            return defer_late_draw(p, frame);
+        }
+        // Unknown shader effects stay required, along with known writes.
+        wait_for(p, frame);
+        return p.made.get()?.as_ref();
+    }
+
     start(p, REQUESTED);
-    if p.shaders.iter().any(|shader| shader.cull) {
+    if cull || managed_draw {
         wait_for(p, frame);
     } else if waits_for_all() {
         // Non-lasting quad mask variants seamlessly fall back to their base
@@ -383,6 +440,59 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     p.made.get()?.as_ref()
+}
+
+/// Title recording threads share this allowance. Use the background worker
+/// and return any time left if it finishes early.
+fn wait_late_draw(p: &Pending, frame: u64) {
+    static BUDGET: Mutex<FrameBudget> = Mutex::new(FrameBudget::new());
+    let remaining = BUDGET.lock().unwrap_or_else(|e| e.into_inner()).take(frame, late_draw_budget());
+    if remaining.is_zero() {
+        return;
+    }
+    let started = Instant::now();
+    until_made(p, remaining);
+    let elapsed = started.elapsed();
+    BUDGET.lock().unwrap_or_else(|e| e.into_inner()).give_back(frame, remaining.saturating_sub(elapsed));
+    #[cfg(feature = "diagnostics")]
+    crate::copystat::add(crate::copystat::C::PipelineWaitUs, elapsed.as_micros() as u64);
+}
+
+fn late_draw_budget() -> Duration {
+    static BUDGET: OnceLock<Duration> = OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        let ms = std::env::var("LARP_PIPELINE_WAIT_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(8)
+            .min(8);
+        tracing::info!(ms, "Vi late graphics PSO wait budget per frame");
+        Duration::from_millis(ms)
+    })
+}
+
+fn defer_late_draw(p: &Pending, frame: u64) -> Option<&HostPipeline> {
+    // Sample the first distinct jobs and pair their start/end with exact
+    // keys. Synchronize with the worker's completion notification.
+    static TRACKED: AtomicU64 = AtomicU64::new(0);
+    let first = {
+        let _held = DONE.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(made) = p.made.get() {
+            return made.as_ref();
+        }
+        let track = !p.late_deferred.load(Ordering::Relaxed) && TRACKED.load(Ordering::Relaxed) < 32;
+        if track {
+            p.late_deferred.store(true, Ordering::Relaxed);
+            TRACKED.fetch_add(1, Ordering::Relaxed);
+        }
+        track
+    };
+    static DEFERRED: AtomicU64 = AtomicU64::new(0);
+    let draws = DEFERRED.fetch_add(1, Ordering::Relaxed) + 1;
+    if first || draws.is_power_of_two() {
+        tracing::info!(draws, frame, key = %p.key, pending = waiting(), "Vi draw deferred while its PSO continues in background");
+    }
+    None
 }
 
 /// `LARP_WAIT_PIPELINES=1` forces synchronous waits even on depth-tested world
@@ -1377,6 +1487,7 @@ const MAKING: u8 = 3;
 struct Queue {
     queued: VecDeque<Arc<Pending>>,
     requested: VecDeque<Arc<Pending>>,
+    background_busy: usize,
 }
 
 impl Queue {
@@ -1384,6 +1495,7 @@ impl Queue {
         Self {
             queued: VecDeque::new(),
             requested: VecDeque::new(),
+            background_busy: 0,
         }
     }
 
@@ -1442,11 +1554,30 @@ fn start(p: &Arc<Pending>, priority: u8) {
     }
 }
 
-fn next() -> Arc<Pending> {
+/// Keeps one gameplay worker slot until the compile finishes. Any waiting worker can
+/// take the next slot, including when a worker failed to spawn.
+struct BackgroundPermit;
+
+impl Drop for BackgroundPermit {
+    fn drop(&mut self) {
+        let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        queue.background_busy -= 1;
+        AVAILABLE.notify_one();
+    }
+}
+
+fn next(background_slots: usize) -> (Arc<Pending>, Option<BackgroundPermit>) {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        if let Some(p) = queue.pop() {
-            return p;
+        let background = crate::startup::handed_off();
+        if (!background || queue.background_busy < background_slots)
+            && let Some(p) = queue.pop()
+        {
+            let permit = background.then(|| {
+                queue.background_busy += 1;
+                BackgroundPermit
+            });
+            return (p, permit);
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
     }
@@ -1464,8 +1595,7 @@ fn next() -> Arc<Pending> {
 /// translation on the same threads, 2.06 times): 8 / 1.24 = 6.5 and
 /// 24 / 2.06 = 11.7 compiles' worth at once. Offline, 32 threads made the
 /// 83,579 listed pipelines anew in 253 s.
-fn worker_count() -> usize {
-    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+fn worker_count(logical: usize) -> usize {
     let workers = (logical * 3 / 4).clamp(2, 24);
     tracing::info!(workers, "host pipeline workers: started");
     workers
@@ -1528,18 +1658,30 @@ fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
-        let workers = worker_count();
+        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let workers = worker_count(logical);
+        let background = Arc::new(worker_cpu::BackgroundPlan::detect(logical));
         for i in 0..workers {
+            let background = background.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("larp-pipelines-{i}"))
-                .spawn(|| {
+                .spawn(move || {
                     disable_worker_power_throttling();
                     let mut current_bulk = None;
-                    sync_worker_priority(bulk_building(), &mut current_bulk);
+                    let mut scheduled_background = false;
+                    sync_worker_priority(crate::startup::active() || bulk_building(), &mut current_bulk);
                     loop {
                         let asked = Instant::now();
-                        let p = next();
-                        sync_worker_priority(bulk_building(), &mut current_bulk);
+                        let (p, permit) = next(background.slots);
+                        let in_background = permit.is_some();
+                        if in_background && !scheduled_background {
+                            background.apply();
+                            scheduled_background = true;
+                        }
+                        sync_worker_priority(
+                            !in_background && (crate::startup::active() || bulk_building()),
+                            &mut current_bulk,
+                        );
                         let began = Instant::now();
                         BUSY.fetch_add(1, Ordering::Relaxed);
                         p.make();
@@ -1548,6 +1690,7 @@ fn workers() -> bool {
                         WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
                         WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
                         finished();
+                        drop(permit);
                     }
                 });
             if let Err(e) = spawned {

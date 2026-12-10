@@ -621,7 +621,9 @@ internal static class ViRuntime {
         if(mode=="fsr-native")return "fsr-quality";
         return mode;
     }
-    internal static bool SupportsFramegen(string res,string upscaler){return upscaler!="off";}
+    internal static bool SupportsFramegen(string res,string upscaler){
+        return !String.IsNullOrEmpty(upscaler)&&upscaler!="off"&&(!NativeV2||UpscalerAvailable(upscaler));
+    }
     internal static string CompatibleUpscaler(string mode){
         if(UpscalerAvailable(mode))return mode;
         if(UpscalerAvailable("fsr-native"))return "fsr-native";
@@ -711,6 +713,7 @@ internal static class ViRuntime {
             string value;
             old.TryGetValue(spec.Key,out value);
             if(spec.Key=="VI_EXPOSURE"&&spec.Values.Contains("+"+value))value="+"+value;
+            if(spec.Key=="VI_PIPELINE_WAIT_MS"&&NativeV2)value=NativeV2PipelineWait(value);
             result[spec.Key]=spec.Normalize(value,false);
         }
         return result;
@@ -1251,9 +1254,10 @@ internal static class ViRuntime {
     internal static bool NativeOptionSupported(string key){
         if(!NativeV2)return NativeAdapterKeys.Contains(key)||(key.StartsWith("VI_NATIVE_",StringComparison.Ordinal)&&NativeSettingsKeys.Contains(key.Substring(10)));
         if(key=="VI_COMPUTE_QUEUE"||key=="VI_COMPUTE_WAITS")return false;
-        return NativeAdapterKeys.Contains(key)||key=="VI_DLSS_RR"||key=="VI_NATIVE_CONTROL_keyboard_driving"||key=="VI_DS_TRIGGER_STRENGTH"||
+        return NativeAdapterKeys.Contains(key)||key=="VI_DLSS_RR"||key=="VI_NATIVE_CONTROL_keyboard_driving"||key=="VI_DS_TRIGGER_STRENGTH"||key=="VI_PIPELINE_WAIT_MS"||
             key.StartsWith("VI_NATIVE_",StringComparison.Ordinal)&&NativeV2SettingsKeys.Contains(NativeV2SettingsKey(key.Substring(10)));
     }
+    internal static string NativeV2PipelineWait(string value){return value=="2"||value=="4"?value:"8";}
     internal static Dictionary<string,string> NativeAdvancedIni(ViSettings s){
         var a=s.AdvancedOptions;
         var d=new Dictionary<string,string>();
@@ -1289,7 +1293,9 @@ internal static class ViRuntime {
             if(!NativeV2||kv.Key!="VI_ASYNC_COMPUTE"&&kv.Key!="VI_COMPUTE_QUEUE"&&kv.Key!="VI_COMPUTE_LIST_GATE"&&kv.Key!="VI_COMPUTE_WAITS")
                 d[kv.Key]=kv.Value;
         }
-        d["VI_FG_HOTKEY"]=s.FramegenReady||s.Framegen>0?"1":"0";
+        bool fgHotkey=NativeV2?s.FramegenReady&&SupportsFramegen(s.Resolution,s.Dlss)&&MaxFg(s.FramegenType)>=2:
+            s.FramegenReady||s.Framegen>0;
+        d["VI_FG_HOTKEY"]=fgHotkey?"1":"0";
         return d;
     }
     // Keep the confirmed 8-recorder default. Async mode is an explicit test,
@@ -1533,7 +1539,7 @@ internal static class ViRuntime {
             s.AdvancedOptions["VI_NATIVE_CONTROL_vehicle_auto_center"]=value=="off"?"0":value=="on"?"1":value;
     }
 
-    internal static void ConfigureNativeEnvironment(ProcessStartInfo start,ViSettings s,string cache,string bindings){
+    internal static void ConfigureNativeEnvironment(ProcessStartInfo start,ViSettings s,string cache,string bindings,bool prepareOnly=false){
         // Keep the new engine's own defaults. No inherited VI/GPU experimental switches.
         var env=start.EnvironmentVariables;
         foreach(string key in env.Keys.Cast<string>().Where(ViCompatibility.IsEngineEnvironmentVariable).ToArray())env.Remove(key);
@@ -1557,6 +1563,7 @@ internal static class ViRuntime {
         bool mouse=s.MouseKeyboard&&s.AdvancedOptions["VI_MOUSE_CAPTURE"]!="0";
         if(mouse||NativeV2)env["VI_MNK_BINDINGS"]=bindings;
         if(NativeV2){
+            if(!prepareOnly)env["VI_PIPELINE_WAIT_MS"]=NativeV2PipelineWait(s.AdvancedOptions["VI_PIPELINE_WAIT_MS"]);
             env["VI_MNK"]=mouse?"1":"0";
             env["VI_MOUSE_CAPTURE"]=mouse?s.AdvancedOptions["VI_MOUSE_CAPTURE"]:"0";
             env["VI_NO_MODS"]="1";
@@ -1641,7 +1648,7 @@ internal static class ViRuntime {
         if(NativeV2)WriteIni(bindings,NativeV2BindingValues(s));
         else if(s.AdvancedOptions["VI_CONTROL_LAYOUT"]=="vi")WriteAtomic(bindings,NativeBindingText(s));
         else if(!File.Exists(bindings))File.Copy(ViCompatibility.BindingsForRead(Data,Path.Combine(Path.GetDirectoryName(EnginePath),"bindings.ini")),bindings);
-        ConfigureNativeEnvironment(start,s,cache,bindings);
+        ConfigureNativeEnvironment(start,s,cache,bindings,only);
         if(only){
             isolated=Path.Combine(Data,"vi-preparation-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(isolated,"7952987A"));

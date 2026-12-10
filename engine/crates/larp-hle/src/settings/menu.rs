@@ -5,6 +5,7 @@
 //! until everything is let go after it closes, the title is given no pad
 //! or keyboard input. Drawn by `larp_gpu::overlay`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use larp_game::settings::{Page, Target, When};
@@ -27,7 +28,12 @@ pub const NEXT_PAGE: u32 = 0x80;
 pub const TOGGLE: u32 = 0x100;
 /// F6 switches the `first_person` option even when the menu is closed.
 pub const FIRST_PERSON: u32 = 0x200;
-pub const FG_TOGGLE: u32 = 0x400;
+// Win32 delivers each press even when it begins and ends between input polls.
+static FRAME_GENERATION_TOGGLE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn queue_frame_generation_toggle() {
+    FRAME_GENERATION_TOGGLE.fetch_xor(true, Ordering::Relaxed);
+}
 
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.
@@ -179,6 +185,7 @@ pub fn input(held: u32, anything: bool) -> bool {
 /// and `raw_vks` (currently held keyboard virtual keys for live key rebinding).
 /// Returns true if the title is to get no input from this poll.
 pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+    let toggle_frame_generation = FRAME_GENERATION_TOGGLE.swap(false, Ordering::Relaxed);
     let mut guard = state();
     let Some(s) = guard.as_mut() else {
         return false;
@@ -260,7 +267,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             show(s);
         }
     }
-    if pressed & FG_TOGGLE != 0
+    if toggle_frame_generation
         && std::env::var("VI_FG_HOTKEY").or_else(|_| std::env::var("LARP_FG_HOTKEY")).as_deref() != Ok("0")
         && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FrameGeneration && o.env.is_none())
     {
@@ -274,6 +281,11 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if let Some(pick) = s.opts[o].def.choices.iter().position(|c| c.value == f64::from(wanted)) {
             change(s, o, Some(pick));
             overlay::persist_live_values(&[("VI_FRAMEGEN", if wanted == 0 { 0 } else { wanted + 1 })]);
+            if wanted == 0 {
+                println!("settings       F2: Frame generation off.");
+            } else {
+                println!("settings       F2: {}", larp_gpu::dlssfg::status());
+            }
             if s.menu.open {
                 show(s);
             }
@@ -696,6 +708,12 @@ fn change(s: &mut State, o: usize, to: Pick) {
     }
     let (was, def) = (opt.text(opt.wanted), opt.def);
     opt.wanted = to;
+    if def.target == Target::FrameGeneration
+        && let Some(choice) = to.map(|i| def.choices[i].value)
+        && choice > 0.0
+    {
+        s.menu.previous_frame_generation = choice as u32;
+    }
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
     let saved = match save(&s.path, &s.file.text()) {

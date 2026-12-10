@@ -18,6 +18,7 @@ enum Mode {
 
 static MODE: OnceLock<Mode> = OnceLock::new();
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static HANDED_OFF: AtomicBool = AtomicBool::new(false);
 static PRESENTATION: AtomicUsize = AtomicUsize::new(0);
 static PRESENTED: AtomicBool = AtomicBool::new(false);
 static CLOAKED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -58,6 +59,10 @@ pub(crate) fn arm() -> Result<(), String> {
 
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
+}
+
+pub(crate) fn handed_off() -> bool {
+    HANDED_OFF.load(Ordering::Acquire)
 }
 
 pub(crate) fn prepare_only() -> bool {
@@ -163,6 +168,7 @@ pub(crate) fn release_window() -> Result<(), String> {
     drop(windows);
     // SAFETY: root was the title's own swap-chain window. Focus is best effort.
     unsafe { SetForegroundWindow(root); }
+    HANDED_OFF.store(true, Ordering::Release);
     println!("VI_WINDOW_RELEASED");
     Ok(())
 }

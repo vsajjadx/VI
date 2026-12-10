@@ -3298,7 +3298,7 @@ impl State {
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return false;
         }
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.pipeline_for_draw(list) else {
             return false;
         };
         if p.compute || p.mesh != mesh {
@@ -3306,6 +3306,10 @@ impl State {
             return false;
         }
         self.prepare_with(list, p, indexed)
+    }
+
+    fn pipeline_for_draw(&self, list: &HostList) -> Option<&'static HostPipeline> {
+        crate::pipeline::draw_pipeline(self.pipeline as This, || self.topology != RECTANGLES && !list.queries().open())
     }
 
     /// [`State::prepare_for`] when the caller has already resolved `p` and
@@ -7073,7 +7077,12 @@ impl State {
         let why = |what: &str| crate::pipeline::note_why(format!("indirect kind {kind}: {what}"));
         #[cfg(not(feature = "diagnostics"))]
         let why = |_: &str| {};
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let p = if kind == DISPATCH {
+            crate::pipeline::host_pipeline(self.pipeline as This)
+        } else {
+            self.pipeline_for_draw(list)
+        };
+        let Some(p) = p else {
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
             return false;

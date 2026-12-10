@@ -1976,6 +1976,12 @@ static SWALLOWED: AtomicU32 = AtomicU32::new(0);
 /// the cursor hidden over the client area while the look holds it. Every
 /// message but a hidden cursor's goes on to the window as before.
 pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    if message == wm::WM_KEYDOWN && wparam == 0x71 /* VK_F2 */ {
+        if (lparam & (1 << 30)) == 0 && !larp_gpu::pipeline::holding_input() {
+            crate::settings::queue_frame_generation_toggle();
+        }
+        return Some(0);
+    }
     if !enabled() {
         return None;
     }

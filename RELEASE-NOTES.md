@@ -8,6 +8,8 @@ The **Current VI** entry runs the upgraded native renderer through the VI launch
 - Prepare / verify cache uses the same pipeline checks with isolated title data.
 - Current VI uses cache-native-v2 and the existing title save directory.
 - F1 opens VI settings. F2 toggles configured frame generation. F3 controls mouse capture. F6 controls the camera. F9 and F10 control the VI performance display.
+- After startup, eligible late graphics pipelines share an 8 ms wait budget per rendered frame. If the limit is reached, the compile continues in the background and subsequent draws use the compiled pipeline. Dependent rendering passes keep their required synchronization.
+- Gameplay compiler jobs run at lower priority. On hybrid CPUs, Windows can prefer efficiency cores. Preparation uses the normal worker pool.
 - Series S runs DLAA and FSR Native selections in Quality mode and retains the saved choice. The local Current VI build targets Windows x64-v3.
 
 Runtime checks and measured observations are recorded in runtime-verification.json.

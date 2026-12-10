@@ -439,10 +439,9 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// input the title gets a pad at rest and no keys.
 fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
     use crate::settings as menu;
-    // Vi's F1, F2 and F6; keyboard navigation follows.
-    const KEYS: [(u8, u32); 12] = [
+    // F1 and F6 are polled with keyboard navigation. Window messages latch F2.
+    const KEYS: [(u8, u32); 11] = [
         (0x70, menu::TOGGLE),
-        (0x71, menu::FG_TOGGLE),
         (0x75, menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
