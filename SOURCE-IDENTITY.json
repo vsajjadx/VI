@@ -1,5 +1,5 @@
 {
-  "distribution_version": "1.2.7.1-local.1",
+  "distribution_version": "1.2.7.1-local.2",
   "distribution_tag": null,
   "baseline_release_commit": "fad19fd6e538633d0c34fffc042ac839181fb18c",
   "renderer_origin": {
@@ -9,37 +9,42 @@
     "imported_compatibility_snapshot": "062d175fe7a443caa399ef2930b065d1d3969767"
   },
   "engine_family": "vi-native-v2",
-  "engine_source_tree": "727b98ae4d842b17ced5b5ee7d9d376bbfa36c79",
+  "engine_source_tree": "9962063de8494b1a40c868474381c2c063150b01",
   "engine_target": "x86_64-pc-windows-msvc",
   "engine_target_cpu": "x86-64-v3",
-  "engine_sha256": "07bbcb338d5465bada240efe83ae1fd8bbe96fa1f1ed1166501119fafff773c8",
+  "engine_sha256": "bc137915b1edbcd86e63045a3f5b3ab8066efa73e59795c8a399d241b3f6cc4e",
   "engine_bytes": 28609536,
   "engine_component_version": "0.1.0",
-  "launcher_source_tree": "1d09a0ebf166fbe8daf92a8ad8d0463a15ff8499",
+  "launcher_source_tree": "38e41d6469655556074d6224a46c97de636f3144",
   "launcher_component_version": "1.2.7.0",
   "launcher_binaries": {
     "GTA-VI.exe": {
       "bytes": 2610688,
-      "sha256": "d8f4cb6bc168fa2a67f8874ef11897facedfe532bffbb0d9cc39e6fade35c0ac"
+      "sha256": "9a8eaecbbe1e1d7d0b45b2e22b7e98e5095180d6e495e208bde7ec1edb3e1a6f"
     },
     "VI-Settings.exe": {
       "bytes": 2610688,
-      "sha256": "832469f3f2e79d7d2c8ddbf133bb47a9067752cd3bc74890a2f24f92611161e5"
+      "sha256": "ca89c2637202339585b659dae742f1386c4e386ce91505d17b52a7c439423be1"
     },
     "bin/VI-Runner.exe": {
       "bytes": 116224,
-      "sha256": "fab36d905e4030db73bb7d5c570c18479317eac310e95e9eabf841f589f872ef"
+      "sha256": "9f7ec6b081486d82f2f7cdf965a02d22d2948a51153189666cd4637deb1ae235"
     }
   },
   "legacy_runtime": {
     "source_tag": "v1.2.3.1",
     "source_commit": "f9fb061678a4df6d8674bace63d78d1a7e2f1165",
-    "engine_sha256": "514ce89e8007d8aa6b9bcba223e1d0fdc7bbeee01bd1eb5f89a6655d823c2184",
+    "engine_sha256": "f3687087e4843d5f426eddca01bdc32b432629c6e5c0efa1ca2cc2fa4835e62d",
     "original_release_zip_sha256": "d8fc34d2b802cc8f3eb3a0790814f1793817fc3b53c3a79dece1af31d50e3268",
-    "source_asset": "Vi-Legacy-Source-1.2.3.1.zip",
-    "source_asset_sha256": "19e4ec2de22588492baccfc481eca25fa267fb2aa5d01888295d1a127415549f"
+    "source_asset": "Vi-Legacy-Source-1.2.3.1-VI.zip",
+    "source_asset_sha256": "1be4085ab837bda164f53ee84a82899520a2b3e7cbb2363eb0f06aae7afb32f8",
+    "original_engine_sha256": "514ce89e8007d8aa6b9bcba223e1d0fdc7bbeee01bd1eb5f89a6655d823c2184",
+    "original_source_asset": "Vi-Legacy-Source-1.2.3.1.zip",
+    "original_source_asset_sha256": "19e4ec2de22588492baccfc481eca25fa267fb2aa5d01888295d1a127415549f",
+    "runner_sha256": "5f23cf0f339a9d6a21afe12c96a9f34061846735a8683299d0d17e7e33ba66c1",
+    "manifest_sha256": "34af28ea4afc161a12def415cd886a7ec6cacca821ab0a1a15dd20d7178fc083"
   },
-  "engine_build_id": "1.2.7.1-local.1",
+  "engine_build_id": "1.2.7.1-local.2",
   "lemon_source": {
     "repository": "https://github.com/vsajjadx/shadPS4",
     "revision": "8fbe7b23d164bbcbe967a1613ee962963bc93c70",

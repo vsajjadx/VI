@@ -184,7 +184,7 @@ fn library_path() -> Result<String, String> {
         .map(|folder| folder.join(LIBRARY))
         .find(|file| file.is_file())
         .map(|file| file.display().to_string())
-        .ok_or_else(|| format!("no {LIBRARY} in xess\\ beside larp.exe or beside larp.exe, and LARP_XESS_PATH unset"))
+        .ok_or_else(|| format!("no {LIBRARY} beside VI-Engine.exe or in its xess\\ subfolder, and LARP_XESS_PATH unset"))
 }
 
 fn wide(s: &str) -> Vec<u16> {
