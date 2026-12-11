@@ -678,6 +678,7 @@ fn drain_held(all: bool) {
     // any unmatched CPU gate from the skipped flip. A real queue fence
     // must still be signalled, even if its producer has just resumed.
     let mut force_old_values = false;
+    let mut released_heap_work = false;
     // Whether a queue is left standing at a memory value: the last pass
     // over the queues says (it moves nothing).
     let mut at_value;
@@ -713,9 +714,13 @@ fn drain_held(all: bool) {
                 };
                 match held.pop_front().expect("the queue holds the entry just checked") {
                     Held::Translating(_) => unreachable!("an unfinished recording never passes its gate"),
-                    Held::SkippedFlip => older = false,
+                    Held::SkippedFlip => {
+                        released_heap_work = true;
+                        older = false;
+                    }
                     Held::Wait(..) => {}
                     Held::Value(wait) => {
+                        released_heap_work = true;
                         // The part behind the wait goes behind the write
                         // that meets it, on whichever host queue.
                         if let Some(after) = met
@@ -739,6 +744,7 @@ fn drain_held(all: bool) {
                         }
                     }
                     Held::Run(lists, order, after) => {
+                        released_heap_work = true;
                         // Diagnostics: the fed heap's check names the
                         // lists a released part (`crate::heapfeed::Released`).
                         #[cfg(feature = "diagnostics")]
@@ -833,6 +839,12 @@ fn drain_held(all: bool) {
             }
             break;
         }
+    }
+    // A gate can release the last old Run without completing any new
+    // translation. Wake Present to recheck the heap under RELEASING.
+    // No queue locks are held here and this never forces a fence.
+    if released_heap_work && SKIPPED_BOUNDARY.load(Ordering::Acquire) {
+        signal_progress(&COMPLETION);
     }
     stands_at_value(at_value);
 }

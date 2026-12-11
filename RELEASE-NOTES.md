@@ -1,28 +1,28 @@
-# VI 1.2.7.1-local.13
+# VI v1.2.7.1
 
-Local Windows build of VI using VODKA 0.5.5 ([upstream engine](https://github.com/skuza-oss/vodka/releases/tag/v0.5.5)).
+Download **VI-v1.2.7.1-Windows-NVIDIA-OFFLINE-FULL.zip** for Windows x64. This package includes the VI launcher, current engine, graphics dependencies and the GTX runtime. The two source archives are for developers.
 
-- Integrated the VODKA renderer, shader translator, queue scheduling, ray-tracing allocation changes and frame generation paths.
-- Preserved VI's strict startup preparation and cache receipt, background compilation, 8 ms wait allowance for eligible draw pipelines and GTX runtime selection.
-- The game window, launcher dialogs, preparation window and F1 settings menu use the same embedded VI icon. The GTX runtime uses VI for its own window and exported settings, and reads older settings exports.
-- Preserved VI's Wave32 local-light shadow fix, Lemon 2×/3×/4×/6×, controller shortcuts and PlayStation button icons.
-- The VI launcher exposes Intel XeSS, VSync, five additional 16:10 modes, draw distance, crowd and traffic density, and game language. XeSS frame generation configures the swap chain on the next launch.
-- The runtime includes the unmodified Intel XeSS SDK DLLs and terms in `bin/xess`. The package uses your own game files and personal data directory.
+## Changes
 
-The exact engine revision, launcher revision and binary checksums are recorded in `SOURCE-IDENTITY.json`.
+- VI integrates the VODKA 0.5.5 renderer. Full and warm startup retain selected particle, alpha, tiled lighting and screen effect pipelines from the validated local catalog. These effects can use an existing pipeline at first draw. VI also rechecks frame memory availability when earlier GPU work clears a queue.
+- The DLSS sharpening pass softens square edges above bright reflections while protecting highlights. It uses only the current frame.
+- The launcher includes automatic GPU selection, the GTX 1.2.3.1 Strict runtime, Intel XeSS options and Lemon frame generation at 2×, 3×, 4× and 6×.
+- L2 + Share/Create opens settings. Circle closes the menu. L1 + Share/Create toggles the FPS display. R1 + Share/Create toggles first-person view.
 
-- Transfers foreground permission to the verified running VI engine before the preparation window dismisses.
+## Verification and limits
 
-- Use matching source texels for eligible loaded texture reads, shed late Lemon interpolation, and measure title presentation gaps during transitions.
+A previous build paused for 1,016 ms at G9 while a required particle pipeline was pending. On an RTX 3080 the updated code selected that exact pipeline without using prior stall scores and kept it ready for the first draw. Three D3D12 test batches checked first use of all 1,317 selected effects in the local catalog. The renderer suite passed 375 tests. Separate D3D12 checks verified first use and command ordering with delayed pipeline completion.
 
-- Queue exact graphics pipelines at creation and at deferred-list recording, with bounded background work, exact output and priority for on-demand compiles.
+The G9 route has not been repeated in the final build. Some square edges near white reflections remain visible in the last gameplay capture. The 8 ms budget covers eligible pipeline work. Unrecorded effects and required resource dependencies can still cause longer waits. Keeping more pipelines resident can increase startup time and memory use.
 
-- Defer required pipeline commands during gameplay and preserve queue order. Skip incomplete flips and reset frame generation history. Resource reuse can still wait.
+## Installation
 
-- Reject unwritten specular history in temporal GI. Warm cached compute pipelines and allow repeated skipped flips for independent commands. Expired transient geometry suppresses the incomplete display. Required work retains its resource reuse guards.
+Close VI and back up your saves, settings and cache. Extract the full ZIP into a fresh folder. Open `VI-Settings.exe` to select your own compatible game files and start with `GTA-VI.exe`. See `INSTALL.md` and `INSTALL-fa.md` for updates. Check downloads against `SHA256SUMS.txt`.
 
-- Stabilize opaque reflection coverage before lighting. Recheck frame heap reuse after each completion and retain recently used graphics pipelines and recorded sample-mask variants.
+See `COPYING-NOTICES.txt` for the original contributor and dependency notices. Corresponding source is in `Vi-Source-1.2.7.1.zip` and `Vi-Legacy-Source-1.2.3.1-VI.zip`.
 
-- Restore the local.8 reflection pattern and DLSS input. Remove the additional lighting filter and its history. Keep the newer pipeline prewarming and queue dependency tracking.
+## فارسی
 
-- Reduce abrupt grid steps on the upper fringe of bright reflections during DLSS sharpening. The correction uses the current frame only and preserves highlights that brighten across consecutive tiles.
+برای نصب، فایل **VI-v1.2.7.1-Windows-NVIDIA-OFFLINE-FULL.zip** را دانلود کنید. قبل از به‌روزرسانی از سیوها، تنظیمات و کش نسخهٔ پشتیبان بگیرید. راهنمای فارسی داخل `INSTALL-fa.md` است.
+
+موتور هنگام آماده‌سازی، گروهی از پایپ‌لاین‌های افکت‌ها را در حافظه نگه می‌دارد. در آزمون جداگانه روی RTX 3080، پایپ‌لاین عامل مکث نزدیک G9 پیش از اولین استفاده آماده بود. مسیر G9 با بیلد نهایی دوباره تست نشده است. در آخرین ضبط بازی هنوز بعضی لبه‌های مربعی بالای بازتاب نور سفید دیده می‌شدند.

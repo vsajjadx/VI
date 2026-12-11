@@ -286,6 +286,7 @@ pub(super) struct PrefetchCatalog {
     pub mesh: MeshHints,
     pub quad_bases: BTreeSet<String>,
     pub weathering: BTreeSet<String>,
+    pub effects: BTreeSet<String>,
 }
 
 impl PrefetchCatalog {
@@ -360,6 +361,52 @@ pub(super) fn tiled_weathering_keys(
     keys
 }
 
+/// A serialized driver blob is not a live pipeline. Recreating these
+/// effects on first use can pin a borrowed frame heap across two flips.
+/// Count distinct, complete recorded PSOs, not shader names or sightings.
+/// Separate limits keep a large material family from displacing the others.
+const EFFECT_LIMITS: [usize; 4] = [512, 768, 256, 64];
+
+fn effect_group(stage: &str, transform: &str, pixel: &str) -> Option<usize> {
+    match stage {
+        "vertex" if transform.starts_with("ptfx_VS_") && pixel.starts_with("ptfx_PS_") => Some(0),
+        "mesh" | "vertex" if pixel.starts_with("PS_AlphaPrepass_") => Some(1),
+        "vertex" if transform.starts_with("VS_TiledLighting_") && pixel.starts_with("TL_PS_") => Some(2),
+        "vertex" if (transform.starts_with("VS_Blit_") && pixel.starts_with("PS_Blit_"))
+            || (transform.starts_with("VS_Bink_") && pixel.starts_with("PS_Bink_"))
+            || (transform.starts_with("VS_Fullscreen_") && pixel.starts_with("PS_ResolveDepth_")) => Some(3),
+        _ => None,
+    }
+}
+
+pub(super) fn resident_effect_keys(
+    records: &[Listed],
+    containers: &HashMap<String, Vec<u8>>,
+) -> BTreeSet<String> {
+    let mut names = HashMap::new();
+    let mut program = |hash: &str| {
+        let Some((id, bytes)) = containers.get_key_value(hash) else { return "" };
+        *names.entry(id).or_insert_with(|| {
+            crate::cullfirst::program_name(bytes).and_then(|name| name.rsplit(':').next()).unwrap_or_default()
+        })
+    };
+    let mut remaining = EFFECT_LIMITS;
+    let mut keys = BTreeSet::new();
+    for record in records {
+        let [(stage, first), ("pixel", second)] = record.shaders.as_slice() else { continue };
+        if record.state.is_none() {
+            continue;
+        }
+        let transform = program(first);
+        if transform.is_empty() { continue; }
+        let Some(group) = effect_group(stage, transform, program(second)) else { continue };
+        if remaining[group] != 0 && keys.insert(record.key()) {
+            remaining[group] -= 1;
+        }
+    }
+    keys
+}
+
 fn select_warm_recipes(
     records: Vec<Listed>,
     wanted: &Scores,
@@ -394,7 +441,8 @@ pub(super) fn prime_disk(wanted: &Scores) -> Result<PrefetchCatalog, String> {
     }
     let mesh = mesh_hints(&records, wanted);
     let weathering = tiled_weathering_keys(&records, &shaders);
-    let retained = quads.retained.union(&weathering).cloned().collect();
+    let effects = resident_effect_keys(&records, &shaders);
+    let retained = quads.retained.union(&weathering).chain(&effects).cloned().collect();
     let (keys, recipes) = select_warm_recipes(records, wanted, &mesh, &retained);
     let needed: HashSet<_> = recipes.values()
         .flat_map(|record| record.shaders.iter().map(|(_, hash)| hash.as_str()))
@@ -415,7 +463,7 @@ pub(super) fn prime_disk(wanted: &Scores) -> Result<PrefetchCatalog, String> {
         quads: quads.all,
     };
     DISK.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(disk);
-    Ok(PrefetchCatalog { recipes, containers, exact: wanted.clone(), mesh, quad_bases: quads.retained, weathering })
+    Ok(PrefetchCatalog { recipes, containers, exact: wanted.clone(), mesh, quad_bases: quads.retained, weathering, effects })
 }
 
 pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
@@ -899,7 +947,7 @@ mod tests {
         assert_eq!(recipes.len(), 4);
         assert!(recipes.contains_key(&learned) && recipes.contains_key(&hinted));
         let catalog = PrefetchCatalog {
-            recipes, containers: HashMap::new(), exact: scores, mesh, quad_bases, weathering: BTreeSet::new(),
+            recipes, containers: HashMap::new(), exact: scores, mesh, quad_bases, weathering: BTreeSet::new(), effects: BTreeSet::new(),
         };
         let mut expected = [compute(4).key(), compute(5).key()];
         expected.sort_unstable();
@@ -930,6 +978,80 @@ mod tests {
             assert_eq!(all.len(), 2);
             assert_eq!(selected.len(), 1);
             assert!(selected.contains_key(&key) && !selected.contains_key(&other));
+        }
+    }
+
+    #[test]
+    fn first_use_effects_keep_exact_states_without_learned_scores_or_quad_hints() {
+        let shaders = HashMap::from([
+            ("0000000000000001".into(), b"fx:ptfx_VS_12_Wrapped".to_vec()),
+            ("ffffffffffffffff".into(), b"fx:ptfx_PS_nolocallights_12_Wrapped".to_vec()),
+            ("0000000000000002".into(), b"fx:VS_Unrelated_12_Wrapped".to_vec()),
+        ]);
+        let a = weathering_pass(1, false);
+        let b = weathering_pass(1, true);
+        let expected = BTreeSet::from([a.key(), b.key()]);
+        let mut wrong = weathering_pass(1, false);
+        wrong.shaders[0].0 = "mesh";
+        let records = vec![a, b, wrong, weathering_pass(2, false), weathering_pass(3, false)];
+        let retained = resident_effect_keys(&records, &shaders);
+        assert_eq!(retained, expected);
+        let (_, recipes) = select_warm_recipes(records, &Scores::new(), &MeshHints::default(), &retained);
+        assert_eq!(recipes.into_keys().collect::<BTreeSet<_>>(), expected);
+    }
+
+    #[test]
+    fn effect_limits_are_independent_and_only_count_unique_keys() {
+        let mut records = vec![weathering_pass(0, false)];
+        let mut shaders = HashMap::from([("ffffffffffffffff".into(), b"PS_Blit_1_Wrapped".to_vec())]);
+        for id in 0..=EFFECT_LIMITS[3] as u64 {
+            shaders.insert(format!("{id:016x}"), b"VS_Blit_1_Wrapped".to_vec());
+            records.push(weathering_pass(id, false));
+        }
+        let mut alpha = mesh_pass(1234, false);
+        alpha.shaders[1].1 = "abcd123400000001".into();
+        shaders.insert(alpha.shaders[0].1.clone(), b"MS_VS_TransformSkin_A_Wrapped".to_vec());
+        shaders.insert(alpha.shaders[1].1.clone(), b"PS_AlphaPrepass_A_Wrapped".to_vec());
+        let alpha_key = alpha.key();
+        records.push(alpha);
+        let keys = resident_effect_keys(&records, &shaders);
+        assert_eq!(keys.len(), EFFECT_LIMITS[3] + 1);
+        assert!(keys.contains(&alpha_key));
+        assert!(keys.contains(&records[EFFECT_LIMITS[3]].key()));
+        assert!(!keys.contains(&records[EFFECT_LIMITS[3] + 1].key()));
+        assert_eq!(effect_group("vertex", "VS_TiledLighting_A", "TL_PS_PBR_A"), Some(2));
+        assert_eq!(effect_group("vertex", "VS_TiledLighting_A", "other"), None);
+    }
+
+    #[test]
+    #[ignore = "read-only check of VI_TEST_PSO_CATALOG and VI_TEST_EFFECT_KEYS"]
+    fn recorded_effects_are_available_before_the_first_draw() {
+        let dir = std::path::PathBuf::from(std::env::var_os("VI_TEST_PSO_CATALOG").unwrap());
+        let bytes = std::fs::read(dir.join(FILE)).unwrap();
+        let (records, end) = parse(&bytes);
+        assert_eq!(end, bytes.len() as u64);
+        let bytes = std::fs::read(dir.join(SHADERS_FILE)).unwrap();
+        let (containers, end) = parse_shaders(&bytes);
+        assert_eq!(end, bytes.len() as u64);
+        let start = std::time::Instant::now();
+        let keys = resident_effect_keys(&records, &containers);
+        println!("{} of {} exact effects selected in {:?}", keys.len(), records.len(), start.elapsed());
+        let (_, recipes) = select_warm_recipes(records, &Scores::new(), &MeshHints::default(), &keys);
+        let mut catalog = PrefetchCatalog {
+            recipes, containers, exact: Scores::new(), mesh: MeshHints::default(),
+            quad_bases: BTreeSet::new(), weathering: BTreeSet::new(), effects: keys,
+        };
+        let expected = std::env::var("VI_TEST_EFFECT_KEYS").unwrap();
+        let mut prepared = Vec::new();
+        for key in expected.split(',') {
+            assert!(catalog.effects.contains(key), "missing full startup effect {key}");
+            let pending = catalog.pending(key).expect("missing warm effect");
+            assert_eq!(pending.key(), key);
+            prepared.push(super::super::make::shared(pending));
+        }
+        if std::env::var_os("VI_TEST_RESIDENT_D3D12").is_some() {
+            // Isolated process only. No title or writable game cache is required.
+            super::super::make::check_resident_effects(&prepared);
         }
     }
 

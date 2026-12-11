@@ -1347,6 +1347,32 @@ fn prefetch(p: &Arc<Pending>) {
     }
 }
 
+#[cfg(test)]
+pub(super) fn check_resident_effects(pipelines: &[Arc<Pending>]) {
+    crate::shader_replace::open().expect("point LARP_SHADER_REPLACE at the packaged shader directory");
+    crate::shader_cache::prepare_host_for_cache();
+    let host = crate::host::host().expect("D3D12 adapter");
+    println!("adapter: {}", crate::host::wait_test_support::adapter_name(host));
+    crate::startup::arm().expect("set LARP_PREPARE_ONLY=1 for the isolated process");
+    for p in pipelines {
+        queue(p, true);
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    for p in pipelines {
+        while !p.complete() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(peek(p).is_some(), "unretained pipeline {}", p.key());
+    }
+    for p in pipelines {
+        let start = Instant::now();
+        assert!(ready(p, || panic!("resident effect cannot use a fallback")).is_some());
+        let elapsed = start.elapsed();
+        println!("{} first use {elapsed:?}", p.key());
+        assert!(elapsed < Duration::from_millis(8));
+    }
+}
+
 /// Only retire learned slots after matching both the attachment state
 /// and the two entry points in this launch's checked catalog.
 fn retire_weathering_hints(keys: &BTreeSet<String>, scores: &super::required::Scores) {
@@ -1365,17 +1391,18 @@ fn queue_warm_hints(scores: &super::required::Scores) -> (usize, usize) {
     let compute = catalog.compute_keys();
     let quad_bases = std::mem::take(&mut catalog.quad_bases);
     let weathering = std::mem::take(&mut catalog.weathering);
+    let effects = std::mem::take(&mut catalog.effects);
     retire_weathering_hints(&weathering, scores);
     let mut queued = HashSet::new();
     let mut variants = 0;
-    let other = mesh.all_keys().chain(&weathering).chain(&quad_bases).chain(&compute).map(String::as_str);
+    let other = mesh.all_keys().chain(&weathering).chain(&effects).chain(&quad_bases).chain(&compute).map(String::as_str);
     for key in exact.iter().copied().chain(other) {
         // pending() consumes the recipe, even if a learned key also appears
         // in the recorded mask or mesh set. Keep both PSOs on the first hit.
         if let Some(pending) = catalog.pending(key) {
             let p = shared(pending);
             let recorded = quad_bases.contains(key) && p.graphics.is_some();
-            queue(&p, recorded || weathering.contains(key));
+            queue(&p, recorded || weathering.contains(key) || effects.contains(key));
             if recorded && !super::replacement_without_quad(&p.shaders) {
                 queue(&shared(Pending::quad_of(&p)), true);
                 variants += 1;
@@ -1385,6 +1412,7 @@ fn queue_warm_hints(scores: &super::required::Scores) -> (usize, usize) {
     }
     tracing::info!(exact = exact.iter().filter(|key| queued.contains(**key)).count(),
         recorded_quad_variants = variants,
+        resident_effects = effects.iter().filter(|key| queued.contains(key.as_str())).count(),
         tiled_weathering = weathering.iter().filter(|key| queued.contains(key.as_str())).count(),
         compute = compute.iter().filter(|key| queued.contains(key.as_str())).count(),
         mesh_siblings = mesh.keys.iter().filter(|key| queued.contains(key.as_str())).count(),
@@ -1448,6 +1476,7 @@ fn listed() {
             (super::created::list(), super::created::containers(), quads)
         };
         let with_variant = quads.all;
+        let effects = if managed { super::created::resident_effect_keys(&list, &containers) } else { BTreeSet::new() };
         let weathering = if managed {
             let keys = super::created::tiled_weathering_keys(&list, &containers);
             retire_weathering_hints(&keys, &scores);
@@ -1498,7 +1527,7 @@ fn listed() {
                 std::process::exit(1);
             }
             let retain_pair = recorded && quads.retained.contains(p.key());
-            queue(&p, retain_pair || weathering.contains(p.key()));
+            queue(&p, retain_pair || weathering.contains(p.key()) || effects.contains(p.key()));
             queued += 1;
             if recorded || predicted {
                 if super::replacement_without_quad(&p.shaders) {
@@ -1523,7 +1552,7 @@ fn listed() {
         if managed {
             tracing::info!(exact = scores.len() - exact_unmatched.len(), mesh_siblings = mesh.keys.len() - siblings_unmatched.len(),
                 mesh_srgb_d16 = mesh.srgb_d16.len() - srgb_d16_unmatched.len(),
-                tiled_weathering = weathering.len(),
+                resident_effects = effects.len(), tiled_weathering = weathering.len(),
                 mesh_families = mesh.families, "VI startup retains learned PSOs from the full catalog");
             if without_shader != 0 {
                 println!("Error: VI startup catalog contains {without_shader} records with missing shaders");
