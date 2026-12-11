@@ -136,6 +136,23 @@ impl GraphicsState {
             && !self.inputs.is_empty()
     }
 
+    /// Exact attachment and raster state of the title's tiled weathering
+    /// rectangles. Also require both shader entry-point families in the catalog.
+    pub(super) fn is_tiled_weathering_pass(&self) -> bool {
+        self.topology.0 == RECTANGLES
+            && self.inputs.is_empty()
+            && self.targets.NumRenderTargets == 0
+            && self.depth_format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+            && self.depth.DepthEnable.as_bool()
+            && self.depth.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ZERO
+            && self.depth.DepthFunc == D3D12_COMPARISON_FUNC_GREATER_EQUAL
+            && !self.depth.StencilEnable.as_bool()
+            && !self.depth_bounds
+            && self.rasterizer.CullMode == D3D12_CULL_MODE_NONE
+            && self.rasterizer.FillMode == D3D12_FILL_MODE_SOLID
+            && self.samples.Count == 1 && self.samples.Quality == 0
+    }
+
     /// State of the recorded single-color mesh pass that writes D16 depth.
     pub(super) fn is_srgb_d16_depth_pass(&self) -> bool {
         self.targets.NumRenderTargets == 1

@@ -34,6 +34,8 @@ use windows::core::Interface;
 use crate::barriers::{ACCESS_SHADER_RESOURCE, LAYOUT_UNORDERED_ACCESS};
 use crate::host::HostList;
 
+pub(crate) mod light_tiles;
+
 /// Which sharpening filter runs on DLSS's output ([`ask_mode`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -307,22 +309,21 @@ unsafe impl Sync for Pass {}
 
 fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
     static PASS: OnceLock<Option<Pass>> = OnceLock::new();
-    PASS.get_or_init(|| Pass::new(device).map_err(|e| give_up(format!("its heap or root signature ({e})"))).ok())
+    PASS.get_or_init(|| Pass::new(device, 1).map_err(|e| give_up(format!("its heap or root signature ({e})"))).ok())
         .as_ref()
 }
 
 impl Pass {
-    fn new(device: &ID3D12Device) -> windows::core::Result<Pass> {
+    fn new(device: &ID3D12Device, inputs: u32) -> windows::core::Result<Pass> {
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        let range = |kind, at| D3D12_DESCRIPTOR_RANGE {
+        let range = |kind, at, count| D3D12_DESCRIPTOR_RANGE {
             RangeType: kind,
-            NumDescriptors: 1,
+            NumDescriptors: count,
             BaseShaderRegister: 0,
             RegisterSpace: 0,
             OffsetInDescriptorsFromTableStart: at,
         };
-        // t0, then u0.
-        let ranges = [range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0), range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1)];
+        let ranges = [range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, inputs), range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, inputs, 1)];
         let params = [
             crate::host::root_param_constants(0, CONSTANTS),
             D3D12_ROOT_PARAMETER {
@@ -353,7 +354,7 @@ impl Pass {
             let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes)?;
             let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: kind,
-                NumDescriptors: VIEWS,
+                NumDescriptors: (VIEWS / 2) * (inputs + 1),
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 NodeMask: 0,
             })?;
@@ -374,15 +375,15 @@ impl Pass {
     fn pipeline(&self, device: &ID3D12Device, mode: Mode, hdr: bool) -> Option<&ID3D12PipelineState> {
         self.pipelines[mode.index(hdr)]
             .get_or_init(|| {
-                let made = self.make(device, mode, hdr);
+                let made = self.make(device, &source(mode, hdr));
                 made.map_err(|e| give_up(format!("{} pipeline, HDR {hdr} ({e})", mode.label()))).ok()
             })
             .as_ref()
     }
 
-    fn make(&self, device: &ID3D12Device, mode: Mode, hdr: bool) -> windows::core::Result<ID3D12PipelineState> {
+    fn make(&self, device: &ID3D12Device, source: &str) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
-        let code = crate::host::compile(&source(mode, hdr), s!("main"), s!("cs_5_1"))?;
+        let code = crate::host::compile(source, s!("main"), s!("cs_5_1"))?;
         // SAFETY: the description points at the live code and root signature.
         unsafe {
             device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
@@ -600,6 +601,33 @@ pub(crate) fn report(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_tiles_use_only_compatible_shader_views() {
+        use super::light_tiles::views;
+        let desc = |format| D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D, Width: 1280, Height: 720,
+            DepthOrArraySize: 1, MipLevels: 1, Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..Default::default()
+        };
+        let c = desc(DXGI_FORMAT_R16G16B16A16_FLOAT);
+        let z = desc(DXGI_FORMAT_R32G8X24_TYPELESS);
+        assert_eq!(views(c, z, [1280, 720]), Some((c.Format, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS)));
+        assert_eq!(views(c, desc(DXGI_FORMAT_D32_FLOAT), [1280, 720]), None);
+        assert_eq!(views(c, z, [0, 720]), None);
+        assert_eq!(views(c, z, [1281, 720]), None);
+        assert_eq!(views(c, D3D12_RESOURCE_DESC { Height: 719, ..z }, [1280, 720]), None);
+        assert_eq!(views(c, D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, ..z }, [1280, 720]), None);
+        assert_eq!(views(D3D12_RESOURCE_DESC { DepthOrArraySize: 2, ..c }, z, [1280, 720]), None);
+        assert_eq!(views(desc(DXGI_FORMAT_R8G8B8A8_UNORM), z, [1280, 720]), None);
+    }
+
+    #[test]
+    fn native_light_tile_shader_compiles_for_d3d12() {
+        use windows::core::s;
+        let code = crate::host::compile(super::light_tiles::SOURCE, s!("main"), s!("cs_5_1")).unwrap();
+        assert!(code.len() > 64);
+    }
 
     #[test]
     fn all_rcas_and_cas_shader_variants_compile_cleanly() {

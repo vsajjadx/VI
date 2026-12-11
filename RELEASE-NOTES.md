@@ -1,4 +1,4 @@
-# VI 1.2.7.1-local.8
+# VI 1.2.7.1-local.9
 
 Local Windows build of VI using VODKA 0.5.5 ([upstream engine](https://github.com/skuza-oss/vodka/releases/tag/v0.5.5)).
 
@@ -22,3 +22,5 @@ The exact engine revision, launcher revision and binary checksums are recorded i
 - Reject unwritten specular history in temporal GI. Warm cached compute pipelines and allow repeated skipped flips for independent commands. Expired transient geometry suppresses the incomplete display. Required work retains its resource reuse guards.
 
 - Stabilize opaque reflection coverage before lighting. Recheck frame heap reuse after each completion and retain recently used graphics pipelines and recorded sample-mask variants.
+
+- Reduce block-shaped lighting edges on continuous surfaces before DLSS. Keep recorded tiled weathering pipelines and the earliest expensive graphics recipes ready across runs. Report subsequent delayed dependencies on the same command list.

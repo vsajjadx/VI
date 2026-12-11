@@ -285,6 +285,7 @@ pub(super) struct PrefetchCatalog {
     pub exact: Scores,
     pub mesh: MeshHints,
     pub quad_bases: BTreeSet<String>,
+    pub weathering: BTreeSet<String>,
 }
 
 impl PrefetchCatalog {
@@ -325,11 +326,45 @@ pub(super) fn mesh_hints(records: &[Listed], scores: &Scores) -> MeshHints {
     hints
 }
 
+// The title can dispatch this entire material family serially in one
+// recording. Keep only the actual recipes, never synthesize combinations.
+const MAX_TILED_WEATHERING: usize = 128;
+
+pub(super) fn tiled_weathering_keys(
+    records: &[Listed],
+    containers: &HashMap<String, Vec<u8>>,
+) -> BTreeSet<String> {
+    let named = |hash: &str, marker: &[u8]| {
+        containers.get(hash).is_some_and(|bytes| bytes.windows(marker.len()).any(|s| s == marker))
+    };
+    let mut keys = BTreeSet::new();
+    for record in records {
+        let [("vertex", vs), ("pixel", ps)] = record.shaders.as_slice() else { continue };
+        // Most vertex streams have inputs. Reject them before allocating
+        // layouts or scanning any shader bytes.
+        if record.state.as_ref().is_none_or(|state| state.iter().any(|(kind, data)| {
+            *kind == INPUT_LAYOUT && data.get(..4).is_some_and(|count| count != [0; 4])
+        })) {
+            continue;
+        }
+        let Some(graphics) = record.graphics() else { continue };
+        if graphics.is_tiled_weathering_pass()
+            && named(vs, b"VS_TiledWeathering_") && named(ps, b"PS_TiledWeathering_")
+        {
+            keys.insert(record.key_for(Some(&graphics)));
+            if keys.len() == MAX_TILED_WEATHERING {
+                break;
+            }
+        }
+    }
+    keys
+}
+
 fn select_warm_recipes(
     records: Vec<Listed>,
     wanted: &Scores,
     mesh: &MeshHints,
-    quad_bases: &BTreeSet<String>,
+    retained_graphics: &BTreeSet<String>,
 ) -> (HashSet<String>, HashMap<String, Listed>) {
     let mesh_keys: HashSet<_> = mesh.all_keys().map(String::as_str).collect();
     let mut keys = HashSet::with_capacity(records.len());
@@ -337,7 +372,7 @@ fn select_warm_recipes(
     for record in records {
         let key = record.key();
         if record.is_compute() || wanted.contains_key(&key) || mesh_keys.contains(key.as_str())
-            || quad_bases.contains(&key)
+            || retained_graphics.contains(&key)
         {
             recipes.entry(key.clone()).or_insert(record);
         }
@@ -358,7 +393,9 @@ pub(super) fn prime_disk(wanted: &Scores) -> Result<PrefetchCatalog, String> {
         return Err("pipeline catalogs changed while checking the prepared cache".into());
     }
     let mesh = mesh_hints(&records, wanted);
-    let (keys, recipes) = select_warm_recipes(records, wanted, &mesh, &quads.retained);
+    let weathering = tiled_weathering_keys(&records, &shaders);
+    let retained = quads.retained.union(&weathering).cloned().collect();
+    let (keys, recipes) = select_warm_recipes(records, wanted, &mesh, &retained);
     let needed: HashSet<_> = recipes.values()
         .flat_map(|record| record.shaders.iter().map(|(_, hash)| hash.as_str()))
         .collect();
@@ -378,7 +415,7 @@ pub(super) fn prime_disk(wanted: &Scores) -> Result<PrefetchCatalog, String> {
         quads: quads.all,
     };
     DISK.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(disk);
-    Ok(PrefetchCatalog { recipes, containers, exact: wanted.clone(), mesh, quad_bases: quads.retained })
+    Ok(PrefetchCatalog { recipes, containers, exact: wanted.clone(), mesh, quad_bases: quads.retained, weathering })
 }
 
 pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
@@ -861,7 +898,9 @@ mod tests {
         assert!(keys.contains(&other) && !recipes.contains_key(&other));
         assert_eq!(recipes.len(), 4);
         assert!(recipes.contains_key(&learned) && recipes.contains_key(&hinted));
-        let catalog = PrefetchCatalog { recipes, containers: HashMap::new(), exact: scores, mesh, quad_bases };
+        let catalog = PrefetchCatalog {
+            recipes, containers: HashMap::new(), exact: scores, mesh, quad_bases, weathering: BTreeSet::new(),
+        };
         let mut expected = [compute(4).key(), compute(5).key()];
         expected.sort_unstable();
         assert_eq!(catalog.compute_keys(), expected);
@@ -892,6 +931,56 @@ mod tests {
             assert_eq!(selected.len(), 1);
             assert!(selected.contains_key(&key) && !selected.contains_key(&other));
         }
+    }
+
+    fn weathering_pass(id: u64, writes: bool) -> Listed {
+        let mut raster = vec![0; size_of::<D3D12_RASTERIZER_DESC>()];
+        raster[..4].copy_from_slice(&D3D12_FILL_MODE_SOLID.0.to_le_bytes());
+        raster[4..8].copy_from_slice(&D3D12_CULL_MODE_NONE.0.to_le_bytes());
+        let mut depth = vec![0; size_of::<D3D12_DEPTH_STENCIL_DESC>()];
+        depth[..4].copy_from_slice(&1u32.to_le_bytes());
+        depth[4..8].copy_from_slice(&u32::from(writes).to_le_bytes());
+        depth[8..12].copy_from_slice(&D3D12_COMPARISON_FUNC_GREATER_EQUAL.0.to_le_bytes());
+        Listed {
+            shaders: vec![("vertex", format!("{id:016x}")), ("pixel", "ffffffffffffffff".into())],
+            state: Some(vec![(10, raster), (11, depth), (14, 19u32.to_le_bytes().to_vec()),
+                (16, 20u32.to_le_bytes().to_vec())]),
+        }
+    }
+
+    #[test]
+    fn tiled_weathering_needs_both_stages_and_the_read_only_rectangle_layout() {
+        let matching = weathering_pass(1, false);
+        let key = matching.key();
+        let mut wrong_stage = weathering_pass(1, false);
+        wrong_stage.shaders[0].0 = "mesh";
+        let records = vec![matching, weathering_pass(1, true), weathering_pass(2, false), wrong_stage];
+        let mut shaders = HashMap::from([
+            ("0000000000000001".to_owned(), b"VS_TiledWeathering_A".to_vec()),
+            ("0000000000000002".to_owned(), b"VS_Unrelated".to_vec()),
+            ("ffffffffffffffff".to_owned(), b"PS_Unrelated".to_vec()),
+        ]);
+        assert!(tiled_weathering_keys(&records, &shaders).is_empty());
+        shaders.insert("ffffffffffffffff".to_owned(), b"PS_TiledWeathering_SpecialFeaturesEnabled".to_vec());
+        let selected = tiled_weathering_keys(&records, &shaders);
+        assert_eq!(selected, BTreeSet::from([key.clone()]));
+        let (_, recipes) = select_warm_recipes(records, &Scores::new(), &MeshHints::default(), &selected);
+        assert_eq!(recipes.len(), 1);
+        assert!(recipes.contains_key(&key));
+    }
+
+    #[test]
+    fn tiled_weathering_deduplicates_before_applying_the_residency_limit() {
+        let mut records = vec![weathering_pass(0, false)];
+        let mut shaders = HashMap::from([("ffffffffffffffff".into(), b"PS_TiledWeathering_A".to_vec())]);
+        for id in 0..=MAX_TILED_WEATHERING as u64 {
+            shaders.insert(format!("{id:016x}"), b"VS_TiledWeathering_A".to_vec());
+            records.push(weathering_pass(id, false));
+        }
+        let selected = tiled_weathering_keys(&records, &shaders);
+        assert_eq!(selected.len(), MAX_TILED_WEATHERING);
+        assert!(selected.contains(&records[0].key()));
+        assert!(!selected.contains(&records.last().unwrap().key()));
     }
 
     fn mesh_pass(id: u64, writes: bool) -> Listed {

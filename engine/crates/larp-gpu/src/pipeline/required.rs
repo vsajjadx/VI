@@ -9,6 +9,9 @@ const LIMIT: usize = 64;
 // Keep a rolling window even when every historical maximum is a much
 // longer driver stall. The existing top-64 file stays backward compatible.
 const RECENT_LIMIT: usize = 128;
+// Protect the first wave of observed graphics stalls from being pushed
+// out by a long play session. Other hints keep ranking and rotating.
+const ENTRY_LIMIT: usize = 64;
 const MESH_SEED_COST_MS: u64 = 500;
 const MESH_FAMILIES: usize = 8;
 const SIBLINGS_PER_FAMILY: usize = 12;
@@ -20,6 +23,7 @@ struct Learned {
     path: PathBuf,
     scores: Scores,
     recent: VecDeque<(String, u64)>,
+    entry: Scores,
 }
 
 static LEARNED: Mutex<Option<Learned>> = Mutex::new(None);
@@ -53,7 +57,8 @@ fn read_with_previous(path: &Path, previous: Option<&Path>) -> (Learned, bool) {
             changed |= update_ranked(&mut scores, &key, ms).0 != Update::Unchanged;
         }
     }
-    let mut learned = Learned { path: path.to_owned(), scores, recent: VecDeque::new() };
+    let entry = read(&path.with_extension("entry"), ENTRY_LIMIT).into_iter().collect();
+    let mut learned = Learned { path: path.to_owned(), scores, recent: VecDeque::new(), entry };
     for (key, ms) in read(&path.with_extension("recent"), RECENT_LIMIT) {
         if !learned.scores.contains_key(&key) {
             learned.touch_recent(&key, ms);
@@ -64,7 +69,22 @@ fn read_with_previous(path: &Path, previous: Option<&Path>) -> (Learned, bool) {
 
 impl Learned {
     fn selected(&self) -> Scores {
-        self.scores.iter().map(|(k, &ms)| (k.clone(), ms)).chain(self.recent.iter().cloned()).collect()
+        let mut selected = self.entry.clone();
+        for (key, ms) in self.scores.iter().map(|(k, &ms)| (k, ms)).chain(self.recent.iter().map(|(k, ms)| (k, *ms))) {
+            let cost = selected.entry(key.clone()).or_default();
+            *cost = (*cost).max(ms);
+        }
+        selected
+    }
+
+    fn observe(&mut self, key: &str, ms: u64) -> Update {
+        let change = self.record(key, ms);
+        // Only a new, real gameplay completion can earn an entry slot.
+        // Never seed this reserve when reading a cache or importing scores.
+        if change == Update::Added && self.entry.len() < ENTRY_LIMIT {
+            self.entry.entry(key.to_owned()).or_insert(ms);
+        }
+        change
     }
 
     fn touch_recent(&mut self, key: &str, ms: u64) -> Update {
@@ -97,7 +117,8 @@ impl Learned {
     fn forget(&mut self, key: &str) -> bool {
         let before = self.recent.len();
         self.recent.retain(|(k, _)| k != key);
-        self.scores.remove(key).is_some() || self.recent.len() != before
+        let entry = self.entry.remove(key).is_some();
+        self.scores.remove(key).is_some() || entry || self.recent.len() != before
     }
 }
 
@@ -118,9 +139,9 @@ pub(super) fn begin(path: PathBuf, previous: Option<&Path>) -> Scores {
     scores
 }
 
-/// Known computes are already made and kept in both managed startup modes.
-/// Only remove a historical hint once the exact compute recipe is present.
-pub(super) fn forget_compute(key: &str) {
+/// Both managed startup modes already keep this exact catalog recipe.
+/// Free its slots only after confirming the dedicated residency policy.
+pub(super) fn forget_resident(key: &str) {
     let mut learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
     if learned.as_mut().is_some_and(|learned| learned.forget(key)) {
         DIRTY.store(true, Ordering::Release);
@@ -221,7 +242,7 @@ pub(super) fn note(key: &str, ms: u64) -> bool {
     }
     let mut learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
     let Some(learned) = learned.as_mut() else { return false };
-    let update = learned.record(key, ms);
+    let update = learned.observe(key, ms);
     if update != Update::Unchanged {
         DIRTY.store(true, Ordering::Release);
     }
@@ -269,7 +290,7 @@ pub(super) fn save() -> std::io::Result<()> {
     if !DIRTY.swap(false, Ordering::AcqRel) {
         return Ok(());
     }
-    let (path, text, recent) = {
+    let (path, text, recent, entry) = {
         use std::fmt::Write as _;
         let learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
         let Some(learned) = learned.as_ref() else { return Ok(()) };
@@ -281,9 +302,15 @@ pub(super) fn save() -> std::io::Result<()> {
         for (key, ms) in &learned.recent {
             let _ = writeln!(recent, "{key} {ms}");
         }
-        (learned.path.clone(), text, recent)
+        let mut entry = String::new();
+        for (key, ms) in &learned.entry {
+            let _ = writeln!(entry, "{key} {ms}");
+        }
+        (learned.path.clone(), text, recent, entry)
     };
-    let result = write_hints(&path, text).and_then(|()| write_hints(&path.with_extension("recent"), recent));
+    let result = write_hints(&path, text)
+        .and_then(|()| write_hints(&path.with_extension("recent"), recent))
+        .and_then(|()| write_hints(&path.with_extension("entry"), entry));
     if result.is_err() {
         DIRTY.store(true, Ordering::Release);
     }
@@ -327,6 +354,7 @@ mod tests {
             path: PathBuf::new(),
             scores: (0..LIMIT).map(|i| (format!("{i:032x}"), 590 + i as u64)).collect(),
             recent: VecDeque::new(),
+            entry: Scores::new(),
         };
         let recent = |i: usize| format!("{:032x}", LIMIT + i);
         for i in 0..RECENT_LIMIT {
@@ -350,20 +378,49 @@ mod tests {
     }
 
     #[test]
+    fn earliest_observed_graphics_survive_a_full_rotation_with_bounded_residency() {
+        let mut learned = Learned {
+            path: PathBuf::new(),
+            scores: (0..LIMIT).map(|i| (format!("{i:032x}"), 590 + i as u64)).collect(),
+            recent: VecDeque::new(),
+            entry: Scores::new(),
+        };
+        let key = |n: usize| format!("{:032x}", LIMIT + n);
+        for n in 0..(ENTRY_LIMIT + RECENT_LIMIT + 10) {
+            learned.observe(&key(n), 8);
+        }
+        assert_eq!(learned.entry.len(), ENTRY_LIMIT);
+        assert_eq!(learned.recent.len(), RECENT_LIMIT);
+        let selected = learned.selected();
+        assert_eq!(selected.len(), LIMIT + ENTRY_LIMIT + RECENT_LIMIT);
+        assert_eq!(selected.get(&key(0)), Some(&8));
+        assert!(!selected.contains_key(&key(ENTRY_LIMIT)));
+        assert!(learned.forget(&key(0)));
+        assert!(!learned.selected().contains_key(&key(0)));
+        learned.observe(&key(999), 12);
+        assert!(learned.entry.contains_key(&key(999)));
+        assert_eq!(learned.selected().len(), LIMIT + ENTRY_LIMIT + RECENT_LIMIT - 1);
+    }
+
+    #[test]
     fn old_scores_and_recent_sidecar_select_the_same_recipes_for_both_startup_paths() {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let path = std::env::temp_dir().join(format!("vi-required-{}-{stamp}.txt", std::process::id()));
         let recent = path.with_extension("recent");
+        let entry = path.with_extension("entry");
         let top = format!("{:032x}", 1);
         let short = format!("{:032x}", 2);
         write_hints(&path, format!("{top} 590\n")).unwrap();
         assert_eq!(catalog_scores(&path, None), Scores::from([(top.clone(), 590)]));
         write_hints(&recent, format!("{short} 8\ninvalid 25\n{top} 9\n{short} 43\n")).unwrap();
+        let first = format!("{:032x}", 3);
+        write_hints(&entry, format!("{short} 9\n{first} 12\n")).unwrap();
         let warm = catalog_scores(&path, None);
         let (full, _) = read_with_previous(&path, None);
         std::fs::remove_file(recent).unwrap();
+        std::fs::remove_file(entry).unwrap();
         std::fs::remove_file(path).unwrap();
-        assert_eq!(warm, Scores::from([(top, 590), (short, 43)]));
+        assert_eq!(warm, Scores::from([(top, 590), (short, 43), (first, 12)]));
         assert_eq!(full.selected(), warm);
         assert_eq!(full.recent.len(), 1);
     }

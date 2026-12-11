@@ -72,6 +72,9 @@ pub(super) fn park(rec: &Arc<Recording>, dep: RecordingDependency, direct: bool)
     let mut jobs = held(&PARKED);
     jobs.push((rec.clone(), dep, direct));
     HAS_JOBS.store(true, Release);
+    // A resumed command list can pause again on a different dependency.
+    // Report the deadline once per pause, not just for the list's first PSO.
+    rec.late.store(false, Release);
     rec.paused.store(true, Release);
     drop(jobs);
     drop(inner);
