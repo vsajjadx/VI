@@ -16233,17 +16233,25 @@ fn fit_borderless(hwnd: HWND) -> Option<Fit> {
     }
 }
 
+/// Returns a shared Windows icon from the resource in Vi.rc.
+pub(crate) fn load_vi_icon(width: i32, height: i32) -> Option<HICON> {
+    // SAFETY: the resource ID belongs to this executable. LR_SHARED lets Windows
+    // retain the icon for use by both windows and the settings overlay.
+    unsafe {
+        let module = GetModuleHandleW(None).ok()?;
+        let resource = PCWSTR(32512usize as *const u16);
+        LoadImageW(Some(module.into()), resource, IMAGE_ICON, width, height, LR_SHARED)
+            .ok()
+            .map(|icon| HICON(icon.0))
+    }
+}
+
 /// Gives a newly created VI window both icon sizes from the executable resource.
 pub fn set_window_icons(hwnd: HWND) {
-    // SAFETY: the owner thread passes its live window. The icon ID matches Vi.rc,
-    // and LR_SHARED keeps the system-owned handles valid for the window's lifetime.
+    // SAFETY: the owner thread passes its live window and the icons are shared.
     unsafe {
-        let Ok(module) = GetModuleHandleW(None) else { return };
-        let resource = PCWSTR(32512usize as *const u16);
         for (kind, width, height) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)] {
-            if let Ok(icon) = LoadImageW(
-                Some(module.into()), resource, IMAGE_ICON, GetSystemMetrics(width), GetSystemMetrics(height), LR_SHARED,
-            ) {
+            if let Some(icon) = load_vi_icon(GetSystemMetrics(width), GetSystemMetrics(height)) {
                 let _ = DefWindowProcW(hwnd, WM_SETICON, WPARAM(kind as usize), LPARAM(icon.0 as isize));
             }
         }

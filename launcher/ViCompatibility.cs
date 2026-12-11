@@ -204,7 +204,7 @@ internal static class ViCompatibility {
             return null;
 
         string capability = tier.Value == 0 ? "no DXR support" : "DXR " + tier.Value / 10 + "." + tier.Value % 10;
-        return "The selected GPU reports " + capability + ". The current Vi runtime requires DXR 1.1 for its startup ray-query shaders.";
+        return "The selected GPU reports " + capability + ". The current VI runtime requires DXR 1.1 for its startup ray-query shaders.";
     }
 
     private static bool UsesInlineRayQueries(string path)

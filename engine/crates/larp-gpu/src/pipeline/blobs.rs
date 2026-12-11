@@ -1287,7 +1287,7 @@ pub(crate) fn flush_startup_cache() -> Result<(), String> {
     let no_blob = COUNTS.blob_failed.load(Acquire);
     if pending == 0 && let Some(Err(error)) = super::created::save()
     {
-        println!("Error: cannot save the Vi startup pipeline catalog: {error}");
+        println!("Error: cannot save the VI startup pipeline catalog: {error}");
         write_failed += 1;
     }
     println!(
@@ -1295,7 +1295,7 @@ pub(crate) fn flush_startup_cache() -> Result<(), String> {
         LOADED.load(Relaxed), MADE.load(Relaxed), COUNTS.written.load(Relaxed)
     );
     if pending != 0 || write_failed != 0 || no_blob != 0 {
-        return Err("Vi startup cache did not persist every usable pipeline".into());
+        return Err("VI startup cache did not persist every usable pipeline".into());
     }
     flush_manifest();
     Ok(())

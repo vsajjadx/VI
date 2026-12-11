@@ -137,7 +137,7 @@ internal static class ViGameBooster
             try{
                 Directory.CreateDirectory(logDirectory);
                 File.WriteAllLines(Path.Combine(logDirectory,"vi-booster-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")+".log"),
-                    new[]{"Vi Game Booster (normal close only)","Selected: "+String.Join(", ",Plan(browsers,media,stores))}.Concat(messages),Encoding.UTF8);
+                    new[]{"VI Game Booster (normal close only)","Selected: "+String.Join(", ",Plan(browsers,media,stores))}.Concat(messages),Encoding.UTF8);
             }catch{}
         }
     }

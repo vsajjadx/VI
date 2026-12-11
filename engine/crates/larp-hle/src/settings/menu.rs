@@ -1016,7 +1016,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
             "Native PC actions",
             if mnk::native_actions_enabled() { "on" } else { "off" }.to_owned(),
             "now",
-            "Surgical GTA VI native controls: wheel weapon switch, H headlights, G quick-throw, X shoulder, Ctrl dive, RMB car aim.",
+            "VI controls: wheel weapon switch, H headlights, G quick-throw, X shoulder, Ctrl dive, RMB car aim.",
         ),
         ControlRow::WheelWeaponSwitch => (
             "Wheel weapon switch",
@@ -1111,7 +1111,7 @@ fn show_controls(s: &State) {
 
     let status = s.menu.note.clone().unwrap_or_else(|| match mnk::bindings_path() {
         Some(p) => format!("File: {}", p.display()),
-        None => "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).".to_owned(),
+        None => "Mouse & Keyboard is disabled. Check Controls or bindings.ini.".to_owned(),
     });
     let max_status = (COLUMNS - 2) as usize;
     let status = if status.chars().count() > max_status {

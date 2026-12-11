@@ -39,8 +39,8 @@ internal static class ViRunner
             using (var writer = new StreamWriter(log, false, new UTF8Encoding(false)))
             {
                 writer.AutoFlush = true;
-                writer.WriteLine("Vi executable: " + Path.GetFullPath(args[0]));
-                writer.WriteLine("Vi executable version: " + FileVersionInfo.GetVersionInfo(args[0]).FileVersion);
+                writer.WriteLine("VI executable: " + Path.GetFullPath(args[0]));
+                writer.WriteLine("VI executable version: " + FileVersionInfo.GetVersionInfo(args[0]).FileVersion);
                 string launchTiming = Environment.GetEnvironmentVariable("VI_LAUNCH_TIMING");
                 if (!String.IsNullOrEmpty(launchTiming))
                     writer.WriteLine("VI_LAUNCH_TIMING " + launchTiming + " runner_utc=" + DateTime.UtcNow.ToString("O"));
@@ -76,7 +76,7 @@ internal static class ViRunner
                     engine.WaitForExit();
                     int code = engine.ExitCode;
                     uint raw = unchecked((uint)code);
-                    writer.WriteLine("Vi exit: " + code + " (0x" + raw.ToString("X8") + ")" +
+                    writer.WriteLine("VI exit: " + code + " (0x" + raw.ToString("X8") + ")" +
                         (raw == 0xC000001DU ? " STATUS_ILLEGAL_INSTRUCTION" : ""));
                     bool discovery = Environment.GetEnvironmentVariable("VI_DISCOVERY_ONLY") == "1"
                         || Environment.GetEnvironmentVariable("LARP_VI_DISCOVERY_ONLY") == "1";
@@ -90,12 +90,12 @@ internal static class ViRunner
                             ViRestart.StartLauncher(Application.ExecutablePath, args[0], log,
                                 Environment.GetEnvironmentVariable("VI_START_ACK"),
                                 Environment.GetEnvironmentVariable(ViRestart.LauncherHash));
-                            writer.WriteLine("Vi restart: started the verified launcher for a new preparation and handoff.");
+                            writer.WriteLine("VI restart: started the verified launcher for a new preparation and handoff.");
                             return 0;
                         }
                         catch (Exception error)
                         {
-                            writer.WriteLine("Vi restart failed: " + error.Message);
+                            writer.WriteLine("VI restart failed: " + error.Message);
                         }
                     }
                     if (code != 0 && ShouldReportExit(titleStarted, HasSetting("START_ACK"), acknowledged, discovery))

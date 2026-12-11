@@ -902,7 +902,7 @@ internal sealed class ViLauncher : Form
     private static int ReadBinding(Form owner, string action)
     {
         using (var dialog = new Form {
-            Text = action, Font = owner.Font, BackColor = Background, ForeColor = Foreground,
+            Text = action, Icon = owner.Icon, Font = owner.Font, BackColor = Background, ForeColor = Foreground,
             ClientSize = new Size(420, 132), AutoScaleMode = AutoScaleMode.Font, ShowInTaskbar = false,
             FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
             MinimizeBox = false, MaximizeBox = false, Padding = new Padding(14)
@@ -922,6 +922,7 @@ internal sealed class ViLauncher : Form
             dialog.CancelButton = cancel;
             dialog.ActiveControl = input;
             input.Captured += () => dialog.DialogResult = DialogResult.OK;
+            dialog.HandleCreated += (sender, args) => ViDialog.ApplyCaptionTheme(dialog.Handle);
             return dialog.ShowDialog(owner) == DialogResult.OK ? input.Key : 0;
         }
     }
@@ -1192,7 +1193,7 @@ internal sealed class ViLauncher : Form
 
     private void EditBooster()
     {
-        using (var dialog = new Form { Text = "VI Game Booster", StartPosition = FormStartPosition.CenterParent,
+        using (var dialog = new Form { Text = "VI Game Booster", Icon = Icon, StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
             ClientSize = new Size(480, 290), Font = Font, BackColor = Background, ForeColor = Foreground })
         {
@@ -1208,6 +1209,7 @@ internal sealed class ViLauncher : Form
             var save=ActionButton("Apply",true); save.DialogResult=DialogResult.OK; buttons.Controls.Add(save);
             var cancel=ActionButton("Cancel"); cancel.DialogResult=DialogResult.Cancel; buttons.Controls.Add(cancel);
             panel.Controls.Add(buttons,0,4); dialog.Controls.Add(panel); dialog.AcceptButton=save;dialog.CancelButton=cancel;
+            dialog.HandleCreated += (sender, args) => ViDialog.ApplyCaptionTheme(dialog.Handle);
             if(dialog.ShowDialog(this)==DialogResult.OK) {boosterBrowsers=browsers.Checked;boosterMedia=media.Checked;boosterLaunchers=launchers.Checked;}
         }
     }
@@ -1839,7 +1841,9 @@ internal sealed class ViLauncher : Form
         while(progressUpdates.TryDequeue(out line)){
             line=line.Trim();
             if(compileView!=null)compileView.Observe(line);
-            status.Text=line.Length>240?line.Substring(0,240):line;
+            if(line.StartsWith("VI_",StringComparison.Ordinal)){
+                if(compileView!=null)status.Text=compileView.Stage;
+            }else status.Text=line.Length>240?line.Substring(0,240):line;
             string measure=line.StartsWith("VI_STARTUP_PROGRESS ",StringComparison.Ordinal)?line.Substring("VI_STARTUP_PROGRESS ".Length):line;
             Match match=ViRuntime.PreparationProgress.Match(measure);
             long done,total;

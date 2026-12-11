@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 use std::{collections::HashMap,ffi::c_void,mem::size_of};
 use super::{Band,Panel,Picture,Tone};
+use windows::Win32::Graphics::Gdi::HDC;
+use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx};
 type Rgb = (u8, u8, u8);
 
 const PLUM_TL: Rgb = (0x5A, 0x2E, 0x63);
@@ -184,6 +186,17 @@ impl Canvas {
             SelectObject(self.dc, f);
             SetTextColor(self.dc, u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16);
             TextOutW(self.dc, x.round() as i32, top.round() as i32, wide.as_ptr(), wide.len() as i32);
+        }
+    }
+
+    fn vi_icon(&mut self, x: f32, y: f32, size: f32) -> bool {
+        let size = size.round().max(1.0) as i32;
+        let Some(icon) = crate::host::load_vi_icon(size, size) else { return false };
+        // SAFETY: GDI draws into this canvas's live DC using a shared icon.
+        unsafe {
+            DrawIconEx(
+                HDC(self.dc), x.round() as i32, y.round() as i32, icon, size, size, 0, None, DI_NORMAL,
+            ).is_ok()
         }
     }
 
@@ -377,9 +390,10 @@ pub(super) fn paint(panel:&Panel,w:u32,h:u32)->Option<Picture>{
     let body=font(BODY_FACE,25.,400);
     let small=font(BODY_FACE,21.,400);
     let head=font(HEAD_FACE,34.,600);
-    c.text(x(34.),y(48.),"VI",font(TITLE_FACE,60.,600),WHITE);
-    c.text(x(135.),y(50.),"SETTINGS",head,IVORY);
-    c.text_right(x(1540.),y(50.),"VI",small,LILAC);
+    if !c.vi_icon(x(34.), y(18.), 64. * k) {
+        c.text(x(34.), y(48.), "VI", font(TITLE_FACE, 60., 600), WHITE);
+    }
+    c.text(x(119.), y(50.), "SETTINGS", head, IVORY);
     if let Some(restart)=panel.rows.first()?.spans.get(1) {
         let focused=restart.tone==Tone::Value;
         c.rect(x(1570.),y(20.),x(1810.),y(76.),if focused{IVORY}else{INK},if focused{1.0}else{0.65},true);

@@ -241,7 +241,7 @@ impl Pending {
                 key = %self.key,
                 quad_base = self.base.as_ref().map(|base| base.key()),
                 shaders = ?self.shaders,
-                "Vi startup PSO failed"
+                "VI startup PSO failed"
             );
         }
         self.clear_preparing();
@@ -1202,7 +1202,7 @@ fn queue(p: &Arc<Pending>) {
     if crate::startup::active()
         && (p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some())
     {
-        println!("Error: Vi startup PSO has no usable shaders");
+        println!("Error: VI startup PSO has no usable shaders");
         std::process::exit(1);
     }
     let retain = crate::startup::active() && super::required::wanted(p.key());
@@ -1282,7 +1282,7 @@ fn queue_warm_hints(scores: &super::required::Scores) -> usize {
         mesh_siblings = mesh.keys.iter().filter(|key| queued.contains(key.as_str())).count(),
         mesh_srgb_d16 = mesh.srgb_d16.iter().filter(|key| queued.contains(key.as_str())).count(),
         mesh_families = mesh.families,
-        "Vi startup retains learned PSOs from the verified warm catalog");
+        "VI startup retains learned PSOs from the verified warm catalog");
     queued.len()
 }
 
@@ -1331,7 +1331,7 @@ fn listed() {
             match super::created::checked_catalog() {
                 Ok(catalog) => catalog,
                 Err(error) => {
-                    println!("Error: Vi startup catalog: {error}");
+                    println!("Error: VI startup catalog: {error}");
                     std::process::exit(1);
                 }
             }
@@ -1377,7 +1377,7 @@ fn listed() {
             srgb_d16_unmatched.remove(p.key());
             let recorded = required_quads.remove(p.key());
             if recorded && p.graphics.is_none() {
-                println!("Error: Vi startup catalog variant has no graphics pipeline: {}", p.key());
+                println!("Error: VI startup catalog variant has no graphics pipeline: {}", p.key());
                 std::process::exit(1);
             }
             queue(&p);
@@ -1405,13 +1405,13 @@ fn listed() {
         if managed {
             tracing::info!(exact = scores.len() - exact_unmatched.len(), mesh_siblings = mesh.keys.len() - siblings_unmatched.len(),
                 mesh_srgb_d16 = mesh.srgb_d16.len() - srgb_d16_unmatched.len(),
-                mesh_families = mesh.families, "Vi startup retains learned PSOs from the full catalog");
+                mesh_families = mesh.families, "VI startup retains learned PSOs from the full catalog");
             if without_shader != 0 {
-                println!("Error: Vi startup catalog contains {without_shader} records with missing shaders");
+                println!("Error: VI startup catalog contains {without_shader} records with missing shaders");
                 std::process::exit(1);
             }
             if !required_quads.is_empty() {
-                println!("Error: Vi startup catalog contains {} variants with missing base pipelines", required_quads.len());
+                println!("Error: VI startup catalog contains {} variants with missing base pipelines", required_quads.len());
                 std::process::exit(1);
             }
             println!("VI_PRESTART_BEGIN recipes={queued} variants={variants} unique={}", startup_counts().total);
@@ -1423,7 +1423,7 @@ fn listed() {
     });
     if let Err(error) = spawned {
         if crate::startup::active() {
-            println!("Error: cannot queue the Vi startup catalog: {error}");
+            println!("Error: cannot queue the VI startup catalog: {error}");
             std::process::exit(1);
         }
         tracing::warn!(%error, "pipelines: no thread to queue the listed ones");
@@ -1583,7 +1583,7 @@ pub(crate) fn arm_startup(title_hash: &str, console: &str, settings: &std::path:
     HOLD.store(true, Ordering::Release);
     feeder();
     std::thread::Builder::new().name("vi-startup-preparation".into()).spawn(startup_progress)
-        .map_err(|error| format!("cannot start Vi preparation monitor: {error}"))?;
+        .map_err(|error| format!("cannot start VI preparation monitor: {error}"))?;
     Ok(())
 }
 
@@ -1652,7 +1652,7 @@ fn finish_managed_startup(acknowledged: &mut bool) -> Result<bool, String> {
     let counts = startup_counts();
     if counts.failed != 0 {
         counts.result();
-        return Err(format!("Vi startup prepared {} of {} observed PSOs", counts.ready, counts.total));
+        return Err(format!("VI startup prepared {} of {} observed PSOs", counts.ready, counts.total));
     }
     if counts.total == 0 || counts.pending() != 0 {
         return Ok(false);
@@ -1747,7 +1747,7 @@ fn startup_progress() {
         }
         if last_change.elapsed() >= Duration::from_secs(10 * 60) {
             startup_counts().result();
-            println!("Error: Vi startup did not reach a verified quiet and presented state");
+            println!("Error: VI startup did not reach a verified quiet and presented state");
             std::process::exit(1);
         }
     }

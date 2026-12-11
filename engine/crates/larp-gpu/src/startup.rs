@@ -41,18 +41,18 @@ pub(crate) fn arm() -> Result<(), String> {
         Mode::PrepareOnly
     } else {
         let path = std::env::var_os("LARP_START_ACK").map(PathBuf::from)
-            .ok_or("missing Vi startup acknowledgement path")?;
+            .ok_or("missing VI startup acknowledgement path")?;
         if !path.is_absolute() {
-            return Err("Vi startup acknowledgement path must be absolute".into());
+            return Err("VI startup acknowledgement path must be absolute".into());
         }
         match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("cannot inspect Vi startup acknowledgement path: {error}")),
-            Ok(_) => return Err("stale Vi startup acknowledgement path".into()),
+            Err(error) => return Err(format!("cannot inspect VI startup acknowledgement path: {error}")),
+            Ok(_) => return Err("stale VI startup acknowledgement path".into()),
         }
         Mode::Play(path)
     };
-    MODE.set(mode).map_err(|_| "Vi startup was already armed")?;
+    MODE.set(mode).map_err(|_| "VI startup was already armed")?;
     ACTIVE.store(true, Ordering::Release);
     Ok(())
 }
@@ -91,7 +91,7 @@ fn cloak(hwnd: Hwnd, enabled: bool) -> Result<(), String> {
         DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, (&raw const value).cast(), size_of::<u32>() as u32)
     };
     if result < 0 {
-        return Err(format!("cannot {} Vi preparation window ({result:#x})", if enabled { "cloak" } else { "uncloak" }));
+        return Err(format!("cannot {} VI preparation window ({result:#x})", if enabled { "cloak" } else { "uncloak" }));
     }
     Ok(())
 }
@@ -131,7 +131,7 @@ pub(crate) fn presentation_window(hwnd: Hwnd) {
 
 pub(crate) fn wait_for_ack() -> Result<(), String> {
     let Some(Mode::Play(path)) = MODE.get() else {
-        return Err("missing Vi startup acknowledgement mode".into());
+        return Err("missing VI startup acknowledgement mode".into());
     };
     let began = Instant::now();
     loop {
@@ -140,12 +140,12 @@ pub(crate) fn wait_for_ack() -> Result<(), String> {
                 std::fs::remove_file(path).map_err(|error| error.to_string())?;
                 return Ok(());
             }
-            Ok(_) => return Err("invalid Vi preparation acknowledgement".into()),
+            Ok(_) => return Err("invalid VI preparation acknowledgement".into()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
         if began.elapsed() >= Duration::from_secs(60) {
-            return Err("Vi preparation window handoff was not acknowledged".into());
+            return Err("VI preparation window handoff was not acknowledged".into());
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -155,7 +155,7 @@ pub(crate) fn release_window() -> Result<(), String> {
     let root = PRESENTATION.load(Ordering::Acquire) as Hwnd;
     let mut windows = CLOAKED.lock().unwrap_or_else(|error| error.into_inner());
     if !owned_window(root) || !windows.contains(&(root as usize)) {
-        return Err("Vi title presentation window disappeared before handoff".into());
+        return Err("VI title presentation window disappeared before handoff".into());
     }
     for &window in windows.iter() {
         let hwnd = window as Hwnd;

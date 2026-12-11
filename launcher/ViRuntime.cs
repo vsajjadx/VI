@@ -140,13 +140,13 @@ internal sealed class ViOptionSpec
         Toggle("VI_FULLSCREEN","Borderless fullscreen","Display",true,false,"Native display mode."),
         new ViOptionSpec("VI_DLSS_PRESET","DLSS model","Display","default","default","Native NGX preset.","default","Default","k","K","j","J","m","M","l","L"),
         new ViOptionSpec("VI_MOUSE_CAPTURE","Input source","Input","auto","auto","Select native automatic input, mouse and keyboard, or controller.","auto","Auto","1","Mouse + keyboard","0","Controller"),
-        new ViOptionSpec("VI_WHEEL_MODE","Mouse wheel","Input","weapon","weapon","Vi scroll opens the weapon wheel; Native uses configured wheel bindings.","weapon","Vi weapon wheel","native","Native bindings"),
+        new ViOptionSpec("VI_WHEEL_MODE","Mouse wheel","Input","weapon","weapon","VI scroll opens the weapon wheel; Native uses configured wheel bindings.","weapon","VI weapon wheel","native","Native bindings"),
         new ViOptionSpec("VI_EXPOSURE","Exposure","Lighting","0.0","0.0","Adjusts display brightness in exposure stops. Change it live in F1.","-2.0","-2 EV","-1.5","-1.5 EV","-1.0","-1 EV","-0.75","-0.75 EV","-0.5","-0.5 EV","-0.25","-0.25 EV","0.0","Default","+0.25","+0.25 EV","+0.5","+0.5 EV","+0.75","+0.75 EV","+1.0","+1 EV","+1.5","+1.5 EV","+2.0","+2 EV","default","Game default"),
         new ViOptionSpec("VI_TEXTURE_DETAIL","Texture detail","Lighting","full","full","Native streamed texture detail.","full","Full","1 level down","One level down","2 levels down","Two levels down","default","Game default"),
         new ViOptionSpec("VI_REFLEX","NVIDIA Reflex","Performance","boost","on","Native NVIDIA latency mode.","off","Off","on","On","boost","Boost","default","Game default"),
         new ViOptionSpec("VI_MOUSE_CAMERA","Mouse camera","Compatibility","direct","direct","Native direct camera or right stick.","direct","Direct 1:1","stick","Right stick"),
         new ViOptionSpec("VI_MAP_MOUSE","World map mouse","Compatibility","default","default","Native map wheel zoom or normal pointer.","default","Pointer","wheel","Wheel zoom"),
-        new ViOptionSpec("VI_CONTROL_LAYOUT","Key bindings","Compatibility","vi","vi","Vi uses the controller diagram; F1 can edit both the active Vi and native layouts.","vi","Vi custom mapping","native","Native controls"),
+        new ViOptionSpec("VI_CONTROL_LAYOUT","Key bindings","Compatibility","vi","vi","VI uses the controller diagram; F1 can edit both the active VI and native layouts.","vi","VI custom mapping","native","Native controls"),
         new ViOptionSpec("VI_NATIVE_hud_placement","HUD placement","Restart rendering","default","default","Experimental radar placement on native ultrawide output. Applied on next launch; no in-game frame reset.","default","Game default","centered","centered","screen edges","screen edges"),
         new ViOptionSpec("VI_NATIVE_hud_scale","HUD scale","Restart rendering","default","default","Experimental radar size, anchored at the bottom left. Applied on next launch; no in-game frame reset.","default","Game default","50%","50%","75%","75%","100%","100%","125%","125%","150%","150%"),
         new ViOptionSpec("VI_NATIVE_nvapi_cvv","NVAPI CPU-Visible VRAM (CVV)","Restart rendering","default","default","Opt-in NVIDIA NVAPI CPU-visible VRAM for NVIDIA GPUs with Resizable BAR / expanded BAR1 (> 256 MiB) when D3D12 GPU_UPLOAD is unavailable (e.g. RTX 20 Turing or Windows 10 / pre-24H2 RTX 30/40/50). Off by default; takes effect on next start. Applied on next launch; no in-game frame reset.","default","Game default","off","off","on","on"),
@@ -403,7 +403,7 @@ internal static class ViNativeControls {
     }
     internal static bool Reserved(int key){return key<=0||key>255||new[]{0x70,0x71,0x72,0x74,0x75,0x76,0x77,0x78,0x79,0x7a}.Contains(key);}
     internal static void Bind(Dictionary<string,string> values,Row row,int? key){
-        if(key.HasValue&&Reserved(key.Value))throw new ArgumentException("Reserved Vi hotkey.");
+        if(key.HasValue&&Reserved(key.Value))throw new ArgumentException("Reserved VI hotkey.");
         foreach(string alias in row.Aliases)values.Remove(alias);
         values[row.Key]=key.HasValue?"0x"+key.Value.ToString("X2",CultureInfo.InvariantCulture):"none";
         values["profile"]="custom";
@@ -995,8 +995,8 @@ internal static class ViRuntime {
     private static void WithEngine(Action action){
         using(var m=new Mutex(false,ViRestart.LaunchMutex)){
             bool held;try{held=m.WaitOne(0);}catch(AbandonedMutexException){held=true;}
-            if(!held)throw new InvalidOperationException("Vi is already launching.");
-            try{if(AnyEngine())throw new InvalidOperationException("Close the current Vi instance first.");action();}
+            if(!held)throw new InvalidOperationException("VI is already launching.");
+            try{if(AnyEngine())throw new InvalidOperationException("Close the current VI instance first.");action();}
             finally{m.ReleaseMutex();}
         }
     }
@@ -1175,7 +1175,7 @@ internal static class ViRuntime {
     internal static void CheckOfflineEntries(IEnumerable<string> paths){
         var seen=new HashSet<string>(paths,StringComparer.OrdinalIgnoreCase);
         foreach(var path in RequiredOfflineFiles)
-            if(!seen.Contains(path))throw new IOException("Incomplete offline Vi package: "+path);
+            if(!seen.Contains(path))throw new IOException("Incomplete offline VI package: "+path);
     }
     private static HashSet<string> VerifyManifestFiles(string root, IEnumerable<Entry> entries)
     {
@@ -1187,7 +1187,7 @@ internal static class ViRuntime {
                 throw new IOException("Invalid package manifest path.");
             var file = LocalPath(Path.Combine(root, e.path.Replace('/', Path.DirectorySeparatorChar)));
             if (!File.Exists(file) || new FileInfo(file).Length != e.bytes || !String.Equals(Hash(file), e.sha256, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Vi package verification failed: " + e.path);
+                throw new IOException("VI package verification failed: " + e.path);
         }
         return seen;
     }
@@ -1197,9 +1197,9 @@ internal static class ViRuntime {
         package = LocalPath(package);
         string manifest = LocalPath(Path.Combine(package, "vi-package.json"));
         if (!File.Exists(manifest))
-            throw new FileNotFoundException("Install the official Vi 1.2.3.1 Full NVIDIA runtime in bin/runtimes/vi-1.2.3.1.", manifest);
+            throw new FileNotFoundException("Install the official VI 1.2.3.1 Full NVIDIA runtime in bin/runtimes/vi-1.2.3.1.", manifest);
         if (!String.Equals(Hash(manifest), LegacyManifestSha256, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("The Vi 1.2.3.1 runtime manifest does not match the official Full NVIDIA release.");
+            throw new IOException("The VI 1.2.3.1 runtime manifest does not match the official Full NVIDIA release.");
         var entries = new JavaScriptSerializer().Deserialize<Entry[]>(File.ReadAllText(manifest));
         var verified = VerifyManifestFiles(package, entries.Where(e => e.path.StartsWith("bin/", StringComparison.Ordinal) || e.path == "LICENSE.txt"));
         var folders = new Stack<string>();
@@ -1214,7 +1214,7 @@ internal static class ViRuntime {
                 {
                     string relative = full.Substring(package.Length + 1).Replace(Path.DirectorySeparatorChar, '/');
                     if (!verified.Contains(relative))
-                        throw new IOException("Unexpected file in the Vi 1.2.3.1 runtime: " + relative);
+                        throw new IOException("Unexpected file in the VI 1.2.3.1 runtime: " + relative);
                 }
             }
         }
@@ -1224,7 +1224,7 @@ internal static class ViRuntime {
     {
         string path = LocalPath(Path.Combine(Root, "vi-package.json"));
         var entries = new JavaScriptSerializer().Deserialize<Entry[]>(File.ReadAllText(path));
-        if (entries == null) throw new IOException("Incomplete Vi manifest.");
+        if (entries == null) throw new IOException("Incomplete VI manifest.");
         return entries;
     }
 
@@ -1246,22 +1246,22 @@ internal static class ViRuntime {
     }
 
     private static Entry[] CheckPackage(Action<string> report){
-        if(report!=null)report("Verifying complete offline Vi package.");
+        if(report!=null)report("Verifying complete offline VI package.");
         var currentEntries = ReadPackageManifest().Where(e => e.path == null ||
             !e.path.StartsWith("bin/runtimes/", StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (!NativeV2&&currentEntries.Length < (NativeMode ? 180 : 265)) throw new IOException("Incomplete Vi manifest.");
+        if (!NativeV2&&currentEntries.Length < (NativeMode ? 180 : 265)) throw new IOException("Incomplete VI manifest.");
         var seen = VerifyManifestFiles(Root, currentEntries);
         CheckOfflineEntries(seen);
         if(NativeMode){
             int shaderCount=NativeV2?NativePackage.Value.shader_replacement_assets:156;
             if(shaderCount<=0||seen.Count(x=>x.StartsWith("bin/shader-replace/",StringComparison.OrdinalIgnoreCase))!=shaderCount)
-                throw new IOException("Incomplete Vi shader inventory.");
+                throw new IOException("Incomplete VI shader inventory.");
             if(NativeV2&&!seen.Contains("VI-Native.json"))
-                throw new IOException("Missing verified Vi native runtime metadata.");
+                throw new IOException("Missing verified VI native runtime metadata.");
             foreach(string name in new[]{"sl.common.dll","sl.dlss.dll","sl.dlss_g.dll","sl.interposer.dll","sl.pcl.dll","sl.reflex.dll","nvngx_dlss.dll","nvngx_dlssg.dll"})
-                if(!seen.Contains("bin/streamline/"+name))throw new IOException("Missing Vi Streamline dependency: "+name);
+                if(!seen.Contains("bin/streamline/"+name))throw new IOException("Missing VI Streamline dependency: "+name);
             if(!seen.Contains("bin/bindings.ini")||!ViCompatibility.HasAttribution(seen))
-                throw new IOException("Incomplete Vi controls or attribution.");
+                throw new IOException("Incomplete VI controls or attribution.");
         }
         if(report!=null)report("Offline dependencies verified: DirectX, FSR, DLSS, SDL and Visual C++ runtimes.");
         return currentEntries;
@@ -1276,11 +1276,11 @@ internal static class ViRuntime {
             if(line=="VI_TITLE_STARTED")started=true;
             if(line.StartsWith("VI_STARTUP_READY ",StringComparison.Ordinal)&&line.Contains("pending=0"))ready=true;
             if(line=="VI_PRESTART_UI_ACKNOWLEDGED")acknowledged=true;
-            if(line.StartsWith("Error:")||line.StartsWith("Vi exit:"))failure=line;
+            if(line.StartsWith("Error:")||line.StartsWith("VI exit:",StringComparison.OrdinalIgnoreCase))failure=line;
             if(progress!=null&&(line.StartsWith("VI_PRESTART_")||line.StartsWith("VI_STARTUP_")||line=="VI_TITLE_STARTED"))progress(line);
             if(!only&&line=="VI_PRESTART_RELEASE"){
                 if(!gate.Prepared()||!ready||!started||handedOff||progress==null)
-                    throw new IOException("Incomplete Vi preparation. "+gate.Summary);
+                    throw new IOException("Incomplete VI preparation. "+gate.Summary);
                 progress(ViLaunchHandoff.Marker);
                 ViLaunchHandoff.PublishAcknowledgement(ack);
                 handedOff=true;
@@ -1304,7 +1304,7 @@ internal static class ViRuntime {
                     if(only&&gate.Accepted(p.ExitCode))return;
                     if (gate.BlockedByWindows)
                         throw new IOException("Windows blocked access to a file during game startup (error 225). See the blocked path in the log.\nLog: " + log);
-                    throw new InvalidOperationException("Vi preparation did not complete successfully. "+gate.Summary+" "+failure+"\nLog: "+log);
+                    throw new InvalidOperationException("VI preparation did not complete successfully. "+gate.Summary+" "+failure+"\nLog: "+log);
                 }
                 Thread.Sleep(150);
             }
@@ -1443,7 +1443,7 @@ internal static class ViRuntime {
     }
     internal static Dictionary<string,string> NativeIniValues(ViSettings s,string gpu){
         string backend=Backend(s);
-        if(backend=="dittosr")throw new NotSupportedException("Vi does not provide DittoSR; select DLSS or FSR.");
+        if(backend=="dittosr")throw new NotSupportedException("VI does not provide DittoSR; select DLSS or FSR.");
         string generator=NativeGenerator(s.FramegenType,gpu);
         string prompts=s.AdvancedOptions["VI_PROMPTS"];
         bool lemon=generator=="lemon";
@@ -1510,7 +1510,7 @@ internal static class ViRuntime {
     }
 
     internal static string NativeBindingText(ViSettings s){
-        var b=new StringBuilder("# Vi launcher bindings for the Vi engine.\r\n");
+        var b=new StringBuilder("# VI launcher bindings for the VI engine.\r\n");
         string[][] names={
             new[]{"A","A"},new[]{"B","B"},new[]{"X","X"},new[]{"Y","Y"},
             new[]{"LB","LB"},new[]{"RB","RB"},new[]{"LT","LT"},new[]{"RT","RT"},
@@ -1674,7 +1674,7 @@ internal static class ViRuntime {
         env["VI_RESOLUTION"]=Resolution(s.Resolution);
         // Editable native settings are synchronized to settings.ini, not
         // fixed by environment variables. F1/F2 therefore work live.
-        if(Backend(s)=="dittosr")throw new NotSupportedException("Vi does not provide DittoSR; select DLSS or FSR.");
+        if(Backend(s)=="dittosr")throw new NotSupportedException("VI does not provide DittoSR; select DLSS or FSR.");
         env["VI_PRESTART"]="1";
         env["VI_LIVE_FILE"]=PanelFile;
         env["VI_PERF_OVERLAY"]=s.AdvancedOptions["VI_PERF_SIZE"]=="2"?"full":s.FpsHud?"mini":"0";
@@ -1709,7 +1709,7 @@ internal static class ViRuntime {
     }
     private static void LaunchOfficialNative(ViSettings s,Action<string> progress,bool only){
         if(only)throw new NotSupportedException(NativeEngineName+" does not expose VI's preparation-only protocol. Its own full pipeline warmup runs during Play.");
-        if(NativeMode&&Resolution(s.Resolution)!="1920x1080")throw new NotSupportedException("This audited local Vi build currently supports 1920x1080.");
+        if(NativeMode&&Resolution(s.Resolution)!="1920x1080")throw new NotSupportedException("This audited local VI build currently supports 1920x1080.");
         CheckPackage(progress);
         Sync(s);
         var cache=NativeCache(s);
@@ -1731,7 +1731,7 @@ internal static class ViRuntime {
         ViCompatibility.PrepareLegacyEnvironment(start,Root);
         start.FileName=Path.Combine(Root,"bin","VI-Runner.exe");
         start.Arguments=String.Join(" ",new[]{EnginePath,log}.Concat(args).Select(Quote));
-        if(progress!=null)progress("Starting "+NativeEngineName+". Native pipeline warmup; Vi preparation-only is unavailable.");
+        if(progress!=null)progress("Starting "+NativeEngineName+". Native pipeline warmup; VI preparation-only is unavailable.");
         using(var runner=Process.Start(start)){
             if(runner==null)throw new IOException("Official engine runner did not start.");
             var timer=Stopwatch.StartNew();
@@ -1753,7 +1753,7 @@ internal static class ViRuntime {
         }
     }
     private static void LaunchNativePrepared(ViSettings s,Action<string> progress,bool only){
-        if(!NativeV2&&Resolution(s.Resolution)!="1920x1080")throw new NotSupportedException("This audited local Vi build currently supports 1920x1080.");
+        if(!NativeV2&&Resolution(s.Resolution)!="1920x1080")throw new NotSupportedException("This audited local VI build currently supports 1920x1080.");
         var launchTimer=Stopwatch.StartNew();
         var verifiedPackage=CheckPackage(progress);
         long packageMs=launchTimer.ElapsedMilliseconds;
@@ -1809,7 +1809,7 @@ internal static class ViRuntime {
             start.EnvironmentVariables["VI_LAUNCH_TIMING"]=String.Format(CultureInfo.InvariantCulture,
                 "package_ms={0} setup_ms={1}",packageMs,launchTimer.ElapsedMilliseconds);
             using(var runner=Process.Start(start)){
-                if(runner==null)throw new IOException("Vi runner did not start.");
+                if(runner==null)throw new IOException("VI runner did not start.");
                 WaitForPreparation(runner,log,progress,only,ack);
             }
         }finally{
@@ -1871,7 +1871,7 @@ internal static class ViRuntime {
     {
         string game = Game(s);
         string package = Path.Combine(Root, "bin", "runtimes", "vi-" + LegacyRuntime);
-        if (progress != null) progress("Verifying Vi 1.2.3.1 Full NVIDIA.");
+        if (progress != null) progress("Verifying VI 1.2.3.1 Full NVIDIA.");
         CheckLegacyRuntime(package);
         CheckPackage(null);
         string cache = LegacyCache();
@@ -1895,10 +1895,10 @@ internal static class ViRuntime {
                 {"VI_FRAMEGEN", "0"}, {"VI_FPS_HUD", "1"}
             });
             var start = LegacyStartInfo(package, game, data, log, ack, s.Fps, s.AdvancedOptions["VI_NO_TEARING"] == "1");
-            if (progress != null) progress("Preparing Vi 1.2.3.1 startup pipelines. Series S, separate shader cache.");
+            if (progress != null) progress("Preparing VI 1.2.3.1 startup pipelines. Series S, separate shader cache.");
             using (var runner = Process.Start(start))
             {
-                if (runner == null) throw new IOException("Vi runner did not start.");
+                if (runner == null) throw new IOException("VI runner did not start.");
                 WaitForPreparation(runner, log, progress, only, ack);
             }
         }
@@ -2124,7 +2124,7 @@ internal static class ViCacheReuse {
         string temp=Path.Combine(Path.GetDirectoryName(destination),".vi-"+Guid.NewGuid().ToString("N").Substring(0,12)+".tmp");
         try{
             File.Copy(source,temp,false);
-            if(new FileInfo(temp).Length!=new FileInfo(source).Length)throw new IOException("Incomplete Vi cache copy.");
+            if(new FileInfo(temp).Length!=new FileInfo(source).Length)throw new IOException("Incomplete VI cache copy.");
             try{File.Move(temp,destination);return true;}
             catch(IOException){if(File.Exists(destination))return false;throw;}
         }finally{if(File.Exists(temp))File.Delete(temp);}
@@ -2143,9 +2143,9 @@ internal static class ViCacheReuse {
             bool first=false,second=false;
             try{
                 first=CopyNew(Path.Combine(from,Recipes),dstRecipes);
-                if(!first)throw new IOException("Vi catalog destination changed.");
+                if(!first)throw new IOException("VI catalog destination changed.");
                 second=CopyNew(Path.Combine(from,Shaders),dstShaders);
-                if(!second)throw new IOException("Vi catalog destination changed.");
+                if(!second)throw new IOException("VI catalog destination changed.");
                 result.Books=2;
             }catch{
                 if(first&&File.Exists(dstRecipes))File.Delete(dstRecipes);

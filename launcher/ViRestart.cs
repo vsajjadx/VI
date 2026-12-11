@@ -37,10 +37,10 @@ internal sealed class ViRestart
     {
         string full = Path.GetFullPath(path);
         if (!Path.IsPathRooted(path) || full.StartsWith(@"\\", StringComparison.Ordinal))
-            throw new IOException("Vi restart requires the local installation.");
+            throw new IOException("VI restart requires the local installation.");
         for (string at = full; !String.IsNullOrEmpty(at); at = Path.GetDirectoryName(at))
             if ((File.Exists(at) || Directory.Exists(at)) && (File.GetAttributes(at) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("Vi restart cannot use redirected storage: " + at);
+                throw new IOException("VI restart cannot use redirected storage: " + at);
         return full;
     }
 
@@ -50,14 +50,14 @@ internal sealed class ViRestart
         string root = Path.GetDirectoryName(bin);
         if (root == null || !SamePath(runner, Path.Combine(root, "bin", "VI-Runner.exe")) ||
             !SamePath(LocalPath(engine), Path.Combine(bin, "VI-Engine.exe")))
-            throw new IOException("Vi restart requires the Current Vi engine and runner.");
+            throw new IOException("VI restart requires the Current VI engine and runner.");
         string fullLog = LocalPath(log);
         string fullAck = LocalPath(ack);
         if (!SamePath(Path.GetDirectoryName(fullLog), Path.Combine(root, "logs")) ||
             !Regex.IsMatch(Path.GetFileName(fullLog), @"\Avi-play-\d{8}-\d{9}\.log\z", RegexOptions.CultureInvariant) ||
             !fullAck.StartsWith(fullLog + ".", StringComparison.OrdinalIgnoreCase) ||
             !Regex.IsMatch(fullAck.Substring(fullLog.Length + 1), @"\A[0-9a-f]{32}\.ack\z", RegexOptions.CultureInvariant))
-            throw new IOException("Invalid Vi restart acknowledgement path.");
+            throw new IOException("Invalid VI restart acknowledgement path.");
         return LocalPath(Path.Combine(root, "GTA-VI.exe"));
     }
 
@@ -74,7 +74,7 @@ internal sealed class ViRestart
         using (var executable = File.OpenRead(launcher))
         {
             if (!MatchesLauncherHash(executable, launcherHash))
-                throw new IOException("Vi restart launcher no longer matches the verified package.");
+                throw new IOException("VI restart launcher no longer matches the verified package.");
             File.Delete(ack);
             var start = new ProcessStartInfo(launcher)
             {
@@ -87,7 +87,7 @@ internal sealed class ViRestart
                 env.Remove(key);
             using (var current = Process.GetCurrentProcess()) env[PriorRunner] = current.Id.ToString();
             using (var next = Process.Start(start))
-                if (next == null) throw new IOException("The Vi launcher could not restart.");
+                if (next == null) throw new IOException("The VI launcher could not restart.");
         }
     }
 
@@ -97,13 +97,13 @@ internal sealed class ViRestart
         if (value == null) return;
         Environment.SetEnvironmentVariable(PriorRunner, null);
         int pid;
-        if (!Int32.TryParse(value, out pid) || pid <= 0) throw new IOException("Invalid Vi restart runner.");
+        if (!Int32.TryParse(value, out pid) || pid <= 0) throw new IOException("Invalid VI restart runner.");
         try
         {
             using (var runner = Process.GetProcessById(pid))
             {
                 if (!runner.HasExited && SamePath(runner.MainModule.FileName, Path.Combine(root, "bin", "VI-Runner.exe")) &&
-                    !runner.WaitForExit(5000)) throw new IOException("The previous Vi runner is still closing.");
+                    !runner.WaitForExit(5000)) throw new IOException("The previous VI runner is still closing.");
             }
         }
         catch (ArgumentException) { } // The runner already exited.
@@ -113,7 +113,7 @@ internal sealed class ViRestart
         {
             try
             {
-                if (!launch.WaitOne(5000)) throw new IOException("The previous Vi startup is still closing.");
+                if (!launch.WaitOne(5000)) throw new IOException("The previous VI startup is still closing.");
             }
             catch (AbandonedMutexException) { } // The lock was acquired as the old launcher exited.
             launch.ReleaseMutex();
