@@ -1044,7 +1044,7 @@ plain! {
     GRAPHICS_CONSTANT graphics_constant = state::graphics_constant, (slot: u32, value: u32, offset: u32);
     COMPUTE_VIEW compute_view = state::compute_view, (slot: u32, address: u64);
     GRAPHICS_VIEW graphics_view = state::graphics_view, (slot: u32, address: u64);
-    SET_PIPELINE set_pipeline = super::set_pipeline, (pipeline: This);
+    SET_PIPELINE record_pipeline = super::set_pipeline, (pipeline: This);
     DRAW draw = state::draw, (vertices: u32, instances: u32, first: u32, first_instance: u32);
     DRAW_INDEXED draw_indexed = state::draw_indexed, (indices: u32, instances: u32, first: u32, base: i32, first_instance: u32);
     DISPATCH dispatch = state::dispatch, (x: u32, y: u32, z: u32);
@@ -1145,10 +1145,21 @@ extern "system" fn list_reset(this: This, allocator: This, pipeline: This) -> HR
     // SAFETY: the title passes one of our lists.
     let kind = unsafe { (*this.cast::<List>()).kind };
     front(this).begin(kind, pipeline);
+    crate::pipeline::anticipate_bind(pipeline);
     S_OK
 }
 extern "system" fn list_reset_x(this: This, allocator: This, pipeline: This, _flags: u32) -> HRESULT {
     list_reset(this, allocator, pipeline)
+}
+
+extern "system" fn set_pipeline(this: This, pipeline: This) {
+    let front = front(this);
+    if front.closed || front.recording.is_none() {
+        return;
+    }
+    // Queue the host pipeline before handing the bind's chunk to the translator.
+    crate::pipeline::anticipate_bind(pipeline);
+    record_pipeline(this, pipeline);
 }
 
 /// A block handed out by [`allocate_upload`]: ours until the list of ours
@@ -1851,14 +1862,14 @@ mod upload_tests {
 
         let mut list = closed_list();
         let this: This = (&*list as *const List).cast();
-        // Closed list must not retain.
-        list.thin.retain(dummy);
+        // A closed list neither inspects the pipeline nor retains it.
+        super::set_pipeline(this, dummy);
         assert!(list.thin.refs.is_empty());
 
         // Begin a recording and bind `dummy` as pipeline.
         list.thin.begin(0, dummy);
         // Repeated consecutive bind is deduplicated (still 1 retained ref).
-        super::set_pipeline(this, dummy);
+        super::record_pipeline(this, dummy);
         assert_eq!(list.thin.refs.len(), 1);
 
         // Simulate title releasing its own reference while the deferred recording is still live!

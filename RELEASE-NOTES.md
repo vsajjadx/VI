@@ -1,4 +1,4 @@
-# VI 1.2.7.1-local.4
+# VI 1.2.7.1-local.5
 
 Local Windows build of VI using VODKA 0.5.5 ([upstream engine](https://github.com/skuza-oss/vodka/releases/tag/v0.5.5)).
 
@@ -14,3 +14,5 @@ The exact engine revision, launcher revision and binary checksums are recorded i
 - Transfers foreground permission to the verified running VI engine before the preparation window dismisses.
 
 - Use matching source texels for eligible loaded texture reads, shed late Lemon interpolation, and measure title presentation gaps during transitions.
+
+- Queue exact graphics pipelines at creation and at deferred-list recording, with bounded background work, exact output and priority for on-demand compiles.

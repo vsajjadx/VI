@@ -59,6 +59,7 @@ pub(crate) struct Pending {
     transient_layout: AtomicBool,
     /// First gameplay use that found this job pending, in host microseconds.
     gameplay_requested_us: AtomicU64,
+    title_created_us: AtomicU64,
     /// What identifies it across runs (shader containers and state).
     key: String,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
@@ -108,6 +109,7 @@ impl Pending {
             preparing: Mutex::new(Preparing::default()),
             transient_layout: AtomicBool::new(false),
             gameplay_requested_us: AtomicU64::new(u64::MAX),
+            title_created_us: AtomicU64::new(u64::MAX),
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -131,6 +133,7 @@ impl Pending {
             preparing: Mutex::new(Preparing::default()),
             transient_layout: AtomicBool::new(false),
             gameplay_requested_us: AtomicU64::new(u64::MAX),
+            title_created_us: AtomicU64::new(u64::MAX),
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -828,6 +831,8 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         let rts = p
             .graphics_state()
             .map_or(0, |g| g.targets.NumRenderTargets);
+        let wait_started_us = crate::host::now_us().saturating_sub(waited.as_micros() as u64);
+        let created_to_wait_us = wait_started_us.checked_sub(p.title_created_us.load(Ordering::Relaxed));
         tracing::info!(
             ms = waited.as_millis() as u64,
             key = %p.key,
@@ -839,6 +844,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
             transient_layout,
             world_ready,
             frame,
+            created_to_wait_us,
             being_made = waiting(),
             "pipeline: stall on draw/dispatch"
         );
@@ -1245,14 +1251,19 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     }
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
+    let first_title_creation = p.title_created_us
+        .compare_exchange(u64::MAX, crate::host::now_us(), Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok();
     let warm = super::warm::active();
-    if !warm && !lazy_pipelines() {
-        queue(&p);
-    } else if warm && super::required::wanted(p.key()) {
-        if crate::startup::active() {
+    let lazy = lazy_pipelines();
+    let learned = warm && super::required::wanted(p.key());
+    let playing = crate::startup::handed_off();
+    if playing && learned {
+        prefetch(&p);
+    } else {
+        let anticipated = playing && !lazy && first_title_creation && anticipate_creation(&p);
+        if !anticipated && ((!warm && !lazy) || (learned && crate::startup::active())) {
             queue(&p);
-        } else if crate::startup::handed_off() {
-            prefetch(&p);
         }
     }
     p
@@ -1982,11 +1993,24 @@ impl Queue {
             || p.made.get().is_some()
             || p.requested_for_use()
             || p.queue_state.load(Ordering::Relaxed) > QUEUED
-            || p.anticipated.swap(true, Ordering::Relaxed)
         {
             return None;
         }
+        p.anticipated.store(true, Ordering::Relaxed);
         self.push(p, ANTICIPATED)
+    }
+
+    /// Let a new graphics PSO become resident before its first bind.
+    /// Actual binds and demands still go ahead of these predictions.
+    fn anticipate_creation(&mut self, p: &Arc<Pending>) -> Option<bool> {
+        if self.queued.len() >= MAX_ANTICIPATED || p.computes()
+            || p.made.get().is_some() || p.requested_for_use()
+            || p.queue_state.load(Ordering::Relaxed) != NOT_QUEUED
+        {
+            return None;
+        }
+        p.anticipated.store(true, Ordering::Relaxed);
+        self.push(p, QUEUED)
     }
 
     /// Queues a pipeline, or puts a queued one among those asked for.
@@ -2066,13 +2090,29 @@ static OPTIONAL_SLOT_AVAILABLE: Condvar = Condvar::new();
 /// Only actual draws and dispatches can use the reserved request capacity.
 pub(crate) fn anticipate(p: &Arc<Pending>) {
     if !crate::startup::handed_off() || bulk_building() || p.made.get().is_some() || p.requested_for_use()
-        || p.anticipated.load(Ordering::Relaxed)
+        || p.queue_state.load(Ordering::Relaxed) > QUEUED
         || p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() || !workers()
     {
         return;
     }
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     notify_queued(queue.anticipate(p));
+}
+
+fn anticipate_creation(p: &Arc<Pending>) -> bool {
+    if p.computes() || p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() || !workers() {
+        return false;
+    }
+    let change = {
+        let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let change = queue.anticipate_creation(p);
+        notify_queued(change);
+        change
+    };
+    if change.is_some() {
+        tracing::debug!(key = %p.key, "Vi queues a graphics PSO at its first title creation");
+    }
+    change.is_some()
 }
 
 fn notify_queued(change: Option<bool>) {
@@ -2242,6 +2282,36 @@ fn next(worker: usize, steady: usize, background_slots: usize) -> Option<(Arc<Pe
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn new_graphics_pipeline_can_start_at_creation_without_a_learned_key() {
+        let fresh = Arc::new(Pending::new(Vec::new(), None));
+        let bound = Arc::new(Pending::new(Vec::new(), None));
+        let mut queue = Queue::new();
+        assert_eq!(queue.anticipate_creation(&fresh), Some(true));
+        assert_eq!(queue.anticipate_creation(&fresh), None);
+        assert!(fresh.anticipated.load(Ordering::Relaxed));
+        assert!(queue.pop(false).is_none());
+        assert_eq!(queue.anticipate(&bound), Some(true));
+        assert!(Arc::ptr_eq(&queue.pop(true).unwrap(), &bound));
+        assert!(Arc::ptr_eq(&queue.pop(true).unwrap(), &fresh));
+    }
+
+    #[test]
+    fn creation_speculation_is_bounded_and_binding_promotes_it() {
+        let mut queue = Queue::new();
+        let jobs: Vec<_> = (0..=MAX_ANTICIPATED)
+            .map(|_| Arc::new(Pending::new(Vec::new(), None)))
+            .collect();
+        for job in &jobs[..MAX_ANTICIPATED] {
+            assert_eq!(queue.anticipate_creation(job), Some(true));
+        }
+        assert_eq!(queue.anticipate_creation(&jobs[MAX_ANTICIPATED]), None);
+        assert_eq!(queue.anticipate(&jobs[MAX_ANTICIPATED - 1]), Some(false));
+        assert!(Arc::ptr_eq(&queue.pop(true).unwrap(), &jobs[MAX_ANTICIPATED - 1]));
+        assert_eq!(queue.push(&jobs[MAX_ANTICIPATED], REQUESTED), Some(true));
+        assert!(Arc::ptr_eq(&queue.pop(false).unwrap(), &jobs[MAX_ANTICIPATED]));
+    }
 
     #[test]
     fn fresh_and_cached_binds_share_prediction_and_can_be_promoted() {

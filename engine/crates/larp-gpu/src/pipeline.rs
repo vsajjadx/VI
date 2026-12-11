@@ -656,12 +656,27 @@ struct Pipeline {
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
 
+impl Pipeline {
+    fn anticipate(&self) {
+        if !self.builder {
+            make::anticipate(&self.host);
+        }
+    }
+}
+
 /// Stage names, in description order.
 const GRAPHICS_STAGES: [&str; 5] = ["vertex", "pixel", "domain", "hull", "geometry"];
 
 fn pipeline<'a>(this: This) -> &'a Pipeline {
     // SAFETY: the title passes one of our pipelines.
     unsafe { &*this.cast::<Pipeline>() }
+}
+
+/// Starts prefetch at a deferred list's front without marking its first translated bind.
+pub(crate) fn anticipate_bind(this: This) {
+    if !this.is_null() {
+        pipeline(this).anticipate();
+    }
 }
 
 /// List method: logs each pipeline's shaders the first time a list binds
@@ -671,9 +686,7 @@ pub(crate) fn bound(this: This) {
         return;
     }
     let p = pipeline(this);
-    if !p.builder {
-        make::anticipate(&p.host);
-    }
+    p.anticipate();
     if p.bound.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
