@@ -912,7 +912,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
 }
 
 fn learn_required_wait(p: &Pending, elapsed: Duration, frame: u64) {
-    if elapsed < Duration::from_millis(8) || p.base.is_some() || !crate::startup::handed_off()
+    if elapsed < Duration::from_millis(8) || p.base.is_some() || p.computes() || !crate::startup::handed_off()
         || !p.made.get().is_some_and(Option::is_some)
     {
         return;
@@ -926,7 +926,7 @@ fn learn_required_wait(p: &Pending, elapsed: Duration, frame: u64) {
 /// A bounded gameplay caller may have already moved on when the worker finishes.
 fn learn_gameplay_completion(p: &Pending) {
     let requested = p.gameplay_requested_us.load(Ordering::Relaxed);
-    if requested == u64::MAX || p.base.is_some() || !p.made.get().is_some_and(Option::is_some) {
+    if requested == u64::MAX || p.base.is_some() || p.computes() || !p.made.get().is_some_and(Option::is_some) {
         return;
     }
     let ms = crate::host::now_us().saturating_sub(requested) / 1000;
@@ -1267,7 +1267,7 @@ fn startup_retention(p: &Pending, warm: bool, learned: bool) -> Option<u8> {
 
 /// Hands `p` to the workers unless it is queued or made, or one of its
 /// shaders is skipped (`LARP_SKIP_PIPELINES`).
-fn queue(p: &Arc<Pending>) {
+fn queue(p: &Arc<Pending>, retain_recorded: bool) {
     if crate::startup::active()
         && (p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some())
     {
@@ -1275,7 +1275,11 @@ fn queue(p: &Arc<Pending>) {
         std::process::exit(1);
     }
     let retention = if crate::startup::active() {
-        startup_retention(p, super::warm::active(), super::required::wanted(p.key()))
+        let learned = super::required::wanted(p.key());
+        if learned && p.computes() {
+            super::required::forget_compute(p.key());
+        }
+        startup_retention(p, super::warm::active(), learned || retain_recorded)
     } else {
         None
     };
@@ -1330,7 +1334,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     } else {
         let anticipated = playing && !lazy && first_title_creation && anticipate_creation(&p);
         if !anticipated && ((!warm && !lazy) || (learned && crate::startup::active())) {
-            queue(&p);
+            queue(&p, false);
         }
     }
     p
@@ -1343,27 +1347,38 @@ fn prefetch(p: &Arc<Pending>) {
     }
 }
 
-fn queue_warm_hints(scores: &super::required::Scores) -> usize {
-    let Some(mut catalog) = super::warm::take_prefetch_catalog() else { return 0 };
+fn queue_warm_hints(scores: &super::required::Scores) -> (usize, usize) {
+    let Some(mut catalog) = super::warm::take_prefetch_catalog() else { return (0, 0) };
     let mesh = std::mem::take(&mut catalog.mesh);
     super::required::set_mesh_hints(&mesh);
     let exact = super::required::ranked(scores);
     let compute = catalog.compute_keys();
+    let quad_bases = std::mem::take(&mut catalog.quad_bases);
     let mut queued = HashSet::new();
-    for key in exact.iter().copied().chain(mesh.all_keys().chain(&compute).map(String::as_str)) {
+    let mut variants = 0;
+    let other = mesh.all_keys().chain(&quad_bases).chain(&compute).map(String::as_str);
+    for key in exact.iter().copied().chain(other) {
+        // pending() consumes the recipe, even if a learned key also appears
+        // in the recorded mask or mesh set. Keep both PSOs on the first hit.
         if let Some(pending) = catalog.pending(key) {
             let p = shared(pending);
-            queue(&p);
+            let recorded = quad_bases.contains(key) && p.graphics.is_some();
+            queue(&p, recorded);
+            if recorded && !super::replacement_without_quad(&p.shaders) {
+                queue(&shared(Pending::quad_of(&p)), true);
+                variants += 1;
+            }
             queued.insert(key);
         }
     }
     tracing::info!(exact = exact.iter().filter(|key| queued.contains(**key)).count(),
+        recorded_quad_variants = variants,
         compute = compute.iter().filter(|key| queued.contains(key.as_str())).count(),
         mesh_siblings = mesh.keys.iter().filter(|key| queued.contains(key.as_str())).count(),
         mesh_srgb_d16 = mesh.srgb_d16.iter().filter(|key| queued.contains(key.as_str())).count(),
         mesh_families = mesh.families,
         "VI startup retains learned PSOs from the verified warm catalog");
-    queued.len()
+    (queued.len(), variants)
 }
 
 /// Queues every pipeline the list of earlier runs names
@@ -1392,8 +1407,8 @@ fn listed() {
             super::required::begin(path, previous.as_deref())
         });
         if super::warm::select(&scores) {
-            let queued = queue_warm_hints(&scores);
-            println!("VI_PRESTART_BEGIN recipes={queued} variants=0 unique={queued}");
+            let (queued, variants) = queue_warm_hints(&scores);
+            println!("VI_PRESTART_BEGIN recipes={queued} variants={variants} unique={}", queued + variants);
             LISTED_QUEUED.store(true, Ordering::Release);
             return;
         }
@@ -1407,7 +1422,7 @@ fn listed() {
         if !managed {
             super::manifest::load();
         }
-        let (list, containers, with_variant) = if managed {
+        let (list, containers, quads) = if managed {
             match super::created::checked_catalog() {
                 Ok(catalog) => catalog,
                 Err(error) => {
@@ -1416,8 +1431,10 @@ fn listed() {
                 }
             }
         } else {
-            (super::created::list(), super::created::containers(), super::created::quads())
+            let quads = super::created::RecordedQuads { all: super::created::quads(), ..Default::default() };
+            (super::created::list(), super::created::containers(), quads)
         };
+        let with_variant = quads.all;
         if managed && (list.is_empty()
             || std::env::var_os("LARP_DISCOVERY_ONLY").is_some_and(|value| value == "1"))
         {
@@ -1460,13 +1477,14 @@ fn listed() {
                 println!("Error: VI startup catalog variant has no graphics pipeline: {}", p.key());
                 std::process::exit(1);
             }
-            queue(&p);
+            let retain_pair = recorded && quads.retained.contains(p.key());
+            queue(&p, retain_pair);
             queued += 1;
             if recorded || predicted {
                 if super::replacement_without_quad(&p.shaders) {
                     replacements_without_quad += 1;
                 } else {
-                    queue(&shared(Pending::quad_of(&p)));
+                    queue(&shared(Pending::quad_of(&p)), retain_pair);
                     variants += 1;
                 }
             }

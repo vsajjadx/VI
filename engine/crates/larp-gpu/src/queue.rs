@@ -69,8 +69,8 @@ static TRANSLATING: AtomicU64 = AtomicU64::new(0);
 static FIRST_PAUSE: AtomicU64 = AtomicU64::new(u64::MAX);
 static SKIPPED_BOUNDARY: AtomicBool = AtomicBool::new(false);
 static INCOMPLETE_DISPLAY: AtomicBool = AtomicBool::new(false);
-static COMPLETION: (std::sync::Mutex<()>, std::sync::Condvar) =
-    (std::sync::Mutex::new(()), std::sync::Condvar::new());
+type Progress = (std::sync::Mutex<u64>, std::sync::Condvar);
+static COMPLETION: Progress = (std::sync::Mutex::new(0), std::sync::Condvar::new());
 
 pub(crate) fn translating() -> bool {
     TRANSLATING.load(Ordering::Acquire) != 0
@@ -80,10 +80,8 @@ struct Translation(crate::list::Deferred);
 
 impl Drop for Translation {
     fn drop(&mut self) {
-        if TRANSLATING.fetch_sub(1, Ordering::AcqRel) == 1 {
-            let _guard = lock(&COMPLETION.0);
-            COMPLETION.1.notify_all();
-        }
+        TRANSLATING.fetch_sub(1, Ordering::AcqRel);
+        signal_progress(&COMPLETION);
     }
 }
 
@@ -148,18 +146,18 @@ fn resolve_translations() {
     }
 }
 
-/// Never hold a table shard or RELEASING while waiting for recording.
-pub(crate) fn wait_for_back_lists(reason: &'static str) {
-    if !translating() {
-        return;
-    }
-    let began = std::time::Instant::now();
-    let guard = lock(&COMPLETION.0);
-    drop(COMPLETION.1.wait_while(guard, |_| translating()).unwrap_or_else(|e| e.into_inner()));
-    let waited_us = began.elapsed().as_micros() as u64;
-    if waited_us >= 8_000 {
-        tracing::warn!(target: "larp_gpu::frame", waited_us, reason, "VI required output still pending at resource reuse");
-    }
+fn signal_progress(progress: &Progress) {
+    let mut epoch = lock(&progress.0);
+    *epoch = epoch.wrapping_add(1);
+    progress.1.notify_all();
+}
+
+/// Capture the epoch while RELEASING still pins the queued translations.
+/// Never sleep with a table shard or the release lock held. An unrelated
+/// new submission can keep TRANSLATING unchanged across this notification.
+fn wait_for_progress(progress: &Progress, before: u64) {
+    let guard = lock(&progress.0);
+    drop(progress.1.wait_while(guard, |epoch| *epoch == before).unwrap_or_else(|e| e.into_inner()));
 }
 
 /// Called in submission order when a submitted list omitted a transient
@@ -223,7 +221,9 @@ fn drain_for_display() -> bool {
     // takes RELEASING, so it must run after any such pass.
     while translating() {
         let one = releasing(Releaser::Present);
-        resolve_translations();
+        // Also send any now-ready prefix. Otherwise a detached Run from
+        // the old heap could appear to need a newer, independent recording.
+        drain_held(false);
         if !translating() {
             break;
         }
@@ -233,9 +233,16 @@ fn drain_for_display() -> bool {
             let held = lock(unsafe { &(*(q as *const Queue)).held });
             safe_to_flip_again(&held)
         }) {
-            // The helper needs RELEASING to detach completed recordings.
+            let before = *lock(&COMPLETION.0);
+            let pending = TRANSLATING.load(Ordering::Acquire);
             drop(one);
-            wait_for_back_lists("frame heap reuse");
+            let began = std::time::Instant::now();
+            wait_for_progress(&COMPLETION, before);
+            let waited_us = began.elapsed().as_micros() as u64;
+            if waited_us >= 8_000 {
+                tracing::warn!(target: "larp_gpu::frame", waited_us, pending, frame = crate::frame::current(),
+                    reason = "frame heap reuse", "VI required output still pending at resource reuse");
+            }
             continue;
         }
         for q in queues {
@@ -291,6 +298,17 @@ mod suppressed_display_tests {
         assert!(safe_to_flip_again(&line));
         mark_skipped_boundary(&mut line);
         assert!(!safe_to_flip_again(&line));
+    }
+
+    #[test]
+    fn heap_reuse_rechecks_after_one_completion_even_with_more_submissions() {
+        // Two unresolved batches. The one after the skipped flip may take
+        // much longer, and new submissions can keep the count unchanged.
+        let progress = (std::sync::Mutex::new(0u64), std::sync::Condvar::new());
+        let before = *lock(&progress.0);
+        signal_progress(&progress);
+        wait_for_progress(&progress, before);
+        assert_eq!(*lock(&progress.0), before + 1);
     }
 
     #[test]

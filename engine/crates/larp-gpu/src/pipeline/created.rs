@@ -39,7 +39,7 @@
 //! short), and the next append writes over it.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
@@ -248,12 +248,43 @@ fn read_disk(dir: &std::path::Path) -> Disk {
     }
 }
 
+// On the measured catalog, 380 recorded pairs occupied about 58 MiB of
+// serialized PSO blobs. Driver residency varies. Bound both base and mask
+// counts independently of the size of the checked historical catalog.
+const MAX_RESIDENT_QUAD_PAIRS: usize = 384;
+
+#[derive(Default)]
+pub(super) struct RecordedQuads {
+    pub all: HashSet<String>,
+    pub retained: BTreeSet<String>,
+}
+
+impl RecordedQuads {
+    fn parse(text: &str) -> Result<Self, String> {
+        let mut quads = Self::default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            return Err("truncated Vi pipeline variant catalog".into());
+        }
+        // Appends record first use. Prefer the most recently discovered pairs.
+        for key in text.lines().rev() {
+            if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err("invalid key in Vi pipeline variant catalog".into());
+            }
+            if quads.all.insert(key.to_owned()) && quads.retained.len() < MAX_RESIDENT_QUAD_PAIRS {
+                quads.retained.insert(key.to_owned());
+            }
+        }
+        Ok(quads)
+    }
+}
+
 /// Only the exact recorded recipes and shader containers selected to stay resident.
 pub(super) struct PrefetchCatalog {
     recipes: HashMap<String, Listed>,
     containers: HashMap<String, Vec<u8>>,
     pub exact: Scores,
     pub mesh: MeshHints,
+    pub quad_bases: BTreeSet<String>,
 }
 
 impl PrefetchCatalog {
@@ -298,13 +329,16 @@ fn select_warm_recipes(
     records: Vec<Listed>,
     wanted: &Scores,
     mesh: &MeshHints,
+    quad_bases: &BTreeSet<String>,
 ) -> (HashSet<String>, HashMap<String, Listed>) {
     let mesh_keys: HashSet<_> = mesh.all_keys().map(String::as_str).collect();
     let mut keys = HashSet::with_capacity(records.len());
     let mut recipes = HashMap::new();
     for record in records {
         let key = record.key();
-        if record.is_compute() || wanted.contains_key(&key) || mesh_keys.contains(key.as_str()) {
+        if record.is_compute() || wanted.contains_key(&key) || mesh_keys.contains(key.as_str())
+            || quad_bases.contains(&key)
+        {
             recipes.entry(key.clone()).or_insert(record);
         }
         keys.insert(key);
@@ -324,7 +358,7 @@ pub(super) fn prime_disk(wanted: &Scores) -> Result<PrefetchCatalog, String> {
         return Err("pipeline catalogs changed while checking the prepared cache".into());
     }
     let mesh = mesh_hints(&records, wanted);
-    let (keys, recipes) = select_warm_recipes(records, wanted, &mesh);
+    let (keys, recipes) = select_warm_recipes(records, wanted, &mesh, &quads.retained);
     let needed: HashSet<_> = recipes.values()
         .flat_map(|record| record.shaders.iter().map(|(_, hash)| hash.as_str()))
         .collect();
@@ -341,10 +375,10 @@ pub(super) fn prime_disk(wanted: &Scores) -> Result<PrefetchCatalog, String> {
         whole,
         shaders: shader_keys,
         shaders_whole,
-        quads,
+        quads: quads.all,
     };
     DISK.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(disk);
-    Ok(PrefetchCatalog { recipes, containers, exact: wanted.clone(), mesh })
+    Ok(PrefetchCatalog { recipes, containers, exact: wanted.clone(), mesh, quad_bases: quads.retained })
 }
 
 pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
@@ -753,7 +787,7 @@ fn parse(bytes: &[u8]) -> (Vec<Listed>, u64) {
 
 /// Every creation the file holds; empty with no cache
 /// folder or no file.
-pub(crate) fn checked_catalog() -> Result<(Vec<Listed>, HashMap<String, Vec<u8>>, HashSet<String>), String> {
+pub(super) fn checked_catalog() -> Result<(Vec<Listed>, HashMap<String, Vec<u8>>, RecordedQuads), String> {
     let dir = super::blobs::dir().ok_or("no Vi pipeline cache directory")?;
     let read = |file| match std::fs::read(dir.join(file)) {
         Ok(data) => Ok(Some(data)),
@@ -764,7 +798,7 @@ pub(crate) fn checked_catalog() -> Result<(Vec<Listed>, HashMap<String, Vec<u8>>
     let shaders = read(SHADERS_FILE)?;
     let variant_bytes = read(QUADS_FILE)?;
     match (recorded, shaders, variant_bytes) {
-        (None, None, None) => Ok((Vec::new(), HashMap::new(), HashSet::new())),
+        (None, None, None) => Ok((Vec::new(), HashMap::new(), RecordedQuads::default())),
         (Some(recorded), Some(shaders), variants) => {
             let (records, records_end) = parse(&recorded);
             let (containers, containers_end) = parse_shaders(&shaders);
@@ -778,19 +812,8 @@ pub(crate) fn checked_catalog() -> Result<(Vec<Listed>, HashMap<String, Vec<u8>>
             {
                 return Err("recorded Vi PSO has missing shader containers".into());
             }
-            let mut quads = HashSet::new();
-            if let Some(bytes) = variants {
-                let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
-                if !text.is_empty() && !text.ends_with('\n') {
-                    return Err("truncated Vi pipeline variant catalog".into());
-                }
-                for key in text.lines() {
-                    if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                        return Err("invalid key in Vi pipeline variant catalog".into());
-                    }
-                    quads.insert(key.to_owned());
-                }
-            }
+            let variants = variants.as_deref().unwrap_or_default();
+            let quads = RecordedQuads::parse(std::str::from_utf8(variants).map_err(|error| error.to_string())?)?;
             Ok((records, containers, quads))
         }
         _ => Err("incomplete Vi pipeline catalog".into()),
@@ -832,15 +855,43 @@ mod tests {
         let mesh = MeshHints { keys: vec![hinted.clone()], ..Default::default() };
         let records = vec![compute(4), compute(5), compute(5), mesh_pass(1, false),
             mesh_pass(2, false), mesh_pass(3, false)];
-        let (keys, recipes) = select_warm_recipes(records, &scores, &mesh);
+        let quad_bases = BTreeSet::new();
+        let (keys, recipes) = select_warm_recipes(records, &scores, &mesh, &quad_bases);
         assert_eq!(keys.len(), 5);
         assert!(keys.contains(&other) && !recipes.contains_key(&other));
         assert_eq!(recipes.len(), 4);
         assert!(recipes.contains_key(&learned) && recipes.contains_key(&hinted));
-        let catalog = PrefetchCatalog { recipes, containers: HashMap::new(), exact: scores, mesh };
+        let catalog = PrefetchCatalog { recipes, containers: HashMap::new(), exact: scores, mesh, quad_bases };
         let mut expected = [compute(4).key(), compute(5).key()];
         expected.sort_unstable();
         assert_eq!(catalog.compute_keys(), expected);
+    }
+
+    #[test]
+    fn retained_masks_use_only_recent_distinct_records_and_keep_validation_strict() {
+        let mut text: String = (0..=MAX_RESIDENT_QUAD_PAIRS).map(|i| format!("{i:032x}\n")).collect();
+        text.push_str(&format!("{:032x}\n", 1));
+        let quads = RecordedQuads::parse(&text).unwrap();
+        assert_eq!(quads.all.len(), MAX_RESIDENT_QUAD_PAIRS + 1);
+        assert_eq!(quads.retained.len(), MAX_RESIDENT_QUAD_PAIRS);
+        assert!(!quads.retained.contains(&format!("{:032x}", 0)));
+        assert!(quads.retained.contains(&format!("{:032x}", 1)));
+        assert!(RecordedQuads::parse(&format!("bad\n{text}")).is_err());
+        assert!(RecordedQuads::parse(text.trim_end()).is_err());
+    }
+
+    #[test]
+    fn warm_masks_select_only_the_recorded_base_even_when_another_hint_matches() {
+        let key = mesh_pass(1, false).key();
+        let other = mesh_pass(2, false).key();
+        let records = || vec![mesh_pass(1, false), mesh_pass(2, false)];
+        let bases = BTreeSet::from([key.clone()]);
+        for scores in [Scores::new(), Scores::from([(key.clone(), 42)])] {
+            let (all, selected) = select_warm_recipes(records(), &scores, &MeshHints::default(), &bases);
+            assert_eq!(all.len(), 2);
+            assert_eq!(selected.len(), 1);
+            assert!(selected.contains_key(&key) && !selected.contains_key(&other));
+        }
     }
 
     fn mesh_pass(id: u64, writes: bool) -> Listed {

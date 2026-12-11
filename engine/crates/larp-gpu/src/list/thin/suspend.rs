@@ -91,7 +91,8 @@ fn pump() {
                     return false;
                 }
                 if dep.overdue() && !rec.late.swap(true, AcqRel) {
-                    tracing::info!(target: "larp_gpu::frame", key = %dep.key(), frame = crate::frame::current(),
+                    tracing::warn!(target: "larp_gpu::frame", key = %dep.key(), frame = crate::frame::current(),
+                        age_us = crate::host::now_us().saturating_sub(dep.requested_at()),
                         "VI required PSO exceeded 8 ms; command preserved for background completion");
                 }
                 true

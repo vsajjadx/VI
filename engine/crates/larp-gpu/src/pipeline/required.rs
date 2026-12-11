@@ -1,11 +1,14 @@
 //! A bounded list learned from actual waits and late gameplay PSO completions.
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const LIMIT: usize = 64;
+// Keep a rolling window even when every historical maximum is a much
+// longer driver stall. The existing top-64 file stays backward compatible.
+const RECENT_LIMIT: usize = 128;
 const MESH_SEED_COST_MS: u64 = 500;
 const MESH_FAMILIES: usize = 8;
 const SIBLINGS_PER_FAMILY: usize = 12;
@@ -16,6 +19,7 @@ pub(super) type Scores = BTreeMap<String, u64>;
 struct Learned {
     path: PathBuf,
     scores: Scores,
+    recent: VecDeque<(String, u64)>,
 }
 
 static LEARNED: Mutex<Option<Learned>> = Mutex::new(None);
@@ -28,12 +32,12 @@ fn valid_key(key: &str) -> bool {
     key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn read(path: &Path) -> Scores {
+fn read(path: &Path, limit: usize) -> Vec<(String, u64)> {
     std::fs::symlink_metadata(path).ok()
-        .filter(|m| m.is_file() && m.len() <= (LIMIT * 64) as u64)
+        .filter(|m| m.is_file() && m.len() <= (limit * 64) as u64)
         .and_then(|_| std::fs::read_to_string(path).ok())
-        .map_or_else(BTreeMap::new, |text| {
-            text.lines().take(LIMIT).filter_map(|line| {
+        .map_or_else(Vec::new, |text| {
+            text.lines().take(limit).filter_map(|line| {
                 let (key, ms) = line.split_once(' ')?;
                 let ms = ms.parse::<u64>().ok()?;
                 (valid_key(key) && ms >= 8).then(|| (key.to_ascii_lowercase(), ms))
@@ -41,31 +45,86 @@ fn read(path: &Path) -> Scores {
         })
 }
 
-fn read_with_previous(path: &Path, previous: Option<&Path>) -> (Scores, bool) {
-    let mut scores = read(path);
+fn read_with_previous(path: &Path, previous: Option<&Path>) -> (Learned, bool) {
+    let mut scores: Scores = read(path, LIMIT).into_iter().collect();
     let mut changed = false;
     if let Some(previous) = previous {
-        for (key, ms) in read(previous) {
-            changed |= update(&mut scores, &key, ms) != Update::Unchanged;
+        for (key, ms) in read(previous, LIMIT) {
+            changed |= update_ranked(&mut scores, &key, ms).0 != Update::Unchanged;
         }
     }
-    (scores, changed)
+    let mut learned = Learned { path: path.to_owned(), scores, recent: VecDeque::new() };
+    for (key, ms) in read(&path.with_extension("recent"), RECENT_LIMIT) {
+        if !learned.scores.contains_key(&key) {
+            learned.touch_recent(&key, ms);
+        }
+    }
+    (learned, changed)
+}
+
+impl Learned {
+    fn selected(&self) -> Scores {
+        self.scores.iter().map(|(k, &ms)| (k.clone(), ms)).chain(self.recent.iter().cloned()).collect()
+    }
+
+    fn touch_recent(&mut self, key: &str, ms: u64) -> Update {
+        if self.recent.back().is_some_and(|(k, old)| k == key && *old >= ms) {
+            return Update::Unchanged;
+        }
+        let prior = self.recent.iter().position(|(k, _)| k == key);
+        let old = prior.and_then(|i| self.recent.remove(i));
+        if self.recent.len() >= RECENT_LIMIT {
+            self.recent.pop_front();
+        }
+        let cost = old.as_ref().map_or(ms, |(_, previous)| ms.max(*previous));
+        self.recent.push_back((key.to_owned(), cost));
+        if old.is_some() { Update::Raised } else { Update::Added }
+    }
+
+    fn record(&mut self, key: &str, ms: u64) -> Update {
+        let (change, displaced) = update_ranked(&mut self.scores, key, ms);
+        if change == Update::Added {
+            self.recent.retain(|(k, _)| k != key);
+            if let Some((former, cost)) = displaced {
+                self.touch_recent(&former, cost);
+            }
+        } else if change == Update::Unchanged && !self.scores.contains_key(key) {
+            return self.touch_recent(key, ms);
+        }
+        change
+    }
+
+    fn forget(&mut self, key: &str) -> bool {
+        let before = self.recent.len();
+        self.recent.retain(|(k, _)| k != key);
+        self.scores.remove(key).is_some() || self.recent.len() != before
+    }
 }
 
 /// Read which exact recipes and costs to match against the validated catalog.
 pub(super) fn catalog_scores(path: &Path, previous: Option<&Path>) -> Scores {
-    read_with_previous(path, previous).0
+    read_with_previous(path, previous).0.selected()
 }
 
 /// Start learning and select the prior exact-key hints for this startup.
 pub(super) fn begin(path: PathBuf, previous: Option<&Path>) -> Scores {
-    let (scores, migrated) = read_with_previous(&path, previous);
+    let (learned, migrated) = read_with_previous(&path, previous);
+    let scores = learned.selected();
     let _ = PREFETCH.set(scores.keys().cloned().collect());
-    *LEARNED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Learned { path, scores: scores.clone() });
+    *LEARNED.lock().unwrap_or_else(|e| e.into_inner()) = Some(learned);
     if migrated {
         DIRTY.store(true, Ordering::Release);
     }
     scores
+}
+
+/// Known computes are already made and kept in both managed startup modes.
+/// Only remove a historical hint once the exact compute recipe is present.
+pub(super) fn forget_compute(key: &str) {
+    let mut learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
+    if learned.as_mut().is_some_and(|learned| learned.forget(key)) {
+        DIRTY.store(true, Ordering::Release);
+    }
 }
 
 pub(super) fn ranked(scores: &Scores) -> Vec<&str> {
@@ -162,7 +221,7 @@ pub(super) fn note(key: &str, ms: u64) -> bool {
     }
     let mut learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
     let Some(learned) = learned.as_mut() else { return false };
-    let update = update(&mut learned.scores, key, ms);
+    let update = learned.record(key, ms);
     if update != Update::Unchanged {
         DIRTY.store(true, Ordering::Release);
     }
@@ -176,24 +235,28 @@ enum Update {
     Added,
 }
 
-fn update(scores: &mut Scores, key: &str, ms: u64) -> Update {
+fn update_ranked(scores: &mut Scores, key: &str, ms: u64) -> (Update, Option<(String, u64)>) {
     if let Some(recorded) = scores.get_mut(key) {
         if *recorded < ms {
             *recorded = ms;
-            return Update::Raised;
+            return (Update::Raised, None);
         }
-        return Update::Unchanged;
+        return (Update::Unchanged, None);
     }
-    if scores.len() >= LIMIT {
-        let Some((weakest, &cost)) = scores.iter().min_by_key(|(_, cost)| **cost) else { return Update::Unchanged };
+    let displaced = if scores.len() >= LIMIT {
+        let Some((weakest, &cost)) = scores.iter().min_by_key(|(_, cost)| **cost) else {
+            return (Update::Unchanged, None);
+        };
         if ms <= cost {
-            return Update::Unchanged;
+            return (Update::Unchanged, None);
         }
         let weakest = weakest.clone();
-        scores.remove(&weakest);
-    }
+        scores.remove_entry(&weakest)
+    } else {
+        None
+    };
     scores.insert(key.to_owned(), ms);
-    Update::Added
+    (Update::Added, displaced)
 }
 
 pub(super) fn dirty() -> bool {
@@ -206,7 +269,7 @@ pub(super) fn save() -> std::io::Result<()> {
     if !DIRTY.swap(false, Ordering::AcqRel) {
         return Ok(());
     }
-    let (path, text) = {
+    let (path, text, recent) = {
         use std::fmt::Write as _;
         let learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
         let Some(learned) = learned.as_ref() else { return Ok(()) };
@@ -214,13 +277,24 @@ pub(super) fn save() -> std::io::Result<()> {
         for (key, ms) in &learned.scores {
             let _ = writeln!(text, "{key} {ms}");
         }
-        (learned.path.clone(), text)
+        let mut recent = String::new();
+        for (key, ms) in &learned.recent {
+            let _ = writeln!(recent, "{key} {ms}");
+        }
+        (learned.path.clone(), text, recent)
     };
+    let result = write_hints(&path, text).and_then(|()| write_hints(&path.with_extension("recent"), recent));
+    if result.is_err() {
+        DIRTY.store(true, Ordering::Release);
+    }
+    result
+}
+
+fn write_hints(path: &Path, text: String) -> std::io::Result<()> {
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let result = std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(temp);
-        DIRTY.store(true, Ordering::Release);
     }
     result
 }
@@ -237,13 +311,61 @@ mod tests {
         for index in 0..64 {
             assert!(note(&format!("{index:032x}"), 8 + index));
         }
-        assert!(!note("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", 8));
+        assert!(note("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", 8));
         assert!(note("dddddddddddddddddddddddddddddddd", 500));
         let learned = LEARNED.lock().unwrap();
         let scores = &learned.as_ref().unwrap().scores;
         assert_eq!(scores.len(), 64);
         assert!(!scores.contains_key("00000000000000000000000000000000"));
         assert_eq!(scores.get("dddddddddddddddddddddddddddddddd"), Some(&500));
+        assert_eq!(learned.as_ref().unwrap().selected().get("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"), Some(&8));
+    }
+
+    #[test]
+    fn short_waits_rotate_without_displacing_expensive_hints_or_relearning_compute() {
+        let mut learned = Learned {
+            path: PathBuf::new(),
+            scores: (0..LIMIT).map(|i| (format!("{i:032x}"), 590 + i as u64)).collect(),
+            recent: VecDeque::new(),
+        };
+        let recent = |i: usize| format!("{:032x}", LIMIT + i);
+        for i in 0..RECENT_LIMIT {
+            assert!(learned.record(&recent(i), 8 + i as u64) == Update::Added);
+        }
+        learned.record(&recent(0), 72);
+        learned.record(&recent(RECENT_LIMIT), 18);
+        let selected = learned.selected();
+        assert_eq!(selected.len(), LIMIT + RECENT_LIMIT);
+        assert_eq!(selected[&recent(0)], 72);
+        assert!(!selected.contains_key(&recent(1)));
+        assert!(learned.record(&recent(0), 1_000) == Update::Added);
+        assert_eq!(learned.scores[&recent(0)], 1_000);
+        assert_eq!(learned.selected()[&format!("{:032x}", 0)], 590);
+        assert!(!learned.recent.iter().any(|(k, _)| k == &recent(0)));
+        assert!(learned.forget(&format!("{:032x}", 2)));
+        assert!(learned.forget(&recent(3)));
+        assert!(!learned.forget(&recent(3)));
+        assert!(learned.record(&recent(RECENT_LIMIT + 1), 8) == Update::Added);
+        assert_eq!(learned.scores.len(), LIMIT);
+    }
+
+    #[test]
+    fn old_scores_and_recent_sidecar_select_the_same_recipes_for_both_startup_paths() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("vi-required-{}-{stamp}.txt", std::process::id()));
+        let recent = path.with_extension("recent");
+        let top = format!("{:032x}", 1);
+        let short = format!("{:032x}", 2);
+        write_hints(&path, format!("{top} 590\n")).unwrap();
+        assert_eq!(catalog_scores(&path, None), Scores::from([(top.clone(), 590)]));
+        write_hints(&recent, format!("{short} 8\ninvalid 25\n{top} 9\n{short} 43\n")).unwrap();
+        let warm = catalog_scores(&path, None);
+        let (full, _) = read_with_previous(&path, None);
+        std::fs::remove_file(recent).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(warm, Scores::from([(top, 590), (short, 43)]));
+        assert_eq!(full.selected(), warm);
+        assert_eq!(full.recent.len(), 1);
     }
 
     #[test]

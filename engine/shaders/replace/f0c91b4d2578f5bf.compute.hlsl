@@ -180,6 +180,35 @@ float eval_ign(float2 coord, float frameF)
     return frac(52.9829178f * frac(mad(0.0671105608f, p.x, 0.00583714992f * p.y)));
 }
 
+// A changing IGN threshold flips the same surface between ray-traced and
+// probe lighting every few frames. Use a spatially stratified rank for
+// opaque surfaces. Each 2x2 quad has one value per quartile and each 8x8
+// region has one per 1/64 interval. Scramble every parent separately so
+// neighboring regions do not repeat a screen-door tile.
+uint coverage_hash(uint2 p, uint salt)
+{
+    uint v = (p.x * 0x9e3779b9u) ^ (p.y * 0x85ebca6bu) ^ salt;
+    v ^= v >> 16u;
+    v *= 0x7feb352du;
+    v ^= v >> 15u;
+    return v;
+}
+
+float coverage_rank(uint2 pix, uint salt)
+{
+    uint rank = 0u;
+    [unroll]
+    for (uint level = 0u; level < 3u; ++level)
+    {
+        uint2 cell = pix >> level;
+        uint digit = (((cell.x ^ cell.y) & 1u) << 1u) | (cell.y & 1u);
+        uint flip = coverage_hash(cell >> 1u, salt + level) >> 30u;
+        rank = (rank << 2u) | (digit ^ flip);
+    }
+    uint sub = coverage_hash(pix, salt + 3u) >> 24u;
+    return ((float)(rank * 256u + sub) + 0.5f) * (1.0f / 16384.0f);
+}
+
 bool eval_planar_frustum(
     ByteAddressBuffer envBuf, uint envBase,
     float farPlane, float nearPlane, float depth, float3 ray)
@@ -212,12 +241,14 @@ bool eval_planar_frustum(
 
 bool eval_rt_stochastic(
     ByteAddressBuffer cb5504, uint cb5504Base,
-    uint frameIdx5504, float2 pCenter,
+    uint frameIdx5504, float2 pCenter, bool stableCoverage,
     bool gbufBit3, float3 V, float3 specN,
     float specRoughAdj, float roughCurve, float4 rtCurve)
 {
     float4 cb256 = asfloat(cb5504.Load4(min(cb5504Base + 256u, RAW_MAX_OFFSET)));
-    float ign = eval_ign(pCenter, (float)((frameIdx5504 & 7u) + 4u));
+    float ign = stableCoverage
+        ? coverage_rank(uint2(pCenter), 0x68bc21ebu)
+        : eval_ign(pCenter, (float)((frameIdx5504 & 7u) + 4u));
     float ndv = dot(V, specN);
     float2 sc = gbufBit3 ? rtCurve.xy : rtCurve.zw;
     float2 c2 = gbufBit3 ? cb256.xy   : cb256.zw;
@@ -916,8 +947,13 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
             {
                 if (!((gbufType == 6u) && eval_planar_frustum(envBuf, envBase, farPlane, nearPlane, depth, ray)))
                 {
+                    // Preserve animated sampling on water, foliage, subsurface
+                    // and special layered materials. Keep the title's lobe
+                    // choice, probability curves and RT exclusion tests.
+                    bool stableCoverage = !waterMaskBit && waterDepth <= 0.0f
+                        && (flags2 & (8u | 128u | 1024u)) == 0u;
                     rtFlag = eval_rt_stochastic(
-                        cb5504, cb5504Base, frameIdx5504, pCenter,
+                        cb5504, cb5504Base, frameIdx5504, pCenter, stableCoverage,
                         gbufBit3, V, specN, specRoughAdj, roughCurve, rtCurve);
                 }
             }
