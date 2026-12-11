@@ -1,5 +1,5 @@
 {
-  "distribution_version": "1.2.7.2-graphics.1",
+  "distribution_version": "1.2.7.2-graphics.2",
   "distribution_tag": null,
   "baseline_release_commit": "8c24da305f3a300cd03b21edb8ac296e78dcc032",
   "renderer_origin": {
@@ -9,11 +9,11 @@
     "imported_compatibility_snapshot": "062d175fe7a443caa399ef2930b065d1d3969767"
   },
   "engine_family": "vi-native-v2",
-  "engine_source_tree": "b9bf02379865074551b2855e545b5c10bc51278d",
+  "engine_source_tree": "786d43fac71ef7d98f20309206a7264f4169fe5b",
   "engine_target": "x86_64-pc-windows-msvc",
   "engine_target_cpu": "x86-64-v3",
-  "engine_sha256": "c1aec76f7d01b779bcd894e8b16165b6c6e044b8fbb54cab5189aff2b52f120c",
-  "engine_bytes": 28843008,
+  "engine_sha256": "6d6a4832c161b6c8ec33b376737ff97185c701a9ede9d2e1e582114db5cac89e",
+  "engine_bytes": 28845568,
   "engine_component_version": "0.1.0",
   "launcher_source_tree": "43d7ac3ceeb7546ae26df62e1b139f6707b8c755",
   "launcher_component_version": "1.2.7.0",
@@ -44,7 +44,7 @@
     "runner_sha256": "5f23cf0f339a9d6a21afe12c96a9f34061846735a8683299d0d17e7e33ba66c1",
     "manifest_sha256": "34af28ea4afc161a12def415cd886a7ec6cacca821ab0a1a15dd20d7178fc083"
   },
-  "engine_build_id": "1.2.7.2-graphics.1",
+  "engine_build_id": "1.2.7.2-graphics.2",
   "lemon_source": {
     "repository": "https://github.com/vsajjadx/shadPS4",
     "revision": "8fbe7b23d164bbcbe967a1613ee962963bc93c70",

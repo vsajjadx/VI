@@ -984,17 +984,28 @@ fn unique_upload_buffers<T>(
     buffers: impl IntoIterator<Item = T>,
     mut key: impl FnMut(&T) -> usize,
 ) -> impl Iterator<Item = T> {
-    let mut first = None;
-    let mut others = FastSet::default();
+    // Match the inline capacity of the retirement batch. Repeated
+    // copies from up to four arenas need no heap-backed set.
+    let mut inline = [0usize; 4];
+    let mut used = 0;
+    let mut spill = FastSet::default();
     buffers.into_iter().filter(move |buffer| {
         let current = key(buffer);
-        match first {
-            Some(first) => current != first && others.insert(current),
-            None => {
-                first = Some(current);
-                true
-            }
+        if !spill.is_empty() {
+            return spill.insert(current);
         }
+        if inline[..used].contains(&current) {
+            return false;
+        }
+        if used == inline.len() {
+            spill.reserve(used + 1);
+            spill.extend(inline);
+            spill.insert(current);
+        } else {
+            inline[used] = current;
+            used += 1;
+        }
+        true
     })
 }
 
@@ -1041,6 +1052,32 @@ fn upload_retirement_keeps_one_reference_to_each_buffer_in_input_order() {
     assert_eq!(kept.iter().map(|buffer| **buffer).collect::<Vec<_>>(), [1, 2, 3]);
     assert_eq!([&first, &second, &third].map(Rc::strong_count), [2, 2, 2]);
     assert_eq!(unique_upload_buffers(std::iter::empty::<usize>(), |key| *key).count(), 0);
+}
+
+#[test]
+fn upload_retirement_deduplicates_across_the_inline_boundary() {
+    // Non-Clone owners model the transfer of a reference out of each queued op.
+    struct Owner(usize, usize);
+    for distinct in [1, 2, 3, 4, 5, 6, 16, 257] {
+        let input = (0..distinct * 3).map(|n| Owner(n % distinct, n));
+        let kept: Vec<_> = unique_upload_buffers(input, |b| b.0).map(|b| b.1).collect();
+        assert_eq!(kept, (0..distinct).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn upload_retirement_holds_the_last_owner_through_spill() {
+    use std::rc::Rc;
+
+    let originals: Vec<_> = (0..8).map(Rc::new).collect();
+    let weak: Vec<_> = originals.iter().map(Rc::downgrade).collect();
+    let mut input = originals.clone();
+    input.extend(originals.into_iter().rev());
+    let held: Vec<_> = unique_upload_buffers(input, |b| Rc::as_ptr(b) as usize).collect();
+    assert_eq!(held.len(), 8);
+    assert!(weak.iter().all(|b| b.strong_count() == 1));
+    drop(held);
+    assert!(weak.iter().all(|b| b.upgrade().is_none()));
 }
 
 /// Drops what waited for submissions up to `finished`.
@@ -7821,7 +7858,7 @@ impl Host {
             keep_small(number, (lease, list), Vec::new());
         }
         // Until this submission has finished (it is counted started).
-        retire_upload_buffers(drained.uploads.into_iter().filter_map(|upload| upload.buffer()));
+        retire_upload_buffers(drained.uploads.into_iter().filter_map(crate::texevents::Upload::into_buffer));
         for handle in drained.mirrors {
             crate::descriptor::remake(handle, crate::descriptor::host::By::Drain);
         }
@@ -8067,12 +8104,13 @@ impl Host {
         }
         keep_small(number, (lease, list), Vec::new());
         // Until this submission has finished (it is counted started).
-        retire_upload_buffers(ops.iter().filter_map(|op| match op {
-            Op::Upload { buffer, .. } => Some(buffer.clone()),
+        // All copies are recorded. Transfer each owned buffer to the
+        // retirement batch without a transient COM AddRef/Release pair.
+        retire_upload_buffers(ops.into_iter().filter_map(|op| match op {
+            Op::Upload { buffer, .. } => Some(buffer),
             _ => None,
         }));
         drop(seen);
-        drop(ops);
         for (handle, _) in shows {
             let slots = crate::texevents::slots_showing(handle);
             crate::mips::remade(slots.len() as u64);

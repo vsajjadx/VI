@@ -1,4 +1,4 @@
-# VI 1.2.7.1
+# VI 1.2.7.2-graphics.2
 
 VI incorporates the [Larp-derived engine](https://github.com/gamingwithhomie/larp). Original copyright, license and provenance notices remain in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt).
 
@@ -10,7 +10,7 @@ The runtime package uses your own game files and keeps the existing personal dat
 
 - **engine/** contains the native source. **launcher/** contains Settings, Play and Runner sources. The corresponding source for the bundled v1.2.3.1 engine is a separate release asset.
 - **SOURCE-IDENTITY.json** identifies the engine snapshots, launcher source tree and binary checksums.
-- The distribution version is **1.2.7.1**. The launcher file version is **1.2.7.0**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
+- The distribution version is **1.2.7.2-graphics.2**. The launcher file version is **1.2.7.0**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
 - **.gitattributes** preserves source bytes. Do not normalize line endings when reproducing cache identities.
 
 See [RELEASE-NOTES.md](RELEASE-NOTES.md) for the selection rules, installation and the verification scope.
@@ -21,14 +21,14 @@ Use Windows x64, Rust **1.98.1**, the **x86_64-pc-windows-msvc** target, Visual 
 
 From PowerShell in this repository:
 
-    $env:VI_BUILD_ID = '1.2.7.1'
+    $env:VI_BUILD_ID = '1.2.7.2-graphics.2'
     .\Build-VI-Portable.ps1 -TargetDirectory C:\ViBuild\engine -TargetCpu x86-64-v3 -Offline
 
 The Offline switch requires the Rust toolchain and locked Cargo dependencies to be cached already. Omit it only when fetching missing build dependencies is intended. VisualStudioPath can select an existing Visual Studio installation.
 
 The equivalent engine command from an x64 Visual Studio developer command prompt is:
 
-    set VI_BUILD_ID=1.2.7.1
+    set VI_BUILD_ID=1.2.7.2-graphics.2
     set RUSTFLAGS=-C target-cpu=x86-64-v3
     set DXC=C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe
     cd engine
@@ -45,6 +45,16 @@ The launcher build uses the Windows .NET Framework C# compiler, available Window
     .\launcher\Build-VI-Launchers.ps1 -Output C:\ViBuild\launcher
 
 This produces GTA-VI.exe, VI-Settings.exe, and bin/VI-Runner.exe. The script verifies that the launcher and native icon sources match.
+
+## Graphics checks
+
+From the source root, run the following commands with the same toolchain used for the build. The last command recompiles the two modified light shaders with Windows SDK DXC and compares the output with the staged runtime. It also checks the engine identity. It does not start either application.
+
+    Push-Location engine
+    cargo test --release --offline --locked -p larp-gpu --lib
+    cargo test --release --offline --locked -p larp-shader
+    Pop-Location
+    .\Test-VI-Graphics.ps1 -PackageRoot C:\ViBuild\VI
 
 ## Package validation
 
