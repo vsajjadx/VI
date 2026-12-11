@@ -1,4 +1,4 @@
-# VI 1.2.7.1-local.12
+# VI 1.2.7.1-local.13
 
 Local Windows build of VI using VODKA 0.5.5 ([upstream engine](https://github.com/skuza-oss/vodka/releases/tag/v0.5.5)).
 
@@ -25,4 +25,4 @@ The exact engine revision, launcher revision and binary checksums are recorded i
 
 - Restore the local.8 reflection pattern and DLSS input. Remove the additional lighting filter and its history. Keep the newer pipeline prewarming and queue dependency tracking.
 
-- Reduce abrupt grid steps on the upper fringe of bright reflections during DLSS sharpening. The correction uses only the current frame and the native render dimensions.
+- Reduce abrupt grid steps on the upper fringe of bright reflections during DLSS sharpening. The correction uses the current frame only and preserves highlights that brighten across consecutive tiles.

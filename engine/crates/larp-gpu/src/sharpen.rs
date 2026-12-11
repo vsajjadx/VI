@@ -249,22 +249,26 @@ float3 upper_halo(int2 p, float3 e, float3 sharp) {
             float v = halo_luma(int2(mid.x,row+span+1));
             float m = halo_luma(int2(mid.x,row+4*span));
             [branch] if (max(l,r)<ctr-0.038 && min(l,r)<ctr-0.095 && u>pre+0.07 && v>pre+0.06 &&
-                         abs(v-ctr)<0.125 && m>ctr+0.09) {
+                         v<ctr && ctr-v<0.125 && m>ctr+0.09) {
                 float before = halo_luma(int2(p.x,row-2));
                 float after = halo_luma(int2(p.x,row+span));
                 float f = float(p.y-row+1) / float(span+1);
                 float y = fast_luma(e);
                 float fit = lerp(before,after,f*f*f);
-                return e * min(1.0, max(0.25,fit/max(y,0.01)));
+                // A real highlight keeps brightening below this tile.
+                // Only suppress a protrusion with a local peak.
+                float3 rolloff = e * clamp(fit/max(y,0.01),0.25,1.0);
+                return lerp(sharp,rolloff,smoothstep(0.0,0.04,ctr-v));
             }
         }
     }
 
-    [branch] if (rise < 0.020 || a < 0.025 || a > 0.63 || b > 0.86) return sharp;
+    [branch] if (rise < 0.020 || a < 0.025 || a >= 0.55 || b >= 0.78) return sharp;
 
     // Reject colour changes, single-pixel glints and crossing panel lines.
     float chroma = max3(abs(lo*b-hi*a)) / max(a*b,1e-5);
     float support = 1.0-smoothstep(0.10,0.22,chroma);
+    support *= (1.0-smoothstep(0.40,0.55,a)) * (1.0-smoothstep(0.60,0.78,b));
     if (support <= 0.0) return sharp;
     float left  = halo_luma(s-int2(2,0)) - halo_luma(s-int2(2,1));
     float right = halo_luma(s+int2(2,0)) - halo_luma(s+int2(2,-1));
