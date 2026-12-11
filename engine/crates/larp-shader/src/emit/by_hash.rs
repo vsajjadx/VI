@@ -353,6 +353,8 @@ pub(super) struct Lowering {
     pub exchanged_adds: bool,
     /// [`BOUNDED_SCALAR_READS`].
     pub bounded_scalar_reads: bool,
+    /// Use the console rounding convention for immediate point samplers.
+    pub rounded_points: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
 }
@@ -372,6 +374,7 @@ fn lowering_of(h: u64) -> Lowering {
         own_barriers: OWN_BARRIERS.iter().find(|e| e.0 == h).map(|e| e.1),
         ordered_views: ORDERED_VIEWS.contains(&h),
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
+        rounded_points: h == 0x52a8_6f2c_41d1_882b, // CS_MinMaxGenerateMipMaps
         bounded_scalar_reads: BOUNDED_SCALAR_READS.contains(&h),
         // The shadow and raster classifiers access packed tile flags through R32_UINT.
         // Off by default (LARP_CLASSIFIER_UINT=1 turns it back on): with it on the
@@ -401,6 +404,7 @@ thread_local! {
             own_barriers: None,
             ordered_views: false,
             exchanged_adds: false,
+            rounded_points: false,
             bounded_scalar_reads: false,
             uint_buffer: None,
         }) };
@@ -548,7 +552,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, uint_buffer,
+            bounded_scalar_reads, rounded_points, uint_buffer,
         } = l;
         f.u64(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -570,6 +574,9 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         }
         // Only when on, so that the digest of every program the list does not name stays
         // as it was.
+        if rounded_points {
+            f.u64(10);
+        }
         if bounded_scalar_reads {
             f.u64(9);
         }

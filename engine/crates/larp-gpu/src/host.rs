@@ -980,6 +980,69 @@ pub(crate) fn retire<T: 'static>(object: T) {
     }
 }
 
+fn unique_upload_buffers<T>(
+    buffers: impl IntoIterator<Item = T>,
+    mut key: impl FnMut(&T) -> usize,
+) -> impl Iterator<Item = T> {
+    let mut first = None;
+    let mut others = FastSet::default();
+    buffers.into_iter().filter(move |buffer| {
+        let current = key(buffer);
+        match first {
+            Some(first) => current != first && others.insert(current),
+            None => {
+                first = Some(current);
+                true
+            }
+        }
+    })
+}
+
+/// Keep one reference per upload buffer until the current submission finishes.
+/// The mip staging arenas may supply the same buffer for many copy regions.
+/// Adapted from MiniXS's GPL-3.0-or-later mip retirement batch (e71190092f).
+fn retire_upload_buffers(buffers: impl IntoIterator<Item = ID3D12Resource>) {
+    let buffers: smallvec::SmallVec<[_; 4]> = unique_upload_buffers(buffers, |buffer| buffer.as_raw() as usize)
+        .filter_map(sweepfree::capture)
+        .collect();
+    if buffers.is_empty() {
+        return;
+    }
+    let count = buffers.len() as u64;
+    let started = started();
+    if started > finished() {
+        let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
+        // As in `retire`, bury either sees our entries or has published FINISHED.
+        if started > finished() {
+            RETIREMENTS[1].fetch_add(count, Ordering::Relaxed);
+            retired.extend(buffers.into_iter().map(|buffer| (started, Retired(Box::new(buffer)))));
+            return;
+        }
+    }
+    RETIREMENTS[0].fetch_add(count, Ordering::Relaxed);
+    invalidate_target_views();
+    if crate::renderopt::release_held() {
+        crate::renderopt::reap(buffers);
+    }
+}
+
+#[test]
+fn upload_retirement_keeps_one_reference_to_each_buffer_in_input_order() {
+    use std::rc::Rc;
+
+    let first = Rc::new(1);
+    let second = Rc::new(2);
+    let third = Rc::new(3);
+    let input = [
+        first.clone(), first.clone(), second.clone(), first.clone(),
+        third.clone(), second.clone(), third.clone(),
+    ];
+    let kept: Vec<_> = unique_upload_buffers(input, |buffer| Rc::as_ptr(buffer) as usize).collect();
+    assert_eq!(kept.iter().map(|buffer| **buffer).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!([&first, &second, &third].map(Rc::strong_count), [2, 2, 2]);
+    assert_eq!(unique_upload_buffers(std::iter::empty::<usize>(), |key| *key).count(), 0);
+}
+
 /// Drops what waited for submissions up to `finished`.
 fn bury(finished: u64) {
     sweepfree::bury(finished);
@@ -7758,11 +7821,7 @@ impl Host {
             keep_small(number, (lease, list), Vec::new());
         }
         // Until this submission has finished (it is counted started).
-        for upload in drained.uploads {
-            if let Some(buffer) = upload.buffer() {
-                retire(buffer);
-            }
-        }
+        retire_upload_buffers(drained.uploads.into_iter().filter_map(|upload| upload.buffer()));
         for handle in drained.mirrors {
             crate::descriptor::remake(handle, crate::descriptor::host::By::Drain);
         }
@@ -7833,7 +7892,6 @@ impl Host {
         let mut seen: Vec<Seen> = Vec::new();
         let mut seen_idx: FastMap<usize, usize> = FastMap::default();
         let mut shows = Vec::new();
-        let mut buffers = Vec::new();
         // Pre-resolve every op's texture index once in O(1) so wave-batched
         // barriers can run without re-hashing or re-allocating.
         enum ResolvedOp {
@@ -7843,8 +7901,7 @@ impl Host {
         let mut resolved: Vec<ResolvedOp> = Vec::with_capacity(ops.len());
         for (op_idx, op) in ops.iter().enumerate() {
             match op {
-                Op::Upload { into, buffer, .. } => {
-                    buffers.push(buffer.clone());
+                Op::Upload { into, .. } => {
                     if let Some(i) = find(&mut seen, &mut seen_idx, into) {
                         resolved.push(ResolvedOp::Upload { op_idx, into: i });
                     }
@@ -8010,9 +8067,10 @@ impl Host {
         }
         keep_small(number, (lease, list), Vec::new());
         // Until this submission has finished (it is counted started).
-        for buffer in buffers {
-            retire(buffer);
-        }
+        retire_upload_buffers(ops.iter().filter_map(|op| match op {
+            Op::Upload { buffer, .. } => Some(buffer.clone()),
+            _ => None,
+        }));
         drop(seen);
         drop(ops);
         for (handle, _) in shows {

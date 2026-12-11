@@ -406,6 +406,8 @@ void comp_main()
                 float _1177 = 0.0f - asfloat(heap_ByteAddressBuffer(_1135).Load<uint>((min(((_1150 < _1144) ? 272u : _1150), 2147483584u) >> 2u) * 4 + 0));
                 float _1178 = 0.0f - asfloat(heap_ByteAddressBuffer(_1135).Load<uint>((min(((_1159 < _1144) ? 276u : _1159), 2147483584u) >> 2u) * 4 + 0));
                 float _1179 = 0.0f - asfloat(heap_ByteAddressBuffer(_1135).Load<uint>((min(((_1168 < _1144) ? 280u : _1168), 2147483584u) >> 2u) * 4 + 0));
+                // All three mixed-shadow queries use this interval (MiniXS, Sott).
+                bool validRayRange = _1148 >= 0.0f && _1148 <= _1149;
                 uint _1379;
                 uint _1380;
                 uint _1381;
@@ -414,7 +416,7 @@ void comp_main()
                 {
                     _50[(countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)) << 2u) >> 2u] = 4294967295u;
                     bool _1359;
-                    if (((((((_1148 <= _1149) && (!(isnan(_876) || isnan(_876)))) && (!(isnan(_879) || isnan(_879)))) && (!(isnan(_880) || isnan(_880)))) && (!(isnan(_1177) || isnan(_1177)))) && (!(isnan(_1178) || isnan(_1178)))) && (!(isnan(_1179) || isnan(_1179))))
+                    if ((((((validRayRange && (!(isnan(_876) || isnan(_876)))) && (!(isnan(_879) || isnan(_879)))) && (!(isnan(_880) || isnan(_880)))) && (!(isnan(_1177) || isnan(_1177)))) && (!(isnan(_1178) || isnan(_1178)))) && (!(isnan(_1179) || isnan(_1179))))
                     {
                         RayDesc _6ident = {float3(_876, _879, _880), _1148, float3(_1177, _1178, _1179), _1149};
                         // One of sites 2, 3 (not told apart: the same structure view 1, flags RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0x40).
@@ -461,7 +463,7 @@ void comp_main()
                 {
                     uint _1190 = (countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)) << 2u) >> 2u;
                     _50[_1190] = 4294967295u;
-                    bool _1223 = ((((((_1148 <= _1149) && (!(isnan(_876) || isnan(_876)))) && (!(isnan(_879) || isnan(_879)))) && (!(isnan(_880) || isnan(_880)))) && (!(isnan(_1177) || isnan(_1177)))) && (!(isnan(_1178) || isnan(_1178)))) && (!(isnan(_1179) || isnan(_1179)));
+                    bool _1223 = (((((validRayRange && (!(isnan(_876) || isnan(_876)))) && (!(isnan(_879) || isnan(_879)))) && (!(isnan(_880) || isnan(_880)))) && (!(isnan(_1177) || isnan(_1177)))) && (!(isnan(_1178) || isnan(_1178)))) && (!(isnan(_1179) || isnan(_1179)));
                     bool _1234;
                     if (_1223)
                     {

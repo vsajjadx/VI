@@ -509,3 +509,16 @@ The DirectStorage header, unavailable-pipeline sentinel, BCPack correction ident
 Legacy environment names are accepted only at the compatibility boundary.
 The shader cache compatibility table restores original fingerprint input only when the current source exactly matches the reviewed Vi rename.
 Any later edit of a participating source falls back to its own bytes, invalidating affected translations normally.
+
+Graphics compatibility changes in VI
+
+The sun-shadow min/max point-sampling adjustment is adapted from aptenstudio's
+larpcity/larp #4426 through GIMZZY 20beab9b4e97 (GPL-3.0-or-later).
+https://git.gtahub.st/gimzzy/GimzzyLarp/commit/20beab9b4e97
+The mixed and laser light ray checks follow Sott's fixes in Androtim/MiniXS
+f8cf6cc28. Upload-buffer retirement is adapted from larpcity/larp #5399
+(0605797), via MiniXS e71190092f. Both are GPL-3.0-or-later.
+https://github.com/Androtim/MiniXS
+The fixed-size raytracing copy barrier list follows kestrel-next v0.18.0
+(b4aeeac165a5), GPL-3.0-or-later.
+https://github.com/niansi12580/kestrel-next

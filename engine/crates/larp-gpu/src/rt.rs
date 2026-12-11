@@ -2585,18 +2585,21 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         };
         // Scoped UAV barriers for CopyRaytracingAccelerationStructure + optional pool copy
         // so unrelated graphics/compute UAVs are not serialized across the GPU.
-        let mut copy_barriers = Vec::with_capacity(3);
-        copy_barriers.push(pool_uav_barrier(&from_resource));
+        let mut copy_barriers = [pool_uav_barrier(&from_resource), uav_barrier(), uav_barrier()];
+        let mut count = 1;
         if resource.as_raw() != from_resource.as_raw() {
-            copy_barriers.push(pool_uav_barrier(&resource));
+            copy_barriers[count] = pool_uav_barrier(&resource);
+            count += 1;
         }
         if from_range.is_some() && range.is_some() {
-            copy_barriers.push(pool_uav_barrier(&ready.copies._pool));
+            copy_barriers[count] = pool_uav_barrier(&ready.copies._pool);
+            count += 1;
         }
+        let copy_barriers = &copy_barriers[..count];
         // SAFETY: an open list; both structures live while the list holds them.
         l.note_rt_write();
         unsafe {
-            l4.ResourceBarrier(&copy_barriers);
+            l4.ResourceBarrier(copy_barriers);
             l4.CopyRaytracingAccelerationStructure(gpu, from_gpu, how);
         }
         if let (Some(f), Some(r)) = (&from_range, &range) {
@@ -2617,7 +2620,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             POS[X_COPIED].fetch_add(1, Ordering::Relaxed);
         }
         // SAFETY: an open list; destination AS (and pool copy if run) finish before later reads.
-        unsafe { l4.ResourceBarrier(&copy_barriers) };
+        unsafe { l4.ResourceBarrier(copy_barriers) };
         l.keep(&from_resource);
         l.keep(&resource);
         keep_span(l, &from_span);
