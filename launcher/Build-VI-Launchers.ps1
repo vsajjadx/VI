@@ -10,5 +10,5 @@ $src=@('ViLauncher.cs','ViRuntime.cs','ViControllerInput.cs','ViCompatibility.cs
 if($LASTEXITCODE){throw 'Settings launcher compile failed'}
 & $csc @common /define:DIRECT_PLAY "/out:$Output\GTA-VI.exe" @src
 if($LASTEXITCODE){throw 'Play launcher compile failed'}
-& $csc /nologo /target:winexe /optimize+ /warnaserror+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/win32icon:$Icon" "/out:$Output\bin\VI-Runner.exe" "$PSScriptRoot\ViRunner.cs" "$PSScriptRoot\ViDialog.cs" "$PSScriptRoot\ViRestart.cs" "$PSScriptRoot\Version.cs"
+& $csc /nologo /target:winexe /define:VI_RUNNER /optimize+ /warnaserror+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/win32icon:$Icon" "/out:$Output\bin\VI-Runner.exe" "$PSScriptRoot\ViRunner.cs" "$PSScriptRoot\ViDialog.cs" "$PSScriptRoot\ViRestart.cs" "$PSScriptRoot\Version.cs"
 if($LASTEXITCODE){throw 'Runner compile failed'}

@@ -1,9 +1,10 @@
-# VI 1.2.7.1-vodka-full-055-local
+# VI 1.2.7.1-vodka-full-055-launcher
 
 Local Windows build of VI using VODKA 0.5.5 ([upstream engine](https://github.com/skuza-oss/vodka/releases/tag/v0.5.5)).
 
 - Integrated the VODKA renderer, shader translator, queue scheduling, ray-tracing allocation changes and frame generation paths.
 - Preserved VI's strict startup preparation and cache receipt, background compilation, 8 ms wait allowance for eligible draw pipelines and GTX runtime selection.
+- The title window and taskbar use the embedded VI icon. The runner is branded VI.
 - Preserved VI's Wave32 local-light shadow fix, Lemon 2×/3×/4×/6×, controller shortcuts and PlayStation button icons.
 - The VI launcher exposes Intel XeSS, VSync, five additional 16:10 modes, draw distance, crowd and traffic density, and game language. XeSS frame generation configures the swap chain on the next launch.
 - The runtime includes the unmodified Intel XeSS SDK DLLs and terms in `bin/xess`. The package uses your own game files and personal data directory.

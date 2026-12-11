@@ -14468,7 +14468,7 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        let text = format!(" | {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -14479,7 +14479,7 @@ impl Meter {
         *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd.0 as usize, text));
         SETTER.call_once(|| {
             let _ = std::thread::Builder::new()
-                .name("larp-caption".into())
+                .name("vi-caption".into())
                 .spawn(|| {
                     loop {
                         let next = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -16233,6 +16233,23 @@ fn fit_borderless(hwnd: HWND) -> Option<Fit> {
     }
 }
 
+/// Gives a newly created VI window both icon sizes from the executable resource.
+pub fn set_window_icons(hwnd: HWND) {
+    // SAFETY: the owner thread passes its live window. The icon ID matches Vi.rc,
+    // and LR_SHARED keeps the system-owned handles valid for the window's lifetime.
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        let resource = PCWSTR(32512usize as *const u16);
+        for (kind, width, height) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)] {
+            if let Ok(icon) = LoadImageW(
+                Some(module.into()), resource, IMAGE_ICON, GetSystemMetrics(width), GetSystemMetrics(height), LR_SHARED,
+            ) {
+                let _ = DefWindowProcW(hwnd, WM_SETICON, WPARAM(kind as usize), LPARAM(icon.0 as isize));
+            }
+        }
+    }
+}
+
 fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
     const CLASS: PCWSTR = w!("larp");
     // SAFETY: registers our class once and creates a window of it.
@@ -16270,6 +16287,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             Some(instance.into()),
             None,
         )?;
+        set_window_icons(hwnd);
         if managed {
             crate::startup::window_created(hwnd.0, true);
         }

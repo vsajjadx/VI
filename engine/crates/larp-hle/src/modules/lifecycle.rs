@@ -92,6 +92,7 @@ pub extern "system" fn CreateWindowExW(
     if canonical_caption && !hwnd.is_null() {
         // SAFETY: this is the title's newly created top-level window on its owner thread.
         unsafe { wm::SetPropW(hwnd, VI_CAPTION, 1usize as _); }
+        larp_gpu::set_window_icons(windows::Win32::Foundation::HWND(hwnd));
     }
     hook(hwnd);
     if managed {
@@ -131,6 +132,7 @@ pub extern "system" fn CreateWindowExA(
     if canonical_caption && !hwnd.is_null() {
         // SAFETY: this is the title's newly created top-level window on its owner thread.
         unsafe { wm::SetPropW(hwnd, VI_CAPTION, 1usize as _); }
+        larp_gpu::set_window_icons(windows::Win32::Foundation::HWND(hwnd));
     }
     hook(hwnd);
     if managed {

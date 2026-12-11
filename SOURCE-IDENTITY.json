@@ -1,5 +1,5 @@
 {
-  "distribution_version": "1.2.7.1-vodka-full-055-local",
+  "distribution_version": "1.2.7.1-vodka-full-055-launcher",
   "distribution_tag": null,
   "baseline_release_commit": "fad19fd6e538633d0c34fffc042ac839181fb18c",
   "renderer_origin": {
@@ -9,26 +9,26 @@
     "imported_compatibility_snapshot": "062d175fe7a443caa399ef2930b065d1d3969767"
   },
   "engine_family": "vi-native-v2",
-  "engine_source_tree": "7bdb0c3250602f92829d0513e037bd66f48148bb",
+  "engine_source_tree": "ecaa5dd7bf92833eabafcab4010f126fcf62ea24",
   "engine_target": "x86_64-pc-windows-msvc",
   "engine_target_cpu": "x86-64-v3",
-  "engine_sha256": "ed517a45825ca3904b86d88b918682785f3ad410c5d083f01d974a3d7687e6d8",
-  "engine_bytes": 28612096,
+  "engine_sha256": "b59cf1dea84eba26d2d5b4aadb82d8361cee00541f01136fbf674d37eb141988",
+  "engine_bytes": 28612608,
   "engine_component_version": "0.1.0",
-  "launcher_source_tree": "41e97ab0a18ad982b72e62c78f3e85679caac350",
+  "launcher_source_tree": "e89a4f89b4bfe03db2869c06b67289f11aba7f5c",
   "launcher_component_version": "1.2.7.0",
   "launcher_binaries": {
     "GTA-VI.exe": {
       "bytes": 2610176,
-      "sha256": "074db1d740b7c71744779e847f2bea68d7d0f0f44e6f7c55917f9f529d31452e"
+      "sha256": "fa7b06587b0b41dad68a068b433abfe1ac47a25ae599cf19a6d64ca9911d9d05"
     },
     "VI-Settings.exe": {
       "bytes": 2610176,
-      "sha256": "17a6da186a7fd87fc97cd26d7c378a2560a12aaa4ffd32aac55b37f6c5ee3285"
+      "sha256": "a8d50ba95a2ee6c72246498af1da3d4aca26cf08b75f1efa5ec2f9e6178c777c"
     },
     "bin/VI-Runner.exe": {
       "bytes": 116224,
-      "sha256": "b738cc7edc9f144a744abfec198a7994f7a39ab99b3dfb9b3e2df172ced4912d"
+      "sha256": "0405c2a2f122d5cd5b0eb22bfcc11021be38d6e3a02e3a653538c3fbe6ed33a3"
     }
   },
   "legacy_runtime": {
@@ -39,10 +39,11 @@
     "source_asset": "Vi-Legacy-Source-1.2.3.1.zip",
     "source_asset_sha256": "19e4ec2de22588492baccfc481eca25fa267fb2aa5d01888295d1a127415549f"
   },
-  "engine_build_id": "1.2.7.1-vodka-full-055-local",
+  "engine_build_id": "1.2.7.1-vodka-full-055-launcher",
   "lemon_source": {
     "repository": "https://github.com/vsajjadx/shadPS4",
     "revision": "8fbe7b23d164bbcbe967a1613ee962963bc93c70",
     "license": "GPL-3.0-or-later"
-  }
+  },
+  "gameplay_tested_renderer_engine_sha256": "ed517a45825ca3904b86d88b918682785f3ad410c5d083f01d974a3d7687e6d8"
 }

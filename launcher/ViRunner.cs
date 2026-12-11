@@ -6,6 +6,10 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
+#if VI_RUNNER
+[assembly: System.Reflection.AssemblyTitle("VI")]
+#endif
+
 internal static class ViRunner
 {
     private static string Quote(string value)
