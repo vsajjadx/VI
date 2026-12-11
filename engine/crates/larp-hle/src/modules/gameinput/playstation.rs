@@ -20,7 +20,7 @@
 
 use super::{
     A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
-    RIGHT_STICK, UP, VIEW, X, Y,
+    RIGHT_STICK, SHARE, UP, VIEW, X, Y,
 };
 
 const SONY: u16 = 0x054C;
@@ -791,7 +791,7 @@ const BUTTONS: [(usize, u8, u32); 11] = [
     (0, 0x80, Y), // triangle
     (1, 0x01, LEFT_SHOULDER),
     (1, 0x02, RIGHT_SHOULDER),
-    (1, 0x10, VIEW), // create
+    (1, 0x10, SHARE), // Create / Share
     (1, 0x20, MENU), // options
     (1, 0x40, LEFT_STICK),
     (1, 0x80, RIGHT_STICK),
@@ -810,30 +810,11 @@ fn report_offsets(pad: Sony, report_id: u8, bluetooth: bool) -> Option<(usize, u
     }
 }
 
-/// Raw `(create_or_share_held, touchpad_click_held)` bits for a Sony HID report.
+/// A split-click right-half override sends Menu for the touchpad click and
+/// preserves the separate Create/Share button.
 #[cfg(any(windows, test))]
-fn raw_clicks(pad: Sony, report: &[u8], bluetooth: bool) -> (bool, bool) {
-    let Some(&report_id) = report.first() else {
-        return (false, false);
-    };
-    let Some((_, _, buttons)) = report_offsets(pad, report_id, bluetooth) else {
-        return (false, false);
-    };
-    if report.len() < buttons + 3 {
-        return (false, false);
-    }
-    let bytes = &report[buttons..buttons + 3];
-    (bytes[1] & 0x10 != 0, bytes[2] & 0x02 != 0)
-}
-
-/// Applies a split-click right-half override (`VIEW` -> `MENU`) while keeping
-/// `VIEW` set if Create/Share is held simultaneously.
-#[cfg(any(windows, test))]
-fn apply_split_click(state: &mut PadState, create_held: bool) {
-    if !create_held {
-        state.buttons &= !VIEW;
-    }
-    state.buttons |= MENU;
+fn apply_split_click(state: &mut PadState) {
+    state.buttons = (state.buttons & !VIEW) | MENU;
 }
 
 /// The pad in one input report, `None` for a report of another kind.
@@ -1201,7 +1182,7 @@ mod host {
 
     use super::{
         CONNECTED_NOW, DONGLE, PadState, RELEASING, SONY, Sony, Triggers, apply_split_click,
-        clear_effects, dongle_empty, effect_off, enabled, lightbar, mac, parse, raw_clicks,
+        clear_effects, dongle_empty, effect_off, enabled, lightbar, mac, parse,
         release_report, resolve_trigger_transition, rumble_report_with_lightbar, serial_mac,
         sync_active_hooks, triggers,
     };
@@ -1425,20 +1406,20 @@ mod host {
 
     #[cfg(test)]
     #[test]
-    fn split_click_override_keeps_create_view_bit_when_both_held() {
+    fn split_click_override_preserves_create_as_a_separate_button() {
         let mut only_touchpad = PadState {
             buttons: super::VIEW,
             ..Default::default()
         };
-        apply_split_click(&mut only_touchpad, false);
+        apply_split_click(&mut only_touchpad);
         assert_eq!(only_touchpad.buttons, super::MENU);
 
         let mut with_create = PadState {
-            buttons: super::VIEW,
+            buttons: super::VIEW | super::SHARE,
             ..Default::default()
         };
-        apply_split_click(&mut with_create, true);
-        assert_eq!(with_create.buttons, super::VIEW | super::MENU);
+        apply_split_click(&mut with_create);
+        assert_eq!(with_create.buttons, super::SHARE | super::MENU);
     }
 
     /// Windows sizes each report buffer for its top-level HID collection.
@@ -1847,7 +1828,7 @@ mod host {
                     if touchpad_mode != super::super::touchpad::TouchpadMode::Off {
                         let packets =
                             super::super::touchpad::parse_report(kind, report, bluetooth);
-                        let (create_held, click_held) = raw_clicks(kind, report, bluetooth);
+                        let click_held = state.buttons & super::VIEW != 0;
                         let now = Instant::now();
                         let out = touchpad.update(
                             touchpad_mode,
@@ -1858,7 +1839,7 @@ mod host {
                             now,
                         );
                         if out.click_as_menu {
-                            apply_split_click(&mut state, create_held);
+                            apply_split_click(&mut state);
                         }
                         // VODKA: the map's touchpad pan and pinch zoom are not
                         // ported (VODKA's map hooks differ from LarpCity's
@@ -2248,13 +2229,13 @@ mod tests {
     #[test]
     fn a_dualsense_on_bluetooth_reads_in_both_report_forms() {
         // The full report: the USB layout one byte later.
-        let usb = dualsense_usb([255, 255, 0, 255], [0, 128], [0x80 | 8, 0x40, 0x02]);
+        let usb = dualsense_usb([255, 255, 0, 255], [0, 128], [0x80 | 8, 0x40 | 0x10, 0x02]);
         let mut full = vec![0x31, 0x00];
         full.extend(&usb[1..]);
         full.resize(78, 0);
         let pad = parse(Sony::DualSense, &full, true).unwrap();
         assert_eq!(pad, parse(Sony::DualSense, &usb, false).unwrap());
-        assert_eq!(pad.buttons, Y | LEFT_STICK | VIEW);
+        assert_eq!(pad.buttons, Y | LEFT_STICK | SHARE | VIEW);
         assert_eq!(
             (pad.left_x, pad.left_y, pad.right_x, pad.right_y),
             (1.0, -1.0, -1.0, -1.0)
@@ -2278,7 +2259,7 @@ mod tests {
         usb[8] = 0;
         usb[9] = 255;
         let pad = parse(Sony::DualShock4, &usb, false).unwrap();
-        assert_eq!(pad.buttons, B | RIGHT | VIEW | RIGHT_STICK);
+        assert_eq!(pad.buttons, B | RIGHT | SHARE | VIEW | RIGHT_STICK);
         assert_eq!(
             (pad.right_x, pad.right_y, pad.right_trigger),
             (1.0, 1.0, 1.0)

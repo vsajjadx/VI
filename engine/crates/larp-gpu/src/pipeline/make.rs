@@ -13,11 +13,11 @@
 //! list, and the title creates its second batch 23 s before its world)
 //! asks for it ahead of the queue and waits ([`ready`]).
 //!
-//! A graphics pipeline made before any draw asked for it is released as
-//! soon as it is made ([`Pending::make`]): what its making leaves is its
-//! cached blob on disk (`super::blobs`), compiled if the host had none or
-//! refused the one it had, and the first draw with it makes it again from
-//! that blob, in milliseconds, on the thread that asks ([`claim`]). Kept
+//! A graphics pipeline made during bulk warmup is normally released once
+//! made ([`Pending::make`]), leaving the cached blob on disk (`super::blobs`).
+//! In gameplay, completed binds wait in a small FIFO for their first draw
+//! to reuse the native pipeline. A draw whose prediction was evicted can
+//! still make the pipeline from its cached blob. Kept
 //! alive, each of the 95,000 held its own cache of the driver's code and
 //! its SPIR-V in the host's memory for the whole run (11.7 GB resident in
 //! one run, the size of the blobs on disk), for the few thousand a
@@ -68,7 +68,7 @@ pub(crate) struct Pending {
     warmed: AtomicBool,
     /// Keep a learned, expensive pipeline resident without counting a draw.
     retain_for_prefetch: AtomicBool,
-    /// Once the first bind has queued a speculative build for this PSO.
+    /// A bind queued speculative work that is pending or waiting for use.
     anticipated: AtomicBool,
     /// Draws and dispatches dropped while it was being made: how many, the
     /// first and the last frame ([`note_dropped`]).
@@ -151,14 +151,11 @@ impl Pending {
         WorkerRegistration { pipeline: self, worker }
     }
 
-    /// Makes the host pipeline, and keeps it if it is a compute pipeline,
-    /// if a draw has asked for it or if it cannot be made (which is kept
-    /// as the answer); a graphics pipeline nothing has asked for is
-    /// released, its blob on disk, and stands as not queued again. That
-    /// choice is made under the queue's lock, where a first ask queues it
-    /// ([`start`]): an ask before the choice is seen by it, and one after
-    /// finds the pipeline not queued.
-    fn make(&self) {
+    /// Makes the host pipeline. Compute pipelines, requested graphics
+    /// pipelines and failures become final. A completed bind can wait for
+    /// its first use in the bounded FIFO. The queue lock coordinates both
+    /// paths with a concurrent first request.
+    fn make(self: &Arc<Self>) {
         if self.made.get().is_some() {
             return;
         }
@@ -219,25 +216,36 @@ impl Pending {
                 "Vi startup PSO failed"
             );
         }
-        let compute = made.is_some() && self.computes();
-        let keep = made.is_none() || compute || {
-            let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-            let asked = self.requested_for_use();
-            if !asked {
-                self.warmed.store(true, Ordering::Relaxed);
-                self.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
-            }
-            asked
-        };
-        if keep {
-            let kept = if compute { &KEPT_COMPUTE } else { &KEPT_FOR_DRAWS };
-            kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
-            let _ = self.made.set(made);
-        } else {
-            RELEASED.fetch_add(1, Ordering::Relaxed);
-            drop(made);
-        }
         self.clear_preparing();
+        match made {
+            None => {
+                let _ = self.made.set(None);
+            }
+            Some(pipeline) if self.computes() => {
+                KEPT_COMPUTE.fetch_add(1, Ordering::Relaxed);
+                let _ = self.made.set(Some(pipeline));
+            }
+            Some(pipeline) => {
+                let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                if self.requested_for_use() {
+                    self.keep_for_draw(pipeline);
+                } else {
+                    let release = if self.anticipated.load(Ordering::Relaxed) {
+                        queue.completed.hold(self, pipeline)
+                    } else {
+                        self.warmed.store(true, Ordering::Relaxed);
+                        self.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
+                        Some(pipeline)
+                    };
+                    drop(queue);
+                    if release.is_some() {
+                        RELEASED.fetch_add(1, Ordering::Relaxed);
+                    }
+                    // Release the native PSO outside the scheduler lock.
+                    drop(release);
+                }
+            }
+        }
         {
             let (lock, done) = &DONE;
             let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -260,6 +268,11 @@ impl Pending {
             self.transient_layout.store(false, Ordering::Release);
             self.preparing.lock().unwrap_or_else(|e| e.into_inner()).layout.take();
         }
+    }
+
+    fn keep_for_draw(&self, pipeline: HostPipeline) {
+        KEPT_FOR_DRAWS.fetch_add(1, Ordering::Relaxed);
+        let _ = self.made.set(Some(pipeline));
     }
 
     fn requested_for_use(&self) -> bool {
@@ -942,7 +955,7 @@ fn claim_for_title(p: &Pending) -> bool {
 /// and the last one made says the queue ran out as a worker would (in one run
 /// title threads made the last ones of world entry, and the "all
 /// made" line after it never came).
-fn make_here(p: &Pending) {
+fn make_here(p: &Arc<Pending>) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
     p.make();
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
@@ -1140,7 +1153,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 fn prefetch(p: &Arc<Pending>) {
     if p.made.get().is_none() && workers() && !p.retain_for_prefetch.swap(true, Ordering::Relaxed) {
         tracing::debug!(key = %p.key, "Vi queues a learned required PSO");
-        start(p, QUEUED);
+        start_in_background(p, QUEUED);
     }
 }
 
@@ -1511,16 +1524,19 @@ fn same_preparation(counts: StartupCounts) -> bool {
         && super::blobs::startup_pending_writes() == 0 && !super::created::waiting()
 }
 
-fn finish_managed_startup() -> Result<bool, String> {
+fn finish_managed_startup(acknowledged: &mut bool) -> Result<bool, String> {
     use std::io::Write as _;
 
     if !startup_idle() {
         return Ok(false);
     }
     let counts = startup_counts();
-    if counts.total == 0 || counts.ready != counts.total {
+    if counts.failed != 0 {
         counts.result();
         return Err(format!("Vi startup prepared {} of {} observed PSOs", counts.ready, counts.total));
+    }
+    if counts.total == 0 || counts.pending() != 0 {
+        return Ok(false);
     }
     super::blobs::flush_startup_cache()?;
     if !same_preparation(counts) {
@@ -1544,17 +1560,22 @@ fn finish_managed_startup() -> Result<bool, String> {
         super::blobs::MADE.load(Ordering::Relaxed),
         super::blobs::PASSED_OVER.load(Ordering::Relaxed)
     );
-    println!("VI_PRESTART_RELEASE");
-    std::io::stdout().flush().map_err(|error| error.to_string())?;
-    if crate::startup::prepare_only() {
-        println!("VI_PRESTART_ONLY_DONE");
+    if !*acknowledged {
+        println!("VI_PRESTART_RELEASE");
         std::io::stdout().flush().map_err(|error| error.to_string())?;
-        std::process::exit(0);
-    }
+        if crate::startup::prepare_only() {
+            println!("VI_PRESTART_ONLY_DONE");
+            std::io::stdout().flush().map_err(|error| error.to_string())?;
+            std::process::exit(0);
+        }
 
-    crate::startup::wait_for_ack()?;
+        crate::startup::wait_for_ack()?;
+        *acknowledged = true;
+    }
+    // The title can request another pipeline while the launcher hides its
+    // preparation window. Keep the title cloaked and reuse the consumed ack.
     if !same_preparation(counts) {
-        return Err("Vi startup changed during window handoff".into());
+        return Ok(false);
     }
     crate::startup::release_window()?;
     HOLD.store(false, Ordering::Release);
@@ -1564,6 +1585,7 @@ fn finish_managed_startup() -> Result<bool, String> {
 }
 
 fn startup_progress() {
+    let mut acknowledged = false;
     let mut quiet_since = None;
     let mut last_report = Instant::now();
     let mut last_change = last_report;
@@ -1592,7 +1614,7 @@ fn startup_progress() {
             && (!super::warm::active() || startup_counts().observed)
         {
             if super::warm::active() || quiet_since.get_or_insert_with(Instant::now).elapsed() >= HOLD_EMPTY {
-                match finish_managed_startup() {
+                match finish_managed_startup(&mut acknowledged) {
                     Ok(true) => return,
                     Ok(false) => quiet_since = None,
                     Err(error) => {
@@ -1695,7 +1717,7 @@ static CREATED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// with nothing counted yet and waited the whole half second, 2.5 s of
 /// waiting in every frame in which pipelines were being made (several runs:
 /// "2504 ms waiting for pipelines" in each such frame).
-fn wait(p: &Pending, frame: u64) {
+fn wait(p: &Arc<Pending>, frame: u64) {
     let _zone = larp_tracy::zone!("pipeline: wait in the frame's budget");
     // The frame the budget belongs to, and what was waited of it (or is
     // taken by a thread waiting now).
@@ -1750,9 +1772,42 @@ const REQUESTED: u8 = 3;
 const MAKING: u8 = 4;
 const MAX_ANTICIPATED: usize = 32;
 
+/// Hold only a bounded number of native results from unused binds. While a
+/// result is here its queue state remains MAKING, so no worker can rebuild
+/// it. Either its first real request takes it, or FIFO eviction rearms it
+/// for a later bind or draw.
+struct CompletedAnticipation<T>(VecDeque<(Arc<Pending>, T)>);
+
+impl<T> CompletedAnticipation<T> {
+    const fn new() -> Self {
+        Self(VecDeque::new())
+    }
+
+    fn hold(&mut self, pending: &Arc<Pending>, result: T) -> Option<T> {
+        let release = if self.0.len() == MAX_ANTICIPATED {
+            self.0.pop_front().map(|(old, result)| {
+                old.warmed.store(true, Ordering::Relaxed);
+                old.anticipated.store(false, Ordering::Relaxed);
+                old.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
+                result
+            })
+        } else {
+            None
+        };
+        self.0.push_back((pending.clone(), result));
+        release
+    }
+
+    fn take(&mut self, pending: &Arc<Pending>) -> Option<T> {
+        let index = self.0.iter().position(|(owner, _)| Arc::ptr_eq(owner, pending))?;
+        self.0.remove(index).map(|(_, result)| result)
+    }
+}
+
 struct Queue {
     queued: VecDeque<Arc<Pending>>,
     anticipated: VecDeque<Arc<Pending>>,
+    completed: CompletedAnticipation<HostPipeline>,
     requested: VecDeque<Arc<Pending>>,
     background_busy: usize,
 }
@@ -1762,6 +1817,7 @@ impl Queue {
         Self {
             queued: VecDeque::new(),
             anticipated: VecDeque::new(),
+            completed: CompletedAnticipation::new(),
             requested: VecDeque::new(),
             background_busy: 0,
         }
@@ -1856,6 +1912,13 @@ fn start_in_background(p: &Arc<Pending>, priority: u8) -> bool {
         return false;
     }
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    if p.anticipated.load(Ordering::Relaxed)
+        && (priority == REQUESTED || p.retain_for_prefetch.load(Ordering::Relaxed))
+        && let Some(pipeline) = queue.completed.take(p)
+    {
+        p.keep_for_draw(pipeline);
+        return true;
+    }
     notify_queued(queue.push(p, priority));
     true
 }
@@ -1928,6 +1991,31 @@ mod queue_tests {
         assert!(Arc::ptr_eq(&queue.pop(true).unwrap(), &predictions[0]));
         assert_eq!(queue.anticipate(&next), Some(true));
         assert_eq!(queue.anticipated.len(), MAX_ANTICIPATED);
+    }
+
+    #[test]
+    fn completed_bind_is_reused_and_eviction_rearms_the_queue() {
+        let mut queue = Queue::new();
+        let mut completed = CompletedAnticipation::new();
+        let predictions: Vec<_> = (0..=MAX_ANTICIPATED)
+            .map(|_| Arc::new(Pending::new(Vec::new(), None)))
+            .collect();
+        for (index, pending) in predictions.iter().enumerate() {
+            assert_eq!(queue.anticipate(pending), Some(true));
+            assert!(Arc::ptr_eq(&queue.pop(true).unwrap(), pending));
+            assert_eq!(completed.hold(pending, index), (index == MAX_ANTICIPATED).then_some(0));
+        }
+
+        assert_eq!(completed.0.len(), MAX_ANTICIPATED);
+        assert_eq!(completed.take(&predictions[0]), None);
+        assert!(predictions[0].warmed.load(Ordering::Relaxed));
+        assert_eq!(queue.anticipate(&predictions[0]), Some(true));
+
+        let kept = &predictions[1];
+        assert_eq!(queue.push(kept, REQUESTED), None);
+        assert_eq!(completed.take(kept), Some(1));
+        assert_eq!(completed.take(kept), None);
+        assert!(queue.pop(false).is_none());
     }
 
     #[test]

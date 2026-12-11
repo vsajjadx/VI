@@ -33,7 +33,7 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PAD_CLOSE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
     input_with_keys,
 };
 pub(crate) use menu::click_vi_menu;
@@ -42,6 +42,10 @@ pub(crate) use menu::queue_frame_generation_toggle;
 /// An option's value: one of its choices, or `None`, the title's own (the
 /// layer's, for one of the layer's options).
 type Pick = Option<usize>;
+
+// The title treats zero as display refresh. Its 1000 Hz selection is VI's
+// uncapped mode and still uses the title's normal game-clock update.
+const UNLOCKED_FRAME_RATE: f64 = 1000.0;
 
 struct Opt {
     def: &'static Setting,
@@ -69,6 +73,7 @@ impl Opt {
             .as_ref()
             .map(|e| e.1)
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
+            .or_else(|| (self.def.key == "frame_rate").then_some(UNLOCKED_FRAME_RATE))
     }
 
     /// When a change takes effect in this run. One of the layer's own
@@ -88,6 +93,7 @@ impl Opt {
     fn text(&self, pick: Pick) -> String {
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
+            None if self.def.key == "frame_rate" => "default (uncapped)".to_owned(),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
@@ -175,6 +181,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "0" if s.target == Target::Upscaler => Some(0.0),
             "1" => Some(1.0),
             "2" => Some(2.0),
+            "3" if s.target == Target::FrameGenerator => Some(3.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
@@ -201,6 +208,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "1" | "2" => Some(1.0),
             "3" => Some(2.0),
             "4" => Some(3.0),
+            "6" => Some(5.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // One of the title's sizes, by its text (`2560x1440`).
@@ -431,7 +439,7 @@ pub fn load(path: PathBuf) {
         path,
         file,
         opts,
-        menu: menu::Menu::default(),
+        menu: menu::Menu::with_launch_preferences(),
         manager: None,
         live: false,
         applied: false,
@@ -843,7 +851,7 @@ pub unsafe fn asking(manager: usize) {
         };
         o.running = pick;
         if o.def.target.in_block()
-            && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
+            && let Some(v) = o.written().or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
@@ -888,6 +896,17 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_frame_rate_is_uncapped_and_explicit_limits_are_preserved() {
+        let def = SETTINGS.iter().find(|setting| setting.key == "frame_rate").unwrap();
+        let mut opt = Opt { def, wanted: None, running: None, queued: None, title: Some(60.0), env: None };
+        assert_eq!(opt.written(), Some(UNLOCKED_FRAME_RATE));
+        opt.running = parse(def, "0").unwrap();
+        assert_eq!(opt.written(), Some(0.0));
+        opt.running = parse(def, "60").unwrap();
+        assert_eq!(opt.written(), Some(60.0));
+    }
 
     #[test]
     fn ray_reconstruction_changes_live_and_saves_from_picture_menu() {

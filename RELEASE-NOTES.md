@@ -1,26 +1,27 @@
-# VI v1.2.7.0
+# VI v1.2.7.1-rc.6
 
-## What changed
+Windows NVIDIA offline prerelease for Current VI and the bundled GTX runtime.
 
-- Current VI prepares the recorded color and depth mesh pipelines that previously caused severe waits. Full preparation also builds exact additional native pipeline blobs for attachment layouts observed in the catalog.
-- Compute, indirect execution, and rendering passes with required effects preserve their commands. Eligible draws in an established gameplay scene share an 8 ms wait budget while pipeline compilation continues in the background.
-- Settings now opens on System. Graphics, Controls, and Saves show the relevant options together. Preparation progress and error dialogs use the VI theme, and long error reports can be copied.
-- Auto selects the appropriate engine. GTX remains the bundled VI 1.2.3.1 Strict runtime and uses its own settings, saves, and cache.
+- Removed the 16×16 mosaic in local-light shadows on the tested Wave32 NVIDIA path. High ray-traced local shadows remain available. Changing local RT shadow quality in F1 now resets the renderer so the selected mode takes effect.
+- Lemon keeps more of the player's silhouette during fast camera turns. At crossing edges it uses the visible source when the two original colors disagree strongly. SDR modes remain available at 2×, 3×, 4× and 6×.
+- A pipeline created early for an upcoming draw can be reused by that draw. The scheduler retains up to 32 completed predictions and releases unused ones.
+- During gameplay, optional pipeline work has a shared wait allowance of 8 ms per title frame. A worker can finish that work after the renderer moves on. The next launch prepares recurring expensive pipelines for the active title and GPU driver.
+- The startup handoff waits for preparation to settle if a pipeline arrives after the launcher acknowledges the handoff.
+- Oversized ray-tracing geometry copies can use a separate host allocation when the guest range is too small. The audited Series X executable can create its back buffers and UI surfaces at High.
+- Uncapped remains the default. L2 + Share/Create opens F1, Circle/B closes it, L1 + Share/Create toggles the FPS overlay, and R1 + Share/Create switches the first-person camera. Picture starts with the frame-generation method and multiplier. The launcher defaults to PlayStation button icons.
 
-## Tested on NVIDIA GeForce RTX 3080
+## Verification
 
-- Completed all 84,167 required startup pipelines and the launcher handoff. Full preparation also checked 3,114 additional exact candidates and wrote 2,653 missing native blobs.
-- Tested 12 minutes and 30 seconds of active gameplay at 1080p on Series S, with DLSS Quality and frame generation off. Across 25,944 steady gameplay intervals, the prior 13.8-second freeze did not recur. The longest remaining interval was 511.8 ms.
-- The full launch reached game handoff in about 192 seconds on the test system. Warm-launch timing and GTX gameplay were outside this test run.
+A fresh Series X run at 1920×1080 with DLAA, High local RT shadows and frame generation off reproduced the original night-scene grid. The corrected engine removed the grid in the same lit road and sidewalk. The classifier validated as 32 threads with zero group barriers on Wave32. The Wave64 bytecode matched the previous build.
+
+Seven D3D12 tests on RTX 3080 covered all four Lemon multipliers, coherent camera panning, abrupt cuts, crossing edges and a replay of five captured hat-motion pairs. A separate in-game turn produced fourteen sampled interpolations at 2×.
 
 ## Install
 
-Open [INSTALL.md](INSTALL.md) or [INSTALL-fa.md](INSTALL-fa.md). The runtime ZIP contains the launcher and renderer. Use your own compatible game files and keep your existing saves, settings, and caches when updating.
+Close the game before updating the runtime. Extract the offline ZIP and use your own compatible game files. Keep your personal data and saves. See INSTALL.md or INSTALL-fa.md and verify the downloads against SHA256SUMS.txt. The release includes corresponding source for both runtime engines.
 
-The package identity has changed for v1.2.7.0. A prior local prepared receipt may trigger one full revalidation. Compatible native pipeline blobs can still be reused.
+The compact update applies to the [published VI v1.2.7.0 runtime](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.0). Extract the update and overlay the contents of its `VI/` folder onto that verified installation, then run `Validate-VI-OfflinePackage.ps1`. Its rebuilt package must match the full download's manifest.
 
-See [runtime-verification.json](runtime-verification.json) for the exact tested binary and measurements and [COPYING-NOTICES.txt](COPYING-NOTICES.txt) for source and vendor notices. The corresponding source archives are Vi-Source-1.2.7.0.zip and Vi-Legacy-Source-1.2.3.1.zip.
+## Credits
 
-## فارسی
-
-این نسخه پایپ‌لاین‌های ضروری و حالت‌های ثبت‌شدهٔ مشابه را در آماده‌سازی کامل پیش از بازی می‌سازد. در ۱۲ دقیقه و ۳۰ ثانیه بازی روی RTX 3080، فریز قبلی ۱۳٫۸ ثانیه‌ای تکرار نشد. بیشترین فاصلهٔ ثبت‌شدهٔ بین فریم‌ها ۵۱۱٫۸ میلی‌ثانیه بود. راهنمای [نصب فارسی](INSTALL-fa.md) مسیر حفظ فایل‌های شخصی و کش را توضیح می‌دهد.
+The Wave32 local-shadow classifier follows [LarpCity PR #3854](https://github.com/larpcity/larp/pull/3854).

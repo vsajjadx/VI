@@ -183,7 +183,7 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_CARD_TIMES","GPU pass profiling","Performance","off","off","Temporary measurement. Frame mode measures GPU frame duration; All also records pass/program timings. Disable for final FPS comparisons.","off","Off","frame","Frame timing","all","All GPU passes"),
         new ViOptionSpec("VI_STREAM_BUDGET_MB","Streamed texture/geometry budget","Memory","5000","2500","Native streaming budget, MB.","default","Game default","1000","1000 MB","1500","1500 MB","2000","2000 MB","2500","2500 MB","3000","3000 MB","3500","3500 MB","4000","4000 MB","4500","4500 MB","5000","5000 MB","6000","6000 MB","7000","7000 MB","8000","8000 MB","10000","10000 MB","12000","12000 MB"),
         new ViOptionSpec("VI_CARD_BUDGET_MB","VRAM budget","Memory","default","default","Native host budget, MB.","default","System budget","2048","2 GiB","3072","3 GiB","4096","4 GiB","5120","5 GiB","6144","6 GiB","7168","7 GiB","8192","8 GiB","9216","9 GiB","10240","10 GiB","12288","12 GiB","16384","16 GiB","20480","20 GiB","24576","24 GiB","32768","32 GiB","49152","48 GiB"),
-        Toggle("VI_NO_TEARING","Brightness flicker protection","Display",true,false,"Use the composed non-tearing presentation path. Restart required. Disable to compare with the original presentation path."),
+        Toggle("VI_NO_TEARING","Brightness flicker protection","Display",false,false,"Use composed presentation to reduce flicker. This may limit displayed FPS to the monitor refresh rate. Restart required."),
         Toggle("VI_HDR","HDR10","Compatibility",false,false,"Enable only on compatible displays."),
         new ViOptionSpec("VI_DS_TRIGGERS","Adaptive triggers (DualSense)","Controller","auto","0","Native HID adaptive trigger effects; Auto also supports a controller connected after launch.","auto","Auto","1","On","0","Off"),
         new ViOptionSpec("VI_DS_LIGHTBAR","Controller lightbar","Controller","default","default","Native DualSense/DualShock lightbar.","default","Game color","dynamic","Dynamic","off","Off","blue","Blue","red","Red","amber","Amber","magenta","Magenta","white","White"),
@@ -405,6 +405,7 @@ internal sealed class ViSettings
     public string CacheDirectory { get; set; }
     public string[] PreviousCacheDirectories { get; set; }
     public int Framegen { get; set; }
+    public int LemonResumeMultiplier { get; set; }
     public bool FramegenReady { get; set; }
     public bool MouseKeyboard { get; set; }
     public Dictionary<string, int[]> MouseBindings { get; set; }
@@ -436,7 +437,7 @@ internal sealed class ViSettings
         MouseSensitivity = 467;
         MouseAimSensitivity = 150;
         NightFill = false;
-        Fps = 1000;
+        Fps = ViRuntime.UncappedRate;
         CloseOnLaunch = true;
         FocusPlayOnStart = true;
         RevalidateGameDirectory = true;
@@ -456,6 +457,9 @@ internal static class ViRuntime {
     internal const string AutoRuntime = "auto";
     internal const string CurrentRuntime = "current";
     internal const string LegacyRuntime = "1.2.3.1";
+    internal const int UncappedRate = 1000;
+    // This key stores the displayed multiplier. Lemon 6× is written as 6.
+    private const string LemonResumeKey = "VI_FG_RESUME_MULTIPLIER";
     private const string LegacyManifestSha256 = "411F1AEBD95D97178C5F21FA92D8885324D61992FBFF24C96A9C7DFFB7E341B6";
     private const string TitleExe="game_scarlett_master.exe";
     private static readonly string Root=AppDomain.CurrentDomain.BaseDirectory;
@@ -595,11 +599,12 @@ internal static class ViRuntime {
         return mode=="auto"||mode=="dlss"&&dlss&&(!h.Known||h.CanTryDlssFg)||mode=="fsr"&&fsr;
     }
     internal static bool UpscalerAvailable(string mode){return UpscalerAllowed(Hardware,mode,HasDlss,HasFsr,HasDitto);}
-    internal static bool FgAvailable(string mode){return GeneratorAllowed(Hardware,mode,CanUseDlssFgLibraries,HasFsrFg,HasDitto);}
+    internal static bool FgAvailable(string mode){return mode=="lemon"?NativeV2:GeneratorAllowed(Hardware,mode,CanUseDlssFgLibraries,HasFsrFg,HasDitto);}
     private static bool CanUseDlssFgLibraries { get { return HasDlssFg&&(!NativeV2||!Hardware.OldRtx); } }
     internal static bool OlderRtx{get{return Hardware.Known&&Hardware.OldRtx;}}
     internal static bool NativeDlssFg{get{return CanUseDlssFgLibraries&&(!Hardware.Known||Hardware.CanTryDlssFg);}}
     internal static bool MultiFrameGpu{get{return Hardware.Known&&Hardware.Blackwell;}}
+    private static readonly int[] LemonMultipliers={0,2,3,4,6};
     internal static int MaxFgFor(HardwareCaps h,string backend,bool fsr,bool dlss,bool experimental=false){
         if(backend=="mvfg"||backend=="ditto")backend="fsr";
         if(backend=="auto"){
@@ -611,8 +616,24 @@ internal static class ViRuntime {
         return !h.Known||h.Blackwell?6:2;
     }
     internal static int MaxFg(string backend,bool experimental=false){
+        if(backend=="lemon")return NativeV2?LemonMultipliers.Last():1;
         int limit = MaxFgFor(Hardware,backend,HasFsrFg,CanUseDlssFgLibraries,experimental);
         return NativeV2 ? Math.Min(4,limit) : limit;
+    }
+    internal static IEnumerable<int> FramegenMultipliers(string generator){
+        if(NativeV2&&generator=="lemon")return LemonMultipliers;
+        return new[]{0}.Concat(Enumerable.Range(2,MaxFg(generator)-1));
+    }
+    private static int LemonMultiplier(int requested){
+        return LemonMultipliers.LastOrDefault(multiplier=>multiplier<=requested);
+    }
+    private static bool ValidLemonResume(int multiplier){
+        return multiplier>0&&LemonMultipliers.Contains(multiplier);
+    }
+    private static int LemonResume(ViSettings s){
+        int active=s.FramegenType=="lemon"?LemonMultiplier(s.Framegen):0;
+        if(active>0)return active;
+        return ValidLemonResume(s.LemonResumeMultiplier)?s.LemonResumeMultiplier:2;
     }
     internal static string NativeV2Upscaler(string mode,string profile)
     {
@@ -621,8 +642,13 @@ internal static class ViRuntime {
         if(mode=="fsr-native")return "fsr-quality";
         return mode;
     }
-    internal static bool SupportsFramegen(string res,string upscaler){
+    internal static bool SupportsFramegen(string res,string upscaler,string generator=null){
+        if(generator=="lemon")return NativeV2;
         return !String.IsNullOrEmpty(upscaler)&&upscaler!="off"&&(!NativeV2||UpscalerAvailable(upscaler));
+    }
+    private static bool HdrEnabled(ViSettings s){
+        string hdr;
+        return s.AdvancedOptions!=null&&s.AdvancedOptions.TryGetValue("VI_HDR",out hdr)&&hdr=="1";
     }
     internal static string CompatibleUpscaler(string mode){
         if(UpscalerAvailable(mode))return mode;
@@ -678,9 +704,10 @@ internal static class ViRuntime {
         }
         return r;
     }
-    private static void WriteIni(string path,Dictionary<string,string> values,IEnumerable<string> remove=null){
+    private static void WriteIni(string path,Dictionary<string,string> values,IEnumerable<string> remove=null,string fallback=null){
         var removing=new HashSet<string>(remove??new string[0],StringComparer.OrdinalIgnoreCase);
-        var lines=File.Exists(path)?File.ReadAllLines(path).ToList():new List<string>();
+        string source=File.Exists(path)?path:fallback;
+        var lines=File.Exists(source)?File.ReadAllLines(source).ToList():new List<string>();
         var next=new List<string>();var done=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(string line in lines){
             string t=line.Trim();int i=t.IndexOf('=');string value;
@@ -769,15 +796,17 @@ internal static class ViRuntime {
         if(!new[]{"off","dlaa","ultra quality","quality","balanced","performance","ultra performance","fsr-native","fsr-ultra quality","fsr-quality","fsr-balanced","fsr-performance","fsr-ultra performance","ditto-native","ditto-ultra quality","ditto-quality","ditto-balanced","ditto-performance","ditto-ultra performance"}.Contains(s.Dlss))s.Dlss="quality";
         if(NativeV2&&s.Dlss.StartsWith("ditto-",StringComparison.Ordinal))s.Dlss="quality";
         if(s.FramegenType=="mvfg"||s.FramegenType=="ditto")s.FramegenType="fsr";
-        if(!new[]{"auto","dlss","fsr"}.Contains(s.FramegenType))s.FramegenType="auto";
+        if(!new[]{"auto","dlss","fsr"}.Contains(s.FramegenType)&&!(NativeV2&&s.FramegenType=="lemon"))s.FramegenType="auto";
         if(File.Exists(EnginePath)&&Hardware.Known){
             s.Dlss=CompatibleUpscaler(s.Dlss);
             if(!FgAvailable(s.FramegenType))s.FramegenType="auto";
         }
         bool experimental=s.AdvancedOptions!=null&&s.AdvancedOptions.ContainsKey("VI_MFG_UNLOCKER")&&s.AdvancedOptions["VI_MFG_UNLOCKER"]=="1";
         int fgMax=MaxFg(s.FramegenType,experimental);
-        s.Framegen=s.Framegen<2||s.Dlss=="off"||fgMax<2?0:Math.Min(s.Framegen,fgMax);
-        s.Fps=Math.Max(0,Math.Min(1000,s.Fps));
+        if(s.FramegenType=="lemon")s.Framegen=LemonMultiplier(s.Framegen);
+        else s.Framegen=s.Framegen<2||s.Dlss=="off"||fgMax<2?0:Math.Min(s.Framegen,fgMax);
+        if(NativeV2)s.LemonResumeMultiplier=LemonResume(s);
+        s.Fps=Math.Max(0,Math.Min(UncappedRate,s.Fps));
         s.MouseSensitivity=Math.Max(25,Math.Min(650,s.MouseSensitivity??100));
         s.MouseAimSensitivity=Math.Max(10,Math.Min(200,s.MouseAimSensitivity??100));
         if(s.AdvancedOptions==null)s.AdvancedOptions=new Dictionary<string,string>();
@@ -823,12 +852,20 @@ internal static class ViRuntime {
         string x;int n;double z;
         if(File.Exists(LiveIni)&&(nativeAuthoritative||File.GetLastWriteTimeUtc(LiveIni)>stamp)){
             var ini=ReadIni(LiveIni);
-            if(ini.TryGetValue("frame_generation",out x)){if(x=="off")s.Framegen=0;else if(Int32.TryParse(x.TrimEnd('x'),out n))s.Framegen=n;}
+            bool savedLemonInHdr=NativeV2&&s.FramegenType=="lemon"&&HdrEnabled(s);
+            if(ini.TryGetValue("frame_generator",out x))s.FramegenType=x=="default"?"auto":x;
+            bool lemon=NativeV2&&s.FramegenType=="lemon";
+            if(lemon&&ini.TryGetValue("hdr",out x)&&(x=="on"||x=="off"))s.AdvancedOptions["VI_HDR"]=x=="on"?"1":"0";
+            if(ini.TryGetValue("frame_generation",out x)){
+                // Keep the saved SDR choice even if the native UI just turned HDR off.
+                if(x=="off"){
+                    if(!lemon||!(savedLemonInHdr||HdrEnabled(s)))s.Framegen=0;
+                }else if(Int32.TryParse(x.TrimEnd('x'),out n))s.Framegen=n;
+            }
             if(ini.TryGetValue("frame_rate",out x)&&Int32.TryParse(x,out n)){
                 string schema;bool unified=ReadIni(PanelFile).TryGetValue("VI_MENU_SCHEMA",out schema)&&schema=="2";
                 if(unified||new[]{30,40,60}.Contains(s.Fps)||n!=60)s.Fps=n;
             }
-            if(ini.TryGetValue("frame_generator",out x))s.FramegenType=x=="default"?"auto":x;
             if(ini.TryGetValue("resolution",out x))s.Resolution=ResolutionKey(x);
             string backend,mode;
             if(ini.TryGetValue("upscaler",out backend)&&ini.TryGetValue("upscaler_mode",out mode)){
@@ -855,6 +892,8 @@ internal static class ViRuntime {
         }
         if(File.Exists(PanelFile)&&(nativeAuthoritative||File.GetLastWriteTimeUtc(PanelFile)>stamp)){
             var c=ReadIni(PanelFile);
+            if(NativeV2&&c.TryGetValue(LemonResumeKey,out x)&&Int32.TryParse(x,NumberStyles.None,CultureInfo.InvariantCulture,out n)&&ValidLemonResume(n))
+                s.LemonResumeMultiplier=n;
             if(c.TryGetValue("VI_FPS_HUD",out x))s.AdvancedOptions["VI_PERF_SIZE"]=x=="1"?"1":"0";
             if(c.TryGetValue("VI_PERF_SIZE",out x)&&new[]{"0","1","2"}.Contains(x))s.AdvancedOptions["VI_PERF_SIZE"]=x;
             if(!NativeV2&&c.TryGetValue("VI_FULLSCREEN",out x)&&new[]{"0","1"}.Contains(x))s.AdvancedOptions["VI_FULLSCREEN"]=x;
@@ -936,6 +975,10 @@ internal static class ViRuntime {
         foreach(var kv in ViNativeControls.Copy(s.NativeBindings))controls[kv.Key]=kv.Value;
         if(!controls.ContainsKey("profile"))controls["profile"]=ViNativeControls.Profile(s.NativeBindings);
         WriteIni(Controls,controls,ViNativeControls.BindingKeys);
+        if(NativeV2){
+            string bindings=Path.Combine(Data,"vi-bindings.ini");
+            WriteIni(bindings,new Dictionary<string,string>{{"Prompts",a["VI_PROMPTS"]}},fallback:ViCompatibility.BindingsForRead(Data));
+        }
         var menu=new Dictionary<string,string>();
         foreach(string k in new[]{"panel_corner","panel_scale","panel_opacity","panel_color","panel_small_detail"}){
             string v=a["VI_"+k.ToUpperInvariant()];
@@ -948,7 +991,10 @@ internal static class ViRuntime {
         menu["haptics_gain"]=a["VI_HAPTICS_GAIN_DB"];
         menu["display_mode"]=a["VI_FULLSCREEN"]=="1"?"borderless":"windowed";
         WriteIni(Path.Combine(TitleData,"menu_style.ini"),menu);
-        WriteIni(PanelFile,new Dictionary<string,string>{{"VI_MOUSE_PERCENT",s.MouseSensitivity.Value.ToString()},{"VI_AIM_PERCENT",s.MouseAimSensitivity.Value.ToString()},{"VI_FRAMEGEN",s.Framegen.ToString()},{"VI_FPS_HUD",s.FpsHud?"1":"0"},{"VI_PERF_SIZE",a["VI_PERF_SIZE"]},{"VI_MENU_SCHEMA","2"},{"VI_FULLSCREEN",a["VI_FULLSCREEN"]},{"VI_BINDINGS",EncodeMouseBindings(s.MouseBindings)}});
+        int liveFg=NativeV2&&s.FramegenType=="lemon"&&HdrEnabled(s)?0:s.Framegen;
+        var livePanel=new Dictionary<string,string>{{"VI_MOUSE_PERCENT",s.MouseSensitivity.Value.ToString()},{"VI_AIM_PERCENT",s.MouseAimSensitivity.Value.ToString()},{"VI_FRAMEGEN",liveFg.ToString()},{"VI_FPS_HUD",s.FpsHud?"1":"0"},{"VI_PERF_SIZE",a["VI_PERF_SIZE"]},{"VI_MENU_SCHEMA","2"},{"VI_FULLSCREEN",a["VI_FULLSCREEN"]},{"VI_BINDINGS",EncodeMouseBindings(s.MouseBindings)}};
+        if(NativeV2)livePanel[LemonResumeKey]=LemonResume(s).ToString(CultureInfo.InvariantCulture);
+        WriteIni(PanelFile,livePanel);
         if(!String.IsNullOrWhiteSpace(s.GamePath))WriteAtomic(Path.Combine(Root,"game-dir.txt"),Path.GetDirectoryName(Game(s))+"\r\n");
         WriteIni(Path.Combine(Root,"options.ini"),new Dictionary<string,string>{{"frame_rate",s.Fps.ToString()},{"stream_budget",a["VI_STREAM_BUDGET_MB"]=="default"?"2500":a["VI_STREAM_BUDGET_MB"]}});
     }
@@ -991,8 +1037,13 @@ internal static class ViRuntime {
         merged.PreviousCacheDirectories=(draft.PreviousCacheDirectories??new string[0]).Concat(latest.PreviousCacheDirectories??new string[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         // All scalar preferences that the current F1 can change.
         if(draft.Fps==baseline.Fps)merged.Fps=latest.Fps;
-        if(draft.Framegen==baseline.Framegen)merged.Framegen=latest.Framegen;
-        if(draft.FramegenType==baseline.FramegenType)merged.FramegenType=latest.FramegenType;
+        bool involvesLemon=NativeV2&&(baseline.FramegenType=="lemon"||draft.FramegenType=="lemon"||latest.FramegenType=="lemon");
+        bool editedLemonChoice=involvesLemon&&(draft.Framegen!=baseline.Framegen||draft.FramegenType!=baseline.FramegenType);
+        if(!editedLemonChoice){
+            if(draft.Framegen==baseline.Framegen)merged.Framegen=latest.Framegen;
+            if(draft.FramegenType==baseline.FramegenType)merged.FramegenType=latest.FramegenType;
+        }
+        merged.LemonResumeMultiplier=latest.LemonResumeMultiplier;
         if(NativeV2&&draft.Dlss==baseline.Dlss)merged.Dlss=latest.Dlss;
         if(draft.MouseSensitivity==baseline.MouseSensitivity)merged.MouseSensitivity=latest.MouseSensitivity;
         if(draft.MouseAimSensitivity==baseline.MouseAimSensitivity)merged.MouseAimSensitivity=latest.MouseAimSensitivity;
@@ -1239,10 +1290,11 @@ internal static class ViRuntime {
         }
     }
     internal static int NativeRate(int fps){
-        var rates=new[]{0,30,40,60,75,90,120,144,165,180,240,360,1000};
-        return rates.OrderBy(x=>Math.Abs(x-Math.Max(0,Math.Min(1000,fps)))).First();
+        var rates=new[]{0,30,40,60,75,90,120,144,165,180,240,360,UncappedRate};
+        return rates.OrderBy(x=>Math.Abs(x-Math.Max(0,Math.Min(UncappedRate,fps)))).First();
     }
     internal static string NativeGenerator(string requested,string gpu){
+        if(requested=="lemon"&&NativeV2)return "lemon";
         bool modern=Regex.IsMatch(gpu??"",@"\bRTX\s+(40|50)\d{2}\b",RegexOptions.IgnoreCase);
         if(requested=="fsr")return "fsr";
         return modern?"dlss":"fsr";
@@ -1291,8 +1343,8 @@ internal static class ViRuntime {
             if(!NativeV2||kv.Key!="VI_ASYNC_COMPUTE"&&kv.Key!="VI_COMPUTE_QUEUE"&&kv.Key!="VI_COMPUTE_LIST_GATE"&&kv.Key!="VI_COMPUTE_WAITS")
                 d[kv.Key]=kv.Value;
         }
-        bool fgHotkey=NativeV2?s.FramegenReady&&SupportsFramegen(s.Resolution,s.Dlss)&&MaxFg(s.FramegenType)>=2:
-            s.FramegenReady||s.Framegen>0;
+        // Current VI checks the live backend and display mode for each F2 press.
+        bool fgHotkey=s.FramegenReady||(!NativeV2&&s.Framegen>0);
         d["VI_FG_HOTKEY"]=fgHotkey?"1":"0";
         return d;
     }
@@ -1333,7 +1385,14 @@ internal static class ViRuntime {
         if(backend=="dittosr")throw new NotSupportedException("Vi does not provide DittoSR; select DLSS or FSR.");
         string generator=NativeGenerator(s.FramegenType,gpu);
         string prompts=s.AdvancedOptions["VI_PROMPTS"];
-        int fg=s.Framegen<2||backend=="off"?0:generator=="fsr"?2:Math.Min(s.Framegen,Regex.IsMatch(gpu??"",@"\bRTX\s+50\d{2}\b",RegexOptions.IgnoreCase)?4:2);
+        bool lemon=generator=="lemon";
+        bool compatible=lemon?!HdrEnabled(s):backend!="off";
+        int fg=0;
+        if(s.Framegen>=2&&compatible){
+            if(lemon)fg=LemonMultiplier(s.Framegen);
+            else if(generator=="fsr")fg=2;
+            else fg=Math.Min(s.Framegen,Regex.IsMatch(gpu??"",@"\bRTX\s+50\d{2}\b",RegexOptions.IgnoreCase)?4:2);
+        }
         return new Dictionary<string,string>{
             {"resolution",Resolution(s.Resolution)},{"frame_rate",NativeRate(s.Fps).ToString(CultureInfo.InvariantCulture)},
             {"upscaler",backend},{"upscaler_mode",UpscaleMode(s)},{"frame_generator",generator},{"frame_generation",fg==0?"off":fg+"x"},
@@ -1561,6 +1620,7 @@ internal static class ViRuntime {
         bool mouse=s.MouseKeyboard&&s.AdvancedOptions["VI_MOUSE_CAPTURE"]!="0";
         if(mouse||NativeV2)env["VI_MNK_BINDINGS"]=bindings;
         if(NativeV2){
+            env[LemonResumeKey]=LemonResume(s).ToString(CultureInfo.InvariantCulture);
             env["VI_MNK"]=mouse?"1":"0";
             env["VI_MOUSE_CAPTURE"]=mouse?s.AdvancedOptions["VI_MOUSE_CAPTURE"]:"0";
             env["VI_NO_MODS"]="1";
@@ -1694,7 +1754,8 @@ internal static class ViRuntime {
             if(isolated!=null&&Directory.Exists(isolated)&&!AnyEngine())Directory.Delete(isolated,true);
         }
     }
-    internal static ProcessStartInfo LegacyStartInfo(string package, string game, string data, string log, string ack)
+    internal static ProcessStartInfo LegacyStartInfo(string package, string game, string data, string log, string ack,
+        int frameRate = UncappedRate, bool flickerProtection = false)
     {
         string bin = Path.Combine(package, "bin");
         var args = new List<string> { Path.Combine(bin, "VI-Engine.exe"), log, "run", game, "--execute", "--console", "series-s" };
@@ -1720,6 +1781,9 @@ internal static class ViRuntime {
         env["LARP_CONTROLS_INI"] = Path.Combine(data, "vi-controls.ini");
         env["LARP_VI_LIVE_FILE"] = Path.Combine(data, "vi-live-settings.txt");
         env["LARP_PROMPTS"] = "playstation";
+        // The legacy INI accepts 30, 40 and 60. Its environment override accepts 1–1000.
+        if (frameRate > 0) env["LARP_FRAME_RATE"] = Math.Min(frameRate, UncappedRate).ToString(CultureInfo.InvariantCulture);
+        env["LARP_NO_TEARING"] = flickerProtection ? "1" : "0";
         env["LARP_LOG"] = "info";
         env["LARP_VI_PRESTART"] = "1";
         if (ack == null)
@@ -1756,7 +1820,7 @@ internal static class ViRuntime {
         try
         {
             SeedLegacyIni(data, legacyData, Path.Combine("7952987A", "settings.ini"), new Dictionary<string, string> {
-                {"resolution", "1920x1080"}, {"frame_rate", "60"},
+                {"resolution", "1920x1080"},
                 {"upscaler", "off"}, {"frame_generation", "off"}
             });
             SeedLegacyIni(data, legacyData, "vi-controls.ini", new Dictionary<string, string> {
@@ -1767,7 +1831,7 @@ internal static class ViRuntime {
                 {"VI_MOUSE_PERCENT", "467"}, {"VI_AIM_PERCENT", "150"},
                 {"VI_FRAMEGEN", "0"}, {"VI_FPS_HUD", "1"}
             });
-            var start = LegacyStartInfo(package, game, data, log, ack);
+            var start = LegacyStartInfo(package, game, data, log, ack, s.Fps, s.AdvancedOptions["VI_NO_TEARING"] == "1");
             if (progress != null) progress("Preparing Vi 1.2.3.1 startup pipelines. Series S, separate shader cache.");
             using (var runner = Process.Start(start))
             {

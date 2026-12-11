@@ -226,6 +226,123 @@ fn report_gameplay_waits() {
     }
 }
 
+const PRESENT_HITCH_US: u64 = 80_000;
+static LAST_TITLE_PRESENT_END: AtomicU64 = AtomicU64::new(0);
+static LAST_TITLE_DXGI_END: AtomicU64 = AtomicU64::new(0);
+static PRESENT_HITCH: Mutex<Option<PresentHitch>> = Mutex::new(None);
+
+/// Timestamps carried with one title frame, including a real frame sent to
+/// FSR's pacer. Zero denotes a frame outside managed gameplay diagnostics.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PresentTiming {
+    queue_start: u64,
+    previous_queue_end: u64,
+    held_drained: u64,
+    host_start: u64,
+    presenter_start: u64,
+    presenter_locked: u64,
+    token: u64,
+}
+
+struct PresentHitch {
+    timing: PresentTiming,
+    title_frame: u64,
+    path: &'static str,
+    previous_dxgi_end: u64,
+    dxgi_start: u64,
+    dxgi_end: u64,
+}
+
+impl PresentTiming {
+    pub(crate) fn queue_entered() -> Self {
+        if COARSE.load(Relaxed) == 0 || !crate::startup::handed_off() || !crate::frame::world_ready() {
+            return Self::default();
+        }
+        Self {
+            queue_start: crate::host::now_us(),
+            previous_queue_end: LAST_TITLE_PRESENT_END.load(Relaxed),
+            token: crate::frame::current(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn held_drained(&mut self) {
+        if self.queue_start != 0 {
+            self.held_drained = crate::host::now_us();
+        }
+    }
+
+    pub(crate) fn host_entered(&mut self) {
+        if self.queue_start != 0 {
+            self.host_start = crate::host::now_us();
+        }
+    }
+
+    pub(crate) fn presenter_locked(&mut self) {
+        if self.queue_start != 0 {
+            self.presenter_locked = crate::host::now_us();
+        }
+    }
+
+    pub(crate) fn presenter_entered(&mut self) {
+        if self.queue_start != 0 {
+            self.presenter_start = crate::host::now_us();
+        }
+    }
+
+    pub(crate) fn queue_finished(self) {
+        LAST_TITLE_PRESENT_END.store(if self.queue_start != 0 { crate::host::now_us() } else { 0 }, Relaxed);
+    }
+
+    pub(crate) fn dxgi(
+        self,
+        title_frame: u64,
+        path: &'static str,
+        real_title_frame: bool,
+        present: impl FnOnce() -> windows::core::HRESULT,
+    ) -> windows::core::HRESULT {
+        let track_gap = real_title_frame && self.queue_start != 0 && crate::frame::world_ready();
+        let (dxgi_start, dxgi_end, result) = {
+            let _noted = doing_in(Doing::PresentCall, title_frame, path);
+            let dxgi_start = if track_gap { crate::host::now_us() } else { 0 };
+            let result = present();
+            let dxgi_end = if track_gap && result.0 == 0 { crate::host::now_us() } else { 0 };
+            (dxgi_start, dxgi_end, result)
+        };
+        if real_title_frame {
+            let previous_dxgi_end = LAST_TITLE_DXGI_END.swap(dxgi_end, Relaxed);
+            if previous_dxgi_end != 0 && dxgi_end.saturating_sub(previous_dxgi_end) >= PRESENT_HITCH_US
+                && let Ok(mut pending) = PRESENT_HITCH.try_lock()
+                && pending.as_ref().is_none_or(|old| {
+                    old.dxgi_end.saturating_sub(old.previous_dxgi_end) < dxgi_end.saturating_sub(previous_dxgi_end)
+                })
+            {
+                *pending = Some(PresentHitch { timing: self, title_frame, path, previous_dxgi_end, dxgi_start, dxgi_end });
+            }
+        }
+        result
+    }
+}
+
+fn report_present_hitch() {
+    let hitch = PRESENT_HITCH.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(PresentHitch { timing, title_frame, path, previous_dxgi_end, dxgi_start, dxgi_end }) = hitch else { return };
+    let since_queue_end = (timing.previous_queue_end != 0).then(|| timing.queue_start.saturating_sub(timing.previous_queue_end));
+    tracing::info!(
+        title_frame, token = timing.token, path,
+        gap_us = dxgi_end.saturating_sub(previous_dxgi_end),
+        prior_dxgi_to_queue_us = timing.queue_start.saturating_sub(previous_dxgi_end),
+        prior_queue_done_to_entry_us = since_queue_end,
+        held_drain_us = timing.held_drained.saturating_sub(timing.queue_start),
+        queue_to_host_us = timing.host_start.saturating_sub(timing.held_drained),
+        host_to_presenter_us = timing.presenter_start.saturating_sub(timing.host_start),
+        presenter_lock_us = timing.presenter_locked.saturating_sub(timing.presenter_start),
+        presenter_to_dxgi_us = dxgi_start.saturating_sub(timing.presenter_locked),
+        dxgi_us = dxgi_end.saturating_sub(dxgi_start),
+        "Vi gameplay present hitch"
+    );
+}
+
 /// What [`doing`] returns: puts the slot back as it was when dropped.
 pub(crate) struct Noted {
     before: Option<(u32, u64, u64)>,
@@ -352,6 +469,7 @@ pub(crate) fn start() {
                 COARSE.store(now_ms(), Relaxed);
                 crate::host::tick();
                 report_gameplay_waits();
+                report_present_hitch();
                 let now = crate::frame::current();
                 if now != frame {
                     (frame, since, said) = (now, std::time::Instant::now(), 0);

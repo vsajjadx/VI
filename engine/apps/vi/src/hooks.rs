@@ -89,13 +89,13 @@ extern "system" fn wc_heap_free(allocator: u64, at: u64) -> u64 {
 /// of pages, so the table moves to memory of ours near the image and the
 /// four instructions that address it are aimed there; without that the
 /// pool keeps the console's size. Call before the title runs.
-pub fn capacities(blake3_hex: &str, base: usize) {
-    let Some(c) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.capacities.as_ref()) else {
+pub fn capacities(actual: &str, base: usize) {
+    let Some(c) = larp_game::hooks::hooks(larp_game::layout_hash(actual)).and_then(|h| h.capacities.as_ref()) else {
         tracing::warn!("hook: none for this build (capacities): the write-combined heap and the alias pool are the console's");
         return;
     };
     larp_hle::title_wc_heap(base + c.wc_heap_allocator);
-    backbuffer_budget(c, base);
+    backbuffer_budget(c.backbuffer_budget_sites(actual), base);
     // The heap committed as it is used: both entries hooked, or the heap
     // stays the title's own commit (at the size patched below).
     let entries = [
@@ -237,8 +237,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
 // shortcut: two buffers a set (the title makes three with triple buffering
 // on) of four bytes a pixel, at the size asked for (the title takes the
 // nearest of its listed modes).
-fn backbuffer_budget(c: &larp_game::hooks::Capacities, base: usize) {
-    let sites = c.backbuffer_budget;
+fn backbuffer_budget(sites: [(usize, u8, u32); 2], base: usize) {
     if let Some((w, h)) = larp_hle::settings::output_size() {
         patch_backbuffer_budget(&sites, base, w, h);
     }

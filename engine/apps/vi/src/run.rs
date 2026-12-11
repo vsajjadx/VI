@@ -127,8 +127,7 @@ pub fn run(
         return Ok(());
     }
     // On-screen button prompts (PC keyboard key caps, PlayStation, or stock Xbox):
-    //   LARP_PROMPTS env var overrides; otherwise `Prompts` in `bindings.ini`
-    //   (`auto` selects PC keyboard key caps whenever `bindings.ini` is active).
+    // LARP_PROMPTS overrides the binding preference; VI defaults to PlayStation.
     {
         use larp_game::prompts::Style;
         use larp_hle::modules::gameinput::mnk::{self, PromptMode};
@@ -145,18 +144,17 @@ pub fn run(
             Some("playstation" | "ps" | "dualsense") => SelectedPrompts::Fixed(Style::PlayStation),
             Some("keys" | "keycaps" | "keyboard" | "kb") => SelectedPrompts::Fixed(Style::KeyCaps),
             Some("auto") => SelectedPrompts::Auto,
-            _ => match (mnk::enabled(), mnk::prompt_mode()) {
-                (true, PromptMode::Auto) => SelectedPrompts::Auto,
-                (true, PromptMode::Keys) => SelectedPrompts::Fixed(Style::KeyCaps),
-                (true, PromptMode::PlayStation) => SelectedPrompts::Fixed(Style::PlayStation),
-                (true, PromptMode::Xbox) => SelectedPrompts::Off,
-                (false, _) => SelectedPrompts::Auto,
+            _ => match mnk::prompt_mode() {
+                PromptMode::Auto => SelectedPrompts::Auto,
+                PromptMode::Keys => SelectedPrompts::Fixed(Style::KeyCaps),
+                PromptMode::PlayStation => SelectedPrompts::Fixed(Style::PlayStation),
+                PromptMode::Xbox => SelectedPrompts::Off,
             },
         };
         if mnk::enabled() {
             larp_game::prompts::use_bound_keys(mnk::bound_keys());
         }
-        if let Some(b) = larp_game::identify(actual) {
+        if let Some(b) = larp_game::identify(layout) {
             match selected {
                 SelectedPrompts::Auto => {
                     let at_start = if larp_hle::modules::gameinput::playstation::connected() {
@@ -236,7 +234,7 @@ pub fn run(
     crate::subrender::recording_threads(layout, image.base());
     bvh_builder(&image, layout)?;
     crate::hooks::constant_uploads(layout, image.base());
-    crate::hooks::capacities(layout, image.base());
+    crate::hooks::capacities(actual, image.base());
     crate::pieces::install(layout, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(layout, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
     crate::mips::install(layout, image.base()).map_err(anyhow::Error::msg)?;
@@ -251,6 +249,7 @@ pub fn run(
     crate::hooks::descriptor_tables(layout, image.base());
     crate::hooks::wcheap_final(layout, image.base());
     let rr_at_start = dlss(layout, &image)?;
+    larp_hle::dlssfg::prepare_selected_lemon();
     apply_denoiser_patches(actual, image.base(), rr_at_start);
     crate::hooks::view_pool_free(layout, image.base());
     crate::hooks::stream_band_choice(layout, image.base());
