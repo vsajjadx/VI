@@ -254,6 +254,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     // 5. Temporal reprojection and diffuse GI accumulation.
     float4 reprojW = 0.0f;
+    bool4 prevHasSpec = false;
     float3 diffOut = curDiff;
     float  blendFactor = 0.0f;
     float  specHistFactor = 1.0f;
@@ -271,7 +272,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
         Texture2D<float4> prevNormTex  = ResourceDescriptorHeap[min(tab1_384.z, NULL_VIEW_SLOT)];
         Texture2D<float4> prevMetaTex  = ResourceDescriptorHeap[min(tab1_128.x, NULL_VIEW_SLOT)];
 
-        float4 gPrevDepth = abs(prevDepthTex.GatherRed(s0, gatherUV));
+        // The depth sign is the write mask for the previous specular UAV.
+        // Diffuse reprojection still uses all valid surfaces.
+        float4 signedPrevDepth = prevDepthTex.GatherRed(s0, gatherUV);
+        prevHasSpec = signedPrevDepth < 0.0f;
+        float4 gPrevDepth = abs(signedPrevDepth);
         float4 gPrevNormX = prevNormTex.GatherRed(s0, gatherUV);
         float4 gPrevNormY = prevNormTex.GatherGreen(s0, gatherUV);
         uint4  gPrevMeta  = asuint(prevMetaTex.GatherRed(s0, gatherUV));
@@ -495,9 +500,20 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 gSpecR = prevSpecTex.GatherRed(s1, gatherUV);
             float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
-            float3 prevSpec = weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp;
-            float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
-            tmSpec = lerp(tmSpec, tmPrevSpec, (blendFactor * specHistFactor) * viewAlign);
+            // Some materials write no specular history. A zero weight
+            // alone cannot mask NaNs in those unwritten texels.
+            uint4 peak = max(asuint(abs(gSpecR)), max(asuint(abs(gSpecG)), asuint(abs(gSpecB))));
+            bool4 validSpec = and(prevHasSpec, peak < 0x7f800000u);
+            float4 specW = select(validSpec, reprojW, 0.0f);
+            float specSum = dot(specW, 1.0f.xxxx);
+            if (specSum > 1e-5f)
+            {
+                float3 prevSpec = weighted_gather_rgb(specW / specSum,
+                    select(validSpec, gSpecR, 0.0f), select(validSpec, gSpecG, 0.0f),
+                    select(validSpec, gSpecB, 0.0f)) * prevExp;
+                float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
+                tmSpec = lerp(tmSpec, tmPrevSpec, saturate((blendFactor * specHistFactor) * viewAlign));
+            }
         }
 
         float3 specFinal = tonemap_inv(tmSpec, tonemapScale) * expCur.y;

@@ -188,6 +188,7 @@ pub(super) struct Front {
     last_ref: usize,
     /// Persistent table shards this recording may still read after submission.
     tables: u128,
+    borrows_heap: bool,
     closed: bool,
     submitted: bool,
     /// Blocks [`allocate_upload`] handed out while nothing was recorded (the
@@ -234,6 +235,7 @@ impl Front {
         self.words.clear();
         self.last_ref = 0;
         self.tables = 0;
+        self.borrows_heap = false;
         let refs = std::mem::take(&mut self.refs);
         if !refs.is_empty() {
             release_refs(refs);
@@ -257,6 +259,11 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
+        // Most lists become dependent at their first binding. Do no more
+        // classification after that, including for all subsequent chunks.
+        if !self.borrows_heap {
+            self.borrows_heap = !independent_command(op, args);
+        }
         self.words.push(op | (args.len() as u64) << 16);
         self.words.extend_from_slice(args);
         if self.words.len() >= chunk() {
@@ -269,6 +276,7 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
+        self.borrows_heap = true;
         let at = self.words.len();
         self.words.push(0);
         self.words.extend_from_slice(args);
@@ -326,6 +334,7 @@ impl Front {
         }
         if let Some(recording) = &self.recording {
             let _ = recording.tables.set(self.tables);
+            recording.heap_free.store(!self.borrows_heap && self.tables == 0, Release);
         }
         self.put(CLOSE, &[]);
         self.closed = true;
@@ -457,6 +466,8 @@ pub(crate) struct Recording {
     late: AtomicBool,
     in_queue: AtomicBool,
     tables: OnceLock<u128>,
+    heap_free: AtomicBool,
+    incomplete: AtomicBool,
     first_pause: AtomicU64,
     /// Translated to its end.
     done: AtomicBool,
@@ -499,6 +510,8 @@ impl Recording {
             late: AtomicBool::new(false),
             in_queue: AtomicBool::new(false),
             tables: OnceLock::new(),
+            heap_free: AtomicBool::new(false),
+            incomplete: AtomicBool::new(false),
             first_pause: AtomicU64::new(u64::MAX),
             done: AtomicBool::new(false),
             waiters: std::sync::atomic::AtomicU32::new(0),
@@ -515,6 +528,12 @@ impl Recording {
     }
 
     /// The list of ours it went to (null: none yet).
+    fn note_submission(&self) {
+        if self.incomplete.load(Acquire) {
+            crate::queue::mark_incomplete();
+        }
+    }
+
     fn back(&self) -> This {
         let p = self.back_ptr.load(Acquire);
         if p != 0 {
@@ -649,18 +668,37 @@ impl Recording {
                 self.moved.notify_all();
             }
             // (A global table is read under [`reading`], at each draw.)
-            match translate(back, &chunk, &self.abandoned, &mut cursor, dependency) {
-                Ok(closed) => prev = Some((chunk, closed)),
-                Err(dep) => {
-                    // Keep the entire allocation: earlier calls can have views
-                    // into it, and UPLOAD consumes a Box exactly once.
-                    let mut inner = held(&self.inner);
-                    inner.chunks.push_front(chunk);
-                    inner.cursor = cursor;
-                    self.first_pause.fetch_min(dep.requested_at(), AcqRel);
-                    drop(inner);
-                    suspend::park(self, dep);
-                    return;
+            loop {
+                match translate(back, &chunk, &self.abandoned, &mut cursor, dependency) {
+                    Ok(closed) => {
+                        prev = Some((chunk, closed));
+                        break;
+                    }
+                    Err(dep) => {
+                        let direct = cursor.can_omit(&chunk);
+                        if direct && dep.expired_world_draw() {
+                            // Only abandon this frame's geometry. The missing
+                            // draw invalidates presentation at submit time.
+                            cursor.omit(&chunk);
+                            if !self.incomplete.swap(true, AcqRel) {
+                                let count = crate::frame::note_gameplay_pso_omitted();
+                                if count.is_power_of_two() {
+                                    tracing::info!(target: "larp_gpu::frame", count, key = %dep.key(),
+                                        "VI expired world draw; suppressing incomplete display");
+                                }
+                            }
+                            continue;
+                        }
+                        // Retain every upload and the cursor of the first command
+                        // that still requires this exact native pipeline.
+                        let mut inner = held(&self.inner);
+                        inner.chunks.push_front(chunk);
+                        inner.cursor = cursor;
+                        self.first_pause.fetch_min(dep.requested_at(), AcqRel);
+                        drop(inner);
+                        suspend::park(self, dep, direct);
+                        return;
+                    }
                 }
             }
         }
@@ -787,6 +825,8 @@ pub(crate) fn for_external(this: This) -> This {
     let Some(recording) = front.recording.clone() else {
         return std::ptr::null();
     };
+    front.borrows_heap = true;
+    recording.heap_free.store(false, Release);
     recording.wait(false);
     recording.back()
 }
@@ -917,6 +957,7 @@ pub(crate) fn submitted(lists: &[This], can_defer: bool) -> Result<Vec<This>, De
         match slot {
             None => final_out.push(out[i]),
             Some(recording) => {
+                recording.note_submission();
                 let back = recording.back();
                 if !back.is_null() {
                     final_out.push(back);
@@ -1564,6 +1605,22 @@ struct Cursor {
     pipeline: usize,
     mask: Option<u64>,
     checked: bool,
+    queries: u32,
+}
+
+impl Cursor {
+    fn can_omit(&self, stream: &[u64]) -> bool {
+        let op = stream[self.offset] & 0xffff;
+        self.queries == 0 && (op == Plain::DRAW as u64 || op == Plain::DRAW_INDEXED as u64
+            || op == Plain::DISPATCH_MESH as u64)
+    }
+
+    fn omit(&mut self, stream: &[u64]) {
+        debug_assert!(self.can_omit(stream));
+        self.offset += 1 + (stream[self.offset] >> 16) as usize;
+        // A later command using the same binding still needs a fresh check.
+        self.checked = false;
+    }
 }
 
 fn dependency(pipeline: usize, mask: Option<u64>) -> Option<crate::pipeline::RecordingDependency> {
@@ -1580,6 +1637,20 @@ fn dependency(pipeline: usize, mask: Option<u64>) -> Option<crate::pipeline::Rec
         return crate::pipeline::recording_dependency(p, true);
     }
     None
+}
+
+/// Only unbound dispatches, PSO references retained by the recording,
+/// and synchronization words outside the rotating title heap can cross
+/// arbitrary flips. Unknown instructions always require the reuse guard.
+fn independent_command(op: u64, args: &[u64]) -> bool {
+    if op == Plain::WRITE32 as u64 || op == Plain::WRITE64 as u64 {
+        let bytes = if op == Plain::WRITE32 as u64 { 4 } else { 8 };
+        return args.first().is_some_and(|&at| at != 0 && at.is_multiple_of(bytes)
+            && !crate::heapfeed::holds(at, 1)
+            && !crate::heapfeed::holds(at.saturating_add(bytes - 1), 1));
+    }
+    op == RESET || op == CLOSE || op == Plain::SET_PIPELINE as u64
+        || op == Plain::DISPATCH as u64 || op == Plain::DISPATCH_X as u64
 }
 
 fn uses_pipeline(op: u64) -> bool {
@@ -1600,6 +1671,10 @@ fn translate<D>(list: This, stream: &[u64], abandoned: &AtomicBool, cursor: &mut
                 cursor.pipeline = w[0] as usize;
                 cursor.mask = None;
                 cursor.checked = false;
+            } else if op == Plain::BEGIN_QUERY as u64 {
+                cursor.queries = cursor.queries.saturating_add(1);
+            } else if op == Plain::END_QUERY as u64 {
+                cursor.queries = cursor.queries.saturating_sub(1);
             } else if op == Plain::QUAD_MASK as u64 {
                 cursor.mask = Some(w[0]);
                 cursor.checked = false;
@@ -2012,6 +2087,25 @@ mod upload_tests {
     }
 
     #[test]
+    fn only_unbound_work_can_outlive_frame_heap_reuse() {
+        use super::*;
+        assert!(independent_command(Plain::DISPATCH as u64, &[1, 1, 1]));
+        for op in [TABLE, ROOT_VIEW, UPLOAD, TARGETS, INDEX_BUFFER, VERTEX_BUFFERS, HEAPS,
+                   Plain::COPY_MEMORY as u64, Plain::COMPUTE_CONSTANT as u64,
+                   Plain::COMPUTE_VIEW as u64, Plain::EXECUTE_INDIRECT as u64,
+                   Plain::DRAW as u64, Plain::DISPATCH_MESH as u64, u64::MAX] {
+            assert!(!independent_command(op, &[0x1000]));
+        }
+        let a = Arc::new(Recording::new(0));
+        let b = Arc::new(Recording::new(0));
+        let deferred = Deferred(vec![a.clone(), b.clone()]);
+        a.heap_free.store(true, Release);
+        assert!(!deferred.frame_heap_independent());
+        b.heap_free.store(true, Release);
+        assert!(deferred.frame_heap_independent());
+    }
+
+    #[test]
     fn a_yield_preserves_the_instruction_and_never_reconsumes_upload_memory() {
         use super::*;
         let list = closed_list();
@@ -2041,6 +2135,34 @@ mod upload_tests {
         assert_eq!(retries, 1);
         assert_eq!(list.uploads.lock().unwrap().len(), 1);
         assert_eq!(cursor.offset, 0);
+    }
+
+    #[test]
+    fn expiring_a_draw_preserves_following_commands_and_query_results() {
+        use super::*;
+        let list = closed_list();
+        let this: This = (&*list as *const List).cast();
+        let mut cursor = Cursor::default();
+        let abandoned = AtomicBool::new(false);
+        let upload = Box::new(Upload(vec![42; 32], 0, 32));
+        let input = [
+            Plain::DRAW as u64 | (4 << 16), 3, 1, 0, 0,
+            UPLOAD | (1 << 16), Box::into_raw(upload) as u64,
+            Plain::DISPATCH as u64 | (3 << 16), 1, 1, 1, CLOSE,
+        ];
+        assert_eq!(translate(this, &input, &abandoned, &mut cursor, |_, _| Some(1)), Err(1));
+        cursor.queries = 1;
+        assert!(!cursor.can_omit(&input));
+        cursor.queries = 0;
+        assert!(cursor.can_omit(&input));
+        cursor.omit(&input);
+        assert_eq!(translate(this, &input, &abandoned, &mut cursor, |_, _| Some(2)), Err(2));
+        assert_eq!(cursor.offset, 7);
+        assert!(!cursor.can_omit(&input));
+        assert_eq!(list.uploads.lock().unwrap().len(), 1);
+        for op in [Plain::DISPATCH_X, Plain::EXECUTE_INDIRECT, Plain::DISPATCH_MESH_X] {
+            assert!(!Cursor::default().can_omit(&[op as u64]));
+        }
     }
 
     #[test]
@@ -2120,6 +2242,21 @@ mod upload_tests {
         assert_eq!(signal(queue, fence, 17), S_OK);
         assert_eq!(present(queue, 0, null(), null()), S_OK);
         let presented_at = started.elapsed();
+        // Several further flips while native creation is still gated. In
+        // particular the second Present used to block until compilation.
+        let mut worst_followup = Duration::ZERO;
+        for flip in 2..=32 {
+            let at = Instant::now();
+            assert_eq!(present(queue, 0, null(), null()), S_OK);
+            let elapsed = at.elapsed();
+            worst_followup = worst_followup.max(elapsed);
+            assert!(elapsed < Duration::from_millis(8), "flip {flip} stalled for {elapsed:?}");
+            assert!(crate::queue::translating(), "cannot expose an incomplete submission");
+            assert_eq!(crate::fence::value(fence), 0);
+            assert_eq!(crate::fence::value(observed), 0);
+            assert_eq!(RESULT.load(Acquire), 0);
+        }
+        println!("31 more flips while compilation was gated, maximum {worst_followup:?}");
         // The next frame is allowed to enqueue work behind the recording.
         // Its own wait must NOT be forced by cleanup of the skipped flip.
         assert_eq!(wait(queue, next_gate, 1), S_OK);
@@ -2131,7 +2268,7 @@ mod upload_tests {
             table_writing(7);
         }
         let _ = prompt.send(());
-        let returned = started.elapsed();
+        let returned = presented_at;
         drop(list);
         assert!(crate::queue::translating());
         assert!(!rec.abandoned.load(Acquire));

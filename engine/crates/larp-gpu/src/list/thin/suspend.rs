@@ -6,7 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 static HELPER: OnceLock<thread::Thread> = OnceLock::new();
-static PARKED: Mutex<Vec<(Arc<Recording>, RecordingDependency)>> = Mutex::new(Vec::new());
+static PARKED: Mutex<Vec<(Arc<Recording>, RecordingDependency, bool)>> = Mutex::new(Vec::new());
 static HAS_JOBS: AtomicBool = AtomicBool::new(false);
 
 // Keep no submitted list alive solely for a potential descriptor rewrite.
@@ -65,12 +65,12 @@ pub(super) fn enabled() -> bool {
     HELPER.get().is_some() && crate::startup::handed_off()
 }
 
-pub(super) fn park(rec: &Arc<Recording>, dep: RecordingDependency) {
+pub(super) fn park(rec: &Arc<Recording>, dep: RecordingDependency, direct: bool) {
     // Publish the pause under the submitter's condvar mutex. Otherwise a
     // first submission can miss this notification before it starts waiting.
     let inner = held(&rec.inner);
     let mut jobs = held(&PARKED);
-    jobs.push((rec.clone(), dep));
+    jobs.push((rec.clone(), dep, direct));
     HAS_JOBS.store(true, Release);
     rec.paused.store(true, Release);
     drop(jobs);
@@ -85,8 +85,8 @@ fn pump() {
         loop {
             let mut resume = Vec::new();
             let mut jobs = held(&PARKED);
-            jobs.retain(|(rec, dep)| {
-                if rec.abandoned.load(Acquire) || dep.complete() {
+            jobs.retain(|(rec, dep, direct)| {
+                if rec.abandoned.load(Acquire) || dep.complete() || (*direct && dep.expired_world_draw()) {
                     resume.push(rec.clone());
                     return false;
                 }
@@ -126,6 +126,16 @@ fn pump() {
 pub(crate) struct Deferred(pub(super) Vec<Arc<Recording>>);
 
 impl Deferred {
+    pub(crate) fn frame_heap_independent(&self) -> bool {
+        self.0.iter().all(|rec| rec.heap_free.load(Acquire))
+    }
+
+    pub(crate) fn note_submission(&self) {
+        for rec in &self.0 {
+            rec.note_submission();
+        }
+    }
+
     pub(crate) fn first_pause(&self) -> u64 {
         self.0.iter().map(|r| r.first_pause.load(Acquire)).min().unwrap_or(u64::MAX)
     }

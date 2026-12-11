@@ -738,6 +738,10 @@ impl RecordingDependency {
         self.0.key()
     }
 
+    pub(crate) fn expired_world_draw(&self) -> bool {
+        self.overdue() && self.0.disposable_world_draw() && crate::frame::world_ready()
+    }
+
     pub(crate) fn overdue(&self) -> bool {
         self.0.overdue_at(crate::host::now_us())
     }

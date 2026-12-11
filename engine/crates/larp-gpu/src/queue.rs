@@ -68,6 +68,7 @@ enum Held {
 static TRANSLATING: AtomicU64 = AtomicU64::new(0);
 static FIRST_PAUSE: AtomicU64 = AtomicU64::new(u64::MAX);
 static SKIPPED_BOUNDARY: AtomicBool = AtomicBool::new(false);
+static INCOMPLETE_DISPLAY: AtomicBool = AtomicBool::new(false);
 static COMPLETION: (std::sync::Mutex<()>, std::sync::Condvar) =
     (std::sync::Mutex::new(()), std::sync::Condvar::new());
 
@@ -128,6 +129,7 @@ fn resolve_translations() {
         for entry in entries.drain(..) {
             match entry {
                 Held::Translating(t) if t.0.ready() => {
+                    t.0.note_submission();
                     let lists = t.0.backs();
                     #[cfg(feature = "diagnostics")]
                     crate::passes::submitted(q, unsafe { (*(q as *const Queue)).kind },
@@ -160,6 +162,45 @@ pub(crate) fn wait_for_back_lists(reason: &'static str) {
     }
 }
 
+/// Called in submission order when a submitted list omitted a transient
+/// draw. A speculative list must not suppress the preceding frame.
+pub(crate) fn mark_incomplete() {
+    INCOMPLETE_DISPLAY.store(true, Ordering::Release);
+}
+
+fn complete_display(drained: bool, incomplete: &AtomicBool) -> bool {
+    // Consume this frame's marker even if the queue already skipped it.
+    let omitted = incomplete.swap(false, Ordering::AcqRel);
+    drained && !omitted
+}
+
+/// A new recording can use the other heap until the next flip. Only work
+/// at or before the previous boundary can still need the heap being reused.
+/// A detached list or a memory wait has no proof of independent storage.
+/// Fence refs, by contrast, stay owned until the corresponding operation.
+fn safe_to_flip_again(held: &VecDeque<Held>) -> bool {
+    let Some(end) = held.iter().rposition(|h| matches!(h, Held::SkippedFlip)) else {
+        return true;
+    };
+    held.iter().take(end).all(|entry| match entry {
+        Held::Translating(t) => t.0.frame_heap_independent(),
+        Held::Wait(..) | Held::Signal(..) => true,
+        Held::Run(..) | Held::Value(..) | Held::SkippedFlip => false,
+    })
+}
+
+/// The latest undisplayed boundary subsumes earlier ones. Never move a
+/// command or a fence across another command, and never grow an idle line.
+fn mark_skipped_boundary(held: &mut VecDeque<Held>) {
+    if held.is_empty() || matches!(held.back(), Some(Held::SkippedFlip)) {
+        return;
+    }
+    if let Some(old) = held.iter().rposition(|h| matches!(h, Held::SkippedFlip)) {
+        held.remove(old);
+    }
+    held.push_back(Held::SkippedFlip);
+}
+
 /// Never force a dependent queue past an unfinished PSO. All recordings
 /// share the oldest first-use deadline, even across several submissions.
 fn drain_for_display() -> bool {
@@ -180,30 +221,87 @@ fn drain_for_display() -> bool {
     // Decide *before* forcing. The last translation may be dropping in a
     // helper pass that has not yet sent its commands. The forced pass below
     // takes RELEASING, so it must run after any such pass.
-    if translating() && SKIPPED_BOUNDARY.load(Ordering::Acquire) {
-        // The title alternates two frame heaps. Don't allow another flip
-        // to reuse the first heap's addresses while the commands are live.
-        wait_for_back_lists("frame heap reuse");
-    }
-    if translating() {
-        let _one = releasing(Releaser::Present);
+    while translating() {
+        let one = releasing(Releaser::Present);
         resolve_translations();
-        if translating() {
-            let queues = lock(&WAITING).clone();
-            for q in queues {
-                // SAFETY: RELEASING protects the queue through this pass.
-                let mut held = lock(unsafe { &(*(q as *const Queue)).held });
-                if !held.is_empty() {
-                    held.push_back(Held::SkippedFlip);
-                }
-            }
-            SKIPPED_BOUNDARY.store(true, Ordering::Release);
-            crate::list::wake_submission();
-            return false;
+        if !translating() {
+            break;
         }
+        let queues = lock(&WAITING).clone();
+        if SKIPPED_BOUNDARY.load(Ordering::Acquire) && !queues.iter().all(|&q| {
+            // SAFETY: RELEASING keeps this queue alive until the pass ends.
+            let held = lock(unsafe { &(*(q as *const Queue)).held });
+            safe_to_flip_again(&held)
+        }) {
+            // The helper needs RELEASING to detach completed recordings.
+            drop(one);
+            wait_for_back_lists("frame heap reuse");
+            continue;
+        }
+        for q in queues {
+            // SAFETY: RELEASING protects the queue through this pass.
+            let mut held = lock(unsafe { &(*(q as *const Queue)).held });
+            mark_skipped_boundary(&mut held);
+        }
+        SKIPPED_BOUNDARY.store(true, Ordering::Release);
+        crate::list::wake_submission();
+        return false;
     }
     release_held(true, Releaser::Present);
     true
+}
+
+#[cfg(test)]
+mod suppressed_display_tests {
+    use super::*;
+
+    fn fence() -> crate::fence::FenceRef {
+        let mut raw = std::ptr::null();
+        assert_eq!(crate::fence::create(std::ptr::null(), 0, 0, &crate::fence::FENCE_IIDS[0], &mut raw), S_OK);
+        let owned = crate::fence::FenceRef::retain(raw);
+        // Leave the only reference with the owned guard.
+        assert_eq!(object::release(raw), 1);
+        owned
+    }
+
+    #[test]
+    fn repeated_skips_keep_one_boundary_and_preserve_fence_order() {
+        let mut line = VecDeque::from([Held::Wait(fence(), 17)]);
+        for _ in 0..512 {
+            mark_skipped_boundary(&mut line);
+            assert!(safe_to_flip_again(&line));
+            assert_eq!(line.len(), 2);
+        }
+        line.push_back(Held::Signal(fence(), 23));
+        mark_skipped_boundary(&mut line);
+        assert!(matches!(line.front(), Some(Held::Wait(_, 17))));
+        assert!(matches!(line.get(1), Some(Held::Signal(_, 23))));
+        assert!(matches!(line.back(), Some(Held::SkippedFlip)));
+        assert_eq!(line.len(), 3);
+    }
+
+    #[test]
+    fn a_new_submission_has_one_flip_before_its_heap_can_be_reused() {
+        let mut line = VecDeque::new();
+        mark_skipped_boundary(&mut line);
+        assert!(line.is_empty());
+        line.push_back(Held::Wait(fence(), 10));
+        mark_skipped_boundary(&mut line);
+        line.push_back(Held::Run(Vec::new(), Vec::new(), [0; 2]));
+        assert!(safe_to_flip_again(&line));
+        mark_skipped_boundary(&mut line);
+        assert!(!safe_to_flip_again(&line));
+    }
+
+    #[test]
+    fn a_missing_draw_suppresses_only_its_display_even_when_already_skipped() {
+        let flag = AtomicBool::new(true);
+        assert!(!complete_display(true, &flag));
+        assert!(complete_display(true, &flag));
+        flag.store(true, Ordering::Release);
+        assert!(!complete_display(false, &flag));
+        assert!(complete_display(true, &flag));
+    }
 }
 
 /// The queues that hold something (their addresses). A queue is taken off
@@ -1221,7 +1319,9 @@ extern "system" fn present(
     // run's log shows when it happens: "a wait for a memory value was not
     // met at a present" (each wait passed so, the first 16) and "a queue
     // still held a submission at a present" (once).
-    let complete = drain_for_display();
+    // A discarded draw affects presentation only. Always drain the queue
+    // first so later writes, waits, and signals retain their ordering.
+    let complete = complete_display(drain_for_display(), &INCOMPLETE_DISPLAY);
     timing.held_drained();
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     let drawn = crate::draw::drawn();

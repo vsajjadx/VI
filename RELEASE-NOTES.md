@@ -1,4 +1,4 @@
-# VI 1.2.7.1-local.6
+# VI 1.2.7.1-local.7
 
 Local Windows build of VI using VODKA 0.5.5 ([upstream engine](https://github.com/skuza-oss/vodka/releases/tag/v0.5.5)).
 
@@ -18,3 +18,5 @@ The exact engine revision, launcher revision and binary checksums are recorded i
 - Queue exact graphics pipelines at creation and at deferred-list recording, with bounded background work, exact output and priority for on-demand compiles.
 
 - Defer required pipeline commands during gameplay and preserve queue order. Skip incomplete flips and reset frame generation history. Resource reuse can still wait.
+
+- Reject unwritten specular history in temporal GI. Warm cached compute pipelines and allow repeated skipped flips for independent commands. Expired transient geometry suppresses the incomplete display. Required work retains its resource reuse guards.

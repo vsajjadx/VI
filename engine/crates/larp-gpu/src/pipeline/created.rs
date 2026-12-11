@@ -257,6 +257,16 @@ pub(super) struct PrefetchCatalog {
 }
 
 impl PrefetchCatalog {
+    /// Compute PSOs stay resident once made. Load them before gameplay so
+    /// cached compute creation cannot queue behind an unrelated mesh build
+    /// inside the driver. This does not add them to the learned score list.
+    pub(super) fn compute_keys(&self) -> Vec<String> {
+        let mut keys: Vec<_> = self.recipes.iter().filter(|(_, recipe)| recipe.is_compute())
+            .map(|(key, _)| key.clone()).collect();
+        keys.sort_unstable();
+        keys
+    }
+
     pub(super) fn pending(&mut self, key: &str) -> Option<super::make::Pending> {
         let record = self.recipes.remove(key)?;
         let shaders = record.shaders.iter().map(|(stage, hash)| {
@@ -284,6 +294,24 @@ pub(super) fn mesh_hints(records: &[Listed], scores: &Scores) -> MeshHints {
     hints
 }
 
+fn select_warm_recipes(
+    records: Vec<Listed>,
+    wanted: &Scores,
+    mesh: &MeshHints,
+) -> (HashSet<String>, HashMap<String, Listed>) {
+    let mesh_keys: HashSet<_> = mesh.all_keys().map(String::as_str).collect();
+    let mut keys = HashSet::with_capacity(records.len());
+    let mut recipes = HashMap::new();
+    for record in records {
+        let key = record.key();
+        if record.is_compute() || wanted.contains_key(&key) || mesh_keys.contains(key.as_str()) {
+            recipes.entry(key.clone()).or_insert(record);
+        }
+        keys.insert(key);
+    }
+    (keys, recipes)
+}
+
 pub(super) fn prime_disk(wanted: &Scores) -> Result<PrefetchCatalog, String> {
     let dir = super::blobs::dir().ok_or("no local pipeline store")?;
     let lengths = || -> Result<(u64, u64), String> {
@@ -296,16 +324,7 @@ pub(super) fn prime_disk(wanted: &Scores) -> Result<PrefetchCatalog, String> {
         return Err("pipeline catalogs changed while checking the prepared cache".into());
     }
     let mesh = mesh_hints(&records, wanted);
-    let mesh_keys: HashSet<_> = mesh.all_keys().map(String::as_str).collect();
-    let mut keys = HashSet::with_capacity(records.len());
-    let mut recipes = HashMap::new();
-    for record in records {
-        let key = record.key();
-        if wanted.contains_key(&key) || mesh_keys.contains(key.as_str()) {
-            recipes.entry(key.clone()).or_insert(record);
-        }
-        keys.insert(key);
-    }
+    let (keys, recipes) = select_warm_recipes(records, wanted, &mesh);
     let needed: HashSet<_> = recipes.values()
         .flat_map(|record| record.shaders.iter().map(|(_, hash)| hash.as_str()))
         .collect();
@@ -473,6 +492,11 @@ pub(crate) struct Listed {
 }
 
 impl Listed {
+    // Match Pending::computes for both a stream and an ordinary descriptor.
+    fn is_compute(&self) -> bool {
+        matches!(self.shaders.as_slice(), [("compute", _)])
+    }
+
     fn mesh_stages(&self) -> Option<(&str, Option<&str>)> {
         self.state.as_ref()?;
         let mut mesh = None;
@@ -782,6 +806,42 @@ pub(crate) fn list() -> Vec<Listed> {
 mod tests {
     use super::*;
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB};
+
+    #[test]
+    fn only_a_single_compute_stage_is_a_resident_compute_recipe() {
+        let stage = |name: &'static str| (name, "0000000000000001".to_owned());
+        let mut record = Listed { shaders: vec![stage("compute")], state: None };
+        assert!(record.is_compute());
+        record.state = Some(Vec::new());
+        assert!(record.is_compute());
+        record.shaders.push(stage("pixel"));
+        assert!(!record.is_compute());
+        record.shaders.remove(0);
+        assert!(!record.is_compute());
+        record.shaders.clear();
+        assert!(!record.is_compute());
+    }
+
+    #[test]
+    fn warm_selection_keeps_unseen_compute_once_without_expanding_graphics() {
+        let compute = |id: u64| Listed { shaders: vec![("compute", format!("{id:016x}"))], state: None };
+        let learned = mesh_pass(1, false).key();
+        let hinted = mesh_pass(2, false).key();
+        let other = mesh_pass(3, false).key();
+        let scores = Scores::from([(learned.clone(), 42), (compute(4).key(), 9)]);
+        let mesh = MeshHints { keys: vec![hinted.clone()], ..Default::default() };
+        let records = vec![compute(4), compute(5), compute(5), mesh_pass(1, false),
+            mesh_pass(2, false), mesh_pass(3, false)];
+        let (keys, recipes) = select_warm_recipes(records, &scores, &mesh);
+        assert_eq!(keys.len(), 5);
+        assert!(keys.contains(&other) && !recipes.contains_key(&other));
+        assert_eq!(recipes.len(), 4);
+        assert!(recipes.contains_key(&learned) && recipes.contains_key(&hinted));
+        let catalog = PrefetchCatalog { recipes, containers: HashMap::new(), exact: scores, mesh };
+        let mut expected = [compute(4).key(), compute(5).key()];
+        expected.sort_unstable();
+        assert_eq!(catalog.compute_keys(), expected);
+    }
 
     fn mesh_pass(id: u64, writes: bool) -> Listed {
         let mut depth = vec![0; size_of::<D3D12_DEPTH_STENCIL_DESC>()];

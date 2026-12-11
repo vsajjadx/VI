@@ -55,7 +55,7 @@ pub(crate) struct Pending {
     made: OnceLock<Option<HostPipeline>>,
     /// Binding metadata and the scheduler for its exact in-flight worker.
     preparing: Mutex<Preparing>,
-    /// The prepared draw has no shader memory or image writes, mesh or rectangle expansion.
+    /// The prepared draw has no shader memory or image writes or rectangle expansion.
     transient_layout: AtomicBool,
     /// First gameplay use that found this job pending, in host microseconds.
     gameplay_requested_us: AtomicU64,
@@ -165,6 +165,14 @@ impl Pending {
 
     pub(super) fn requested_at(&self) -> u64 {
         self.gameplay_requested_us.load(Ordering::Relaxed)
+    }
+
+    /// The pipeline layout has been translated, so the worker can prove
+    /// that only an ephemeral color/depth pass would be affected. A depth-
+    /// only atlas, compute, culling, decoration bake, or UAV store must run.
+    pub(super) fn disposable_world_draw(&self) -> bool {
+        self.transient_layout.load(Ordering::Acquire) && self.base.is_none()
+            && self.is_async_geometry() && !self.shaders.iter().any(|s| s.cull)
     }
 
     pub(super) fn overdue_at(&self, now: u64) -> bool {
@@ -396,7 +404,7 @@ impl Pending {
 }
 
 fn is_transient_layout(layout: &PipelineLayout) -> bool {
-    !layout.compute && !layout.mesh && layout.rects == RectMode::None && !layout.stages.is_empty()
+    !layout.compute && layout.rects == RectMode::None && !layout.stages.is_empty()
         && layout.stages.iter().all(|stage| {
             let shader = stage.translated();
             stage.root_uavs.is_empty() && !shader.stores && !shader.stores_by_address && !shader.stores_images
@@ -1244,6 +1252,19 @@ pub(crate) fn shared(p: Pending) -> Arc<Pending> {
     shared.get_or_insert_with(HashMap::new).entry(p.key.clone()).or_insert_with(|| Arc::new(p)).clone()
 }
 
+/// Only retained or observed jobs are included in warm startup_counts.
+/// Warm graphics hints are bounded and precede the larger compute batch.
+/// Actual draws and dispatches still have the highest priority.
+fn startup_retention(p: &Pending, warm: bool, learned: bool) -> Option<u8> {
+    if warm && p.computes() {
+        Some(QUEUED)
+    } else if learned {
+        Some(if warm { ANTICIPATED } else { QUEUED })
+    } else {
+        None
+    }
+}
+
 /// Hands `p` to the workers unless it is queued or made, or one of its
 /// shaders is skipped (`LARP_SKIP_PIPELINES`).
 fn queue(p: &Arc<Pending>) {
@@ -1253,8 +1274,12 @@ fn queue(p: &Arc<Pending>) {
         println!("Error: VI startup PSO has no usable shaders");
         std::process::exit(1);
     }
-    let retain = crate::startup::active() && super::required::wanted(p.key());
-    if retain {
+    let retention = if crate::startup::active() {
+        startup_retention(p, super::warm::active(), super::required::wanted(p.key()))
+    } else {
+        None
+    };
+    if retention.is_some() {
         // A worker decides under the same lock whether to keep its result or
         // release it and reset the queue state before this requeue attempt.
         let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1262,11 +1287,11 @@ fn queue(p: &Arc<Pending>) {
     }
     // One made and released already has its blob: its first draw makes it.
     // A catalog match discovered while it warmed should become resident.
-    if !retain && p.warmed.load(Ordering::Relaxed) {
+    if retention.is_none() && p.warmed.load(Ordering::Relaxed) {
         return;
     }
     if super::skipped_shader(&p.shaders).is_none() && !p.shaders.is_empty() {
-        start(p, QUEUED);
+        start(p, retention.unwrap_or(QUEUED));
     }
 }
 
@@ -1323,8 +1348,9 @@ fn queue_warm_hints(scores: &super::required::Scores) -> usize {
     let mesh = std::mem::take(&mut catalog.mesh);
     super::required::set_mesh_hints(&mesh);
     let exact = super::required::ranked(scores);
+    let compute = catalog.compute_keys();
     let mut queued = HashSet::new();
-    for key in exact.iter().copied().chain(mesh.all_keys().map(String::as_str)) {
+    for key in exact.iter().copied().chain(mesh.all_keys().chain(&compute).map(String::as_str)) {
         if let Some(pending) = catalog.pending(key) {
             let p = shared(pending);
             queue(&p);
@@ -1332,6 +1358,7 @@ fn queue_warm_hints(scores: &super::required::Scores) -> usize {
         }
     }
     tracing::info!(exact = exact.iter().filter(|key| queued.contains(**key)).count(),
+        compute = compute.iter().filter(|key| queued.contains(key.as_str())).count(),
         mesh_siblings = mesh.keys.iter().filter(|key| queued.contains(key.as_str())).count(),
         mesh_srgb_d16 = mesh.srgb_d16.iter().filter(|key| queued.contains(key.as_str())).count(),
         mesh_families = mesh.families,
@@ -2341,6 +2368,25 @@ fn next(worker: usize, steady: usize, background_slots: usize) -> Option<(Arc<Pe
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn warm_compute_is_counted_but_leaves_graphics_and_live_requests_first() {
+        let cs = super::super::shader("compute", b"test: warm compute");
+        let compute = Arc::new(Pending::new(vec![cs], None));
+        let graphics = Arc::new(Pending::new(Vec::new(), None));
+        let demand = Arc::new(Pending::new(Vec::new(), None));
+        assert_eq!(startup_retention(&compute, false, false), None);
+        assert_eq!(startup_retention(&graphics, false, true), Some(QUEUED));
+        assert_eq!(startup_retention(&graphics, true, false), None);
+        let mut queue = Queue::new();
+        assert_eq!(queue.push(&compute, startup_retention(&compute, true, false).unwrap()), Some(true));
+        assert_eq!(queue.push(&graphics, startup_retention(&graphics, true, true).unwrap()), Some(true));
+        assert_eq!(queue.push(&demand, REQUESTED), Some(true));
+        assert!(Arc::ptr_eq(&queue.pop(true).unwrap(), &demand));
+        assert!(Arc::ptr_eq(&queue.pop(true).unwrap(), &graphics));
+        assert!(Arc::ptr_eq(&queue.pop(true).unwrap(), &compute));
+        assert!(queue.pop(true).is_none());
+    }
 
     #[test]
     fn new_compute_creation_can_start_early_without_taking_demand_capacity() {
