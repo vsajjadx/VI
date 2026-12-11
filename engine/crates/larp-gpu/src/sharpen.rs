@@ -124,7 +124,18 @@ struct Params {
     width: u32,
     height: u32,
     strength: f32,
-    _pad: u32,
+    render_height: u32,
+}
+
+// Only track the tile lattice on a uniform upscale. Disable reconstruction
+// for stretched, cropped or unreasonably small inputs and for supersampling.
+fn light_grid_height([rw, rh]: [u32; 2], [w, h]: [u32; 2]) -> u32 {
+    if rw == 0 || rh == 0 || rw > w || rh > h || rh < h.div_ceil(3)
+        || (u64::from(rw) * u64::from(h)).abs_diff(u64::from(rh) * u64::from(w)) > u64::from(w)
+    {
+        return 0;
+    }
+    rh
 }
 
 const CONSTANTS: u32 = (size_of::<Params>() / 4) as u32;
@@ -135,7 +146,7 @@ cbuffer Params : register(b0) {
     uint g_width;
     uint g_height;
     float g_strength;
-    uint g_pad;
+    uint g_render_height;
 };
 
 Texture2D<float4> g_src : register(t0);
@@ -193,6 +204,108 @@ float fast_luma(float3 c) {
 
 float max3(float3 v) {
     return max(v.r, max(v.g, v.b));
+}
+
+// A row of native 8x8 lighting tiles can end abruptly inside the smooth
+// falloff of a specular highlight. Look for an upward cutoff, not for dark
+// tiles. Stay in the current upscaled frame and in perceptual colour space.
+float halo_luma(int2 p) {
+    return fast_luma(to_work(g_src.Load(int3(p, 0)).rgb));
+}
+
+float3 upper_halo(int2 p, float3 e, float3 sharp) {
+    // Match the source grid to the live DLSS subrect, including odd scales.
+    if (g_render_height == 0 || g_render_height > g_height) return sharp;
+    float pitch = 8.0 * float(g_height) / float(g_render_height);
+    int seam = int(round(round((float(p.y)+0.5) / pitch) * pitch));
+    int offset = p.y - seam;
+    int reach = min(7, int(floor(pitch*0.5)));
+    if (offset < -reach || offset >= reach || seam < reach+1 ||
+        seam+reach >= int(g_height) || p.x<2 || p.x+2 >= int(g_width)) return sharp;
+
+    int2 s = int2(p.x,seam);
+    int2 dy = int2(0,1);
+    float3 lo = to_work(g_src.Load(int3(s-dy,0)).rgb);
+    float3 hi = to_work(g_src.Load(int3(s,0)).rgb);
+    float a = fast_luma(lo), b = fast_luma(hi);
+    float rise = b-a;
+    // A single fully lit grid cell can protrude above the same fringe
+    // for a frame. Require a step across the top and BOTH sides of that
+    // cell, shadow above it and continuing light below it. Reconstruct
+    // its falloff from this column's two outside samples, never history.
+    int span = int(round(pitch));
+    int row = offset < 0 ? seam-span : seam;
+    // Width and height have the same scale on this path.
+    int col = (p.x/span)*span;
+    [branch] if (abs(float(span)-pitch)<0.001 && row>1 && row+4*span<int(g_height) &&
+                 col>1 && col+span+1<int(g_width) && fast_luma(e)>0.14) {
+        int2 mid = int2(col+span/2,row+span/2);
+        float pre = halo_luma(int2(mid.x,row-2));
+        float ctr = halo_luma(mid);
+        [branch] if (pre<0.30 && ctr>pre+0.095 && ctr<0.66) {
+            float l = halo_luma(int2(col-2,mid.y));
+            float r = halo_luma(int2(col+span+1,mid.y));
+            float u = halo_luma(int2(mid.x,row));
+            float v = halo_luma(int2(mid.x,row+span+1));
+            float m = halo_luma(int2(mid.x,row+4*span));
+            [branch] if (max(l,r)<ctr-0.038 && min(l,r)<ctr-0.095 && u>pre+0.07 && v>pre+0.06 &&
+                         abs(v-ctr)<0.125 && m>ctr+0.09) {
+                float before = halo_luma(int2(p.x,row-2));
+                float after = halo_luma(int2(p.x,row+span));
+                float f = float(p.y-row+1) / float(span+1);
+                float y = fast_luma(e);
+                float fit = lerp(before,after,f*f*f);
+                return e * min(1.0, max(0.25,fit/max(y,0.01)));
+            }
+        }
+    }
+
+    [branch] if (rise < 0.020 || a < 0.025 || a > 0.63 || b > 0.86) return sharp;
+
+    // Reject colour changes, single-pixel glints and crossing panel lines.
+    float chroma = max3(abs(lo*b-hi*a)) / max(a*b,1e-5);
+    float support = 1.0-smoothstep(0.10,0.22,chroma);
+    if (support <= 0.0) return sharp;
+    float left  = halo_luma(s-int2(2,0)) - halo_luma(s-int2(2,1));
+    float right = halo_luma(s+int2(2,0)) - halo_luma(s+int2(2,-1));
+    support *= smoothstep(-0.15,0.12,min(left,right)/rise);
+    support *= smoothstep(0.28,0.72,max(left,right)/rise);
+    float top = halo_luma(s-3*dy);
+    float bottom = halo_luma(s+2*dy);
+    float slope = 0.5 * max(abs(top-a),abs(bottom-b));
+    support *= smoothstep(0.22,0.64,(rise-0.006-slope)/rise);
+    support *= smoothstep(-0.38,-0.06,(bottom-b)/rise);
+    [branch] if (support <= 0.0) return sharp;
+
+    // Only the fringe of a much brighter nearby lobe qualifies. A flat
+    // two-tone edge on the same row must pass through unchanged.
+    int stepY = span;
+    if (seam + stepY*3 >= int(g_height)) return sharp;
+    float nearY = halo_luma(s+dy*stepY);
+    float farY = halo_luma(s+dy*(2*stepY));
+    float beyond = halo_luma(s+dy*(3*stepY));
+    float peak = max(nearY,max(beyond,farY));
+    float ramp = nearY-b;
+    support *= max(smoothstep(-0.018,0.042,ramp),smoothstep(0.045,0.135,beyond-b));
+    float confidence = saturate((peak - b - 0.032)*16.0) * saturate((peak - 0.32)*7.0);
+    confidence *= support * smoothstep(-0.11,-0.02,ramp);
+    if (confidence <= 0.0) return sharp;
+    float below = halo_luma(s+dy*(reach-1));
+    float above = halo_luma(s-dy*reach);
+    confidence *= smoothstep(-0.072,-0.012,min(below-b,a-above));
+    confidence *= max(1.0-smoothstep(0.30,0.39,a),smoothstep(0.0,0.055,min(nearY,farY)-b));
+
+    // Redistribute only the excess step, keeping the local slope, hue,
+    // small-scale detail and alpha. Stop before a second material edge.
+    float y = fast_luma(e);
+    float shoulder = offset < 0 ? a : b;
+    float side = offset < 0 ? 1.0 : -1.0;
+    float trust = saturate(2.0 - abs(y-shoulder) / max(0.026,0.42*rise));
+    float t = abs(float(offset)+0.5) / float(reach);
+    float delta = 0.5*(1.0-t)*(rise-slope);
+    float gain = 1.0 + side * delta / max(0.012,y);
+    float3 corrected = e * clamp(gain,0.6,3.0);
+    return lerp(sharp,corrected,confidence * trust * saturate((rise-0.020)*80.0));
 }
 
 [numthreads(8, 8, 1)]
@@ -273,6 +386,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 outRGB = (lobe * (b + d + f + h) + e) * rcp(4.0 * lobe + 1.0);
 #endif
 
+    outRGB = upper_halo(pos, e, outRGB);
     g_dst[pos] = float4(from_work(outRGB, max_lin), center.a);
 }
 "#;
@@ -503,6 +617,7 @@ pub(crate) fn record_from(
     hdr: bool,
     strength: f32,
     mode: Mode,
+    render: [u32; 2],
 ) {
     if GIVEN_UP.get().is_some() {
         return;
@@ -515,7 +630,8 @@ pub(crate) fn record_from(
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
     let (width, height) = (desc.Width as u32, desc.Height);
-    let params = Params { width, height, strength, _pad: 0 };
+    let render_height = light_grid_height(render, [width, height]);
+    let params = Params { width, height, strength, render_height };
     let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / 2) * 2;
     let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
     let read = D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -611,6 +727,17 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{} (hdr={hdr}) failed to compile: {e}", filter.label()));
                 assert!(bytecode.len() > 64, "{} (hdr={hdr}) bytecode unexpectedly tiny", filter.label());
             }
+        }
+    }
+
+    #[test]
+    fn light_grid_requires_matching_native_and_output_aspect() {
+        let hd = [1920, 1080];
+        assert_eq!(light_grid_height([1280, 720], hd), 720);
+        assert_eq!(light_grid_height([960, 540], hd), 540);
+        assert_eq!(light_grid_height(hd, hd), 1080);
+        for invalid in [[0, 0], [1, 1], [800, 720], [3840, 2160], [160, 90]] {
+            assert_eq!(light_grid_height(invalid, hd), 0);
         }
     }
 
