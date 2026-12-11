@@ -503,6 +503,7 @@ struct Mips {
     /// By the address of their bytes.
     buffers: BTreeMap<usize, Buffer>,
     store: Store,
+    loaded_snapshots: LoadedSnapshots,
 }
 
 static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
@@ -683,6 +684,9 @@ fn mip_record(m: &mut Mips, handle: u64) -> Result<&mut Record, usize> {
 fn free(m: &mut Mips, handle: u64) {
     let Some((index, _)) = parts(handle) else { return };
     let Some(slot) = m.slots.get_mut(index as usize) else { return };
+    if slot.record.as_ref().is_some_and(|r| r.loaded.is_some()) {
+        m.loaded_snapshots.remove(handle);
+    }
     slot.record = None;
     slot.generation = slot.generation.wrapping_add(1).max(1);
     m.free.push_back(index);
@@ -1954,6 +1958,9 @@ struct Loading {
     /// The layer's resource objects at the handle that live
     /// (`crate::resource` `at_handle`).
     objects: u32,
+    /// Once the title can use the native resource in a list, its contents may
+    /// change even after the last resource object's release.
+    exposed: bool,
     /// Its upload while the drain has not sent it ([`sent`]): where
     /// [`level_image`] reads its levels; and whether the drain has sent its
     /// upload and exchange (its texture is in its resting state from then).
@@ -2042,6 +2049,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             field: false,
             told: false,
             objects: 0,
+            exposed: false,
             unsent: None,
             sent: false,
             landing: None,
@@ -2064,7 +2072,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             job = Some(LoadedDetile { texture, shape: shape.clone(), hosted: hosted.clone(), snapshot, landing });
         } else {
             add(FALLBACK, 1);
-            (upload, loading.unsent) = loaded_detile(texture, shape, hosted, bytes);
+            (upload, loading.unsent, _) = loaded_detile(texture, shape, hosted, bytes);
             loading.sent = upload.is_none();
         }
     } else {
@@ -2136,6 +2144,12 @@ impl Snapshot {
         snapshot.extend_from_slice(bytes);
         Some(Self(snapshot))
     }
+
+    fn into_bytes(mut self) -> Vec<u8> {
+        let bytes = std::mem::take(&mut self.0);
+        STAGED.fetch_sub(bytes.len(), Relaxed);
+        bytes
+    }
 }
 
 impl Drop for Snapshot {
@@ -2143,6 +2157,43 @@ impl Drop for Snapshot {
         let len = self.0.len();
         drop(std::mem::take(&mut self.0));
         STAGED.fetch_sub(len, Relaxed);
+    }
+}
+
+const LOADED_SNAPSHOT_BUDGET: usize = 64 << 20;
+const LOADED_SNAPSHOT_LIMIT: usize = 8 << 20;
+const LOADED_SNAPSHOT_COUNT: usize = 512;
+
+/// Recent CPU snapshots of immutable loaded textures, in upload order.
+#[derive(Default)]
+struct LoadedSnapshots {
+    entries: VecDeque<(u64, Arc<Vec<u8>>)>,
+    bytes: usize,
+}
+
+impl LoadedSnapshots {
+    fn insert(&mut self, handle: u64, bytes: Vec<u8>) {
+        if bytes.is_empty() || bytes.len() > LOADED_SNAPSHOT_LIMIT {
+            return;
+        }
+        while self.bytes > LOADED_SNAPSHOT_BUDGET - bytes.len() || self.entries.len() >= LOADED_SNAPSHOT_COUNT {
+            let (_, oldest) = self.entries.pop_front().expect("full snapshot cache");
+            self.bytes -= oldest.len();
+        }
+        self.bytes += bytes.len();
+        self.entries.push_back((handle, Arc::new(bytes)));
+    }
+
+    fn get(&self, handle: u64) -> Option<Arc<Vec<u8>>> {
+        self.entries.iter().rev().find(|&&(owner, _)| owner == handle).map(|(_, bytes)| bytes.clone())
+    }
+
+    fn remove(&mut self, handle: u64) {
+        if let Some(index) = self.entries.iter().position(|&(owner, _)| owner == handle)
+            && let Some((_, bytes)) = self.entries.remove(index)
+        {
+            self.bytes -= bytes.len();
+        }
     }
 }
 
@@ -2182,18 +2233,19 @@ fn send_loaded_detile(handle: u64, job: LoadedDetile) -> Result<(), LoadedDetile
 fn run_loaded_detile(handle: u64, job: LoadedDetile) {
     let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if with_mips(|m| record(m, handle).is_ok()) {
-            let (upload, unsent) = loaded_detile(job.texture, &job.shape, &job.hosted, &job.snapshot.0);
-            publish_loaded_detile(handle, &job.hosted, upload, unsent);
+            let (upload, unsent, retain) = loaded_detile(job.texture, &job.shape, &job.hosted, &job.snapshot.0);
+            let snapshot = retain.then_some(job.snapshot);
+            publish_loaded_detile(handle, &job.hosted, upload, unsent, snapshot);
         }
     }));
     if finished.is_err() {
         tracing::warn!(handle, "mips: loaded texture detiling panicked");
-        publish_loaded_detile(handle, &job.hosted, None, None);
+        publish_loaded_detile(handle, &job.hosted, None, None, None);
     }
     job.landing.finish();
 }
 
-fn publish_loaded_detile(handle: u64, hosted: &Arc<Hosted>, upload: Option<Op>, unsent: Option<Unsent>) {
+fn publish_loaded_detile(handle: u64, hosted: &Arc<Hosted>, upload: Option<Op>, unsent: Option<Unsent>, snapshot: Option<Snapshot>) {
     with_mips(|m| {
         if let Ok(r) = record(m, handle)
             && let Some(loading) = r.loaded.as_mut()
@@ -2204,12 +2256,15 @@ fn publish_loaded_detile(handle: u64, hosted: &Arc<Hosted>, upload: Option<Op>, 
             loading.sent = upload.is_none();
             loading.unsent = unsent;
             loading.landing = None;
+            if !loading.exposed && let Some(snapshot) = snapshot {
+                m.loaded_snapshots.insert(handle, snapshot.into_bytes());
+            }
             queue(upload.into_iter().chain([Op::Shows { handle, hosted: hosted.clone() }]));
         }
     });
 }
 
-fn loaded_detile(texture: usize, shape: &Arc<Shape>, hosted: &Arc<Hosted>, bytes: &[u8]) -> (Option<Op>, Option<Unsent>) {
+fn loaded_detile(texture: usize, shape: &Arc<Shape>, hosted: &Arc<Hosted>, bytes: &[u8]) -> (Option<Op>, Option<Unsent>, bool) {
     let layout = shape.layout();
     let mips = layout.desc.mips;
     let d = detile(shape, hosted, (0, mips), 0, bytes, false, None, LOADED_BYTES, false);
@@ -2230,7 +2285,12 @@ fn loaded_detile(texture: usize, shape: &Arc<Shape>, hosted: &Arc<Hosted>, bytes
     } else {
         None
     };
-    (d.upload, unsent)
+    let writable = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL
+        | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    let retain = d.upload.is_some() && !d.misplaced && missing == 0
+        && layout.desc.samples == 1 && bytes.len() as u64 >= layout.size
+        && hosted.desc().Flags.0 & writable.0 == 0;
+    (d.upload, unsent, retain)
 }
 
 /// Whether `handle` is a loaded handle that lives.
@@ -2334,7 +2394,9 @@ pub(crate) fn object_asked(handle: u64, words: &[u32; 14], layout: u32) -> AtHan
         };
         if let Some(l) = r.loaded.as_mut() {
             l.objects += 1;
+            l.exposed = true;
         }
+        m.loaded_snapshots.remove(handle);
         Ok(hosted)
     });
     let hosted = match hosted {
@@ -2467,10 +2529,9 @@ pub(crate) fn sent(handle: u64) {
 
 /// A reader's plain image of title level `level` of loaded handle
 /// `handle`'s texture: tight rows (of blocks), slices in order. From its
-/// upload memory after any deferred detile finishes and while the drain
-/// has not sent its upload; else copied into a read-back buffer by the
-/// layer's own list on the graphics queue, behind the upload, which this
-/// thread waits for (`Host::read_now`). The texture is in its resting
+/// upload memory before submission, an immutable snapshot of the uploaded
+/// data, or a read-back buffer on the graphics queue behind the upload
+/// (`Host::read_now`). The texture is in its resting
 /// state, which a copy reads, as no list moves a texture with no object.
 /// None, with the premise said: not a live loaded handle, a texture with a
 /// resource object (its state is the title's lists'), a level not held.
@@ -2478,7 +2539,7 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
     let _zone = larp_tracy::zone!("mips: a loaded level's image");
     enum Got {
         Image(CpuImage),
-        Card(Arc<Hosted>, Plan),
+        Sent(Arc<Shape>, Arc<Hosted>, Plan, Option<Arc<Vec<u8>>>),
         Wait(Arc<Landing>),
     }
     let look = || with_mips(|m| {
@@ -2530,17 +2591,17 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
                 add(IMAGES_UPLOAD, 1);
                 Some(Got::Image(plan.image(bytes)))
             }
-            None if l.sent => Some(Got::Card(hosted, plan)),
+            None if l.sent => Some(Got::Sent(shape, hosted, plan, m.loaded_snapshots.get(handle))),
             None => {
                 premise(NOT_READ, || format!("level {level} of loaded handle {handle:#x} asked for: it had no upload memory"));
                 None
             }
         }
     });
-    let (hosted, plan) = loop {
+    let (shape, hosted, plan, snapshot) = loop {
         match look()? {
             Got::Image(image) => return Some(image),
-            Got::Card(hosted, plan) => break (hosted, plan),
+            Got::Sent(shape, hosted, plan, snapshot) => break (shape, hosted, plan, snapshot),
             Got::Wait(landing) => {
                 let began = std::time::Instant::now();
                 landing.wait();
@@ -2548,6 +2609,13 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
             }
         }
     };
+    if let Some(snapshot) = snapshot
+        && let Some(image) = plan.replay_tiled(shape.layout(), &snapshot, level)
+    {
+        tracing::debug!(handle, level, "mips: read a loaded level from its CPU snapshot");
+        add(IMAGES_UPLOAD, 1);
+        return Some(image);
+    }
     let Some(bytes) = read_card(&hosted, &plan.parts, plan.total) else {
         premise(NOT_READ, || format!("level {level} of loaded handle {handle:#x} could not be read back from the card"));
         return None;
@@ -2582,26 +2650,37 @@ fn read_card(
 /// element.
 pub fn memory_start(handle: u64, len: usize) -> Option<Vec<u8>> {
     let _zone = larp_tracy::zone!("mips: a loaded texture's memory rebuilt");
-    let layout = with_mips(|m| match record(m, handle) {
-        Ok(r) if r.loaded.is_some() => r.shown.as_ref().map(|(_, shape, _)| shape.layout().clone()),
-        _ => None,
+    let source = with_mips(|m| {
+        let r = record(m, handle).ok()?;
+        let l = r.loaded.as_ref()?;
+        let (_, shape, hosted) = r.shown.clone()?;
+        let snapshot = (l.sent && l.objects == 0).then(|| m.loaded_snapshots.get(handle)).flatten();
+        Some((shape, hosted, snapshot))
     });
-    let Some(layout) = layout else {
+    let Some((shape, hosted, snapshot)) = source else {
         premise(NOT_READ, || format!("the memory of loaded handle {handle:#x} asked for: it has no texture"));
         return None;
     };
+    let layout = shape.layout();
     let size = usize::try_from(layout.size).ok()?;
     let len = len.min(size);
     let three_d = layout.desc.dimension == larp_formats::texture::Dimension::Tex3d;
     let slices = if three_d { 1 } else { layout.slices };
     // The first slice starts earliest. Still check each slice separately when retiling.
     let levels: Vec<_> = (0..layout.desc.mips.min(layout.mips.len() as u32))
-        .filter(|&level| slices != 0 && place(&layout, level, 0).0 < len as u64)
+        .filter(|&level| slices != 0 && place(layout, level, 0).0 < len as u64)
         .collect();
     let mut tiled = Vec::new();
     tiled.try_reserve_exact(size).ok()?;
     tiled.resize(size, 0u8);
-    let card = if let Some((hosted, batch)) = plan_card_prefix(handle, &levels) {
+    let mut cached = snapshot.and_then(|snapshot| {
+        levels.iter().map(|&level| plan(&shape, &hosted, level)?.replay_tiled(layout, &snapshot, level))
+            .collect::<Option<Vec<_>>>()
+    }).map(Vec::into_iter);
+    if cached.is_some() {
+        tracing::debug!(handle, levels = levels.len(), "mips: read a loaded texture prefix from its CPU snapshot");
+    }
+    let card = if cached.is_none() && let Some((hosted, batch)) = plan_card_prefix(handle, &levels) {
         let parts: Vec<_> = batch.levels.iter().flat_map(|plan| plan.parts.iter().copied()).collect();
         tracing::debug!(handle, levels = levels.len(), subresources = parts.len(), bytes = batch.total, "mips: read back a loaded texture prefix together");
         // The large allocation may fail while individual mips still fit.
@@ -2611,7 +2690,10 @@ pub fn memory_start(handle: u64, len: usize) -> Option<Vec<u8>> {
         None
     };
     for (index, level) in levels.into_iter().enumerate() {
-        let i = if let Some((batch, bytes)) = &card {
+        let i = if let Some(images) = &mut cached {
+            add(IMAGES_UPLOAD, 1);
+            images.next()?
+        } else if let Some((batch, bytes)) = &card {
             let plan = &batch.levels[index];
             // SAFETY: each rebased footprint was checked when packed. A successful
             // read returns the whole buffer.
@@ -2623,7 +2705,7 @@ pub fn memory_start(handle: u64, len: usize) -> Option<Vec<u8>> {
         };
         let slice_bytes = (i.row_bytes as usize).checked_mul(i.rows as usize)?;
         for slice in 0..slices {
-            if place(&layout, level, slice).0 >= len as u64 {
+            if place(layout, level, slice).0 >= len as u64 {
                 continue;
             }
             let rows = if three_d {
@@ -2730,6 +2812,34 @@ impl Plan {
             row_bytes: self.row_bytes,
             rows: self.rows,
         }
+    }
+
+    /// The upload detiles with this same layout. Use the recorded source only
+    /// when the host footprint and source agree on every texel or block.
+    fn replay_tiled(&self, layout: &larp_formats::texture::Layout, tiled: &[u8], level: u32) -> Option<CpuImage> {
+        let mip = layout.mips.get(level as usize)?;
+        let three_d = layout.desc.dimension == larp_formats::texture::Dimension::Tex3d;
+        let slices = if three_d { 1 } else { layout.desc.depth };
+        let depth = if three_d { mip.depth } else { slices };
+        if (tiled.len() as u64) < layout.size || layout.desc.samples != 1
+            || self.width != (layout.desc.width >> level).max(1) || self.height != (layout.desc.height >> level).max(1)
+            || self.row_bytes != mip.width.checked_mul(layout.desc.element_bytes)? || self.rows != mip.height
+            || self.depth != depth || self.parts.len() != slices as usize
+            || self.parts.iter().any(|(_, part)| part.Footprint.Depth != mip.depth)
+        {
+            return None;
+        }
+        let row_pitch = self.row_bytes as usize;
+        let depth_pitch = row_pitch.checked_mul(self.rows as usize)?;
+        let slice_size = depth_pitch.checked_mul(mip.depth as usize)?;
+        let total = slice_size.checked_mul(slices as usize)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(total).ok()?;
+        bytes.resize(total, 0);
+        for (slice, image) in bytes.chunks_exact_mut(slice_size).enumerate() {
+            layout.detile(tiled, level, slice as u32, image, row_pitch, depth_pitch).ok()?;
+        }
+        Some(self.image(bytes))
     }
 }
 
@@ -3165,6 +3275,53 @@ mod prefix_readback_tests {
             height: rows,
             depth,
         }
+    }
+
+    #[test]
+    fn saved_texture_replays_each_slice_without_upload_padding() {
+        use larp_formats::texture::{Desc, Dimension, Layout, Swizzle};
+
+        let layout = Layout::new(&Desc {
+            dimension: Dimension::Tex2d,
+            width: 7,
+            height: 5,
+            depth: 2,
+            mips: 2,
+            element_bytes: 4,
+            block: 1,
+            samples: 1,
+            swizzle: Swizzle::SW_256B_S,
+        }).unwrap();
+        let mut tiled = vec![0xFF; layout.size as usize];
+        let level = 1;
+        let (row_bytes, rows) = (12, 2);
+        let size = (row_bytes * rows) as usize;
+        let expected: Vec<_> = (0..2 * size as u8).collect();
+        for (slice, image) in expected.chunks_exact(size).enumerate() {
+            layout.tile(&mut tiled, level, slice as u32, image, row_bytes as usize, size).unwrap();
+        }
+        let mut plan = plan(&[(1, 0), (3, 512)], 780, rows, row_bytes, 1);
+        plan.width = 3;
+        plan.depth = 2;
+        assert_eq!(&*plan.replay_tiled(&layout, &tiled, level).unwrap().bytes, &expected);
+        assert!(plan.replay_tiled(&layout, &tiled[..tiled.len() / 2], level).is_none());
+        plan.row_bytes += 4;
+        assert!(plan.replay_tiled(&layout, &tiled, level).is_none());
+    }
+
+    #[test]
+    fn saved_texture_images_evict_and_release_owned_data() {
+        let mut images = LoadedSnapshots::default();
+        for handle in 0..=LOADED_SNAPSHOT_COUNT as u64 {
+            images.insert(handle, vec![handle as u8]);
+        }
+        assert!(images.get(0).is_none());
+        let latest = LOADED_SNAPSHOT_COUNT as u64;
+        let previously_read = images.get(latest).unwrap();
+        images.remove(latest);
+        assert!(images.get(latest).is_none());
+        assert_eq!(&**previously_read, &[latest as u8]);
+        assert_eq!(images.bytes, LOADED_SNAPSHOT_COUNT - 1);
     }
 
     #[test]

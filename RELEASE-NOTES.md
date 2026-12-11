@@ -1,4 +1,4 @@
-# VI 1.2.7.1-local.3
+# VI 1.2.7.1-local.4
 
 Local Windows build of VI using VODKA 0.5.5 ([upstream engine](https://github.com/skuza-oss/vodka/releases/tag/v0.5.5)).
 
@@ -12,3 +12,5 @@ Local Windows build of VI using VODKA 0.5.5 ([upstream engine](https://github.co
 The exact engine revision, launcher revision and binary checksums are recorded in `SOURCE-IDENTITY.json`.
 
 - Transfers foreground permission to the verified running VI engine before the preparation window dismisses.
+
+- Use matching source texels for eligible loaded texture reads, shed late Lemon interpolation, and measure title presentation gaps during transitions.

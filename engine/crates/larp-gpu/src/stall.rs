@@ -157,14 +157,21 @@ fn slot() -> Option<&'static Slot> {
 
 const TIMED_WAITS: [Doing; 5] =
     [Doing::CardWait, Doing::LineWait, Doing::WideWait, Doing::RelayFence, Doing::PresentCall];
-const WAIT_BUDGET: Duration = Duration::from_millis(8);
+const WAIT_BUDGET_US: u64 = 8_000;
 const WAIT_REPORT_INTERVAL: Duration = Duration::from_secs(1);
 
 struct WaitSample {
     frame: u64,
     detail: u64,
     context: &'static str,
-    elapsed: Duration,
+    started_us: u64,
+    finished_us: u64,
+}
+
+impl WaitSample {
+    fn elapsed_us(&self) -> u64 {
+        self.finished_us.saturating_sub(self.started_us)
+    }
 }
 
 struct WaitReport {
@@ -180,7 +187,7 @@ struct TimedWait {
     frame: u64,
     detail: u64,
     context: &'static str,
-    started: Instant,
+    started_us: u64,
 }
 
 impl TimedWait {
@@ -189,19 +196,31 @@ impl TimedWait {
         if COARSE.load(Relaxed) == 0 || !crate::startup::handed_off() {
             return None;
         }
-        Some(Self { index, frame: crate::frame::current(), detail, context, started: Instant::now() })
+        Some(Self {
+            index,
+            frame: crate::frame::current(),
+            detail,
+            context,
+            started_us: crate::host::now_us(),
+        })
     }
 
     fn finish(&self) {
-        let elapsed = self.started.elapsed();
-        if elapsed < WAIT_BUDGET {
+        let sample = WaitSample {
+            frame: self.frame,
+            detail: self.detail,
+            context: self.context,
+            started_us: self.started_us,
+            finished_us: crate::host::now_us(),
+        };
+        if sample.elapsed_us() < WAIT_BUDGET_US {
             return;
         }
         // The waiting thread may still hold submission locks. Do not wait
         // on the reporter or run the logger on this thread.
         let Ok(mut report) = WAIT_REPORTS[self.index].try_lock() else { return };
-        if report.pending.as_ref().is_none_or(|sample| sample.elapsed < elapsed) {
-            report.pending = Some(WaitSample { frame: self.frame, detail: self.detail, context: self.context, elapsed });
+        if report.pending.as_ref().is_none_or(|old| old.elapsed_us() < sample.elapsed_us()) {
+            report.pending = Some(sample);
         }
     }
 }
@@ -220,19 +239,41 @@ fn report_gameplay_waits() {
         };
         tracing::info!(
             frame = sample.frame, ?cause, detail = sample.detail, context = sample.context,
-            waited_us = sample.elapsed.as_micros() as u64,
+            wait_start_us = sample.started_us,
+            wait_end_us = sample.finished_us,
+            waited_us = sample.elapsed_us(),
             "Vi gameplay dependency wait"
         );
     }
 }
 
-const PRESENT_HITCH_US: u64 = 80_000;
+const GAMEPLAY_PRESENT_HITCH_US: u64 = 80_000;
+const TRANSITION_PRESENT_HITCH_US: u64 = 250_000;
 static LAST_TITLE_PRESENT_END: AtomicU64 = AtomicU64::new(0);
 static LAST_TITLE_DXGI_END: AtomicU64 = AtomicU64::new(0);
 static PRESENT_HITCH: Mutex<Option<PresentHitch>> = Mutex::new(None);
 
+fn title_present_hitch(
+    last: &AtomicU64,
+    real_title_frame: bool,
+    world_ready: bool,
+    dxgi_end: u64,
+) -> Option<(u64, bool)> {
+    if !real_title_frame {
+        return None;
+    }
+    // Keep the phase and its timestamp together. The low bit holds the phase.
+    // A gap that crosses a phase boundary uses the larger transition threshold.
+    let previous = last.swap((dxgi_end << 1) | u64::from(world_ready), Relaxed);
+    let previous_dxgi_end = previous >> 1;
+    let gameplay = world_ready && previous & 1 != 0;
+    let threshold = if gameplay { GAMEPLAY_PRESENT_HITCH_US } else { TRANSITION_PRESENT_HITCH_US };
+    (previous_dxgi_end != 0 && dxgi_end.saturating_sub(previous_dxgi_end) >= threshold)
+        .then_some((previous_dxgi_end, gameplay))
+}
+
 /// Timestamps carried with one title frame, including a real frame sent to
-/// FSR's pacer. Zero denotes a frame outside managed gameplay diagnostics.
+/// the frame generation pacer. A zero queue timestamp means timing is disabled.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PresentTiming {
     queue_start: u64,
@@ -242,12 +283,14 @@ pub(crate) struct PresentTiming {
     presenter_start: u64,
     presenter_locked: u64,
     token: u64,
+    world_ready: bool,
 }
 
 struct PresentHitch {
     timing: PresentTiming,
     title_frame: u64,
     path: &'static str,
+    gameplay: bool,
     previous_dxgi_end: u64,
     dxgi_start: u64,
     dxgi_end: u64,
@@ -255,13 +298,14 @@ struct PresentHitch {
 
 impl PresentTiming {
     pub(crate) fn queue_entered() -> Self {
-        if COARSE.load(Relaxed) == 0 || !crate::startup::handed_off() || !crate::frame::world_ready() {
+        if COARSE.load(Relaxed) == 0 || !crate::startup::handed_off() {
             return Self::default();
         }
         Self {
             queue_start: crate::host::now_us(),
             previous_queue_end: LAST_TITLE_PRESENT_END.load(Relaxed),
             token: crate::frame::current(),
+            world_ready: crate::frame::world_ready(),
             ..Self::default()
         }
     }
@@ -301,7 +345,8 @@ impl PresentTiming {
         real_title_frame: bool,
         present: impl FnOnce() -> windows::core::HRESULT,
     ) -> windows::core::HRESULT {
-        let track_gap = real_title_frame && self.queue_start != 0 && crate::frame::world_ready();
+        let track_gap = real_title_frame && self.queue_start != 0;
+        let world_ready = track_gap && self.world_ready && crate::frame::world_ready();
         let (dxgi_start, dxgi_end, result) = {
             let _noted = doing_in(Doing::PresentCall, title_frame, path);
             let dxgi_start = if track_gap { crate::host::now_us() } else { 0 };
@@ -309,16 +354,22 @@ impl PresentTiming {
             let dxgi_end = if track_gap && result.0 == 0 { crate::host::now_us() } else { 0 };
             (dxgi_start, dxgi_end, result)
         };
-        if real_title_frame {
-            let previous_dxgi_end = LAST_TITLE_DXGI_END.swap(dxgi_end, Relaxed);
-            if previous_dxgi_end != 0 && dxgi_end.saturating_sub(previous_dxgi_end) >= PRESENT_HITCH_US
-                && let Ok(mut pending) = PRESENT_HITCH.try_lock()
-                && pending.as_ref().is_none_or(|old| {
-                    old.dxgi_end.saturating_sub(old.previous_dxgi_end) < dxgi_end.saturating_sub(previous_dxgi_end)
-                })
-            {
-                *pending = Some(PresentHitch { timing: self, title_frame, path, previous_dxgi_end, dxgi_start, dxgi_end });
-            }
+        if let Some((previous_dxgi_end, gameplay)) =
+            title_present_hitch(&LAST_TITLE_DXGI_END, real_title_frame, world_ready, dxgi_end)
+            && let Ok(mut pending) = PRESENT_HITCH.try_lock()
+            && pending.as_ref().is_none_or(|old| {
+                old.dxgi_end.saturating_sub(old.previous_dxgi_end) < dxgi_end.saturating_sub(previous_dxgi_end)
+            })
+        {
+            *pending = Some(PresentHitch {
+                timing: self,
+                title_frame,
+                path,
+                gameplay,
+                previous_dxgi_end,
+                dxgi_start,
+                dxgi_end,
+            });
         }
         result
     }
@@ -326,10 +377,19 @@ impl PresentTiming {
 
 fn report_present_hitch() {
     let hitch = PRESENT_HITCH.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let Some(PresentHitch { timing, title_frame, path, previous_dxgi_end, dxgi_start, dxgi_end }) = hitch else { return };
+    let Some(PresentHitch { timing, title_frame, path, gameplay, previous_dxgi_end, dxgi_start, dxgi_end }) = hitch else { return };
     let since_queue_end = (timing.previous_queue_end != 0).then(|| timing.queue_start.saturating_sub(timing.previous_queue_end));
+    let (phase, message) = if gameplay {
+        ("gameplay", "Vi gameplay present hitch")
+    } else {
+        ("menu_or_transition", "Vi transition present hitch")
+    };
     tracing::info!(
-        title_frame, token = timing.token, path,
+        title_frame, token = timing.token, path, phase,
+        prior_dxgi_end_us = previous_dxgi_end,
+        queue_entry_us = timing.queue_start,
+        dxgi_start_us = dxgi_start,
+        dxgi_end_us = dxgi_end,
         gap_us = dxgi_end.saturating_sub(previous_dxgi_end),
         prior_dxgi_to_queue_us = timing.queue_start.saturating_sub(previous_dxgi_end),
         prior_queue_done_to_entry_us = since_queue_end,
@@ -339,8 +399,41 @@ fn report_present_hitch() {
         presenter_lock_us = timing.presenter_locked.saturating_sub(timing.presenter_start),
         presenter_to_dxgi_us = dxgi_start.saturating_sub(timing.presenter_locked),
         dxgi_us = dxgi_end.saturating_sub(dxgi_start),
-        "Vi gameplay present hitch"
+        "{message}"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gameplay_hitch_threshold_is_eighty_milliseconds() {
+        let last = AtomicU64::new(0);
+        assert_eq!(title_present_hitch(&last, true, true, 1_000), None);
+        assert_eq!(title_present_hitch(&last, true, true, 80_999), None);
+        assert_eq!(title_present_hitch(&last, true, true, 160_999), Some((80_999, true)));
+    }
+
+    #[test]
+    fn menu_and_cross_phase_hitches_use_transition_threshold() {
+        let last = AtomicU64::new(0);
+        assert_eq!(title_present_hitch(&last, true, false, 1_000), None);
+        assert_eq!(title_present_hitch(&last, true, true, 250_999), None);
+        assert_eq!(title_present_hitch(&last, true, false, 500_999), Some((250_999, false)));
+        assert_eq!(title_present_hitch(&last, true, false, 750_999), Some((500_999, false)));
+        assert_eq!(title_present_hitch(&last, true, true, 1_250_999), Some((750_999, false)));
+    }
+
+    #[test]
+    fn generated_frames_do_not_change_title_history_and_failed_title_frames_reset_it() {
+        let last = AtomicU64::new(0);
+        assert_eq!(title_present_hitch(&last, true, true, 1_000), None);
+        assert_eq!(title_present_hitch(&last, false, false, 75_999), None);
+        assert_eq!(title_present_hitch(&last, true, true, 81_000), Some((1_000, true)));
+        assert_eq!(title_present_hitch(&last, true, true, 0), None);
+        assert_eq!(title_present_hitch(&last, true, true, 1_000_000), None);
+    }
 }
 
 /// What [`doing`] returns: puts the slot back as it was when dropped.

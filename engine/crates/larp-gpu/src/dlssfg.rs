@@ -1057,6 +1057,17 @@ fn backlog_limit(generated: u32) -> u64 {
     2 * u64::from(generated + 2)
 }
 
+const LEMON_LATE_LIMIT: Duration = Duration::from_millis(8);
+
+fn lemon_interpolation_over_budget(step: Duration, expected: Duration) -> bool {
+    step.saturating_sub(expected) > LEMON_LATE_LIMIT
+}
+
+fn lemon_optional_slot_expired(due: Instant, next: Option<Instant>, now: Instant) -> bool {
+    now.saturating_duration_since(due) > LEMON_LATE_LIMIT
+        || next.is_some_and(|next| next <= now)
+}
+
 fn cadence_stable(step: Duration, previous: Duration) -> bool {
     step >= previous / 2 && step <= previous * 2
 }
@@ -1655,9 +1666,11 @@ pub(crate) fn present(
     let finished = p.reap();
     p.window = (window, format);
     TITLE_FRAMES.fetch_add(1, Relaxed);
+    let mut interpolation_late = false;
     if let Some(last) = p.last.replace(arrived) {
         p.step = arrived.duration_since(last);
         if target.0 == Generator::Lemon {
+            interpolation_late = lemon_interpolation_over_budget(p.step, p.interval);
             if !update_lemon_interval(&mut p.interval, &mut p.rejected_lemon_step, p.step) {
                 p.anew = true;
             }
@@ -1669,8 +1682,15 @@ pub(crate) fn present(
     let supported = target.0 == Generator::Lemon || native_fsr_available() || crate::vi_fg::supported_format(format);
     // Allow two batches, each with a generation submission and 'each + 1'
     // shows. Fallback to real color when GPU completion is behind.
-    if plain || !supported || (target.0 == Generator::Lemon && p.sent.saturating_sub(finished) >= backlog_limit(each)) {
+    if plain || !supported || interpolation_late
+        || (target.0 == Generator::Lemon && p.sent.saturating_sub(finished) >= backlog_limit(each))
+    {
+        if interpolation_late {
+            vi_present::late_interpolation_skipped();
+        }
         STEPPED_ASIDE.fetch_add(1, Relaxed);
+        // The title presents its composed picture directly. The next
+        // interpolated pair must start fresh across the missing sample.
         p.anew = true;
         p.vi_fg_signature = None;
         return false;
@@ -2037,7 +2057,15 @@ fn pacer() {
                         if shown == Shown::Kept {
                             vi_present::real_present_due(due, false);
                             p.show(host, shown);
-                        } else if p.waiting.front().is_some_and(|(next, _)| *next <= Instant::now()) {
+                        } else if {
+                            let next = p.waiting.front().map(|(next, _)| *next);
+                            let now = Instant::now();
+                            if p.generator == Generator::Lemon {
+                                lemon_optional_slot_expired(due, next, now)
+                            } else {
+                                next.is_some_and(|next| next <= now)
+                            }
+                        } {
                             // This interpolated slot expired. Move towards the
                             // real frame without a burst of stale presents.
                             DROPPED.fetch_add(1, Relaxed);
@@ -2105,6 +2133,27 @@ mod tests {
     use super::{Arc, COPY_SLOTS, CopySlot, copy_slot};
     use super::{DXGI_ERROR_INVALID_CALL, DXGI_ERROR_WAS_STILL_DRAWING, DXGI_STATUS_OCCLUDED, ShowOutcome, cadence_stable, lemon_optional_result, update_lemon_interval};
     use std::time::Duration;
+
+    #[test]
+    fn lemon_only_skips_interpolation_when_the_title_arrives_over_budget() {
+        let expected = Duration::from_millis(32);
+        assert!(!super::lemon_interpolation_over_budget(Duration::from_millis(24), expected));
+        assert!(!super::lemon_interpolation_over_budget(Duration::from_millis(40), expected));
+        assert!(super::lemon_interpolation_over_budget(Duration::from_micros(40_001), expected));
+        assert!(super::lemon_interpolation_over_budget(Duration::from_millis(523), expected));
+        assert!(!super::lemon_interpolation_over_budget(Duration::from_millis(62), Duration::from_millis(60)));
+    }
+
+    #[test]
+    fn lemon_optional_slot_expires_at_its_deadline_or_if_the_next_picture_is_due() {
+        let due = std::time::Instant::now();
+        let later = due + Duration::from_millis(16);
+        assert!(!super::lemon_optional_slot_expired(due, Some(later), due + Duration::from_millis(8)));
+        assert!(super::lemon_optional_slot_expired(due, Some(later), due + Duration::from_micros(8_001)));
+        let sooner = due + Duration::from_millis(4);
+        assert!(super::lemon_optional_slot_expired(due, Some(sooner), sooner));
+        assert!(!super::lemon_optional_slot_expired(due, None, due));
+    }
 
     #[test]
     fn lemon_treats_backpressure_as_a_lost_optional_slot() {

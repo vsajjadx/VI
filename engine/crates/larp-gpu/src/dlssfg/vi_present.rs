@@ -13,6 +13,7 @@ static VI_FG_FAILED:AtomicU64=AtomicU64::new(0);
 static VI_FG_PACED_REAL:AtomicU64=AtomicU64::new(0);
 static VI_FG_LATE_REAL:AtomicU64=AtomicU64::new(0);
 static VI_FG_MAX_PACER_LATE_US:AtomicU64=AtomicU64::new(0);
+static VI_FG_LATE_INTERPOLATION:AtomicU64=AtomicU64::new(0);
 fn vi_fg_report(generator: Generator){
     static LAST:Mutex<Option<Instant>>=Mutex::new(None);
     let mut last=held(&LAST);
@@ -28,6 +29,7 @@ fn vi_fg_report(generator: Generator){
         resets=n(&VI_FG_RESET),failed=n(&VI_FG_FAILED),
         paced_real=n(&VI_FG_PACED_REAL),late_real=n(&VI_FG_LATE_REAL),
         max_pacer_late_us=n(&VI_FG_MAX_PACER_LATE_US),
+        late_interpolation_skipped=n(&VI_FG_LATE_INTERPOLATION),
         "VI local frame generation: recorded presentation counts");
 }
 fn vi_fg_reset_needed(discontinuous:bool,has_feature:bool,frame_ms:f32,previous_cut:bool)->bool{
@@ -363,6 +365,10 @@ fn write_lemon_capture(fence: ID3D12Fence, value: u64, capture: Arc<crate::lemon
 
 pub(super) fn generated_presented() {
     VI_FG_EXTRA_PRESENT.fetch_add(1, Relaxed);
+}
+
+pub(super) fn late_interpolation_skipped() {
+    VI_FG_LATE_INTERPOLATION.fetch_add(1, Relaxed);
 }
 
 pub(super) fn real_present_due(due: Instant, late: bool) {
