@@ -192,10 +192,35 @@ fn pick(index: usize) -> Pick {
     index.checked_sub(1)
 }
 
+fn xess_choice(opt: &super::Opt) -> bool {
+    opt.def.target == Target::FrameGenerator
+        && opt.env.as_ref().map(|(_, value)| *value)
+            .or_else(|| opt.wanted.map(|i| opt.def.choices[i].value)) == Some(4.0)
+}
+
+fn xess_pending(s: &State) -> bool {
+    s.opts.iter().any(xess_choice)
+}
+
+fn control_when(s: &State, opt: &super::Opt) -> When {
+    let uses_xess = match opt.def.target {
+        Target::FrameGenerator => xess_choice(opt),
+        Target::FrameGeneration => xess_pending(s),
+        _ => false,
+    };
+    if frame_control(opt.def.target) && (uses_xess || larp_gpu::dlssfg::xess_requires_restart()) {
+        return When::Start("XeSS frame generation configures the swap chain at startup");
+    }
+    opt.when(s.live)
+}
+
 /// Lemon accepts its supported SDR counts while its worker prepares pipelines.
-/// DLSS and FSR follow the limits reported by their runtimes.
-fn frame_generation_cap() -> u32 {
+/// For XeSS, the driver clamps the saved count to the adapter's limit at startup.
+fn frame_generation_cap(s: &State) -> u32 {
     use larp_gpu::dlssfg;
+    if xess_pending(s) {
+        return 3;
+    }
     if !dlssfg::can_enable_now() {
         return 0;
     }
@@ -248,6 +273,7 @@ fn option_text(opt: &super::Opt, selection: Pick) -> String {
                 Some(1) => Generator::Dlss.name(),
                 Some(2) => Generator::Fsr.name(),
                 Some(3) => Generator::Lemon.name(),
+                Some(4) => "XeSS FG",
                 _ => "Auto",
             }
             .to_owned()
@@ -368,29 +394,15 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         && std::env::var("VI_FG_HOTKEY").or_else(|_| std::env::var("LARP_FG_HOTKEY")).as_deref() != Ok("0")
         && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FrameGeneration && o.env.is_none())
     {
-        let asked = larp_gpu::dlssfg::asked();
-        let wanted = if asked != 0 {
-            0
-        } else {
-            let previous = if larp_gpu::dlssfg::lemon_selected() {
-                s.menu.lemon_resume_count
-            } else {
-                s.menu.previous_frame_generation
-            };
-            larp_gpu::dlssfg::resume_count(previous)
-        };
-        if (wanted == 0 || larp_gpu::dlssfg::can_enable_now())
-            && let Some(pick) = s.opts[o].def.choices.iter().position(|c| c.value == f64::from(wanted))
-        {
-            change(s, o, Some(pick));
-            if wanted == 0 {
-                println!("settings       F2: Frame generation off.");
-            } else {
-                println!("settings       F2: {}", larp_gpu::dlssfg::status());
-            }
+        if larp_gpu::dlssfg::xess_requires_restart() || xess_pending(s) {
+            s.menu.note = Some("Change XeSS frame generation in F1 and restart the game.".to_owned());
             if s.menu.open {
                 show(s);
+            } else {
+                println!("settings       F2: XeSS frame generation needs a restart.");
             }
+        } else {
+            toggle_live_frame_generation(s, o);
         }
     }
     if pressed & TOGGLE != 0 {
@@ -758,7 +770,7 @@ fn act_on(s: &mut State, act: u32) {
         let opt = &s.opts[o];
         let def = opt.def;
         let live = frame_control(def.target);
-        let fg_cap = if def.target == Target::FrameGeneration { frame_generation_cap() } else { 0 };
+        let fg_cap = if def.target == Target::FrameGeneration { frame_generation_cap(s) } else { 0 };
         let n = def.choices.len() + 1;
         let from = if live { index(displayed_pick(opt, fg_cap)) } else { e };
         let step = if act & (UP | LEFT) != 0 {
@@ -809,9 +821,37 @@ fn act_on(s: &mut State, act: u32) {
     }
 }
 
+fn toggle_live_frame_generation(s: &mut State, o: usize) {
+    let asked = larp_gpu::dlssfg::asked();
+    let wanted = if asked != 0 {
+        0
+    } else {
+        let previous = if larp_gpu::dlssfg::lemon_selected() {
+            s.menu.lemon_resume_count
+        } else {
+            s.menu.previous_frame_generation
+        };
+        larp_gpu::dlssfg::resume_count(previous)
+    };
+    if (wanted == 0 || larp_gpu::dlssfg::can_enable_now())
+        && let Some(pick) = s.opts[o].def.choices.iter().position(|c| c.value == f64::from(wanted))
+    {
+        change(s, o, Some(pick));
+        if wanted == 0 {
+            println!("settings       F2: Frame generation off.");
+        } else {
+            println!("settings       F2: {}", larp_gpu::dlssfg::status());
+        }
+        if s.menu.open {
+            show(s);
+        }
+    }
+}
+
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 fn change(s: &mut State, o: usize, to: Pick) {
+    let xess = xess_pending(s);
     let opt = &mut s.opts[o];
     if opt.wanted == to {
         return;
@@ -823,8 +863,16 @@ fn change(s: &mut State, o: usize, to: Pick) {
         let count = |pick: Pick| pick.map_or(0, |index| def.choices[index].value as u32);
         let asked = count(to);
         let remember = if asked == 0 { count(from) } else { asked };
-        let multiplier = if asked == 0 { 0 } else { larp_gpu::dlssfg::resume_count(asked) + 1 };
-        if larp_gpu::dlssfg::lemon_selected() {
+        let multiplier = if asked == 0 {
+            0
+        } else if xess {
+            asked.min(3) + 1
+        } else {
+            larp_gpu::dlssfg::resume_count(asked) + 1
+        };
+        if xess {
+            overlay::persist_live_values(&[("VI_FRAMEGEN", multiplier)]);
+        } else if larp_gpu::dlssfg::lemon_selected() {
             if remember != 0 {
                 s.menu.lemon_resume_count = larp_gpu::dlssfg::resume_count(remember);
             }
@@ -845,8 +893,9 @@ fn change(s: &mut State, o: usize, to: Pick) {
         Ok(()) => format!("written to {}", s.path.display()),
         Err(e) => format!("not written to {} ({e})", s.path.display()),
     };
+    let when = control_when(s, &s.opts[o]);
     let opt = &mut s.opts[o];
-    let when = match opt.when(s.live) {
+    let when = match when {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
             super::ours(def.target, to.map(|i| def.choices[i].value));
@@ -1130,7 +1179,7 @@ fn show(s: &State) {
             Target::FrameGeneration => "Frame generation multiplier",
             _ => opt.def.label,
         };
-        let fg_cap = if opt.def.target == Target::FrameGeneration { frame_generation_cap() } else { 0 };
+        let fg_cap = if opt.def.target == Target::FrameGeneration { frame_generation_cap(s) } else { 0 };
         let mut spans = vec![span(LABEL_AT, label, label_tone)];
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             (Some((text, _)), _) => {
@@ -1144,13 +1193,13 @@ fn show(s: &State) {
                     format!("< {} >", option_text(opt, choice)),
                     Tone::Value,
                 ));
-                let (w, t) = when_text(opt.when(s.live));
+                let (w, t) = when_text(control_when(s, opt));
                 spans.push(span(WHEN_AT, w, t));
             }
             (None, None) => {
                 let value = option_text(opt, displayed_pick(opt, fg_cap));
                 spans.push(span(VALUE_AT, value, Tone::Value));
-                let (w, t) = when_text(opt.when(s.live));
+                let (w, t) = when_text(control_when(s, opt));
                 spans.push(span(WHEN_AT, w, t));
             }
         }
@@ -1178,7 +1227,7 @@ fn show(s: &State) {
                 String::new(),
             ),
             _ => {
-                let when = o.when(s.live);
+                let when = control_when(s, o);
                 let tone = if matches!(when, When::Now | When::Reset) {
                     Tone::Now
                 } else {

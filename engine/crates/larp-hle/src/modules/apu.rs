@@ -270,9 +270,12 @@ fn threads() -> usize {
 }
 
 fn raise_priority() {
+    crate::modules::placement::console_float_mode();
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
     };
+    // Keep Opus decode at HIGHEST on all CPUs so heavy render/thin threads
+    // never preempt audio decoding and cause crackling.
     // SAFETY: this thread's own pseudo handle.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }

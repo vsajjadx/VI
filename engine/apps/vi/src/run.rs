@@ -126,6 +126,34 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
+    // Issue #121 / #96: prevent Windows display sleep and screensavers while playing
+    // (especially on gamepad / cutscenes where no mouse/keyboard events arrive).
+    struct SleepInhibitGuard;
+    impl Drop for SleepInhibitGuard {
+        fn drop(&mut self) {
+            unsafe extern "system" {
+                fn SetThreadExecutionState(es_flags: u32) -> u32;
+            }
+            const ES_CONTINUOUS: u32 = 0x8000_0000;
+            // SAFETY: resets this thread's execution-state request on exit.
+            unsafe {
+                SetThreadExecutionState(ES_CONTINUOUS);
+            }
+        }
+    }
+    let _sleep_guard = {
+        unsafe extern "system" {
+            fn SetThreadExecutionState(es_flags: u32) -> u32;
+        }
+        const ES_CONTINUOUS: u32 = 0x8000_0000;
+        const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+        const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
+        // SAFETY: Win32 kernel32 call with valid documented flags.
+        unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+        }
+        SleepInhibitGuard
+    };
     // On-screen button prompts (PC keyboard key caps, PlayStation, or stock Xbox):
     // LARP_PROMPTS overrides the binding preference; VI defaults to PlayStation.
     {
@@ -234,6 +262,7 @@ pub fn run(
     crate::subrender::recording_threads(layout, image.base());
     bvh_builder(&image, layout)?;
     crate::hooks::constant_uploads(layout, image.base());
+    crate::hooks::fence_wait(layout, image.base());
     crate::hooks::capacities(actual, image.base());
     crate::pieces::install(layout, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(layout, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
@@ -255,8 +284,11 @@ pub fn run(
     crate::hooks::stream_band_choice(layout, image.base());
     crate::hooks::settings(layout, image.base());
     crate::hooks::first_person(layout, image.base());
+    crate::hooks::turn_limit(layout, image.base());
+    crate::hooks::population(layout, image.base());
     crate::hooks::aim_vignette(actual, image.base());
     crate::hooks::rain_height_range(layout, image.base());
+    crate::weather::install(layout, image.base());
     crate::copyback::install(layout, image.base()).map_err(anyhow::Error::msg)?;
     #[cfg(feature = "diagnostics")]
     crate::hooks::mip_counts(layout, image.base());
@@ -371,7 +403,11 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
     }
     // Each upscaler readied by itself: one missing leaves the other.
     let mut ready = false;
-    for (upscaler, name, prepared) in [(dlss::DLSS, "DLSS", dlss::prepare()), (dlss::FSR, "FSR", larp_hle::fsr::prepare())] {
+    for (upscaler, name, prepared) in [
+        (dlss::DLSS, "DLSS", dlss::prepare()),
+        (dlss::FSR, "FSR", larp_hle::fsr::prepare()),
+        (dlss::XESS, "XeSS", larp_hle::xess::prepare()),
+    ] {
         match prepared {
             Ok(line) => {
                 println!("dlss           {name}: {line}");
@@ -385,7 +421,7 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
     }
     if !ready {
         crate::hooks::upscaler_fallback(image.base(), &mode);
-        not_used("neither DLSS nor FSR is there");
+        not_used("none of DLSS, FSR and XeSS is there");
         return Ok(false);
     }
     // The imports first: only the FidelityFX path calls them, and it is not

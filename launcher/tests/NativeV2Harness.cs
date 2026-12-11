@@ -62,7 +62,8 @@ internal static class NativeV2Harness
         s.AdvancedOptions["VI_EXPOSURE"] = "+0.25";
         var ini = ViRuntime.NativeV2IniValues(s,ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 3080"));
         Check(ini["upscaler"]=="dlss" && ini["upscaler_mode"]=="quality" && ini["frame_rate"]=="0","engine INI accepts existing display and frame-rate settings");
-        Check(ini["display_mode"]=="windowed" && !ini.ContainsKey("fullscreen") && !ini.ContainsKey("resolution"),"use the backend window mode and pass resolution at launch");
+        Check(ini["display_mode"]=="windowed" && !ini.ContainsKey("fullscreen") && ini["resolution"]=="1920x1080",
+            "use the backend window mode and synchronize the output size passed at launch");
         Check(ViRuntime.NativeOptionSupported("VI_EXPOSURE") && ini["exposure"]=="+0.25",
             "keep the selected EV in settings.ini for F1");
         var start=new ProcessStartInfo(ViRuntime.EnginePath){UseShellExecute=false};
@@ -139,7 +140,56 @@ internal static class NativeV2Harness
         TestButtonPrompts(root,cache,bindings);
         TestRestart(root);
         TestRetainedMipCache(game,live,cache,bindings);
+        TestVodkaOptions(root,game,cache,bindings);
         Console.WriteLine("NATIVE_V2_TESTS_OK");
+    }
+
+    private static void TestVodkaOptions(string root,string game,string cache,string bindings)
+    {
+        var s=ViRuntime.Load();
+        s.GamePath=game;
+        s.Resolution="2560x1600";
+        s.AdvancedOptions["VI_VSYNC"]="1";
+        s.AdvancedOptions["VI_GAME_LANGUAGE"]="es-MX";
+        s.AdvancedOptions["VI_NATIVE_draw_scale"]="60%";
+        s.AdvancedOptions["VI_NATIVE_crowd_density"]="25%";
+        s.AdvancedOptions["VI_NATIVE_traffic_density"]="40%";
+        var start=new ProcessStartInfo(ViRuntime.EnginePath){UseShellExecute=false};
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        Check(start.EnvironmentVariables["VI_RESOLUTION"]=="2560x1600",
+            "Current VI forwards the exact 16:10 output size");
+        Check(start.EnvironmentVariables["VI_VSYNC"]=="1" && start.EnvironmentVariables["VI_GAME_LANGUAGE"]=="es-MX",
+            "VSync and title locale are passed to the child process");
+        var ini=ViRuntime.NativeV2IniValues(s,ViRuntime.NativeAdvancedIni(s));
+        Check(ini["draw_scale"]=="60%" && ini["crowd_density"]=="25%" && ini["traffic_density"]=="40%",
+            "Current VI writes the world and population values with the native keys");
+        Check(!ViRuntime.UpscalerAvailable("xess-quality") && !ViRuntime.FgAvailable("xess"),
+            "XeSS features require local runtime files");
+        string xess=Path.Combine(root,"bin","xess");
+        Directory.CreateDirectory(xess);
+        File.WriteAllText(Path.Combine(xess,"libxess.dll"),"fixture inventory");
+        Check(ViRuntime.UpscalerAvailable("xess-quality") && !ViRuntime.FgAvailable("xess"),
+            "XeSS SR does not imply FG availability");
+        File.WriteAllText(Path.Combine(xess,"libxess_fg.dll"),"fixture inventory");
+        Check(!ViRuntime.FgAvailable("xess"),"XeSS frame generation also needs the latency DLL");
+        File.WriteAllText(Path.Combine(xess,"libxell.dll"),"fixture inventory");
+        s.Dlss="xess-ultra quality";
+        s.FramegenType="xess";
+        s.Framegen=4;
+        s.FramegenReady=true;
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        ini=ViRuntime.NativeIniValues(s,"NVIDIA GeForce RTX 3080");
+        Check(ViRuntime.FgAvailable("xess") && ini["upscaler"]=="xess" && ini["upscaler_mode"]=="ultra quality" &&
+            ini["frame_generator"]=="xess" && ini["frame_generation"]=="2x" && start.EnvironmentVariables["VI_XESS_PATH"]==xess &&
+            start.EnvironmentVariables["VI_FG_HOTKEY"]=="0",
+            "XeSS uses exact native settings and 2x on NVIDIA without a live F2 override");
+        s.EngineRuntime=ViRuntime.CurrentRuntime;
+        s.Framegen=2;
+        ViRuntime.Save(s);
+        var saved=ViRuntime.Load(true);
+        Check(saved.Resolution=="2560x1600" && saved.Dlss=="xess-ultra quality" && saved.FramegenType=="xess" && saved.Framegen==2 &&
+            saved.AdvancedOptions["VI_NATIVE_draw_scale"]=="60%" && saved.AdvancedOptions["VI_GAME_LANGUAGE"]=="es-MX",
+            "new graphics and language settings survive a native-authoritative launcher reload");
     }
 
     private static void TestRetainedMipCache(string game,string live,string cache,string bindings)

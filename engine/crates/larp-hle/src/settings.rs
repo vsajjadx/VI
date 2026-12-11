@@ -84,7 +84,7 @@ impl Opt {
                 When::Start("no hook of the condition of the settings manager's update")
             }
             When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
-                When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
+                When::Start("none of DLSS, FSR and XeSS is there, or no hook of the title's frame reset")
             }
             w => w,
         }
@@ -158,6 +158,16 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         .map(Some)
 }
 
+fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
+    let t = text.trim();
+    let v = if let Some(pct) = t.strip_suffix('%') {
+        pct.trim().parse::<f64>().ok()? / 100.0
+    } else {
+        t.parse::<f64>().ok()?
+    };
+    (v.is_finite() && (min..=max).contains(&v)).then_some(v)
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
@@ -181,7 +191,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "0" if s.target == Target::Upscaler => Some(0.0),
             "1" => Some(1.0),
             "2" => Some(2.0),
-            "3" if s.target == Target::FrameGenerator => Some(3.0),
+            "3" => Some(3.0),
+            "4" if s.target == Target::FrameGenerator => Some(4.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
@@ -235,6 +246,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
             _ => None,
         },
+        Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
+        Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -282,7 +295,9 @@ fn ours(target: Target, value: Option<f64>) {
         // Borderless fullscreen by default unless windowed is chosen.
         Target::DisplayMode => larp_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
-        Target::Field { .. } | Target::OutputSize { .. } => {}
+        Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
+        Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
+        Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
 
@@ -300,7 +315,13 @@ fn ours_status(target: Target) -> String {
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr => larp_gpu::hdr::status(),
-        Target::FirstPerson | Target::ScreenEffect(_) | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::CrowdDensity => crate::population::crowd_status(),
+        Target::TrafficDensity => crate::population::traffic_status(),
+        Target::FirstPerson
+        | Target::ScreenEffect(_)
+        | Target::DrawScale
+        | Target::Field { .. }
+        | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -626,7 +647,10 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode
-            | Target::Hdr => None,
+            | Target::Hdr
+            | Target::DrawScale
+            | Target::CrowdDensity
+            | Target::TrafficDensity => None,
         }
     }
 }
@@ -659,8 +683,71 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode
-            | Target::Hdr => {}
+            | Target::Hdr
+            | Target::DrawScale
+            | Target::CrowdDensity
+            | Target::TrafficDensity => {}
         }
+    }
+}
+
+fn is_draw_scale_controlled(key: &str) -> bool {
+    matches!(key, "lod_scale" | "grass_lod" | "small_cull_threshold")
+}
+
+fn draw_scale_value(opts: &[Opt]) -> Option<f64> {
+    opts.iter()
+        .find(|o| o.def.target == Target::DrawScale)
+        .and_then(Opt::written)
+}
+
+/// Scales un-overridden draw-distance fields (`lod_scale`, `grass_lod`,
+/// and inverse `small_cull_threshold` for `< 1.0`) from their captured base `o.title`,
+/// or restores `o.title` when `scale` is `None`.
+///
+/// # Safety
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
+    for o in opts {
+        if !is_draw_scale_controlled(o.def.key) || o.written().is_some() {
+            continue;
+        }
+        let Some(base) = o.title else {
+            continue;
+        };
+        let val = match scale {
+            None => base,
+            Some(s) => match o.def.key {
+                "lod_scale" => {
+                    if base > 0.0 {
+                        (base * s).clamp(0.15, 4.0)
+                    } else {
+                        base
+                    }
+                }
+                "grass_lod" => {
+                    if base > 0.0 {
+                        (base * s).clamp(0.10, 4.0)
+                    } else {
+                        base
+                    }
+                }
+                "small_cull_threshold" => {
+                    if s < 1.0 {
+                        if base > 0.0 {
+                            (base / s).min(4.0)
+                        } else {
+                            ((1.0 - s) * 2.5).clamp(0.0, 4.0)
+                        }
+                    } else {
+                        base
+                    }
+                }
+                _ => base,
+            },
+        };
+        // SAFETY: `o.def.target` is a valid `Target::Field` within `BLOCK_SIZE` bytes of `block`.
+        unsafe { put(block, o.def.target, val) };
     }
 }
 
@@ -676,6 +763,7 @@ pub unsafe fn applying(block: *mut u8) {
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;
     s.applied = true;
+    let draw_scale = draw_scale_value(&s.opts);
     let mut ours = Vec::new();
     for o in &mut s.opts {
         // SAFETY: the caller's block.
@@ -683,7 +771,14 @@ pub unsafe fn applying(block: *mut u8) {
             continue;
         };
         match o.written() {
-            None => o.title = Some(was),
+            None => {
+                if first
+                    || o.title.is_none()
+                    || !(draw_scale.is_some() && is_draw_scale_controlled(o.def.key))
+                {
+                    o.title = Some(was);
+                }
+            }
             Some(v) => {
                 if first {
                     o.title = Some(was);
@@ -706,6 +801,13 @@ pub unsafe fn applying(block: *mut u8) {
             }
         }
     }
+    if let Some(scale) = draw_scale {
+        // SAFETY: `block` is writable (`BLOCK_SIZE` bytes) per caller contract.
+        unsafe { apply_draw_scale(block, &s.opts, Some(scale)) };
+        if first {
+            ours.push(format!("draw_scale {}%", (scale * 100.0).round() as u32));
+        }
+    }
     // SAFETY: the caller's block, writable.
     unsafe { ui_layout(block, first) };
     if first {
@@ -720,9 +822,62 @@ pub unsafe fn applying(block: *mut u8) {
     }
 }
 
-/// The output size this run's first settings apply made current: the size
-/// the title makes its targets at, once (`(0, 0)` before it).
-static RUN_OUTPUT: std::sync::Mutex<(u32, u32)> = std::sync::Mutex::new((0, 0));
+/// The output this run's first settings apply made current.
+struct RunOutput {
+    /// The size the title makes its targets at, once (`(0, 0)` before it).
+    size: (u32, u32),
+    /// Whether that is the listed size put in place of one the title does
+    /// not list ([`settle_output`]): kept so at every apply.
+    fell_back: bool,
+}
+
+static RUN_OUTPUT: std::sync::Mutex<RunOutput> = std::sync::Mutex::new(RunOutput {
+    size: (0, 0),
+    fell_back: false,
+});
+
+/// The run's output size in `block` (its width and height at `at`): read at
+/// the first apply into `run`. A size the title does not list (16:10: asked
+/// for, or saved from a run that had `larp-ultrawide`'s any-resolution
+/// patches) without such patches in (`patched`, asked then: none asked
+/// for, or they declined) would leave the title on one of its own modes
+/// while the budget was sized for this one, so the listed size inside it
+/// takes its place; the budget follows (`ON_OUTPUT`). That stays so at every
+/// later apply, which would otherwise put the environment's size back
+/// (`applying`) for the next frame reset to build its targets at.
+///
+/// # Safety
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn settle_output(
+    block: *mut u8,
+    (width_at, height_at): (usize, usize),
+    first: bool,
+    run: &mut RunOutput,
+    patched: impl FnOnce() -> bool,
+) {
+    // SAFETY: inside the block (the table), by the caller.
+    unsafe {
+        if first {
+            run.size = (
+                read(block, width_at, Kind::U32) as u32,
+                read(block, height_at, Kind::U32) as u32,
+            );
+            let (w, h) = run.size;
+            if w != 0 && h != 0 && !larp_game::settings::title_lists(w, h) && !patched() {
+                let (lw, lh) = listed_within(w, h);
+                println!(
+                    "ui layout      output {w}x{h} is not one of the title's sizes and no any-resolution patches are in (see the uw: lines): {lw}x{lh}"
+                );
+                run.size = (lw, lh);
+                run.fell_back = true;
+            }
+        }
+        if run.fell_back {
+            write(block, width_at, Kind::U32, f64::from(run.size.0));
+            write(block, height_at, Kind::U32, f64::from(run.size.1));
+        }
+    }
+}
 
 /// Called once with the run's output size at the first settings apply,
 /// before the title makes its back buffers ([`on_output`]).
@@ -737,12 +892,44 @@ pub fn on_output(f: impl Fn(u32, u32) + Send + Sync + 'static) {
     let _ = ON_OUTPUT.set(Box::new(f));
 }
 
+/// Whether `larp-ultrawide`'s any-resolution patches are in the title this
+/// run (`apps/larp` mods, before the title starts, give the question;
+/// [`ui_layout`] asks it once, at the first settings apply): only then does
+/// the title take an output size it does not list.
+static ANY_SIZE: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+/// Gives [`ANY_SIZE`]'s question: `patched` answers whether the
+/// any-resolution patches are in, and from then on that they stay as they
+/// are (`larp_ultrawide::settle`).
+pub fn any_size_patches(patched: impl Fn() -> bool + Send + Sync + 'static) {
+    let _ = ANY_SIZE.set(Box::new(patched));
+}
+
+fn any_size() -> bool {
+    ANY_SIZE.get().is_some_and(|patched| patched())
+}
+
+/// The largest of the title's own sizes inside `w` x `h` (the smallest of
+/// them when none fits).
+fn listed_within(w: u32, h: u32) -> (u32, u32) {
+    larp_game::settings::TITLE_SIZES
+        .iter()
+        .copied()
+        .filter(|&(lw, lh)| lw <= w && lh <= h)
+        .max_by_key(|&(lw, lh)| u64::from(lw) * u64::from(lh))
+        .unwrap_or((1280, 720))
+}
+
 /// Retail b99f876b: the UI plane (the video settings' `uiOverlay` +0x638 and
 /// `uiResolution` +0x63C, +0x640). With it on, the title makes a second set
 /// of back buffers at that size, draws its interface into it and hands both
 /// planes over (`larp_gpu` planes stretches each over the window). With an
 /// output other than 4K it is on at 4K, as the back-buffer budget sized for
-/// that output expects (`apps/larp` hooks' `backbuffer_budget`); at 4K it is
+/// that output expects (`apps/larp` hooks' `backbuffer_budget`), also for a
+/// size the title does not list (16:10): `larp-ultrawide` reads this layer's
+/// detour of the settings apply as a fork that forces 3840x2160 here, and
+/// maps its UI from that size; at 4K it is
 /// off, as the stock budget expects (a flag the title saved from a run at
 /// another size would otherwise stay on). The size is the run's, from its
 /// first apply: the title makes its back buffers once.
@@ -756,11 +943,12 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
     }) else {
         return;
     };
-    let mut run = RUN_OUTPUT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = RUN_OUTPUT.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: inside the block (the table), by the caller.
     unsafe {
+        settle_output(block, (width_at, height_at), first, &mut guard, any_size);
+        let run = &guard.size;
         if first {
-            *run = (read(block, width_at, Kind::U32) as u32, read(block, height_at, Kind::U32) as u32);
             println!(
                 "ui layout      output {}x{}; the title's UI plane as it came: on {}, {}x{}",
                 run.0,
@@ -845,23 +1033,47 @@ pub unsafe fn asking(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let mut given = Vec::new();
+    let mut live_frame_rate: Option<Option<u32>> = None;
+    let mut recalc_draw_scale = false;
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
             continue;
         };
         o.running = pick;
-        if o.def.target.in_block()
+        if o.def.target == Target::DrawScale {
+            recalc_draw_scale = true;
+            given.push(format!(
+                "draw_scale={}",
+                pick.map_or("default", |i| o.def.choices[i].text)
+            ));
+        } else if o.def.target.in_block()
             && let Some(v) = o.written().or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
             given.push(format!("{}={}", o.def.key, o.number(v)));
+            if o.def.key == "frame_rate" {
+                live_frame_rate = Some(Some(v.round() as u32));
+            }
+            if is_draw_scale_controlled(o.def.key) && pick.is_none() {
+                recalc_draw_scale = true;
+            }
+        } else if o.def.key == "frame_rate" {
+            live_frame_rate = Some(None);
         }
+    }
+    if recalc_draw_scale {
+        let scale = draw_scale_value(&s.opts);
+        // SAFETY: our copy, BLOCK_SIZE bytes.
+        unsafe { apply_draw_scale(block, &s.opts, scale) };
     }
     QUEUED.store(false, Ordering::Release);
     drop(guard);
     if given.is_empty() {
         return;
+    }
+    if let Some(fps) = live_frame_rate {
+        larp_gpu::frame::apply_live_fps(fps);
     }
     // SAFETY: the manager's vtable and its set slot (the table); the set
     // reads the copy (frame_settings_copy into its pending block) and does
@@ -906,6 +1118,90 @@ mod tests {
         assert_eq!(opt.written(), Some(0.0));
         opt.running = parse(def, "60").unwrap();
         assert_eq!(opt.written(), Some(60.0));
+    }
+
+    #[test]
+    fn the_output_settles_once_and_a_fallback_holds_at_later_applies() {
+        let (width_at, height_at) = SETTINGS
+            .iter()
+            .find_map(|d| match d.target {
+                Target::OutputSize {
+                    width_at,
+                    height_at,
+                } => Some((width_at, height_at)),
+                _ => None,
+            })
+            .unwrap();
+        let mut block = vec![0u8; BLOCK_SIZE];
+        let b = block.as_mut_ptr();
+        let size = |b: *mut u8| unsafe {
+            (
+                read(b, width_at, Kind::U32) as u32,
+                read(b, height_at, Kind::U32) as u32,
+            )
+        };
+        let put = |b: *mut u8, (w, h): (u32, u32)| unsafe {
+            write(b, width_at, Kind::U32, f64::from(w));
+            write(b, height_at, Kind::U32, f64::from(h));
+        };
+
+        // 16:10 asked for, the patches declined: 2560x1440, and still at a
+        // later apply that puts the environment's 2560x1600 back.
+        let mut run = RunOutput {
+            size: (0, 0),
+            fell_back: false,
+        };
+        put(b, (2560, 1600));
+        unsafe { settle_output(b, (width_at, height_at), true, &mut run, || false) };
+        assert_eq!(
+            (run.size, run.fell_back, size(b)),
+            ((2560, 1440), true, (2560, 1440))
+        );
+        put(b, (2560, 1600));
+        unsafe {
+            settle_output(b, (width_at, height_at), false, &mut run, || {
+                panic!("asked once")
+            })
+        };
+        assert_eq!((run.size, size(b)), ((2560, 1440), (2560, 1440)));
+
+        // The patches in: 16:10 stays.
+        let mut run = RunOutput {
+            size: (0, 0),
+            fell_back: false,
+        };
+        put(b, (2560, 1600));
+        unsafe { settle_output(b, (width_at, height_at), true, &mut run, || true) };
+        assert_eq!(
+            (run.size, run.fell_back, size(b)),
+            ((2560, 1600), false, (2560, 1600))
+        );
+
+        // A listed size: the patches are not asked about.
+        let mut run = RunOutput {
+            size: (0, 0),
+            fell_back: false,
+        };
+        put(b, (1920, 1080));
+        unsafe {
+            settle_output(b, (width_at, height_at), true, &mut run, || {
+                panic!("not asked")
+            })
+        };
+        assert_eq!(
+            (run.size, run.fell_back, size(b)),
+            ((1920, 1080), false, (1920, 1080))
+        );
+    }
+
+    #[test]
+    fn an_unlisted_size_without_the_patches_falls_back_to_the_listed_one_inside() {
+        assert_eq!(listed_within(2560, 1600), (2560, 1440));
+        assert_eq!(listed_within(3840, 2400), (3840, 2160));
+        assert_eq!(listed_within(1920, 1200), (1920, 1080));
+        assert_eq!(listed_within(1680, 1050), (1664, 936));
+        assert_eq!(listed_within(1280, 800), (1280, 720));
+        assert_eq!(listed_within(800, 600), (1280, 720));
     }
 
     #[test]

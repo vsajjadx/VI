@@ -469,6 +469,7 @@ mod sampler {
             Pool::Bind => [0x2d, 0xd4, 0xbf],       // Teal
             Pool::FrameGen => [0xf4, 0x72, 0xb6],   // Rose
             Pool::Sharpen => [0x86, 0xef, 0xac],    // Mint
+            Pool::RayReconstruction => [0x81, 0x8c, 0xf8], // Periwinkle
             Pool::Upload => [0xa3, 0xe6, 0x35],     // Lime
             Pool::ReadBack => [0xd6, 0xb2, 0x8a],   // Sand
             Pool::Diagnostics => [0xa8, 0x9f, 0x96],// Warm stone
@@ -591,7 +592,12 @@ mod sampler {
     impl Sampler {
         fn panel(&self) -> Panel {
             let rates = rates(&self.times, &self.presents);
-            let mode = fg_mode(crate::dlssfg::generated_each(), crate::dlssfg::asked());
+            let each = if crate::xefg::presents() {
+                crate::xefg::shown_each().saturating_sub(1)
+            } else {
+                crate::dlssfg::generated_each()
+            };
+            let mode = fg_mode(each, crate::dlssfg::asked());
             if Size::of(self.toggles) == Size::Simple {
                 return compact_panel(&rates, mode);
             }

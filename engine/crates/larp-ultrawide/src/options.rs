@@ -154,6 +154,10 @@ pub struct Options {
     pub borderless: Borderless,
     /// Loading screen art zoomed to fill the screen (the game's own way) instead of fitted with bars.
     pub loading_fill: bool,
+    /// VODKA: started for its own Resolution option (a size the title does not list). VODKA sizes the back-buffer
+    /// block, the render-target heaps and the page pool itself (from that size, at stock-byte-checked sites), so
+    /// those are left alone here; only the resolution, aspect and UI patches are made.
+    pub hosted: bool,
 }
 
 /// `key = value` lines; `//`, `;` and `#` start a comment. Unknown keys are ignored.
@@ -206,9 +210,22 @@ pub fn options() -> Options {
     o
 }
 
-/// The primary monitor's size, if it is inside the range res_x/res_y accept.
+/// The primary monitor's size in pixels, if it is inside the range res_x/res_y accept.
+///
+/// VODKA: asked per-monitor DPI aware. vodka.exe is not DPI aware at startup, so Windows answered with the size
+/// divided by the display scale (5120x2160 at 150% came back as 3413x1440) and the game was patched to that, then
+/// stretched to the monitor: HUD and text drawn at two thirds of the monitor's resolution.
 fn screen_size() -> Option<(u32, u32)> {
-    let (w, h) = unsafe { (crate::sys::GetSystemMetrics(0), crate::sys::GetSystemMetrics(1)) }; // SM_CX/CYSCREEN
+    use crate::sys::{GetSystemMetrics, SetThreadDpiAwarenessContext};
+    const PER_MONITOR_AWARE_V2: isize = -4;
+    let (w, h) = unsafe {
+        let was = SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2);
+        let size = (GetSystemMetrics(0), GetSystemMetrics(1)); // SM_CX/CYSCREEN
+        if was != 0 {
+            SetThreadDpiAwarenessContext(was);
+        }
+        size
+    };
     ((640..=7680).contains(&w) && (360..=4320).contains(&h)).then_some((w as u32, h as u32))
 }
 
@@ -253,12 +270,20 @@ fn parse(text: &str) -> Options {
             false
         }
     };
-    Options { res, auto_res, fov, hud_scale, disable_upscaling, ignore_gamever, borderless, loading_fill }
+    Options { res, auto_res, fov, hud_scale, disable_upscaling, ignore_gamever, borderless, loading_fill, hosted: false }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_size_leaves_the_threads_dpi_awareness_as_it_was() {
+        use crate::sys::{AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext};
+        let before = unsafe { GetThreadDpiAwarenessContext() };
+        let _ = screen_size();
+        assert_ne!(unsafe { AreDpiAwarenessContextsEqual(before, GetThreadDpiAwarenessContext()) }, 0);
+    }
 
     #[test]
     fn the_shipped_text_only_turns_on_auto_res() {

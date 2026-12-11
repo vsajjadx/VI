@@ -74,6 +74,11 @@ internal sealed class ViLauncher : Form
         new Option("FSR Balanced", "fsr-balanced"),
         new Option("FSR Performance", "fsr-performance"),
         new Option("FSR Ultra Performance", "fsr-ultra performance"),
+        new Option("XeSS Ultra Quality", "xess-ultra quality"),
+        new Option("XeSS Quality", "xess-quality"),
+        new Option("XeSS Balanced", "xess-balanced"),
+        new Option("XeSS Performance", "xess-performance"),
+        new Option("XeSS Ultra Performance", "xess-ultra performance"),
         new Option("DittoSR Native", "ditto-native"),
         new Option("DittoSR Ultra Quality", "ditto-ultra quality"),
         new Option("DittoSR Quality", "ditto-quality"),
@@ -84,7 +89,7 @@ internal sealed class ViLauncher : Form
     private readonly ComboBox dlss = Choice(Upscalers);
     private readonly ComboBox framegenType = Choice(
         new Option("Auto (native DLSS / VI FG 2×)", "auto"), new Option("Native DLSS FG", "dlss"),
-        new Option("VI FG 2×", "fsr"), new Option("Lemon FG", "lemon"));
+        new Option("VI FG 2×", "fsr"), new Option("Lemon FG", "lemon"), new Option("Intel XeSS FG", "xess"));
     private readonly ComboBox framegen = Choice(new Option("Off", "0"), new Option("2×", "2"));
     private readonly ComboBox fps = Choice(
         new Option("Uncapped", "1000"), new Option("Display refresh / VSync", "0"),
@@ -438,14 +443,15 @@ internal sealed class ViLauncher : Form
         BuildFramesPage();
     }
     private void BuildGraphics(TableLayoutPanel outer){
-        var graphics=Section(ViRuntime.NativeMode?"Display · 1080p":"Display");
+        var graphics=Section(ViRuntime.NativeMode&&!ViRuntime.NativeV2?"Display · 1080p":"Display");
         var options=SettingsList();
-        if(!ViRuntime.NativeMode)ListRow(options,0,"Output resolution",resolution,"Resolution applied at the next launch.");
+        if(!ViRuntime.NativeMode||ViRuntime.NativeV2)ListRow(options,0,"Output resolution",resolution,"Resolution applied at the next launch.");
         ListExtra(options,1,"VI_FULLSCREEN");
         ListRow(options,2,"Frame rate limit",fps,"Uncapped lets the game run as fast as it can. Display refresh / VSync follows the display setting.");
         ListExtra(options,3,"VI_NATIVE_sync_interval");
         ListExtra(options,4,"VI_NO_TEARING");
         ListExtra(options,5,"VI_STRETCH");
+        if(ViRuntime.NativeV2)ListExtra(options,6,"VI_VSYNC");
         graphics.Controls.Add(options,0,1);
         outer.Controls.Add(graphics,0,0);
 
@@ -459,7 +465,10 @@ internal sealed class ViLauncher : Form
         if(ViRuntime.HasRtx&&ViRuntime.HasRayReconstruction)ListExtra(list,5,"VI_DLSS_RR");
         card.Controls.Add(list,0,1);outer.Controls.Add(card,0,1);
         AddGroup(outer,2,"Brightness & HDR","VI_NATIVE_gamma","VI_EXPOSURE","VI_HDR","VI_HDR_PAPER_WHITE","VI_HDR_MAX_NITS");
-        if(ViRuntime.NativeV2)AddGroup(outer,3,"FPS overlay","VI_PERF_SIZE");
+        if(ViRuntime.NativeV2){
+            AddGroup(outer,3,"FPS overlay","VI_PERF_SIZE");
+            AddGroup(outer,4,"World detail and population","VI_NATIVE_draw_scale","VI_NATIVE_crowd_density","VI_NATIVE_traffic_density");
+        }
         else AddGroup(outer,3,"FPS overlay","VI_PERF_SIZE","VI_PANEL_CORNER","VI_PANEL_SCALE","VI_PANEL_OPACITY","VI_PANEL_COLOR","VI_PANEL_SMALL_DETAIL");
     }
     private void BuildFramesPage(){
@@ -1495,6 +1504,7 @@ internal sealed class ViLauncher : Form
             :new[]{"VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB"};
         AddGroup(tuning,0,"Memory",memoryOptions);
         AddGroup(tuning,1,"Scheduling","VI_SUBRENDER_WORKERS","VI_NATIVE_async_compute_enabled","VI_NATIVE_transfer_queues_enabled");
+        if(ViRuntime.NativeV2)AddGroup(tuning,2,"Language","VI_GAME_LANGUAGE");
         AddDetailedSettings(outer,4,tuning,"Advanced engine settings");
         var tuningSection=tuning.Parent;
         Action updateEngine=()=>{
@@ -1608,9 +1618,8 @@ internal sealed class ViLauncher : Form
         resolution.BeginUpdate();
         try{
             resolution.Items.Clear();
-            foreach(var mode in ViRuntime.OutputModes)
-                if(!ViRuntime.NativeMode||mode[0]=="1080")resolution.Items.Add(new Option(mode[2],mode[0]));
-            SelectValue(resolution,ViRuntime.NativeMode?"1080":ViRuntime.ResolutionKey(selected));
+            foreach(var mode in ViRuntime.ConfigurableOutputModes)resolution.Items.Add(new Option(mode[2],mode[0]));
+            SelectValue(resolution,ViRuntime.NativeMode&&!ViRuntime.NativeV2?"1080":ViRuntime.ResolutionKey(selected));
         }finally{resolution.EndUpdate();}
     }
 
@@ -1623,6 +1632,7 @@ internal sealed class ViLauncher : Form
             bool externalUpscaler=ViRuntime.SupportsFramegen(Value(resolution),upscaler);
             bool lemonAvailable=ViRuntime.FgAvailable("lemon");
             bool lemonHdr=lemonAvailable&&generator=="lemon"&&SelectedOption("VI_HDR")=="1";
+            bool xess=generator=="xess";
             int[] multipliers=ViRuntime.FramegenMultipliers(generator).ToArray();
             bool supported=ViRuntime.SupportsFramegen(Value(resolution),upscaler,generator)&&multipliers.Length>1;
             var choices=multipliers.Select(n=>n.ToString(CultureInfo.InvariantCulture));
@@ -1634,14 +1644,16 @@ internal sealed class ViLauncher : Form
                 SelectValue(framegen,restored.ToString(CultureInfo.InvariantCulture));
             }
             framegenType.Enabled=supported||lemonAvailable;
-            framegen.Enabled=framegenReady.Enabled=supported&&!lemonHdr;
+            framegen.Enabled=supported&&!lemonHdr;
+            framegenReady.Enabled=framegen.Enabled&&!xess;
             ShowRow(framegen,supported);ShowRow(framegenType,supported||lemonAvailable);
-            if(framegenHotkeyPanel!=null)framegenHotkeyPanel.Visible=supported;
+            if(framegenHotkeyPanel!=null)framegenHotkeyPanel.Visible=supported&&!xess;
             if(fgUnavailable!=null){
                 fgUnavailable.Text=lemonHdr?"Turn off HDR10 in Display & upscaling to use Lemon FG.":
                     externalUpscaler?"Frame generation is unavailable on this system.":
-                    lemonAvailable?"Choose Lemon FG or enable DLSS or FSR upscaling.":"Select DLSS or FSR in Display & upscaling.";
-                fgUnavailable.Visible=!supported||lemonHdr;
+                    lemonAvailable?"Choose Lemon FG or enable an external upscaler.":"Select an external upscaler in Display & upscaling.";
+                if(xess&&supported)fgUnavailable.Text="XeSS Frame Generation changes take effect at the next launch.";
+                fgUnavailable.Visible=!supported||lemonHdr||xess;
             }
             ShowOption("VI_DLSS_PRESET",ViRuntime.IsDlss(Value(dlss)));
             ShowOption("VI_NATIVE_upscaler_sharpening",externalUpscaler);
@@ -1728,7 +1740,7 @@ internal sealed class ViLauncher : Form
         syncingSettings=true;updatingQuality=true;
         try{
             SelectValue(runtime, s.EngineRuntime);
-            if(ViRuntime.NativeV2)SetProfileUpscalers(s.Dlss);
+            if(ViRuntime.NativeV2){SetResolutions(s.Resolution);SetProfileUpscalers(s.Dlss);}
             SelectNumber(fps,s.Fps,1,999," FPS");
             SelectValue(framegenType,s.FramegenType);
             SelectNumber(framegen,s.Framegen,3,6,"x (saved)");

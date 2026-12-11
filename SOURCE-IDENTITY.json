@@ -1,33 +1,34 @@
 {
-  "distribution_version": "1.2.7.1-rc.6",
-  "distribution_tag": "v1.2.7.1-rc.6",
+  "distribution_version": "1.2.7.1-vodka-full-055-local",
+  "distribution_tag": null,
   "baseline_release_commit": "fad19fd6e538633d0c34fffc042ac839181fb18c",
   "renderer_origin": {
-    "version": "v0.4.15",
-    "commit": "7c48fd881afb6aaca5a5056d15de48be23c5f0e1",
+    "version": "v0.5.5",
+    "commit": "8c65543e1b02bdb7c3c84e28a6f285f5685c7121",
+    "repository": "https://github.com/skuza-oss/vodka",
     "imported_compatibility_snapshot": "062d175fe7a443caa399ef2930b065d1d3969767"
   },
   "engine_family": "vi-native-v2",
-  "engine_source_tree": "268bf39fbfe961c42a3541aeea7eec72e56591de",
+  "engine_source_tree": "7bdb0c3250602f92829d0513e037bd66f48148bb",
   "engine_target": "x86_64-pc-windows-msvc",
   "engine_target_cpu": "x86-64-v3",
-  "engine_sha256": "14e8030b76bd90a78113b8fe237a970a0bbda84641ca8953f46b432f5bf3f151",
-  "engine_bytes": 28020736,
+  "engine_sha256": "ed517a45825ca3904b86d88b918682785f3ad410c5d083f01d974a3d7687e6d8",
+  "engine_bytes": 28612096,
   "engine_component_version": "0.1.0",
-  "launcher_source_tree": "37e1a5d242350cc84b06f3bb2769bce4649df53a",
+  "launcher_source_tree": "41e97ab0a18ad982b72e62c78f3e85679caac350",
   "launcher_component_version": "1.2.7.0",
   "launcher_binaries": {
     "GTA-VI.exe": {
-      "bytes": 2604032,
-      "sha256": "942af8f3792cabe2279670801cc66af16eeb3c8a595f44ea3eb93c5611b241af"
+      "bytes": 2610176,
+      "sha256": "074db1d740b7c71744779e847f2bea68d7d0f0f44e6f7c55917f9f529d31452e"
     },
     "VI-Settings.exe": {
-      "bytes": 2604032,
-      "sha256": "4e4e853cc9ad129fa4e6da9c840e2e4abc8bc8a0c57408b0217a1266759c48d2"
+      "bytes": 2610176,
+      "sha256": "17a6da186a7fd87fc97cd26d7c378a2560a12aaa4ffd32aac55b37f6c5ee3285"
     },
     "bin/VI-Runner.exe": {
       "bytes": 116224,
-      "sha256": "1298c118cf263620abe8e3418657515fb7853f2330cd6c44f20253b212ad5c9a"
+      "sha256": "b738cc7edc9f144a744abfec198a7994f7a39ab99b3dfb9b3e2df172ced4912d"
     }
   },
   "legacy_runtime": {
@@ -38,7 +39,7 @@
     "source_asset": "Vi-Legacy-Source-1.2.3.1.zip",
     "source_asset_sha256": "19e4ec2de22588492baccfc481eca25fa267fb2aa5d01888295d1a127415549f"
   },
-  "engine_build_id": "1.2.7.1-rc.6",
+  "engine_build_id": "1.2.7.1-vodka-full-055-local",
   "lemon_source": {
     "repository": "https://github.com/vsajjadx/shadPS4",
     "revision": "8fbe7b23d164bbcbe967a1613ee962963bc93c70",

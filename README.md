@@ -1,8 +1,8 @@
-# VI 1.2.7.1-rc.6
+# VI 1.2.7.1-vodka-full-055-local
 
 VI incorporates the [Larp-derived engine](https://github.com/gamingwithhomie/larp). Original copyright, license and provenance notices remain in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt).
 
-This prerelease integrates a new Current VI renderer into the existing VI launcher. The original GTX alternate and automatic engine choice remain available. Current VI validates the recorded startup pipelines, waits for completed cache writes and opens the game after the launcher handoff.
+This build integrates the VODKA 0.5.5 engine into the existing VI launcher. The original GTX alternate and automatic engine choice remain available. Current VI validates the recorded startup pipelines, waits for completed cache writes and opens the game after the launcher handoff.
 
 The runtime package uses your own game files and keeps the existing personal data directory.
 
@@ -10,7 +10,7 @@ The runtime package uses your own game files and keeps the existing personal dat
 
 - **engine/** contains the native source. **launcher/** contains Settings, Play and Runner sources. The corresponding source for the bundled v1.2.3.1 engine is a separate release asset.
 - **SOURCE-IDENTITY.json** identifies the engine snapshots, launcher source tree and binary checksums.
-- The distribution version is **1.2.7.1-rc.6**. The launcher file version is **1.2.7.0**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
+- The distribution version is **1.2.7.1-vodka-full-055-local**. The launcher file version is **1.2.7.0**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
 - **.gitattributes** preserves source bytes. Do not normalize line endings when reproducing cache identities.
 
 See [RELEASE-NOTES.md](RELEASE-NOTES.md) for the selection rules, installation and the verification scope.
@@ -27,6 +27,7 @@ The Offline switch requires the Rust toolchain and locked Cargo dependencies to 
 
 The equivalent engine command from an x64 Visual Studio developer command prompt is:
 
+    set VI_BUILD_ID=1.2.7.1-vodka-full-055-local
     set RUSTFLAGS=-C target-cpu=x86-64-v3
     set DXC=C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe
     cd engine
@@ -34,7 +35,7 @@ The equivalent engine command from an x64 Visual Studio developer command prompt
 
 The output is **vi.exe**. The distribution names it **bin/VI-Engine.exe**. Resource compilation embeds the exact apps/vi/VI.ico used by Settings and adds truthful native version metadata. No separate catalog-scanner executable is part of this release.
 
-Building can regenerate replacement shader outputs. Release packaging retains the independently approved set of **176** runtime replacement assets. Keep that asset set intact when packaging this release.
+Building can regenerate replacement shader outputs. Release packaging retains the independently approved set of **163** runtime replacement assets. Keep that asset set intact when packaging this release.
 
 ## Build the launchers
 

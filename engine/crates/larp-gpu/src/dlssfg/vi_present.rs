@@ -111,7 +111,36 @@ pub(super) fn present(
         tracing::warn!(backend = generator.name(), multiplier = each + 1, ?size, "no frame generation surfaces");
         return false;
     };
-    let previous = p.feature.clone().filter(|feature| feature.made_for == wanted && feature.generator == generator);
+    let is_fsr = generator == Generator::Fsr;
+    let use_native = is_fsr && native_fsr_available() && p.native_fsr_refused != Some(wanted);
+    let mut inputs = is_fsr.then(|| held(&SUBMITTED).take()).flatten();
+    let native = if use_native {
+        let Some(input) = inputs.as_ref() else {
+            NO_INPUTS.fetch_add(1, Relaxed);
+            p.anew = true;
+            return false;
+        };
+        let Some(view) = input.camera.as_ref().and_then(|camera| View::of(camera, input)) else {
+            NO_CAMERA.fetch_add(1, Relaxed);
+            p.anew = true;
+            return false;
+        };
+        let key = NativeFsrKey {
+            render: input.render,
+            flags: crate::fsrfg::flags(input.depth_inverted, input.vectors_jittered, input.vectors_at_output, format),
+        };
+        Some((input, view, key))
+    } else {
+        None
+    };
+    let native_key = native.as_ref().map(|(_, _, key)| *key);
+    let previous = p.feature.clone().filter(|feature| {
+        feature.made_for == wanted && feature.generator == generator
+            && match &feature.context {
+                LocalContext::NativeFsr(key, _) => native_key == Some(*key),
+                _ => native_key.is_none(),
+            }
+    });
     let frame_ms = p.step.as_secs_f32() * 1000.0;
     let mut previous_cut = false;
     // FSR can report an optional previous signature after its fence. Lemon
@@ -132,11 +161,28 @@ pub(super) fn present(
             None => { VI_FG_SIGNATURE_LATE.fetch_add(1, Relaxed); }
         }
     }
-    let reset = vi_fg_reset_needed(p.anew, previous.is_some(), frame_ms, previous_cut);
+    let reset = vi_fg_reset_needed(p.anew, previous.is_some(), frame_ms, previous_cut)
+        || native.is_some_and(|(input, _, _)| input.reset);
     let feature = if let Some(previous) = previous {
         previous
     } else {
-        let Some(context) = make_feature(generator, wanted) else {
+        let context = match native_key {
+            Some(key) => match make_native_fsr(wanted, key) {
+                Ok(feature) => Some(feature),
+                Err(why) => {
+                    let fallback = crate::vi_fg::supported_format(format) && local_fsr_available();
+                    tracing::warn!(%why, fallback, "native FSR context creation failed");
+                    if fallback {
+                        p.native_fsr_refused = Some(wanted);
+                        make_feature(generator, wanted)
+                    } else {
+                        None
+                    }
+                }
+            },
+            None => make_feature(generator, wanted),
+        };
+        let Some(context) = context else {
             p.refused = Some(request);
             p.anew = true;
             return false;
@@ -175,10 +221,37 @@ pub(super) fn present(
                 .map(|output| transition(output, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
                 .collect();
             list.ResourceBarrier(&barriers);
-            evaluated = match &feature.context {
-                LocalContext::Fsr(context) => context.generate(list, &pictures.kept, &pictures.generated[0], swap_chain, frame_ms, reset)
+            evaluated = match (&feature.context, native.as_ref()) {
+                (LocalContext::NativeFsr(_, context), Some((input, view, _))) => {
+                    let [right, up, forward, position] = view.axes();
+                    let frame = crate::fsrfg::Frame {
+                        swap_chain,
+                        depth: &input.copies.depth,
+                        vectors: &input.copies.vectors,
+                        picture: &pictures.kept,
+                        output: &pictures.generated[0],
+                        size,
+                        format,
+                        render: input.render,
+                        jitter: input.jitter,
+                        vectors_scale: input.vectors_scale,
+                        planes: input.planes,
+                        fov: input.fov,
+                        frame_ms,
+                        reset,
+                        meters: 0.0,
+                        luminance: None,
+                        position,
+                        up,
+                        right,
+                        forward,
+                    };
+                    context.generate(list, &frame).map(|_| !reset)
+                }
+                (LocalContext::NativeFsr(..), None) => Err("native FSR inputs were lost before evaluation".to_owned()),
+                (LocalContext::Fsr(context), _) => context.generate(list, &pictures.kept, &pictures.generated[0], swap_chain, frame_ms, reset)
                     .map(|_| !reset).map_err(|why| why.to_string()),
-                LocalContext::Lemon(context) => held(context)
+                (LocalContext::Lemon(context), _) => held(context)
                     .generate_many_with_capture(list, &pictures.kept, &pictures.generated, frame_ms, reset, title_frame)
                     .map(|(generated, batch)| {
                         capture = batch;
@@ -193,7 +266,7 @@ pub(super) fn present(
             list.ResourceBarrier(&barriers);
         }
     });
-    p.retire(Box::new((pictures, feature.clone())));
+    p.retire(Box::new((pictures, feature.clone(), inputs.take().map(|input| input.copies))));
     if !ran {
         p.anew = true;
         VI_FG_FAILED.fetch_add(1, Relaxed);
@@ -214,7 +287,15 @@ pub(super) fn present(
             }
             p.failures += 1;
             if p.failures >= FAILURES_TO_GIVE_UP {
-                give_up(generator, format_args!("local interpolation failed repeatedly"));
+                if matches!(&feature.context, LocalContext::NativeFsr(..))
+                    && crate::vi_fg::supported_format(format) && local_fsr_available()
+                {
+                    p.native_fsr_refused = Some(wanted);
+                    p.failures = 0;
+                    tracing::warn!("native FSR failed repeatedly; falling back to VI's local FSR path");
+                } else {
+                    give_up(generator, format_args!("frame interpolation failed repeatedly"));
+                }
             }
             p.anew = true;
             return p.show(host, Shown::Kept) == ShowOutcome::Shown;
@@ -230,7 +311,7 @@ pub(super) fn present(
         VI_FG_RESET.fetch_add(u64::from(reset), Relaxed);
         return p.show(host, Shown::Kept) == ShowOutcome::Shown;
     }
-    if generator == Generator::Fsr {
+    if matches!(&feature.context, LocalContext::Fsr(_)) {
         p.vi_fg_signature = Some((p.sent, feature));
     }
     // All generated pictures and the final real picture use the same direct
