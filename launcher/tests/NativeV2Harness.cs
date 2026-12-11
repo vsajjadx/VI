@@ -29,6 +29,7 @@ internal static class NativeV2Harness
         string cache = ViRuntime.NativeV2CacheDirectory(Path.Combine(root, "my-cache"));
         TestFrameRate(root,cache,Path.Combine(data,"vi-bindings.ini"));
         if(Array.IndexOf(args,"--frame-rate-only")>=0)return;
+        TestForegroundHandoff(root);
         var launcher = typeof(ViLauncher).Assembly;
         Check(((AssemblyTitleAttribute)Attribute.GetCustomAttribute(launcher,typeof(AssemblyTitleAttribute))).Title=="VI Settings" &&
             ((AssemblyProductAttribute)Attribute.GetCustomAttribute(launcher,typeof(AssemblyProductAttribute))).Product=="VI" &&
@@ -142,6 +143,36 @@ internal static class NativeV2Harness
         TestRetainedMipCache(game,live,cache,bindings);
         TestVodkaOptions(root,game,cache,bindings);
         Console.WriteLine("NATIVE_V2_TESTS_OK");
+    }
+
+    private static void TestForegroundHandoff(string root)
+    {
+        string engine = Path.Combine(root, "bin", "VI-Engine.exe");
+        const uint launcher = 10, runner = 20;
+        uint granted = 0;
+        Action<uint> grant = pid => granted = pid;
+        var children = new[] {
+            Tuple.Create(uint.MaxValue, runner, engine),
+            Tuple.Create(30u, runner, Path.Combine(root, "other", "VI-Engine.exe")),
+            Tuple.Create(31u, 21u, engine),
+            Tuple.Create(32u, runner, engine.ToLowerInvariant()),
+        };
+        Action<Func<uint>,Func<IEnumerable<Tuple<uint,uint,string>>>> verify = (foreground, lookup) =>
+            ViLaunchHandoff.GrantForegroundIfEligible(runner, engine, launcher, foreground, lookup, grant);
+
+        verify(() => launcher, () => children);
+        Check(granted == 32, "foreground grant matches the exact engine path and runner parent");
+        granted = 0;
+        verify(() => 11u, () => { throw new Exception("looked up a child while the launcher was in the background"); });
+        Check(granted == 0, "background launcher does not request foreground access");
+
+        uint owner = launcher;
+        verify(() => owner, () => { owner = 11u; return children; });
+        Check(granted == 0, "focus change during process lookup cancels the foreground grant");
+
+        var ambiguous = new[] { Tuple.Create(32u, runner, engine), Tuple.Create(33u, runner, engine) };
+        verify(() => launcher, () => ambiguous);
+        Check(granted == 0, "ambiguous engine children do not receive foreground access");
     }
 
     private static void TestVodkaOptions(string root,string game,string cache,string bindings)

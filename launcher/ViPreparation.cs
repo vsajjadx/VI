@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Linq;
+using System.Management;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -51,6 +52,87 @@ internal sealed class ViPreparationGate
 internal static class ViLaunchHandoff
 {
     internal const string Marker="VI_PRESTART_UI_HANDOFF";
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentProcessId();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(uint processId);
+
+    private static uint ForegroundProcess()
+    {
+        uint processId;
+        return GetWindowThreadProcessId(GetForegroundWindow(), out processId) == 0 ? 0 : processId;
+    }
+
+    private static IEnumerable<Tuple<uint,uint,string>> EngineChildren(uint runnerId)
+    {
+        string wql = "SELECT ProcessId, ParentProcessId, ExecutablePath FROM Win32_Process WHERE ParentProcessId = "
+            + runnerId.ToString(CultureInfo.InvariantCulture);
+        using (var query = new ManagementObjectSearcher(wql))
+        {
+            query.Options.Timeout = TimeSpan.FromSeconds(1);
+            using (var children = query.Get())
+            {
+                foreach (ManagementObject child in children)
+                {
+                    using (child)
+                    {
+                        uint pid = (child["ProcessId"] as uint?).GetValueOrDefault();
+                        uint parent = (child["ParentProcessId"] as uint?).GetValueOrDefault();
+                        yield return Tuple.Create(pid, parent, child["ExecutablePath"] as string);
+                    }
+                }
+            }
+        }
+    }
+
+    internal static void TryGrantForeground(Process runner, string enginePath)
+    {
+        try
+        {
+            if (runner.HasExited) return;
+            uint runnerId = (uint)runner.Id;
+            GrantForegroundIfEligible(runnerId, enginePath, GetCurrentProcessId(), ForegroundProcess,
+                () => EngineChildren(runnerId), pid =>
+                {
+                    if (!runner.HasExited) AllowSetForegroundWindow(pid);
+                });
+        }
+        catch (ManagementException) { }
+        catch (COMException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+        catch (InvalidOperationException) { }
+    }
+
+    internal static void GrantForegroundIfEligible(uint runnerId, string enginePath, uint launcherId,
+        Func<uint> foregroundProcess, Func<IEnumerable<Tuple<uint,uint,string>>> findChildren, Action<uint> allowForeground)
+    {
+        if (foregroundProcess() != launcherId) return;
+
+        uint engineId = 0;
+        foreach (var child in findChildren())
+        {
+            if (child.Item1 == 0 || child.Item1 == uint.MaxValue || child.Item2 != runnerId ||
+                !String.Equals(child.Item3, enginePath, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (engineId != 0) return;
+            engineId = child.Item1;
+        }
+
+        // The user can switch apps while the process lookup is in flight.
+        if (engineId != 0 && foregroundProcess() == launcherId)
+            allowForeground(engineId);
+    }
+
     internal static void Run(Action prepare,Func<bool> active,Action<string> progress,Action start)
     {
         prepare();

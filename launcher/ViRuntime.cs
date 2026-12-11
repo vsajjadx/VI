@@ -1270,7 +1270,7 @@ internal static class ViRuntime {
         return currentEntries;
     }
     private static string Log(string name){Directory.CreateDirectory(LogsDirectory);return Path.Combine(LogsDirectory,"vi-"+name+"-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")+".log");}
-    private static void WaitForPreparation(Process p,string log,Action<string> progress,bool only,string ack){
+    private static void WaitForPreparation(Process p,string log,Action<string> progress,bool only,string ack,string enginePath){
         string tail="",failure="";bool started=false,handedOff=false,acknowledged=false,ready=false;
         var gate=new ViPreparationGate();
         FileStream fs=null;StreamReader reader=null;
@@ -1284,6 +1284,7 @@ internal static class ViRuntime {
             if(!only&&line=="VI_PRESTART_RELEASE"){
                 if(!gate.Prepared()||!ready||!started||handedOff||progress==null)
                     throw new IOException("Incomplete VI preparation. "+gate.Summary);
+                ViLaunchHandoff.TryGrantForeground(p,enginePath);
                 progress(ViLaunchHandoff.Marker);
                 ViLaunchHandoff.PublishAcknowledgement(ack);
                 handedOff=true;
@@ -1813,7 +1814,7 @@ internal static class ViRuntime {
                 "package_ms={0} setup_ms={1}",packageMs,launchTimer.ElapsedMilliseconds);
             using(var runner=Process.Start(start)){
                 if(runner==null)throw new IOException("VI runner did not start.");
-                WaitForPreparation(runner,log,progress,only,ack);
+                WaitForPreparation(runner,log,progress,only,ack,EnginePath);
             }
         }finally{
             if(ack!=null&&File.Exists(ack))File.Delete(ack);
@@ -1902,7 +1903,7 @@ internal static class ViRuntime {
             using (var runner = Process.Start(start))
             {
                 if (runner == null) throw new IOException("VI runner did not start.");
-                WaitForPreparation(runner, log, progress, only, ack);
+                WaitForPreparation(runner, log, progress, only, ack, Path.Combine(package, "bin", "VI-Engine.exe"));
             }
         }
         finally
@@ -1946,7 +1947,7 @@ internal static class ViRuntime {
         try{
             using(var p=Process.Start(start)){
                 if(p==null)throw new IOException("Runner did not start.");
-                WaitForPreparation(p,log,progress,only,ack);
+                WaitForPreparation(p,log,progress,only,ack,EnginePath);
             }
         }finally{
             if(ack!=null&&File.Exists(ack))File.Delete(ack);

@@ -1,4 +1,4 @@
-# VI 1.2.7.1-local.2
+# VI 1.2.7.1-local.3
 
 Local Windows build of VI using VODKA 0.5.5 ([upstream engine](https://github.com/skuza-oss/vodka/releases/tag/v0.5.5)).
 
@@ -10,3 +10,5 @@ Local Windows build of VI using VODKA 0.5.5 ([upstream engine](https://github.co
 - The runtime includes the unmodified Intel XeSS SDK DLLs and terms in `bin/xess`. The package uses your own game files and personal data directory.
 
 The exact engine revision, launcher revision and binary checksums are recorded in `SOURCE-IDENTITY.json`.
+
+- Transfers foreground permission to the verified running VI engine before the preparation window dismisses.
