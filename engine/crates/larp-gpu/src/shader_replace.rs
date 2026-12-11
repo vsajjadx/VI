@@ -250,6 +250,21 @@ const RETIRED: &[&str] = &[
     "89a622617919c92a.mesh",
     "a6a6702e5c2a8ba9.mesh",
     "b7a81f5b96f4ca93.mesh",
+    // VODKA #109: these graphics overrides lack the translated USER_ZERO
+    // contract and can reuse stale per-draw NVIDIA user data.
+    "64ea0f3428db6a24.pixel",
+    "6539386abadf88c7.pixel",
+    "43e24028d4a1faef.pixel",
+    "43fc2af1f70920f1.pixel",
+    "456f02b52910aabc.pixel",
+    "2d0cace65bc05bb2.pixel",
+    "e732a8b4bea4c0dd.vertex",
+    "1d7b30217b395cd8.vertex",
+    "23f70fe3863757dc.vertex",
+    "25ebc92075b62822.vertex",
+    "72c739b61097456d.vertex",
+    "f841ad74ec6e7367.mesh",
+    "5bd95fdec765c0d6.mesh",
 ];
 
 /// Whether `name` (`<hash>.<stage>.<extension>`) belongs to a retired replacement.
@@ -264,15 +279,16 @@ fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
         .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
     paths.sort();
+    paths.retain(|path| {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| retired(n)) else { return true };
+        tracing::info!(file = %path.display(), "shader replacement {name} is retired; the translation is used");
+        false
+    });
     let (declarations, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "views"));
     let (interfaces, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "interface"));
     for path in paths {
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| retired(n)) {
-            tracing::info!(file = %path.display(), "shader replacement {name} is retired; the translation is used");
-            continue;
-        }
         match load(&path) {
             Ok((key, file)) => {
                 files.insert(key, file);
@@ -887,6 +903,9 @@ mod tests {
     fn retired_replacements_match_whole_names_only() {
         assert!(retired("adc5c689b0552cc2.mesh.dxil"));
         assert!(retired("b7a81f5b96f4ca93.mesh.views"));
+        assert!(retired("43e24028d4a1faef.pixel.dxil"));
+        assert!(retired("72c739b61097456d.vertex.interface"));
+        assert!(retired("5bd95fdec765c0d6.mesh.dxil"));
         assert!(!retired("adc5c689b0552cc2.meshx.dxil"));
         assert!(!retired("adc5c689b0552cc2.pixel.dxil"));
         assert!(!retired("0000caed66eea3b1.compute.dxil"));

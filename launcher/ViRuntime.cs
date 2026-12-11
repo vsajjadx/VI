@@ -43,6 +43,10 @@ internal sealed class ViOptionSpec
         return new ViOptionSpec(key, label, "Performance", "2", "0", help,
             "2", "Stage 2 (default)", "1", "Stage 1", "0", "Off");
     }
+    internal static readonly ViOptionSpec KeptMips = new ViOptionSpec(
+        "VI_KEPT_MIPS_MB","Retained mip cache","Memory","default","default",
+        "Keeps streamed texture mips in VRAM. Auto uses the engine's 128–512 MiB budget. Off disables retention. Takes effect on next launch.",
+        "default","Auto","0","Off","128","128 MiB","256","256 MiB","512","512 MiB","1024","1 GiB","2048","2 GiB");
     internal static readonly ViOptionSpec[] All = {
         new ViOptionSpec("VI_NATIVE_lighting_quality","Lighting quality","Lighting & reflections","high","default","Quality of the lighting. Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
         new ViOptionSpec("VI_NATIVE_alpha_transmission","Light through thin surfaces","Lighting & reflections","low","default","Quality of light through thin surfaces (leaves, cloth). Native experimental graphics setting; changes take effect on next launch.","default","Game default","low","low","medium","medium","high","high","ultra","ultra"),
@@ -175,7 +179,7 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_PERF_SIZE","Startup performance panel","Performance","1","1","Change it live using F1, F9 or F10.","0","Off","1","Compact FPS","2","Detailed"),
         Toggle("VI_KEEP_WORLD_LOAD","Keep world-load pipelines","Performance",false,false,"Retain up to 256 additional world-load pipelines under the upstream memory guard."),
         Toggle("VI_QUAD_PREWARM","Prewarm all quad variants","Performance",false,false,"Optional; can increase first-start compilation and memory use."),
-        new ViOptionSpec("VI_KEPT_MIPS_MB","Retained mip cache","Memory","default","default","Override unused texture mip cache budget.","default","Auto","0","Off","128","128 MB","256","256 MB","512","512 MB","1024","1 GiB"),
+        KeptMips,
         Toggle("VI_KEEP_DRAWN_PIPELINES","Keep drawn pipelines","Performance",true,true,"Original hot drawn PSO residency."),
         new ViOptionSpec("VI_SUBRENDER_WORKERS","Recording threads","Performance","default","default","5 preserves the original context tables and permits async compute. 6-8 use extended recording with async disabled. Restart required.","default","Default (8)","5","5 (native async capable)","6","6","7","7","8","8"),
         new ViOptionSpec("VI_COMPUTE_QUEUE","Host compute queue","Performance","direct","direct","Experimental real D3D12 compute queue, with command-list gate and verification. Only active with 5 recording threads and Asynchronous compute On. Direct is the comparison/fallback.","direct","Direct (safe)","compute","Compute (experimental)"),
@@ -971,7 +975,7 @@ internal static class ViRuntime {
             foreach(var kv in NativeIniValues(s,GpuName))native[kv.Key]=kv.Value;
             if(NativeV2)native=NativeV2IniValues(s,native);
         }
-        WriteIni(LiveIni,native);
+        WriteIni(LiveIni,native,NativeV2?new[]{"kept_mips"}:null);
         foreach(var kv in ViNativeControls.Copy(s.NativeBindings))controls[kv.Key]=kv.Value;
         if(!controls.ContainsKey("profile"))controls["profile"]=ViNativeControls.Profile(s.NativeBindings);
         WriteIni(Controls,controls,ViNativeControls.BindingKeys);
@@ -1323,13 +1327,20 @@ internal static class ViRuntime {
         string bar=a["VI_DS_LIGHTBAR"];
         d["ds_lightbar"]=new[]{"off","blue","red","magenta","white"}.Contains(bar)?bar:"default";
         d["dlss_model"]=a["VI_DLSS_PRESET"]=="default"?"default":a["VI_DLSS_PRESET"].ToUpperInvariant();
-        d["kept_mips"]=a["VI_KEPT_MIPS_MB"]=="1024"?"1 GB":a["VI_KEPT_MIPS_MB"]=="0"?"none":"default";
+        if(!NativeV2)d["kept_mips"]=a[ViOptionSpec.KeptMips.Key]=="1024"?"1 GB":a[ViOptionSpec.KeptMips.Key]=="0"?"none":"default";
         return d;
     }
     internal static Dictionary<string,string> NativeAdvancedEnvironment(ViSettings s){
         var a=s.AdvancedOptions;var d=new Dictionary<string,string>();
         foreach(string key in new[]{"VI_COPY_SLABS","VI_ONE_MAKER","VI_BUFFER_AHEAD","VI_DRIVER_CACHE_TRIM","VI_CULL_FIRST","VI_HDR_PAPER_WHITE","VI_HDR_MAX_NITS","VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_NO_TEARING","VI_WHEEL_SCROLL_INVERT","VI_WHEEL_MODE"}){
             string v=a[key];if(v!="default"&&v!="auto")d[key]=v;
+        }
+        if(NativeV2){
+            var option=ViOptionSpec.KeptMips;
+            string value;
+            a.TryGetValue(option.Key,out value);
+            value=option.Normalize(value,false);
+            if(value!=option.Default)d[option.Key]=value;
         }
         d["VI_KEEP_DRAWN"]=a["VI_KEEP_DRAWN_PIPELINES"];
         int n;string workers=a["VI_PRELOAD_THREADS"];

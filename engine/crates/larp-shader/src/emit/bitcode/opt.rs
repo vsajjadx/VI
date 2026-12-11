@@ -5715,6 +5715,11 @@ impl Module {
             }
             for idx in (0..self.blocks[b].body.len()).rev() {
                 let s_id = self.blocks[b].body[idx];
+                // A later select may have removed this one's uses. Its live
+                // operands no longer belong to its branches.
+                if uses[s_id as usize] == 0 {
+                    continue;
+                }
                 let Op::Select(cond, t, f) = self.insts[s_id as usize].op else {
                     continue;
                 };
@@ -11044,6 +11049,43 @@ mod pr3145_tests {
         assert_eq!(selects, 1, "expected intermediate guarded selects to collapse");
         for ((a, b), want) in [(0u32, 7u32), (1065353216, 99)].into_iter().zip(expected) {
             assert_eq!(run(&m, &[a, b])[0].1[0], want);
+        }
+    }
+
+    #[test]
+    fn narrow_guarded_selects_skips_dead_select_sharing_operand_with_live_arm() {
+        // The outer select makes the inner select dead. Its false arm still
+        // feeds a read in the live true arm, where narrowing cannot follow it.
+        let Kit { mut m, b: entry, writes, .. } = kit();
+        let i32t = m.int(32);
+        let input_ty = m.func_ty(i32t, vec![i32t, i32t]);
+        m.ptr(input_ty);
+        let input = m.function("dx.op.loadInput.i32", input_ty, Some(Attr::ReadOnly), false);
+        let zero = m.i32(0);
+        let one = m.i32(1);
+        let two = m.i32(2);
+
+        let cond_src = m.call(entry, input, vec![zero, zero]);
+        let new_val = m.call(entry, input, vec![one, zero]);
+        let old_val = m.call(entry, input, vec![two, zero]);
+        let cond = m.cmp(entry, pred::NE, cond_src, zero);
+
+        let selected = m.select(entry, cond, new_val, old_val);
+        let shared = m.bin(entry, Bin::Add, selected, two);
+        let updated = m.call(entry, input, vec![shared, zero]);
+        let inner = m.select(entry, cond, updated, shared);
+        let passthrough = m.bin(entry, Bin::Add, inner, one);
+        let outer = m.select(entry, cond, passthrough, zero);
+        m.call(entry, writes, vec![outer, zero]);
+        m.terminate(entry, Term::Ret);
+
+        let cases = [[0, 1, 2, 111, 222], [1, 1, 2, 111, 222]];
+        let expected: Vec<_> = cases.iter().map(|inputs| run(&m, inputs)).collect();
+
+        assert!(m.narrow_guarded_selects());
+
+        for (inputs, want) in cases.iter().zip(expected) {
+            assert_eq!(run(&m, inputs), want, "a dead select rewrote a live operand");
         }
     }
 

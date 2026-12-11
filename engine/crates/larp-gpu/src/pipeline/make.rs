@@ -38,6 +38,7 @@ use super::Shader;
 use super::host::{GraphicsState, HostPipeline, PipelineLayout, RectMode};
 use super::late_wait::{GAMEPLAY_WAIT_LIMIT, FrameBudget, remaining_for_job};
 
+mod startup_memory;
 mod worker_cpu;
 
 #[derive(Default)]
@@ -1371,10 +1372,12 @@ fn fill_optional_startup(candidates: Vec<Pending>) {
                     loop {
                         let next = candidates.lock().unwrap_or_else(|error| error.into_inner()).next();
                         let Some(pipeline) = next else { break };
+                        let slot = optional_startup_slot();
                         let result = super::blobs::fill_optional_blob(|| {
                             super::blobs::label(format!("{:?}", pipeline.shaders));
                             let _ = HostPipeline::new(&pipeline.shaders, pipeline.graphics.as_deref(), false, |_| {});
                         });
+                        drop(slot);
                         let mut progress = OPTIONAL_STARTUP.lock().unwrap_or_else(|error| error.into_inner());
                         match result {
                             super::blobs::OptionalFill::Cached => progress.cached += 1,
@@ -1810,6 +1813,7 @@ struct Queue {
     completed: CompletedAnticipation<HostPipeline>,
     requested: VecDeque<Arc<Pending>>,
     background_busy: usize,
+    startup_memory: startup_memory::StartupBudget,
 }
 
 impl Queue {
@@ -1820,6 +1824,7 @@ impl Queue {
             completed: CompletedAnticipation::new(),
             requested: VecDeque::new(),
             background_busy: 0,
+            startup_memory: startup_memory::StartupBudget::new(),
         }
     }
 
@@ -1869,6 +1874,7 @@ impl Queue {
 
 static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
 static AVAILABLE: Condvar = Condvar::new();
+static OPTIONAL_SLOT_AVAILABLE: Condvar = Condvar::new();
 
 /// Start work on bind even if this PSO has never been compiled or seen before.
 /// Only actual draws and dispatches can use the reserved request capacity.
@@ -1923,32 +1929,80 @@ fn start_in_background(p: &Arc<Pending>, priority: u8) -> bool {
     true
 }
 
-/// Keeps one gameplay worker slot until the compile finishes. Any waiting worker can
-/// take the next slot, including when a worker failed to spawn.
-struct BackgroundPermit;
+/// A pending compile keeps its assigned capacity until the driver returns.
+enum WorkPermit {
+    Startup,
+    Gameplay,
+}
 
-impl Drop for BackgroundPermit {
+impl Drop for WorkPermit {
     fn drop(&mut self) {
         let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        queue.background_busy -= 1;
+        match self {
+            Self::Startup => {
+                queue.startup_memory.active -= 1;
+                OPTIONAL_SLOT_AVAILABLE.notify_one();
+            }
+            Self::Gameplay => queue.background_busy -= 1,
+        }
         AVAILABLE.notify_one();
     }
 }
 
-fn next(background_slots: usize) -> (Arc<Pending>, Option<BackgroundPermit>) {
+fn memory_status() -> Option<startup_memory::MemoryStatus> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: status is writable and its length identifies the initialized structure.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(startup_memory::MemoryStatus {
+        total: status.ullTotalPhys,
+        physical: status.ullAvailPhys,
+        commit: status.ullAvailPageFile,
+    })
+}
+
+fn optional_startup_slot() -> WorkPermit {
+    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    while queue.requested.iter().any(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED)
+        || !queue.startup_memory.has_slot(Instant::now(), memory_status)
+    {
+        queue = OPTIONAL_SLOT_AVAILABLE.wait_timeout(queue, startup_memory::SAMPLE_INTERVAL)
+            .unwrap_or_else(|e| e.into_inner()).0;
+    }
+    queue.startup_memory.active += 1;
+    WorkPermit::Startup
+}
+
+fn next(background_slots: usize) -> (Arc<Pending>, Option<WorkPermit>) {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         let background = crate::startup::handed_off();
+        let startup = !background && (crate::startup::active() || bulk_building());
+        if startup && !queue.startup_memory.has_slot(Instant::now(), memory_status) {
+            // Wait before removing a job so either active worker can take a
+            // newly requested pipeline ahead of the remaining bulk work.
+            queue = AVAILABLE.wait_timeout(queue, startup_memory::SAMPLE_INTERVAL)
+                .unwrap_or_else(|e| e.into_inner()).0;
+            continue;
+        }
         // A backlog of long prefetch compiles must leave capacity for the
         // next demanded pipeline. A single-slot machine still makes progress.
         let speculate = !background || queue.background_busy < background_slots.saturating_sub(1).max(1);
         if (!background || queue.background_busy < background_slots)
             && let Some(p) = queue.pop(speculate)
         {
-            let permit = background.then(|| {
+            let permit = if background {
                 queue.background_busy += 1;
-                BackgroundPermit
-            });
+                Some(WorkPermit::Gameplay)
+            } else if startup {
+                queue.startup_memory.active += 1;
+                Some(WorkPermit::Startup)
+            } else {
+                None
+            };
             return (p, permit);
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -2141,7 +2195,7 @@ fn workers() -> bool {
                         let asked = Instant::now();
                         let (p, permit) = next(background.slots);
                         let bulk = crate::startup::active() || bulk_building();
-                        let in_background = permit.is_some() && !bulk;
+                        let in_background = matches!(permit, Some(WorkPermit::Gameplay)) && !bulk;
                         if in_background != scheduled_background {
                             background.apply(in_background);
                             scheduled_background = in_background;

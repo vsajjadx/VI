@@ -378,7 +378,6 @@ internal sealed class ViLauncher : Form
         var box=Choice(values);box.Name=key;SelectValue(box,startupOptions[key]);advancedChoices.Add(key,box);
         string help=spec.Help;
         if(ViRuntime.NativeMode&&key=="VI_NATIVE_rt_directional_shadows")help+=" Native VI uses the game default for Low to prevent blocky tiles.";
-        if(ViRuntime.NativeMode&&key=="VI_KEPT_MIPS_MB")help="Native VI supports none or 1 GiB from this list. Smaller caps may cause texture flicker.";
         if(ViRuntime.NativeMode&&!ViRuntime.NativeV2&&key=="VI_DS_LIGHTBAR")help="Native static colors; dynamic and amber use native default.";
         ListRow(grid,row,spec.Label,box,help);
         if(Array.Exists(ViQuality.Rows,r=>r.Key==key))box.SelectedIndexChanged+=(o,e)=>UpdateQualityPreset();
@@ -1491,7 +1490,10 @@ internal sealed class ViLauncher : Form
         boosterOptions.Click+=(o,e)=>EditBooster();launch.Controls.Add(opts,0,1);outer.Controls.Add(launch,0,3);
 
         var tuning=Grid(1);tuning.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        AddGroup(tuning,0,"Memory","VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB");
+        string[] memoryOptions=ViRuntime.NativeV2
+            ?new[]{"VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB",ViOptionSpec.KeptMips.Key}
+            :new[]{"VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB"};
+        AddGroup(tuning,0,"Memory",memoryOptions);
         AddGroup(tuning,1,"Scheduling","VI_SUBRENDER_WORKERS","VI_NATIVE_async_compute_enabled","VI_NATIVE_transfer_queues_enabled");
         AddDetailedSettings(outer,4,tuning,"Advanced engine settings");
         var tuningSection=tuning.Parent;

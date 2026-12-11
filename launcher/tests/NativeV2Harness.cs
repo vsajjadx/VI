@@ -138,7 +138,42 @@ internal static class NativeV2Harness
         TestLemonResume(root,s,cache,bindings);
         TestButtonPrompts(root,cache,bindings);
         TestRestart(root);
+        TestRetainedMipCache(game,live,cache,bindings);
         Console.WriteLine("NATIVE_V2_TESTS_OK");
+    }
+
+    private static void TestRetainedMipCache(string game,string live,string cache,string bindings)
+    {
+        const string key="VI_KEPT_MIPS_MB";
+        var s=ViRuntime.Load();
+        s.GamePath=game;
+        s.EngineRuntime=ViRuntime.CurrentRuntime;
+        var start=new ProcessStartInfo(ViRuntime.EnginePath){UseShellExecute=false};
+        foreach(string value in new[]{"0","128","256","512","1024","2048"}){
+            s.AdvancedOptions[key]=value;
+            start.EnvironmentVariables["LARP_KEPT_MIPS_MB"]="999";
+            ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+            Check(start.EnvironmentVariables[key]==value && start.EnvironmentVariables["LARP_KEPT_MIPS_MB"]==null,
+                "Current VI forwards the retained mip cache choice "+value);
+        }
+        File.AppendAllText(live,"\nkept_mips = 1 GB\n");
+        ViRuntime.Save(s);
+        Check(ViRuntime.Load().AdvancedOptions[key]=="2048" && !File.ReadAllText(live).Contains("kept_mips"),
+            "Current VI saves the selected budget and removes the obsolete INI key");
+        var constructor=typeof(ViLauncher).GetConstructor(BindingFlags.Instance|BindingFlags.NonPublic,null,new[]{typeof(bool)},null);
+        using(var form=(ViLauncher)constructor.Invoke(new object[]{false})){
+            var found=form.Controls.Find(key,true);
+            var box=found.Length==1?found[0] as ComboBox:null;
+            Check(box!=null && box.GetItemText(box.SelectedItem)=="2 GiB",
+                "the launcher offers the retained mip cache setting and shows its saved budget");
+        }
+        foreach(string value in new[]{"default","-1"}){
+            s.AdvancedOptions[key]=value;
+            start.EnvironmentVariables["LARP_KEPT_MIPS_MB"]="999";
+            ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+            Check(start.EnvironmentVariables[key]==null && start.EnvironmentVariables["LARP_KEPT_MIPS_MB"]==null,
+                "Current VI leaves retained mip cache Auto for "+value);
+        }
     }
 
     private static void TestFrameRate(string root,string cache,string bindings)

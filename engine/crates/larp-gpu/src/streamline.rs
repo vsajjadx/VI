@@ -38,7 +38,7 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::IDXGIFactory2;
@@ -46,6 +46,10 @@ use windows::core::Interface;
 
 /// Streamline 2.14.16, the SDK these structures are from.
 const SDK_VERSION: u64 = (2 << 48) | (14 << 32) | (16 << 16) | 0xfedc;
+
+const RESULT_OK: i32 = 0;
+/// `sl::Result::eWarnOutOfVRAM` in Streamline 2.14.16.
+const RESULT_WARN_OUT_OF_VRAM: i32 = 39;
 
 const FEATURE_REFLEX: u32 = 3;
 const FEATURE_PCL: u32 = 4;
@@ -269,6 +273,24 @@ struct DlssgState {
     inputs_processing_completion_fence: *mut c_void,
     last_present_inputs_processing_completion_fence_value: u64,
     is_dynamic_mfg_supported: u8,
+}
+
+impl Default for DlssgState {
+    fn default() -> Self {
+        Self {
+            base: Base::new(Guid(0xcc8ac8e1, 0xa179, 0x44f5, [0x97, 0xfa, 0xe7, 0x41, 0x12, 0xf9, 0xbc, 0x61]), 4),
+            estimated_vram_usage_in_bytes: 0,
+            status: 0,
+            min_width_or_height: 0,
+            num_frames_actually_presented: 0,
+            num_frames_to_generate_max: 0,
+            reserved4: 0,
+            is_vsync_support_available: 0,
+            inputs_processing_completion_fence: std::ptr::null_mut(),
+            last_present_inputs_processing_completion_fence_value: 0,
+            is_dynamic_mfg_supported: 0,
+        }
+    }
 }
 
 /// `sl::ReflexOptions`.
@@ -880,6 +902,10 @@ pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vect
 /// frames generated.
 static GIVEN: AtomicU32 = AtomicU32::new(0);
 
+fn dlssg_options_ok(result: i32) -> bool {
+    matches!(result, RESULT_OK | RESULT_WARN_OUT_OF_VRAM)
+}
+
 /// DLSS-G on (`count` frames generated to each of the title's) or off,
 /// for the presents after this; given only where it changes. Its resources
 /// are kept while it is off, so it comes back without a stall.
@@ -915,12 +941,29 @@ pub(crate) fn dlssg(on: bool, count: u32) -> bool {
     let viewport = viewport();
     // SAFETY: options of the SDK's layout, alive for the call.
     let result = unsafe { (api.dlssg_set_options)(&viewport, &options) };
-    said("slDLSSGSetOptions", result);
-    if result == 0 {
-        GIVEN.store(key, Relaxed);
-        tracing::debug!(on, count, "Streamline: DLSS-G options given");
+    if !dlssg_options_ok(result) {
+        said("slDLSSGSetOptions", result);
+        return false;
     }
-    result == 0
+    GIVEN.store(key, Relaxed);
+    static WARNED_VRAM: AtomicBool = AtomicBool::new(false);
+    if result == RESULT_WARN_OUT_OF_VRAM && !WARNED_VRAM.swap(true, Relaxed) {
+        tracing::info!(on, count, "Streamline: DLSS-G options applied with a video memory budget warning (39)");
+    }
+    tracing::debug!(on, count, "Streamline: DLSS-G options given");
+    true
+}
+
+fn dlssg_state_metrics(result: i32, state: &DlssgState) -> Option<(u32, u32, u32)> {
+    let presented = state.num_frames_actually_presented;
+    let most = state.num_frames_to_generate_max;
+    // On tight VRAM, Streamline can return a warning after providing state.
+    // Zero for both counters is also the untouched SDK default.
+    if result == RESULT_OK || (result == RESULT_WARN_OUT_OF_VRAM && (presented != 0 || most != 0)) {
+        Some((state.status, presented, most))
+    } else {
+        None
+    }
 }
 
 /// DLSS-G's state: its status bits (`DLSSGStatus`, 0 fine), the frames it
@@ -928,29 +971,49 @@ pub(crate) fn dlssg(on: bool, count: u32) -> bool {
 /// can generate to one.
 pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
     let api = api()?;
-    let mut state = DlssgState {
-        base: Base::new(Guid(0xcc8ac8e1, 0xa179, 0x44f5, [0x97, 0xfa, 0xe7, 0x41, 0x12, 0xf9, 0xbc, 0x61]), 4),
-        estimated_vram_usage_in_bytes: 0,
-        status: 0,
-        min_width_or_height: 0,
-        num_frames_actually_presented: 0,
-        num_frames_to_generate_max: 0,
-        reserved4: 0,
-        is_vsync_support_available: 0,
-        inputs_processing_completion_fence: std::ptr::null_mut(),
-        last_present_inputs_processing_completion_fence_value: 0,
-        is_dynamic_mfg_supported: 0,
-    };
+    let mut state = DlssgState::default();
     let viewport = viewport();
     // SAFETY: a state of the SDK's layout for it to write; no options.
     let result = unsafe { (api.dlssg_get_state)(&viewport, &mut state, std::ptr::null()) };
-    said("slDLSSGGetState", result);
-    (result == 0).then_some((state.status, state.num_frames_actually_presented, state.num_frames_to_generate_max))
+    let metrics = dlssg_state_metrics(result, &state);
+    static WARNED_VRAM: AtomicBool = AtomicBool::new(false);
+    if metrics.is_none() {
+        said("slDLSSGGetState", result);
+    } else if result == RESULT_WARN_OUT_OF_VRAM && !WARNED_VRAM.swap(true, Relaxed) {
+        tracing::info!(
+            status = format_args!("{:#x}", state.status),
+            presented = state.num_frames_actually_presented,
+            most_generated = state.num_frames_to_generate_max,
+            "Streamline: DLSS-G reported state with a video memory budget warning (39)"
+        );
+    }
+    metrics
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{dlss_int8_ini, dlss_int8_modes};
+    use super::{DlssgState, RESULT_OK, RESULT_WARN_OUT_OF_VRAM, dlss_int8_ini, dlss_int8_modes, dlssg_options_ok, dlssg_state_metrics};
+
+    #[test]
+    fn dlssg_options_accept_only_success_and_the_video_memory_warning() {
+        assert!(dlssg_options_ok(RESULT_OK));
+        assert!(dlssg_options_ok(RESULT_WARN_OUT_OF_VRAM));
+        assert!(!dlssg_options_ok(24)); // eErrorExceptionHandler
+        assert!(!dlssg_options_ok(1)); // eErrorIO
+    }
+
+    #[test]
+    fn dlssg_state_uses_populated_counters_under_the_video_memory_warning() {
+        let mut state = DlssgState::default();
+        assert_eq!(dlssg_state_metrics(RESULT_OK, &state), Some((0, 0, 0)));
+        assert_eq!(dlssg_state_metrics(RESULT_WARN_OUT_OF_VRAM, &state), None);
+
+        state.num_frames_to_generate_max = 3;
+        assert_eq!(dlssg_state_metrics(RESULT_WARN_OUT_OF_VRAM, &state), Some((0, 0, 3)));
+        state.num_frames_actually_presented = 2;
+        assert_eq!(dlssg_state_metrics(RESULT_WARN_OUT_OF_VRAM, &state), Some((0, 2, 3)));
+        assert_eq!(dlssg_state_metrics(24, &state), None);
+    }
 
     #[test]
     fn dlss_int8_accepts_modes_and_aliases_case_insensitively() {

@@ -1732,20 +1732,21 @@ fn streamline_frame(
     if !ran || !tagged {
         return off(&mut earlier, &FAILED[Generator::Dlss.index()]);
     }
-    crate::streamline::dlssg(true, count);
-    *earlier = Some(view);
-    RESETS.fetch_add(u64::from(reset), Relaxed);
-    GENERATED[Generator::Dlss.index()].fetch_add(u64::from(count), Relaxed);
     // How DLSS-G stands (as of the last present), each frame: a change of
-    // status is said at once, the rest every ten seconds or so. As Darner
-    // does: on, asked for 2 or more, yet showing one frame a present for
-    // SL_STUCK_AFTER presents in a row, it is switched off (on again at the
-    // next frame), at most SL_STUCK_TRIES times until it shows more again.
+    // status is said at once, the rest every ten seconds or so. Decide whether
+    // to rearm before setting options so the Off and On calls occur on
+    // different frames, even if the requested count has just changed.
+    static STUCK: AtomicU32 = AtomicU32::new(0);
+    static TRIES: AtomicU32 = AtomicU32::new(0);
+    const SL_STUCK_AFTER: u32 = 90;
+    const SL_STUCK_TRIES: u32 = 3;
     if let Some((status, presented, most)) = crate::streamline::dlssg_state() {
         // The panel's shown rate (F9) counts the frames Streamline added to the last present.
         crate::overlay::perf::presented_more(u64::from(presented.saturating_sub(1)));
         // What the menu offers and a count asked for is held to.
-        DLSS_MOST.store(most, Relaxed);
+        if most != 0 {
+            DLSS_MOST.store(most, Relaxed);
+        }
         static STATUS: AtomicU32 = AtomicU32::new(0);
         if STATUS.swap(status, Relaxed) != status {
             tracing::warn!(
@@ -1754,26 +1755,29 @@ fn streamline_frame(
                  2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 GetCurrentBackBufferIndex not called)"
             );
         }
-        static STUCK: AtomicU32 = AtomicU32::new(0);
-        static TRIES: AtomicU32 = AtomicU32::new(0);
-        const SL_STUCK_AFTER: u32 = 90;
-        const SL_STUCK_TRIES: u32 = 3;
-        if presented >= 2 {
+        if earlier.is_none() || presented != 1 {
             STUCK.store(0, Relaxed);
-            TRIES.store(0, Relaxed);
+            if presented >= 2 {
+                TRIES.store(0, Relaxed);
+            }
         } else if TRIES.load(Relaxed) < SL_STUCK_TRIES {
             let stuck = STUCK.fetch_add(1, Relaxed) + 1;
             if stuck >= SL_STUCK_AFTER {
                 STUCK.store(0, Relaxed);
                 let tries = TRIES.fetch_add(1, Relaxed) + 1;
-                crate::streamline::dlssg(false, count);
-                tracing::warn!(
-                    presents = SL_STUCK_AFTER,
-                    tries,
-                    status = format_args!("{status:#x}"),
-                    "DLSS frame generation: showed one frame a present that long; switched off to be \
-                     switched on again"
-                );
+                *earlier = None;
+                if crate::streamline::dlssg(false, count) {
+                    tracing::warn!(
+                        presents = SL_STUCK_AFTER,
+                        tries,
+                        status = format_args!("{status:#x}"),
+                        "DLSS frame generation: one frame per present; switched off for this present to re-enable on the next"
+                    );
+                } else {
+                    FAILED[Generator::Dlss.index()].fetch_add(1, Relaxed);
+                    tracing::warn!(tries, "DLSS frame generation: Streamline refused the watchdog's Off request");
+                }
+                return false;
             }
         }
         static LAST: Mutex<Option<Instant>> = Mutex::new(None);
@@ -1788,7 +1792,17 @@ fn streamline_frame(
                 "DLSS frame generation: running"
             );
         }
+    } else {
+        STUCK.store(0, Relaxed);
     }
+    if !crate::streamline::dlssg(true, count) {
+        *earlier = None;
+        FAILED[Generator::Dlss.index()].fetch_add(1, Relaxed);
+        return false;
+    }
+    *earlier = Some(view);
+    RESETS.fetch_add(u64::from(reset), Relaxed);
+    GENERATED[Generator::Dlss.index()].fetch_add(u64::from(count), Relaxed);
     false
 }
 
