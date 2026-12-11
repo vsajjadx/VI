@@ -38,11 +38,19 @@ struct Queue {
     /// What the queue was given after a wait for a fence that had not been
     /// reached, in order; it runs when the fence gets there.
     held: std::sync::Mutex<VecDeque<Held>>,
+    // Set/cleared only under held. A guest may release its last queue
+    // reference straight after Signal, before the compiler calls back.
+    pinned: AtomicBool,
 }
 const _: () = assert!(std::mem::offset_of!(Queue, kind) == 0x10);
 
 /// One thing a waiting queue holds back.
 enum Held {
+    /// Full recording ownership until every back list is closed. Signals
+    /// and later submissions stay behind this slot, even during Present.
+    Translating(Translation),
+    /// A forced drain for this flip stops here, before the next frame's gates.
+    SkippedFlip,
     /// The queue waits for the fence to reach the value.
     Wait(crate::fence::FenceRef, u64),
     /// A list of the next submission waits for a memory value.
@@ -55,6 +63,147 @@ enum Held {
     Run(Vec<crate::list::Detached>, Vec<usize>, [u64; 2]),
     /// A signal of the queue's, due after what it holds before it.
     Signal(crate::fence::FenceRef, u64),
+}
+
+static TRANSLATING: AtomicU64 = AtomicU64::new(0);
+static FIRST_PAUSE: AtomicU64 = AtomicU64::new(u64::MAX);
+static SKIPPED_BOUNDARY: AtomicBool = AtomicBool::new(false);
+static COMPLETION: (std::sync::Mutex<()>, std::sync::Condvar) =
+    (std::sync::Mutex::new(()), std::sync::Condvar::new());
+
+pub(crate) fn translating() -> bool {
+    TRANSLATING.load(Ordering::Acquire) != 0
+}
+
+struct Translation(crate::list::Deferred);
+
+impl Drop for Translation {
+    fn drop(&mut self) {
+        if TRANSLATING.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let _guard = lock(&COMPLETION.0);
+            COMPLETION.1.notify_all();
+        }
+    }
+}
+
+fn defer(this: This, batch: crate::list::Deferred) {
+    // FG inputs are keyed by back-list address and handed over by an
+    // external call, hence their back already exists. Never access a
+    // partially translated list through these addresses.
+    crate::dlssfg::submitted(&batch.backs());
+    {
+        let mut held = lock(&queue(this).held);
+        if !queue(this).pinned.swap(true, Ordering::Relaxed) {
+            object::add_ref(this);
+        }
+        FIRST_PAUSE.fetch_min(batch.first_pause(), Ordering::AcqRel);
+        TRANSLATING.fetch_add(1, Ordering::AcqRel);
+        held.push_back(Held::Translating(Translation(batch)));
+        let mut waiting = lock(&WAITING);
+        if !waiting.contains(&(this as usize)) {
+            waiting.push(this as usize);
+            WAITING_LEN.store(waiting.len(), Ordering::Release);
+        }
+    }
+    // Covers completion before the queue became visible to the helper.
+    crate::list::wake_submission();
+    release_held(false, Releaser::Queue);
+}
+
+/// With RELEASING held, replace ready batches *in situ*, even behind an
+/// unmet value gate. Otherwise a dependency cycle could keep a closed
+/// batch from ever becoming visible to the normal present-time drain.
+fn resolve_translations() {
+    if !translating() {
+        return;
+    }
+    let queues = lock(&WAITING).clone();
+    for q in queues {
+        // SAFETY: RELEASING protects the queue until this pass returns.
+        let mut entries = lock(unsafe { &(*(q as *const Queue)).held });
+        if !entries.iter().any(|entry| matches!(entry, Held::Translating(t) if t.0.ready())) {
+            continue;
+        }
+        let mut ordered = VecDeque::with_capacity(entries.len());
+        for entry in entries.drain(..) {
+            match entry {
+                Held::Translating(t) if t.0.ready() => {
+                    let lists = t.0.backs();
+                    #[cfg(feature = "diagnostics")]
+                    crate::passes::submitted(q, unsafe { (*(q as *const Queue)).kind },
+                        lists.iter().flat_map(|&l| crate::list::host_parts(l)));
+                    for (waits, taken, order) in crate::list::detach_parts(&lists) {
+                        ordered.extend(waits.into_iter().map(Held::Value));
+                        ordered.push_back(Held::Run(taken, order, [0; 2]));
+                    }
+                    // Dropping t here releases the recording only after
+                    // host sides, uploads and dynamic slots were detached.
+                }
+                other => ordered.push_back(other),
+            }
+        }
+        *entries = ordered;
+    }
+}
+
+/// Never hold a table shard or RELEASING while waiting for recording.
+pub(crate) fn wait_for_back_lists(reason: &'static str) {
+    if !translating() {
+        return;
+    }
+    let began = std::time::Instant::now();
+    let guard = lock(&COMPLETION.0);
+    drop(COMPLETION.1.wait_while(guard, |_| translating()).unwrap_or_else(|e| e.into_inner()));
+    let waited_us = began.elapsed().as_micros() as u64;
+    if waited_us >= 8_000 {
+        tracing::warn!(target: "larp_gpu::frame", waited_us, reason, "VI required output still pending at resource reuse");
+    }
+}
+
+/// Never force a dependent queue past an unfinished PSO. All recordings
+/// share the oldest first-use deadline, even across several submissions.
+fn drain_for_display() -> bool {
+    let first = FIRST_PAUSE.swap(u64::MAX, Ordering::AcqRel);
+    if translating() && first != u64::MAX {
+        // A Windows condvar timeout may round out to a full system tick.
+        // Give near-ready workers a short grace period on the high-resolution
+        // sleep path. Leave room for bookkeeping and the return to the title.
+        let until = first.saturating_add(3_000);
+        while translating() {
+            let left = until.saturating_sub(crate::host::now_us());
+            if left < 200 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(left.min(400)));
+        }
+    }
+    // Decide *before* forcing. The last translation may be dropping in a
+    // helper pass that has not yet sent its commands. The forced pass below
+    // takes RELEASING, so it must run after any such pass.
+    if translating() && SKIPPED_BOUNDARY.load(Ordering::Acquire) {
+        // The title alternates two frame heaps. Don't allow another flip
+        // to reuse the first heap's addresses while the commands are live.
+        wait_for_back_lists("frame heap reuse");
+    }
+    if translating() {
+        let _one = releasing(Releaser::Present);
+        resolve_translations();
+        if translating() {
+            let queues = lock(&WAITING).clone();
+            for q in queues {
+                // SAFETY: RELEASING protects the queue through this pass.
+                let mut held = lock(unsafe { &(*(q as *const Queue)).held });
+                if !held.is_empty() {
+                    held.push_back(Held::SkippedFlip);
+                }
+            }
+            SKIPPED_BOUNDARY.store(true, Ordering::Release);
+            crate::list::wake_submission();
+            return false;
+        }
+    }
+    release_held(true, Releaser::Present);
+    true
 }
 
 /// The queues that hold something (their addresses). A queue is taken off
@@ -405,6 +554,14 @@ fn release_held_flagged(all: bool, by: Releaser) {
 
 /// One pass over the waiting queues, [`RELEASING`] held by the caller.
 fn drain_held(all: bool) {
+    resolve_translations();
+    // A cross-queue Wait may name a Signal behind a pending recording.
+    let all = all && !translating();
+    let finish_previous = !translating() && SKIPPED_BOUNDARY.swap(false, Ordering::AcqRel);
+    // Let producers on other queues publish their writes before passing
+    // any unmatched CPU gate from the skipped flip. A real queue fence
+    // must still be signalled, even if its producer has just resumed.
+    let mut force_old_values = false;
     // Whether a queue is left standing at a memory value: the last pass
     // over the queues says (it moves nothing).
     let mut at_value;
@@ -418,11 +575,14 @@ fn drain_held(all: bool) {
             // ([`release`]).
             let held = unsafe { &(*(q as *const Queue)).held };
             let mut held = lock(held);
+            let mut older = (finish_previous || all) && held.iter().any(|e| matches!(e, Held::SkippedFlip));
             loop {
+                let all = if older { force_old_values } else { all };
                 let met = match held.front() {
                     None => break,
+                    Some(Held::Translating(_)) => break,
                     Some(Held::Wait(fence, value))
-                        if !all && crate::fence::value(fence.as_this()) < *value =>
+                        if (!all || older) && crate::fence::value(fence.as_this()) < *value =>
                     {
                         break;
                     }
@@ -436,6 +596,8 @@ fn drain_held(all: bool) {
                     Some(_) => None,
                 };
                 match held.pop_front().expect("the queue holds the entry just checked") {
+                    Held::Translating(_) => unreachable!("an unfinished recording never passes its gate"),
+                    Held::SkippedFlip => older = false,
                     Held::Wait(..) => {}
                     Held::Value(wait) => {
                         // The part behind the wait goes behind the write
@@ -537,9 +699,22 @@ fn drain_held(all: bool) {
                 let mut waiting = lock(&WAITING);
                 waiting.retain(|&w| w != q);
                 WAITING_LEN.store(waiting.len(), Ordering::Release);
+                // SAFETY: this pass owns RELEASING, WAITING and the queue
+                // lock. Clear the pin before letting a new enqueue race us.
+                let pinned = unsafe { &*(q as *const Queue) }.pinned.swap(false, Ordering::Relaxed);
+                if pinned {
+                    drop(held);
+                    // Same final-release exclusion as release(), without
+                    // recursively locking the two locks already held here.
+                    object::release_boxed_held::<Queue, _>(q as This, || ());
+                }
             }
         }
         if !moved {
+            if (finish_previous || all) && at_value && !force_old_values {
+                force_old_values = true;
+                continue;
+            }
             break;
         }
     }
@@ -566,6 +741,8 @@ pub(crate) fn held_report() -> Vec<String> {
         };
         let stands = match held.front() {
             None => "nothing".to_string(),
+            Some(Held::Translating(_)) => "a deferred PSO recording".to_string(),
+            Some(Held::SkippedFlip) => "the end of an undisplayed frame".to_string(),
             Some(Held::Wait(fence, value)) => {
                 format!("a wait for the fence {:#x} to reach {value} (now {})", fence.addr(), crate::fence::value(fence.as_this()))
             }
@@ -634,6 +811,7 @@ pub(crate) extern "system" fn create(
         kind: desc.kind,
         desc,
         held: Default::default(),
+        pinned: AtomicBool::new(false),
     });
     object::hand_out(QUEUE, queue, iid, &QUEUE_IIDS, out)
 }
@@ -716,7 +894,10 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         // Lists whose calls are written down: the lists of ours made from them.
         let made;
         let lists = if crate::list::thin_on() {
-            made = crate::list::thin_submitted(lists);
+            made = match crate::list::thin_submitted(lists, !this.is_null()) {
+                Ok(made) => made,
+                Err(batch) => return defer(this, batch),
+            };
             &made[..]
         } else {
             lists
@@ -1040,7 +1221,7 @@ extern "system" fn present(
     // run's log shows when it happens: "a wait for a memory value was not
     // met at a present" (each wait passed so, the first 16) and "a queue
     // still held a submission at a present" (once).
-    release_held(true, Releaser::Present);
+    let complete = drain_for_display();
     timing.held_drained();
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     let drawn = crate::draw::drawn();
@@ -1074,7 +1255,11 @@ extern "system" fn present(
     if crate::capture::listed(frame) {
         crate::capture::dump_targets(frame);
     }
-    if planes > 0 && !plane_parameters.is_null() {
+    if !complete {
+        crate::reflex::skip_present();
+        crate::dlssfg::skip_incomplete_present();
+        tracing::info!(target: "larp_gpu::frame", frame, "VI skipped incomplete display; preserving required commands");
+    } else if planes > 0 && !plane_parameters.is_null() {
         // SAFETY: the title passes `planes` plane descriptions.
         let all = unsafe { std::slice::from_raw_parts(plane_parameters, planes as usize) };
         // Under HDR10 with two planes (Series S), `frame_end` passes the sRGB HUD

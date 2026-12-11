@@ -2997,6 +2997,14 @@ impl State {
         class
     }
 
+    pub(crate) fn needs_quad(mask: u64, p: &HostPipeline) -> bool {
+        match Self::quad_class_of(mask, p) {
+            Quad::Whole => false,
+            Quad::Pixels(0, _) => p.stages.first().is_some_and(|s| s.translated().stores || s.translated().stores_images),
+            Quad::Pixels(..) => true,
+        }
+    }
+
     fn quad_class_of(mask: u64, p: &HostPipeline) -> Quad {
         // Only the target's samples count: bit 0 alone for one sample.
         let all = if p.samples >= 16 { 0xffff } else { (1u32 << p.samples) - 1 };
@@ -6160,6 +6168,8 @@ impl State {
                     None
                 };
                 if !needs_byte_views || cached_own.is_some() {
+                    #[cfg(feature = "diagnostics")]
+                    let diagnostic_pipeline = self.pipeline;
                     if let Some(built) = self.built_mut_opt(compute, at) {
                         if built.counts != now {
                             if built.counts.buffers != now.buffers || built.counts.textures != now.textures {
@@ -6202,7 +6212,7 @@ impl State {
                                     && let Some(View::Constant(address, size)) = crate::descriptor::view(table + k as u64 * 32)
                                 {
                                     let place = (std::ptr::from_ref(t) as usize, slot, dword);
-                                    crate::constcheck::read_past(place, address, size, end, computed, || program_of(self.pipeline, t));
+                                    crate::constcheck::read_past(place, address, size, end, computed, || program_of(diagnostic_pipeline, t));
                                 }
                             }
                         }

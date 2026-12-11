@@ -657,7 +657,44 @@ static PENDING: Mutex<Vec<(usize, Option<Inputs>)>> = Mutex::new(Vec::new());
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
 /// The inputs of the dispatch last submitted, until a present takes them.
-static SUBMITTED: Mutex<Option<Inputs>> = Mutex::new(None);
+struct Submitted<T> {
+    input: Option<T>,
+    interrupted: bool,
+}
+
+impl<T> Submitted<T> {
+    fn discard(&mut self) {
+        self.input = None;
+    }
+
+    fn skip(&mut self) {
+        self.discard();
+        self.interrupted = true;
+    }
+
+    /// The first complete frame seeds a new pair, even after several misses.
+    fn resume(&mut self) -> bool {
+        std::mem::take(&mut self.interrupted)
+    }
+
+    fn take(&mut self) -> Option<T> {
+        self.input.take()
+    }
+
+    fn take_tagged(&mut self) -> Option<(T, bool)> {
+        let input = self.take()?;
+        Some((input, self.resume()))
+    }
+}
+
+static SUBMITTED: Mutex<Submitted<Inputs>> = Mutex::new(Submitted { input: None, interrupted: false });
+
+/// Called in submission order on the title's presenting thread. Leave lists
+/// recorded ahead in PENDING and the prior complete batch with its pacer.
+/// Do not wait on PRESENTING here: its owner may be inside DXGI Present.
+pub(crate) fn skip_incomplete_present() {
+    held(&SUBMITTED).skip();
+}
 
 // Since the last report.
 /// By generator ([`Generator::index`]).
@@ -835,9 +872,9 @@ pub(crate) fn submitted(lists: &[This]) {
             let mut submitted = held(&SUBMITTED);
             // A dispatch no present took: its reset still counts.
             if let Some(inputs) = &mut inputs {
-                inputs.reset |= submitted.as_ref().is_some_and(|earlier| earlier.reset);
+                inputs.reset |= submitted.input.as_ref().is_some_and(|earlier| earlier.reset);
             }
-            *submitted = inputs;
+            submitted.input = inputs;
         }
     }
     PENDING_ANY.store(!pending.is_empty(), Relaxed);
@@ -861,7 +898,7 @@ pub(crate) struct XefgInputs {
 
 /// The inputs of the last frame submitted, taken. Our copies rest in [`INPUT_REST`] between lists.
 pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
-    let i = held(&SUBMITTED).take()?;
+    let (i, interrupted) = held(&SUBMITTED).take_tagged()?;
     let camera = i
         .camera
         .as_ref()
@@ -874,7 +911,7 @@ pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
         vectors_size: i.vectors_size,
         vectors_scale: i.vectors_scale,
         jitter: i.jitter,
-        reset: i.reset,
+        reset: i.reset || interrupted,
         depth_inverted: i.depth_inverted,
         vectors_jittered: i.vectors_jittered,
         vectors_at_output: i.vectors_at_output,
@@ -1510,7 +1547,7 @@ fn forget_inputs() {
         let mut pending = held(&PENDING);
         pending.clear();
         PENDING_ANY.store(false, Relaxed);
-        *held(&SUBMITTED) = None;
+        held(&SUBMITTED).discard();
     }
     held(&COPIES).retain(|copies| Arc::strong_count(copies) > 1);
 }
@@ -1665,6 +1702,15 @@ pub(crate) fn present(
     // Even a present with no captured inputs must free finished slots.
     let finished = p.reap();
     p.window = (window, format);
+    if held(&SUBMITTED).resume() {
+        // The skipped interval isn't a cadence sample. Seed with the fresh
+        // scene and its own HUD, without interpolating across the gap.
+        p.anew = true;
+        p.vi_fg_signature = None;
+        p.last = None;
+        p.step = p.interval;
+        p.rejected_lemon_step = None;
+    }
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let mut interpolation_late = false;
     if let Some(last) = p.last.replace(arrived) {
@@ -1682,7 +1728,7 @@ pub(crate) fn present(
     let supported = target.0 == Generator::Lemon || native_fsr_available() || crate::vi_fg::supported_format(format);
     // Allow two batches, each with a generation submission and 'each + 1'
     // shows. Fallback to real color when GPU completion is behind.
-    if plain || !supported || interpolation_late
+    let handled = if plain || !supported || interpolation_late
         || (target.0 == Generator::Lemon && p.sent.saturating_sub(finished) >= backlog_limit(each))
     {
         if interpolation_late {
@@ -1693,9 +1739,16 @@ pub(crate) fn present(
         // interpolated pair must start fresh across the missing sample.
         p.anew = true;
         p.vi_fg_signature = None;
-        return false;
+        false
+    } else {
+        vi_present::present(p, host, shown, over, size, format, target.0, each)
+    };
+    if !handled && target.0 == Generator::Fsr {
+        // Plain captures and failed surface creation can bypass FSR's take.
+        // Its vectors cannot be used with the next frame's scene.
+        held(&SUBMITTED).discard();
     }
-    vi_present::present(p, host, shown, over, size, format, target.0, each)
+    handled
 }
 
 /// DLSS, through Streamline: the frames generated to each of the title's
@@ -1789,7 +1842,7 @@ fn streamline_frame(
         return false;
     }
     TITLE_FRAMES.fetch_add(1, Relaxed);
-    let inputs = held(&SUBMITTED).take();
+    let inputs = held(&SUBMITTED).take_tagged();
     let frame = crate::reflex::presenting_frame();
     let mut earlier = held(&SL_EARLIER);
     let mut side = held(&SL_SIDE);
@@ -1805,7 +1858,10 @@ fn streamline_frame(
     if plain || crate::startup::active() {
         return off(&mut earlier, &STEPPED_ASIDE);
     }
-    let Some(inputs) = inputs else { return off(&mut earlier, &NO_INPUTS) };
+    let Some((inputs, interrupted)) = inputs else { return off(&mut earlier, &NO_INPUTS) };
+    if interrupted {
+        *earlier = None;
+    }
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
         return off(&mut earlier, &NO_CAMERA);
     };
@@ -2133,6 +2189,40 @@ mod tests {
     use super::{Arc, COPY_SLOTS, CopySlot, copy_slot};
     use super::{DXGI_ERROR_INVALID_CALL, DXGI_ERROR_WAS_STILL_DRAWING, DXGI_STATUS_OCCLUDED, ShowOutcome, cadence_stable, lemon_optional_result, update_lemon_interval};
     use std::time::Duration;
+
+    #[test]
+    fn skipping_discards_only_submitted_inputs_and_restarts_the_next_tagged_frame() {
+        let mut submitted = super::Submitted { input: Some(12), interrupted: false };
+        submitted.skip();
+        assert_eq!(submitted.take_tagged(), None);
+        submitted.skip();
+        submitted.input = Some(14);
+        assert_eq!(submitted.take_tagged(), Some((14, true)));
+        submitted.input = Some(15);
+        assert_eq!(submitted.take_tagged(), Some((15, false)));
+    }
+
+    #[test]
+    fn local_interpolation_restarts_even_without_motion_vector_inputs() {
+        let mut submitted = super::Submitted::<u32> { input: None, interrupted: false };
+        assert!(!submitted.resume());
+        submitted.skip();
+        submitted.skip();
+        assert!(submitted.resume());
+        assert!(!submitted.resume());
+    }
+
+    #[test]
+    fn plain_fsr_fallback_does_not_lend_its_vectors_to_a_later_frame() {
+        let mut submitted = super::Submitted { input: Some(12), interrupted: false };
+        submitted.skip();
+        submitted.input = Some(13);
+        assert!(submitted.resume());
+        submitted.discard();
+        assert_eq!(submitted.take(), None);
+        submitted.input = Some(15);
+        assert_eq!(submitted.take(), Some(15));
+    }
 
     #[test]
     fn lemon_only_skips_interpolation_when_the_title_arrives_over_budget() {

@@ -218,6 +218,10 @@ fn api() -> Option<Backend> {
     if GIVEN.load(Relaxed) != wanted {
         give(wanted);
     }
+    active_api()
+}
+
+fn active_api() -> Option<Backend> {
     if !ACTIVE.load(Relaxed) {
         return None;
     }
@@ -511,6 +515,27 @@ pub(crate) fn submit_begin() {
         frame.0
     };
     mark(api, frame, Kind::SubmitStart);
+}
+
+/// Close the title's submission without claiming a display event.
+pub(crate) fn skip_present() {
+    // Never initialize NVAPI or commit a pending change to the driver
+    // while discarding an incomplete frame. Balance an existing marker only.
+    let current = submitting().current.take();
+    if let Some((frame, _)) = current
+        && let Some(api) = active_api()
+    {
+        mark(api, frame, Kind::SubmitEnd);
+    }
+}
+
+#[test]
+fn skipping_without_a_submission_does_not_initialize_the_driver() {
+    let given = GIVEN.load(Relaxed);
+    let loaded = API.get().is_some();
+    skip_present();
+    assert_eq!(GIVEN.load(Relaxed), given);
+    assert_eq!(API.get().is_some(), loaded);
 }
 
 /// The title presents: the frame its submission ends and its present

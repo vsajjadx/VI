@@ -14,13 +14,12 @@
 //! by call and in order, through the list methods there were before, on a
 //! list of ours ([`Recording::back`]) the title never sees. They begin while
 //! the title still records (every [`CHUNK`] words are handed over), many
-//! lists at a time. A submission waits until its lists are translated
-//! (`crate::queue` takes the lists of ours in their place).
+//! lists at a time. If a gameplay pipeline is unavailable the recording
+//! yields at the command boundary. Its queue owns the batch until completion.
 //!
 //! The design is ReVictory's thin lists (`victory_gpu::list::thin`), made
-//! for larp's lists without its line of submissions: the title's submitting
-//! thread waits at its submission, and translates the list itself if no
-//! thread of ours has begun it.
+//! for larp's lists. The submitting thread can still help translate ready
+//! work. It cannot run past an unfinished pipeline or signal its fence.
 //!
 //! What may be looked at later than before, and why that is all right: all
 //! that the console's card looks at when the list runs (descriptor heaps,
@@ -187,6 +186,8 @@ pub(super) struct Front {
     /// Last object retained for this recording (avoids redundant atomics on
     /// repeated binds of the same PSO/heap).
     last_ref: usize,
+    /// Persistent table shards this recording may still read after submission.
+    tables: u128,
     closed: bool,
     submitted: bool,
     /// Blocks [`allocate_upload`] handed out while nothing was recorded (the
@@ -226,9 +227,13 @@ impl Front {
             && !self.submitted
         {
             recording.abandoned.store(true, Release);
+            if recording.paused.load(Acquire) {
+                suspend::wake();
+            }
         }
         self.words.clear();
         self.last_ref = 0;
+        self.tables = 0;
         let refs = std::mem::take(&mut self.refs);
         if !refs.is_empty() {
             release_refs(refs);
@@ -318,6 +323,9 @@ impl Front {
     fn close(&mut self) {
         if self.closed {
             return;
+        }
+        if let Some(recording) = &self.recording {
+            let _ = recording.tables.set(self.tables);
         }
         self.put(CLOSE, &[]);
         self.closed = true;
@@ -433,6 +441,9 @@ fn give_back(streams: Vec<Vec<u64>>) {
 static READY: Mutex<VecDeque<Arc<Recording>>> = Mutex::new(VecDeque::new());
 static WORK: Condvar = Condvar::new();
 
+mod suspend;
+pub(crate) use suspend::{Deferred, wake_parked, wake as wake_submission};
+
 
 /// Lists of ours no recording uses.
 static BACKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -442,6 +453,11 @@ static BACKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 pub(crate) struct Recording {
     kind: u32,
     inner: Mutex<Inner>,
+    paused: AtomicBool,
+    late: AtomicBool,
+    in_queue: AtomicBool,
+    tables: OnceLock<u128>,
+    first_pause: AtomicU64,
     /// Translated to its end.
     done: AtomicBool,
     /// Number of threads currently waiting on [`Self::moved`]; avoids calling
@@ -460,6 +476,7 @@ pub(crate) struct Recording {
 #[derive(Default)]
 struct Inner {
     chunks: VecDeque<Vec<u64>>,
+    cursor: Cursor,
     /// Streams translated (commands may name places in them until the end).
     kept: Vec<Vec<u64>>,
     /// COM objects (`This`) pinned via `AddRef` for the duration of this
@@ -478,6 +495,11 @@ impl Recording {
         Recording {
             kind,
             inner: Mutex::default(),
+            paused: AtomicBool::new(false),
+            late: AtomicBool::new(false),
+            in_queue: AtomicBool::new(false),
+            tables: OnceLock::new(),
+            first_pause: AtomicU64::new(u64::MAX),
             done: AtomicBool::new(false),
             waiters: std::sync::atomic::AtomicU32::new(0),
             back_ptr: std::sync::atomic::AtomicUsize::new(0),
@@ -553,6 +575,7 @@ impl Recording {
     fn run(self: &Arc<Self>) {
         let mut prev: Option<(Vec<u64>, bool)> = None;
         let mut back: This = std::ptr::null();
+        let mut cursor = Cursor::default();
         loop {
             let (chunk, wake_done) = {
                 let mut inner = held(&self.inner);
@@ -571,6 +594,9 @@ impl Recording {
                             Vec::new()
                         };
                         self.done.store(true, Release);
+                        if self.in_queue.load(Acquire) {
+                            suspend::wake();
+                        }
                         drop(inner);
                         give_back(kept);
                         if !refs.is_empty() {
@@ -590,6 +616,7 @@ impl Recording {
                         let next_chunk = inner.chunks.pop_front();
                         if next_chunk.is_none() {
                             inner.scheduled = false;
+                            inner.cursor = cursor;
                             drop(inner);
                             if wake {
                                 self.moved.notify_all();
@@ -614,6 +641,7 @@ impl Recording {
                         self.back_ptr.store(b, Release);
                     }
                     back = inner.back as This;
+                    cursor = std::mem::take(&mut inner.cursor);
                     (chunk, false)
                 }
             };
@@ -621,8 +649,20 @@ impl Recording {
                 self.moved.notify_all();
             }
             // (A global table is read under [`reading`], at each draw.)
-            let (_calls, closed) = translate(back, &chunk, &self.abandoned);
-            prev = Some((chunk, closed));
+            match translate(back, &chunk, &self.abandoned, &mut cursor, dependency) {
+                Ok(closed) => prev = Some((chunk, closed)),
+                Err(dep) => {
+                    // Keep the entire allocation: earlier calls can have views
+                    // into it, and UPLOAD consumes a Box exactly once.
+                    let mut inner = held(&self.inner);
+                    inner.chunks.push_front(chunk);
+                    inner.cursor = cursor;
+                    self.first_pause.fetch_min(dep.requested_at(), AcqRel);
+                    drop(inner);
+                    suspend::park(self, dep);
+                    return;
+                }
+            }
         }
     }
 }
@@ -686,6 +726,7 @@ fn threads() -> usize {
 
 fn start() {
     let n = threads();
+    let mut started = 0;
     for i in 0..n {
         let worker = move || {
             TRANSLATOR.set(true);
@@ -705,7 +746,12 @@ fn start() {
         };
         if let Err(e) = std::thread::Builder::new().name(format!("larp-list-{i}")).spawn(worker) {
             tracing::warn!(error = %e, "deferred lists: a thread less to translate them");
+        } else {
+            started += 1;
         }
+    }
+    if started > 0 {
+        suspend::start();
     }
     tracing::info!(threads = n, "deferred lists: list calls are written down and translated by threads of ours (LARP_DEFER_LISTS=1, or auto: as tried)");
 }
@@ -765,7 +811,7 @@ pub(crate) fn submitted_as(this: This) -> This {
 /// blocking submission to the front of [`READY`] ahead of next-frame lists,
 /// and lets the submitting thread steal & translate any queued recording in
 /// the batch before ever sleeping on a condvar.
-pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
+pub(crate) fn submitted(lists: &[This], can_defer: bool) -> Result<Vec<This>, Deferred> {
     let mut out = Vec::with_capacity(lists.len());
     let mut slots: Vec<Option<Arc<Recording>>> = Vec::with_capacity(lists.len());
     let mut pending: Vec<Arc<Recording>> = Vec::new();
@@ -779,6 +825,15 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
         front.close();
         front.submitted = true;
         if let Some(recording) = front.recording.clone() {
+            // A setup list can be named again without a reset. Its first
+            // detach must finish before this call can borrow the same back.
+            if recording.in_queue.load(Acquire) {
+                let mut inner = held(&recording.inner);
+                while recording.in_queue.load(Acquire) {
+                    inner = recording.moved.wait_timeout(inner, std::time::Duration::from_millis(1))
+                        .unwrap_or_else(|e| e.into_inner()).0;
+                }
+            }
             if !recording.done() {
                 pending.push(recording.clone());
             }
@@ -787,6 +842,7 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
         }
     }
     if !pending.is_empty() {
+        let owned = can_defer && slots.iter().all(Option::is_some);
         // Promote every queued recording in this blocking submission to the
         // front of `READY` (preserving batch order) and immediately claim one
         // for this thread if available.
@@ -821,6 +877,14 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             if pending.is_empty() {
                 break;
             }
+            if owned && pending.iter().any(|r| r.paused.load(Acquire)) {
+                let batch = Deferred(slots.into_iter().flatten().collect());
+                for rec in &batch.0 {
+                    rec.in_queue.store(true, Release);
+                }
+                suspend::register_readers(&batch);
+                return Err(batch);
+            }
             let claimed = {
                 let mut ready = held(&READY);
                 let mut found = None;
@@ -840,7 +904,7 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             // threads; wait briefly on the first one.
             let target = &pending[0];
             let inner = held(&target.inner);
-            if !target.done() {
+            if !target.done() && !(owned && target.paused.load(Acquire)) {
                 target.waiters.fetch_add(1, AcqRel);
                 let res = target.moved.wait_timeout(inner, std::time::Duration::from_millis(1));
                 target.waiters.fetch_sub(1, Release);
@@ -860,7 +924,7 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             }
         }
     }
-    final_out
+    Ok(final_out)
 }
 
 /// Before the title rewrites a global block's table (once a frame): while the
@@ -904,6 +968,7 @@ thread_local! {
     /// threads of ours, whatever [`adapt`] says), the tables it has locked,
     /// and their locks.
     static REWRITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PRIOR: std::cell::RefCell<Vec<Arc<Recording>>> = const { std::cell::RefCell::new(Vec::new()) };
     static LOCKED: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
     static HELD: std::cell::RefCell<Vec<std::sync::RwLockWriteGuard<'static, ()>>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -915,6 +980,9 @@ pub(crate) struct Rewriting(std::marker::PhantomData<*const ()>);
 
 impl Rewriting {
     fn begin() -> Self {
+        // Snapshot once, before taking any shards. New submissions can be
+        // waiting for this rewrite, so they must never join this wait set.
+        PRIOR.with_borrow_mut(suspend::snapshot_readers);
         REWRITING.set(true);
         Rewriting(std::marker::PhantomData)
     }
@@ -925,6 +993,7 @@ impl Drop for Rewriting {
         REWRITING.set(false);
         LOCKED.set(0);
         HELD.with_borrow_mut(Vec::clear);
+        PRIOR.with_borrow_mut(Vec::clear);
     }
 }
 
@@ -945,6 +1014,27 @@ pub(crate) fn table_writing(i: u32) {
     if !REWRITING.get() || LOCKED.get() >> table & 1 != 0 {
         return;
     }
+    // A yielded draw must see the old descriptors. Only a recording that
+    // binds this exact shard can prevent us overwriting it. It cannot be
+    // waiting on an earlier shard we hold: we already drained its readers.
+    PRIOR.with_borrow_mut(|readers| {
+        readers.retain(|rec| {
+            if rec.done() {
+                return false;
+            }
+            if rec.tables.get().copied().unwrap_or(u128::MAX) & (1u128 << table) == 0 {
+                return true;
+            }
+            let start = std::time::Instant::now();
+            rec.wait(true);
+            let waited_us = start.elapsed().as_micros() as u64;
+            if waited_us >= 8_000 {
+                tracing::warn!(target: "larp_gpu::frame", waited_us, table = i,
+                    "VI required output still pending at descriptor reuse");
+            }
+            false
+        });
+    });
     HELD.with_borrow_mut(|held| {
         held.extend(LOCKS[table][..lanes()].iter().map(|s| s.0.write().unwrap_or_else(|e| e.into_inner())));
     });
@@ -1116,9 +1206,12 @@ fn at_or<T>(w: &[u64], from: usize) -> *const T {
 /// A render target or depth view's record: as large as `RtvRecord` (the
 /// title's view slots are 128 bytes apart).
 const RECORD: usize = size_of::<crate::descriptor::RtvRecord>().div_ceil(8);
-fn record(handle: u64) -> [u64; RECORD] {
+fn record(front: &mut Front, handle: u64) -> [u64; RECORD] {
     let mut words = [0u64; RECORD];
     if handle != 0 {
+        if let Some(view) = crate::descriptor::rtv_record(handle).or_else(|| crate::descriptor::dsv_record(handle)) {
+            front.retain(view.resource);
+        }
         // SAFETY: a view slot the title passes (larger than a record).
         unsafe {
             std::ptr::copy_nonoverlapping(
@@ -1321,7 +1414,13 @@ extern "system" fn graphics_constants(this: This, slot: u32, count: u32, values:
 /// (`crate::tablefill::noted`, taken now: it is this thread's).
 fn bind_table(this: This, compute: bool, slot: u32, handle: u64) {
     let noted = crate::tablefill::noted(handle);
-    front(this).put(
+    let front = front(this);
+    if noted.is_none()
+        && let crate::tablefill::Described::Persistent(i) = crate::tablefill::unfilled(handle)
+    {
+        front.tables |= 1u128 << (i as usize % TABLES);
+    }
+    front.put(
         TABLE,
         &[u64::from(compute) | u64::from(noted.is_some()) << 1 | u64::from(slot) << 32, handle, noted.unwrap_or(0)],
     );
@@ -1375,9 +1474,9 @@ extern "system" fn targets(this: This, count: u32, handles: *const u64, one_rang
         // of views 128 bytes apart.
         let handle = unsafe { if one_range != 0 { *handles + 128 * i as u64 } else { *handles.add(i) } };
         present |= u64::from(handle != 0) << i;
-        records[i * RECORD..(i + 1) * RECORD].copy_from_slice(&record(handle));
+        records[i * RECORD..(i + 1) * RECORD].copy_from_slice(&record(front(this), handle));
     }
-    records[count * RECORD..(count + 1) * RECORD].copy_from_slice(&record(depth));
+    records[count * RECORD..(count + 1) * RECORD].copy_from_slice(&record(front(this), depth));
     let records = &records[..(count + 1) * RECORD];
     front(this).put_with(
         TARGETS,
@@ -1390,7 +1489,7 @@ extern "system" fn clear_rtv(this: This, handle: u64, color: *const [f32; 4], co
         return;
     }
     let count = if rects.is_null() { 0 } else { count };
-    let view = record(handle);
+    let view = record(front(this), handle);
     front(this).put_with(
         CLEAR_RTV,
         &[u64::from(count)],
@@ -1410,7 +1509,7 @@ extern "system" fn clear_dsv(
         return;
     }
     let count = if rects.is_null() { 0 } else { count };
-    let view = record(handle);
+    let view = record(front(this), handle);
     front(this).put_with(
         CLEAR_DSV,
         &[u64::from(count), u64::from(flags) | u64::from(stencil) << 32, Word::word(depth)],
@@ -1459,15 +1558,59 @@ extern "system" fn copy_texture_region_x(
 // ---------------------------------------------------------------------------
 // The calls made of the words.
 
-/// Makes the calls of a stream on `list`: how many, and whether the last
-/// one closed it. A recording let go of passes its calls over (all but
-/// its reset and close, and the upload blocks it took).
-fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) {
-    let (mut i, mut calls, mut closed) = (0, 0, false);
+#[derive(Default)]
+struct Cursor {
+    offset: usize,
+    pipeline: usize,
+    mask: Option<u64>,
+    checked: bool,
+}
+
+fn dependency(pipeline: usize, mask: Option<u64>) -> Option<crate::pipeline::RecordingDependency> {
+    let p = pipeline as This;
+    if p.is_null() || !suspend::enabled() {
+        return None;
+    }
+    if let Some(dep) = crate::pipeline::recording_dependency(p, false) {
+        return Some(dep);
+    }
+    let mask = mask?;
+    let base = crate::pipeline::peek_host_pipeline(p)?;
+    if !base.compute && crate::draw::State::needs_quad(mask, base) {
+        return crate::pipeline::recording_dependency(p, true);
+    }
+    None
+}
+
+fn uses_pipeline(op: u64) -> bool {
+    (Plain::DRAW as u64..=Plain::DISPATCH_MESH_X as u64).contains(&op) || op == Plain::EXECUTE_INDIRECT as u64
+}
+
+/// Check the exact PSO *before* the first side effect of the command.
+/// A yield keeps its instruction pointer, including across chunk boundaries.
+fn translate<D>(list: This, stream: &[u64], abandoned: &AtomicBool, cursor: &mut Cursor,
+    mut check: impl FnMut(usize, Option<u64>) -> Option<D>) -> Result<bool, D> {
+    let (mut i, mut calls, mut closed) = (cursor.offset, 0, false);
     let mut skip = abandoned.load(Acquire);
     while i < stream.len() {
         let (op, len) = (stream[i] & 0xffff, (stream[i] >> 16) as usize);
         let w = &stream[i + 1..(i + 1 + len).min(stream.len())];
+        if !skip {
+            if op == RESET || op == Plain::SET_PIPELINE as u64 {
+                cursor.pipeline = w[0] as usize;
+                cursor.mask = None;
+                cursor.checked = false;
+            } else if op == Plain::QUAD_MASK as u64 {
+                cursor.mask = Some(w[0]);
+                cursor.checked = false;
+            } else if !cursor.checked && uses_pipeline(op) {
+                if let Some(dep) = check(cursor.pipeline, cursor.mask) {
+                    cursor.offset = i;
+                    return Err(dep);
+                }
+                cursor.checked = true;
+            }
+        }
         i += 1 + len;
         calls += 1;
         if calls % 64 == 0 {
@@ -1587,7 +1730,8 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
             _ => {}
         }
     }
-    (calls, closed)
+    cursor.offset = 0;
+    Ok(closed)
 }
 
 /// The table of a list whose calls are written down: that of the others
@@ -1783,6 +1927,29 @@ mod table_lock_tests {
         drop(rewrite);
         assert!(free(6) && free(9) && !rewriting());
     }
+
+    #[test]
+    fn rewrite_only_waits_for_an_earlier_reader_of_the_same_shard() {
+        let rec = Arc::new(Recording::new(0));
+        rec.tables.set(1u128 << 23).unwrap();
+        rec.in_queue.store(true, Release);
+        let batch = Deferred(vec![rec.clone()]);
+        suspend::register_readers(&batch);
+        let _rewrite = Rewriting::begin();
+        table_writing(21);
+        assert!(!rec.done());
+        assert!(PRIOR.with_borrow(|records| records.iter().any(|r| Arc::ptr_eq(r, &rec))));
+        let reader = rec.clone();
+        let finisher = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(12));
+            reader.done.store(true, Release);
+            reader.moved.notify_all();
+        });
+        table_writing(23 + TABLES as u32);
+        assert!(rec.done());
+        assert!(!free(23));
+        finisher.join().unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -1811,6 +1978,192 @@ mod upload_tests {
         });
         list.thin.closed = true;
         list
+    }
+
+    #[test]
+    fn a_slow_recording_does_not_hold_the_submitter_until_the_compiler_finishes() {
+        use super::*;
+        use std::time::{Duration, Instant};
+        let mut list = closed_list();
+        list.object = Object::new(&NEWER_THIN_FUNCTIONS);
+        let this: This = (&*list as *const List).cast();
+        let recording = Arc::new(Recording::new(0));
+        list.thin.recording = Some(recording.clone());
+        recording.paused.store(true, Release);
+        let worker = recording.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        let compiler = std::thread::spawn(move || {
+            let returned = receive.recv_timeout(Duration::from_millis(120)).is_ok();
+            worker.done.store(true, Release);
+            worker.moved.notify_all();
+            returned
+        });
+        let start = Instant::now();
+        let result = submitted(&[this], true);
+        let elapsed = start.elapsed();
+        let _ = send.send(());
+        assert!(compiler.join().unwrap(), "the submitter waited for the compiler for {elapsed:?}");
+        let batch = result.expect_err("an incomplete list was exposed");
+        list.thin.leave();
+        assert!(recording.in_queue.load(Acquire));
+        assert!(!recording.abandoned.load(Acquire));
+        drop(batch);
+        assert!(!recording.in_queue.load(Acquire));
+    }
+
+    #[test]
+    fn a_yield_preserves_the_instruction_and_never_reconsumes_upload_memory() {
+        use super::*;
+        let list = closed_list();
+        let this: This = (&*list as *const List).cast();
+        let mut cursor = Cursor::default();
+        let abandoned = AtomicBool::new(false);
+        let upload = Box::new(Upload(vec![17; 64], 0, 64));
+        let input = [
+            UPLOAD | (1 << 16), Box::into_raw(upload) as u64,
+            Plain::QUAD_MASK as u64 | (1 << 16), 0x55,
+            Plain::DRAW as u64 | (4 << 16), 3, 1, 0, 0, CLOSE,
+        ];
+        let held = translate(this, &input, &abandoned, &mut cursor, |_, mask| {
+            assert_eq!(mask, Some(0x55));
+            Some("new six-target PSO")
+        });
+        assert_eq!(held, Err("new six-target PSO"));
+        assert_eq!(cursor.offset, 4);
+        assert_eq!(list.uploads.lock().unwrap().len(), 1);
+        let mut retries = 0;
+        let done = translate(this, &input, &abandoned, &mut cursor, |_, mask| {
+            assert_eq!(mask, Some(0x55));
+            retries += 1;
+            None::<()>
+        });
+        assert_eq!(done, Ok(true));
+        assert_eq!(retries, 1);
+        assert_eq!(list.uploads.lock().unwrap().len(), 1);
+        assert_eq!(cursor.offset, 0);
+    }
+
+    #[test]
+    fn every_draw_dispatch_and_indirect_command_can_yield_before_its_side_effects() {
+        use super::*;
+        let abandoned = AtomicBool::new(false);
+        for op in [Plain::DRAW, Plain::DRAW_INDEXED, Plain::DISPATCH, Plain::DISPATCH_X,
+            Plain::DISPATCH_MESH, Plain::DISPATCH_MESH_X, Plain::EXECUTE_INDIRECT] {
+            let mut cursor = Cursor { pipeline: 34, ..Default::default() };
+            let input = [op as u64];
+            assert_eq!(translate(std::ptr::null(), &input, &abandoned, &mut cursor, |p, _| Some(p)), Err(34));
+            assert_eq!(cursor.offset, 0);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a D3D12 adapter with enhanced barriers; run in its own process"]
+    fn deferred_gpu_submission_preserves_the_write_and_fence_after_front_release() {
+        use super::*;
+        use std::{mem::transmute, ptr::null, time::{Duration, Instant}};
+        static RESULT: AtomicU64 = AtomicU64::new(0);
+        let host = crate::host::host().expect("D3D12 adapter required");
+        println!("adapter: {}", crate::host::wait_test_support::adapter_name(host));
+        assert!(on());
+        let mut queue = null();
+        let desc = windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_QUEUE_DESC::default();
+        assert_eq!(crate::queue::create(null(), (&raw const desc).cast(), &PAGEABLE_IIDS[0], &mut queue), S_OK);
+        let mut fence = null();
+        assert_eq!(crate::fence::create(null(), 0, 0, &crate::fence::FENCE_IIDS[0], &mut fence), S_OK);
+        let table = unsafe { (*queue).table() };
+        let shift = usize::from(crate::device::newer()) * 2;
+        let execute: extern "system" fn(This, u32, *const This) = unsafe { transmute(*table.add(10)) };
+        let signal: extern "system" fn(This, This, u64) -> HRESULT = unsafe { transmute(*table.add(14 + shift)) };
+        let wait: extern "system" fn(This, This, u64) -> HRESULT = unsafe { transmute(*table.add(15 + shift)) };
+        let mut next_gate = null();
+        assert_eq!(crate::fence::create(null(), 0, 0, &crate::fence::FENCE_IIDS[0], &mut next_gate), S_OK);
+        let present: extern "system" fn(This, u32, *const crate::queue::Plane, *const u8) -> HRESULT =
+            unsafe { transmute(*table.add(30 + shift)) };
+        let mut list = closed_list();
+        list.object = Object::new(&NEWER_THIN_FUNCTIONS);
+        let (pso, finish) = crate::pipeline::deferred_tests::delayed_pipeline(false);
+        let initial_count = crate::draw::dispatched();
+        list.thin.begin(0, pso);
+        let this: This = (&*list as *const List).cast();
+        let rec = list.thin.recording.as_ref().unwrap().clone();
+        super::dispatch(this, 1, 1, 1);
+        super::write64(this, RESULT.as_ptr() as u64, 0x1234, 0, 0);
+        // A consumer registered before the producer must not run when
+        // the skipped flip drains. Its gate opens only after signal 23.
+        let (mut consumer, mut observed) = (null(), null());
+        assert_eq!(crate::queue::create(null(), (&raw const desc).cast(), &PAGEABLE_IIDS[0], &mut consumer), S_OK);
+        assert_eq!(crate::fence::create(null(), 0, 0, &crate::fence::FENCE_IIDS[0], &mut observed), S_OK);
+        assert_eq!(wait(consumer, fence, 23), S_OK);
+        assert_eq!(signal(consumer, observed, 99), S_OK);
+        let hold = Duration::from_millis(std::env::var("VI_TEST_PSO_HOLD_MS").ok()
+            .and_then(|s| s.parse::<u64>().ok()).unwrap_or(120).clamp(120, 20_000));
+        let (prompt, returned) = std::sync::mpsc::channel();
+        let gate = std::thread::spawn(move || {
+            let responsive = returned.recv_timeout(Duration::from_millis(250)).is_ok();
+            std::thread::sleep(hold);
+            finish();
+            responsive
+        });
+        let fresh = std::env::var_os("VI_TEST_PSO_FIRST_SUBMIT").is_some();
+        list.thin.close();
+        if !fresh {
+            let end = Instant::now() + Duration::from_secs(2);
+            while !rec.late.load(Acquire) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(rec.paused.load(Acquire) && rec.late.load(Acquire));
+        }
+        assert_eq!(crate::draw::dispatched(), initial_count);
+        let started = Instant::now();
+        execute(queue, 1, &this);
+        let submitted_at = started.elapsed();
+        assert_eq!(signal(queue, fence, 17), S_OK);
+        assert_eq!(present(queue, 0, null(), null()), S_OK);
+        let presented_at = started.elapsed();
+        // The next frame is allowed to enqueue work behind the recording.
+        // Its own wait must NOT be forced by cleanup of the skipped flip.
+        assert_eq!(wait(queue, next_gate, 1), S_OK);
+        assert_eq!(signal(queue, fence, 23), S_OK);
+        // This dispatch reads no persistent table. An unrelated rewrite
+        // must be allowed to begin before the shader becomes available.
+        {
+            let _rewriting = drain().unwrap();
+            table_writing(7);
+        }
+        let _ = prompt.send(());
+        let returned = started.elapsed();
+        drop(list);
+        assert!(crate::queue::translating());
+        assert!(!rec.abandoned.load(Acquire));
+        assert_eq!(crate::fence::value(fence), 0);
+        assert_eq!(RESULT.load(Acquire), 0);
+        drop(rec);
+        unsafe { super::com_release(queue) };
+        assert!(gate.join().unwrap(), "the next queue call inherited the compiler stall");
+        let end = Instant::now() + Duration::from_secs(5);
+        while crate::fence::value(fence) != 17 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(crate::fence::value(fence), 17);
+        assert!(crate::pipeline::peek_host_pipeline(pso).is_some());
+        assert_eq!(crate::draw::dispatched(), initial_count + 1);
+        unsafe { super::com_release(pso) };
+        assert_eq!(RESULT.load(Acquire), 0x1234);
+        assert!(!crate::queue::translating());
+        assert_eq!(crate::fence::value(observed), 0, "consumer ran before the producer signalled");
+        assert_eq!(crate::fence::signal(next_gate, 1), S_OK);
+        let end = Instant::now() + Duration::from_secs(5);
+        while crate::fence::value(observed) != 99 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(crate::fence::value(fence), 23);
+        assert_eq!(crate::fence::value(observed), 99);
+        unsafe { super::com_release(consumer) };
+        unsafe { super::com_release(observed) };
+        unsafe { super::com_release(next_gate) };
+        unsafe { super::com_release(fence) };
+        println!("fresh={fresh} submit + signal + skip took {returned:?} (submitted {submitted_at:?}, presented {presented_at:?}) while completion was withheld for another {hold:?}");
+        assert!(returned < Duration::from_millis(8));
     }
 
     /// A list closed (or never recorded) still gets a block, aligned and

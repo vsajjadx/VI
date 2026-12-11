@@ -65,6 +65,12 @@ pub(crate) fn handed_off() -> bool {
     HANDED_OFF.load(Ordering::Acquire)
 }
 
+#[cfg(test)]
+pub(crate) fn test_handoff() {
+    assert!(!active());
+    HANDED_OFF.store(true, Ordering::Release);
+}
+
 pub(crate) fn prepare_only() -> bool {
     matches!(MODE.get(), Some(Mode::PrepareOnly))
 }

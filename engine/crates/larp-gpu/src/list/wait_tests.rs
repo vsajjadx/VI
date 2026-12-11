@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct3D12::{
 
 use super::{
     ALLOCATOR_IIDS, LIST_FUNCTIONS, LIST_IIDS, List, NEWER_LIST_FUNCTIONS, Object, PAGEABLE_IIDS,
-    S_OK, This, Written, close, create_allocator, defer_write, new_list,
+    S_OK, This, Written, create_allocator, defer_write, new_list,
 };
 use crate::host::wait_test_support::{QueueGate, adapter_name, queue_state};
 use crate::host::{Host, host, late};
@@ -75,12 +75,15 @@ fn list(kind: u32, newer: bool) -> GuestObject {
         S_OK
     );
     // Select the guest interface independently of the global title profile.
+    // A front owns a recording rather than a host list. Keep that distinction
+    // when changing the guest ABI so both queue modes run the same assertions.
     // The test owns the only reference and restores its count below.
     unsafe {
-        (*result.cast_mut().cast::<List>()).object = Object::new(if newer {
-            &NEWER_LIST_FUNCTIONS
-        } else {
-            &LIST_FUNCTIONS
+        (*result.cast_mut().cast::<List>()).object = Object::new(match (super::thin::is_front(result), newer) {
+            (true, true) => &super::NEWER_THIN_FUNCTIONS,
+            (true, false) => &super::THIN_FUNCTIONS,
+            (false, true) => &NEWER_LIST_FUNCTIONS,
+            (false, false) => &LIST_FUNCTIONS,
         });
     }
     crate::object::add_ref(result);
@@ -89,6 +92,7 @@ fn list(kind: u32, newer: bool) -> GuestObject {
 }
 
 fn submit(queue: &GuestObject, list: &GuestObject) {
+    let close: extern "system" fn(This) -> crate::object::HRESULT = unsafe { transmute(list.slot(9)) };
     assert_eq!(close(list.0), S_OK);
     let execute: extern "system" fn(This, u32, *const This) = unsafe { transmute(queue.slot(10)) };
     execute(queue.0, 1, &list.0);

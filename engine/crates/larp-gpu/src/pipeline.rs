@@ -721,6 +721,61 @@ pub(crate) fn peek_host_pipeline<'a>(this: This) -> Option<&'a host::HostPipelin
     make::peek(&pipeline(this).host)
 }
 
+/// The exact native pipeline a suspended recording needs. The worker and
+/// the recording share its terminal result, even if the title releases it.
+pub(crate) struct RecordingDependency(Arc<make::Pending>);
+
+impl RecordingDependency {
+    pub(crate) fn requested_at(&self) -> u64 {
+        self.0.requested_at()
+    }
+
+    pub(crate) fn complete(&self) -> bool {
+        self.0.complete()
+    }
+
+    pub(crate) fn key(&self) -> &str {
+        self.0.key()
+    }
+
+    pub(crate) fn overdue(&self) -> bool {
+        self.0.overdue_at(crate::host::now_us())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod deferred_tests;
+
+/// Called for a command about to execute, never for a speculative bind.
+/// Ask for the base first, then for a required mask only if the resident
+/// base and the command's live sample mask actually call for that variant.
+pub(crate) fn recording_dependency(this: This, quad: bool) -> Option<RecordingDependency> {
+    if this.is_null() || !crate::startup::handed_off() || make::bulk_building() {
+        return None;
+    }
+    let p = pipeline(this);
+    if (!quad && p.host.complete()) || p.builder || p.shaders.is_empty() || skipped_shader(&p.shaders).is_some() {
+        return None;
+    }
+    let pending = if quad {
+        make::peek(&p.host)?;
+        if !p.host.requires_quad() {
+            return None;
+        }
+        // The base has already translated its stages. Never trigger shader
+        // replacement lookup, translation or driver creation on this thread.
+        if let Some(pixel) = p.shaders.iter().find(|shader| shader.stage == "pixel")
+            && pixel.translated.get()?.as_ref()?.replaced
+        {
+            return None;
+        }
+        p.quad.get_or_init(|| Some(make::shared(make::Pending::quad_of(&p.host)))).as_ref()?
+    } else {
+        &p.host
+    };
+    make::request_recording(pending).then(|| RecordingDependency(Arc::clone(pending)))
+}
+
 /// An applied replacement has no quad-mask program. A replacement that was
 /// refused or bypassed by the active shader options leaves the original
 /// program eligible, and ordinary translation failures are still errors.

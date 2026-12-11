@@ -2919,6 +2919,7 @@ static THIN_FUNCTIONS: Table<160> = Table(thin::table(false));
 static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
 
 mod thin;
+pub(crate) use thin::{Deferred, wake_parked, wake_submission};
 
 /// Whether list calls are written down and translated by threads of ours
 /// (`LARP_DEFER_LISTS=1`/`auto`).
@@ -2934,8 +2935,8 @@ pub(crate) fn thin_frame(now: std::time::Instant) {
 
 /// The lists to run for a submission of the title's `lists`: with calls
 /// written down, the lists of ours they were translated into (waited for).
-pub(crate) fn thin_submitted(lists: &[This]) -> Vec<This> {
-    thin::submitted(lists)
+pub(crate) fn thin_submitted(lists: &[This], can_defer: bool) -> Result<Vec<This>, Deferred> {
+    thin::submitted(lists, can_defer)
 }
 
 /// Before the title rewrites a global block's table (the caller lets one

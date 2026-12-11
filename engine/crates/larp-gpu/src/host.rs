@@ -1650,7 +1650,11 @@ fn create() -> windows::core::Result<Host> {
     crate::aftermath::enable();
     // And NVIDIA's driver applies this program's profile to the process,
     // which has the shader heap setting from here on.
-    crate::nvprofile::apply();
+    // Test executables must not add transient file names to a driver's
+    // persistent application profile.
+    if !cfg!(test) {
+        crate::nvprofile::apply();
+    }
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
         // The debug layer under its switch, in every build: a fault that
@@ -4665,8 +4669,8 @@ enum Late {
     /// bytes, and the value of the flight's host queue fence from which the
     /// card has run everything before the write ([`Sent`]'s `writes`).
     Write(usize, crate::queue::Written, usize, u64),
-    /// A fence (its address) signalled behind the flights before it.
-    Signal(usize, u64),
+    /// Keep the fence alive after its queue and the guest let go of it.
+    Signal(crate::fence::FenceRef, u64),
 }
 
 struct Line {
@@ -5794,7 +5798,7 @@ pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
     if line.line.is_empty() && !line.settling {
         return false;
     }
-    line.line.push(Late::Signal(fence, value));
+    line.line.push(Late::Signal(crate::fence::FenceRef::retain(fence as crate::object::This), value));
     LATE_STATS[14].fetch_add(1, Ordering::Relaxed);
     drop(line);
     // A signal alone (behind a settle under way) has no flight to wake
@@ -9285,7 +9289,7 @@ impl Host {
                     landed.push((flight.lists, flight.order));
                 }
                 Late::Write(at, what, bytes, _) => what.write(at as *mut u8, bytes),
-                Late::Signal(fence, value) => crate::fence::set(fence as crate::object::This, value),
+                Late::Signal(fence, value) => crate::fence::set(fence.as_this(), value),
             }
         }
         if last > 0 {

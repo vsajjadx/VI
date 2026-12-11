@@ -150,6 +150,27 @@ impl Pending {
         &self.key
     }
 
+    pub(super) fn complete(&self) -> bool {
+        self.made.get().is_some()
+    }
+
+    pub(super) fn requires_quad(&self) -> bool {
+        self.lasting() || quad_variant_waits()
+    }
+
+    fn recording_ask(&self, frame: u64, now: u64) {
+        self.gameplay_requested_us.fetch_min(now, Ordering::Relaxed);
+        first_ask(self, frame);
+    }
+
+    pub(super) fn requested_at(&self) -> u64 {
+        self.gameplay_requested_us.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn overdue_at(&self, now: u64) -> bool {
+        !self.complete() && remaining_for_job(self.gameplay_requested_us.load(Ordering::Relaxed), now).is_zero()
+    }
+
     fn register_worker<'a>(&'a self, worker: &'a Arc<worker_cpu::WorkerThread>) -> WorkerRegistration<'a> {
         self.preparing.lock().unwrap_or_else(|e| e.into_inner()).priority.started(worker);
         WorkerRegistration { pipeline: self, worker }
@@ -515,6 +536,7 @@ impl Drop for DoneWaiter {
 }
 
 fn notify_done() {
+    crate::list::wake_parked();
     if DONE_WAITERS.load(Ordering::SeqCst) != 0 {
         let (lock, done) = &DONE;
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -539,6 +561,26 @@ pub(crate) fn peek(p: &Arc<Pending>) -> Option<&HostPipeline> {
     p.made.get().and_then(Option::as_ref)
 }
 
+/// Promote a real command and recover any completed anticipation while
+/// holding the queue lock. The recorder yields instead of helping compile
+/// or waiting on DONE. Workers learn the elapsed time at completion.
+pub(super) fn request_recording(p: &Arc<Pending>) -> bool {
+    if p.complete() || !workers() {
+        return false;
+    }
+    p.recording_ask(crate::frame::current(), crate::host::now_us());
+    if !start_in_background(p, REQUESTED) || p.complete() {
+        return false;
+    }
+    if crate::frame::world_ready() {
+        let mut preparing = p.preparing.lock().unwrap_or_else(|e| e.into_inner());
+        if !p.complete() {
+            preparing.priority.request();
+        }
+    }
+    !p.complete()
+}
+
 /// The host pipeline, queued on first use. A proven optional world draw can
 /// give up its current use once the gameplay budget elapses.
 pub(crate) fn ready(p: &Arc<Pending>, optional: impl FnOnce() -> bool) -> Option<&HostPipeline> {
@@ -552,7 +594,7 @@ pub(crate) fn ready(p: &Arc<Pending>, optional: impl FnOnce() -> bool) -> Option
     first_ask(p, frame);
     let playing = crate::startup::handed_off();
     let has_quad_fallback = p.base.is_some() && !p.lasting() && !quad_variant_waits();
-    if playing && has_quad_fallback && start_in_background(p, REQUESTED) {
+    if playing && has_quad_fallback && start_in_background(p, FALLBACK_QUAD) {
         // The draw already has the base PSO. Use it now while the worker
         // loads or compiles the masked variant, even without a watchdog.
         return peek(p);
@@ -1917,6 +1959,8 @@ const NOT_QUEUED: u8 = 0;
 const QUEUED: u8 = 1;
 /// Bound by a command list and likely to be used in that list soon.
 const ANTICIPATED: u8 = 2;
+/// A resident base can draw while this variant uses speculative capacity.
+const FALLBACK_QUAD: u8 = ANTICIPATED;
 /// A draw or dispatch asks for it now ([`ready`]): ahead of the queued.
 const REQUESTED: u8 = 3;
 const MAKING: u8 = 4;
@@ -1963,6 +2007,8 @@ struct Queue {
     /// Compute pipelines, made ahead of the graphics variants: the slowest
     /// to make start with every worker free, not as the last few.
     compute_queued: VecDeque<Arc<Pending>>,
+    /// Compute PSOs stay resident. Bound even completed predictions until used.
+    compute_predictions: Vec<Arc<Pending>>,
     queued: VecDeque<Arc<Pending>>,
     anticipated: VecDeque<Arc<Pending>>,
     completed: CompletedAnticipation<HostPipeline>,
@@ -1977,6 +2023,7 @@ impl Queue {
     const fn new() -> Self {
         Self {
             compute_queued: VecDeque::new(),
+            compute_predictions: Vec::new(),
             queued: VecDeque::new(),
             anticipated: VecDeque::new(),
             completed: CompletedAnticipation::new(),
@@ -2000,16 +2047,28 @@ impl Queue {
         self.push(p, ANTICIPATED)
     }
 
-    /// Let a new graphics PSO become resident before its first bind.
+    /// Let a new PSO become resident before its first bind.
     /// Actual binds and demands still go ahead of these predictions.
     fn anticipate_creation(&mut self, p: &Arc<Pending>) -> Option<bool> {
-        if self.queued.len() >= MAX_ANTICIPATED || p.computes()
-            || p.made.get().is_some() || p.requested_for_use()
+        if p.made.get().is_some() || p.requested_for_use()
             || p.queue_state.load(Ordering::Relaxed) != NOT_QUEUED
         {
             return None;
         }
-        p.anticipated.store(true, Ordering::Relaxed);
+        if p.computes() {
+            if self.compute_predictions.len() >= MAX_ANTICIPATED {
+                self.compute_predictions.retain(|job| !job.requested_for_use() && !matches!(job.made.get(), Some(None)));
+                if self.compute_predictions.len() >= MAX_ANTICIPATED {
+                    return None;
+                }
+            }
+            self.compute_predictions.push(Arc::clone(p));
+        } else {
+            if self.queued.len() >= MAX_ANTICIPATED {
+                return None;
+            }
+            p.anticipated.store(true, Ordering::Relaxed);
+        }
         self.push(p, QUEUED)
     }
 
@@ -2100,7 +2159,7 @@ pub(crate) fn anticipate(p: &Arc<Pending>) {
 }
 
 fn anticipate_creation(p: &Arc<Pending>) -> bool {
-    if p.computes() || p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() || !workers() {
+    if p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() || !workers() {
         return false;
     }
     let change = {
@@ -2110,7 +2169,7 @@ fn anticipate_creation(p: &Arc<Pending>) -> bool {
         change
     };
     if change.is_some() {
-        tracing::debug!(key = %p.key, "Vi queues a graphics PSO at its first title creation");
+        tracing::debug!(key = %p.key, compute = p.computes(), "Vi queues a PSO at its first title creation");
     }
     change.is_some()
 }
@@ -2149,7 +2208,7 @@ fn start_in_background(p: &Arc<Pending>, priority: u8) -> bool {
     }
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if p.anticipated.load(Ordering::Relaxed)
-        && (priority == REQUESTED || p.retain_for_prefetch.load(Ordering::Relaxed))
+        && (priority == REQUESTED || p.requested_for_use())
         && let Some(pipeline) = queue.completed.take(p)
     {
         p.keep_for_draw(pipeline);
@@ -2282,6 +2341,63 @@ fn next(worker: usize, steady: usize, background_slots: usize) -> Option<(Arc<Pe
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn new_compute_creation_can_start_early_without_taking_demand_capacity() {
+        let shader = super::super::shader("compute", b"test: new compute creation");
+        let mut queue = Queue::new();
+        let jobs: Vec<_> = (0..=MAX_ANTICIPATED)
+            .map(|_| Arc::new(Pending::new(vec![shader.clone()], None)))
+            .collect();
+        for job in &jobs[..MAX_ANTICIPATED] {
+            assert_eq!(queue.anticipate_creation(job), Some(true));
+        }
+        assert_eq!(queue.anticipate_creation(&jobs[MAX_ANTICIPATED]), None);
+        assert!(queue.pop(false).is_none());
+        assert_eq!(queue.push(&jobs[1], REQUESTED), Some(false));
+        assert!(Arc::ptr_eq(&queue.pop(false).unwrap(), &jobs[1]));
+        assert!(Arc::ptr_eq(&queue.pop(true).unwrap(), &jobs[0]));
+        // Compute PSOs stay resident. Draining the queue must not allow an
+        // unbounded number of never-used predictions into memory.
+        assert_eq!(queue.anticipate_creation(&jobs[MAX_ANTICIPATED]), None);
+        first_ask(&jobs[1], 42);
+        assert_eq!(queue.anticipate_creation(&jobs[MAX_ANTICIPATED]), Some(true));
+    }
+
+    #[test]
+    fn recording_dependency_keeps_first_deadline_and_treats_failure_as_terminal() {
+        let p = Arc::new(Pending::new(Vec::new(), None));
+        let mut queue = Queue::new();
+        assert_eq!(queue.anticipate_creation(&p), Some(true));
+        p.recording_ask(40, 100_000);
+        assert_eq!(queue.push(&p, REQUESTED), Some(false));
+        assert!(Arc::ptr_eq(&queue.pop(false).unwrap(), &p));
+        let dependency = super::super::RecordingDependency(p.clone());
+        p.recording_ask(41, 106_000);
+        assert_eq!(p.asked.load(Ordering::Relaxed), 40);
+        assert_eq!(dependency.key(), p.key());
+        assert!(!dependency.complete());
+        assert!(!p.overdue_at(107_999));
+        assert!(p.overdue_at(108_000));
+        assert_eq!(queue.push(&p, REQUESTED), None);
+        assert!(queue.pop(true).is_none());
+        assert!(p.made.set(None).is_ok());
+        assert!(dependency.complete());
+        assert!(!dependency.overdue());
+        assert!(!request_recording(&p));
+    }
+
+    #[test]
+    fn quad_with_base_fallback_leaves_the_reserved_slot_free() {
+        let base = Arc::new(Pending::new(Vec::new(), None));
+        let quad = Arc::new(Pending::quad_of(&base));
+        let mut queue = Queue::new();
+        assert_eq!(queue.push(&quad, FALLBACK_QUAD), Some(true));
+        assert!(queue.pop(false).is_none());
+        assert_eq!(queue.push(&base, REQUESTED), Some(true));
+        assert!(Arc::ptr_eq(&queue.pop(false).unwrap(), &base));
+        assert!(Arc::ptr_eq(&queue.pop(true).unwrap(), &quad));
+    }
 
     #[test]
     fn new_graphics_pipeline_can_start_at_creation_without_a_learned_key() {
@@ -2763,7 +2879,7 @@ fn workers() -> bool {
                     sync_worker_priority(crate::startup::active() || bulk_building(), &mut current_bulk);
                     loop {
                         let asked = Instant::now();
-                        let Some((p, permit)) = next(i, steady, background.slots) else {
+                        let Some((p, permit)) = next(i, steady, background.slots.min(steady)) else {
                             WORKERS.fetch_sub(1, Ordering::Relaxed);
                             return;
                         };
