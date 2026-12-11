@@ -811,6 +811,12 @@ pub fn prepare() -> Result<String, String> {
         negate_jitter,
         rr_available,
     });
+    // The title has not started yet and the NGX device is ready. Make the
+    // persistent tile pipeline here, before any DLSS command list can wait
+    // on a driver compile. Size-dependent textures stay with the dispatch.
+    if asked_upscaler() == DLSS {
+        crate::sharpen::light_tiles::prewarm(&host.device);
+    }
     Ok(format!(
         "NGX core {core}, model folder {}, preset {}, RR {}, parameter maps with {}{}",
         model.as_deref().unwrap_or("none (the program's own)"),
@@ -1610,7 +1616,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         // The colour's host copy once, for the upscaler and Ray Reconstruction both.
         let color_res = input_resource(list, title_color).cloned();
         let depth_res = input_resource(list, title_depth).cloned();
-        let found = (color_res.as_ref().map(Interface::as_raw), depth_res.as_ref().map(Interface::as_raw), input(list, vectors), output(list, out));
+        let motion_res = input_resource(list, title_vectors).cloned();
+        let found = (color_res.as_ref().map(Interface::as_raw), depth_res.as_ref().map(Interface::as_raw),
+            motion_res.as_ref().map(Interface::as_raw), output(list, out));
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
             SKIPPED.fetch_add(1, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);
@@ -1642,7 +1650,12 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         // Keep the original colour for guide extraction. The corrected input
         // is private to this upscaler dispatch and never feeds title history.
         let reconstructed = color_res.as_ref().zip(depth_res.as_ref()).and_then(|(c, z)| {
-            crate::sharpen::light_tiles::record(list, state, c, z, render, depth_inverted)
+            let frame = crate::sharpen::light_tiles::Frame {
+                render, inverted: depth_inverted, motion: motion_res.as_ref()?, scale,
+                exposure: pre_exposure, dispatch,
+                reset: reset || ctx.flags & (FFX_DISPLAY_RESOLUTION_MV | FFX_MV_JITTERED) != 0,
+            };
+            crate::sharpen::light_tiles::record(list, state, c, z, frame)
         });
         let color = reconstructed.as_ref().map_or(color, Interface::as_raw);
         let sharpen_src = crate::sharpen::prepare_dlss_target(out, hdr);

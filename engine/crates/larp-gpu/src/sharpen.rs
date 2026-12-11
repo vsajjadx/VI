@@ -309,12 +309,12 @@ unsafe impl Sync for Pass {}
 
 fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
     static PASS: OnceLock<Option<Pass>> = OnceLock::new();
-    PASS.get_or_init(|| Pass::new(device, 1).map_err(|e| give_up(format!("its heap or root signature ({e})"))).ok())
+    PASS.get_or_init(|| Pass::new(device, 1, 1, CONSTANTS).map_err(|e| give_up(format!("its heap or root signature ({e})"))).ok())
         .as_ref()
 }
 
 impl Pass {
-    fn new(device: &ID3D12Device, inputs: u32) -> windows::core::Result<Pass> {
+    fn new(device: &ID3D12Device, inputs: u32, outputs: u32, constants: u32) -> windows::core::Result<Pass> {
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         let range = |kind, at, count| D3D12_DESCRIPTOR_RANGE {
             RangeType: kind,
@@ -323,9 +323,9 @@ impl Pass {
             RegisterSpace: 0,
             OffsetInDescriptorsFromTableStart: at,
         };
-        let ranges = [range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, inputs), range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, inputs, 1)];
+        let ranges = [range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, inputs), range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, inputs, outputs)];
         let params = [
-            crate::host::root_param_constants(0, CONSTANTS),
+            crate::host::root_param_constants(0, constants),
             D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
                 Anonymous: D3D12_ROOT_PARAMETER_0 {
@@ -354,7 +354,7 @@ impl Pass {
             let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes)?;
             let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: kind,
-                NumDescriptors: (VIEWS / 2) * (inputs + 1),
+                NumDescriptors: (VIEWS / 2) * (inputs + outputs),
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 NodeMask: 0,
             })?;

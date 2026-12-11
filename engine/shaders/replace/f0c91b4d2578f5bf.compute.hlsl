@@ -194,7 +194,7 @@ uint coverage_hash(uint2 p, uint salt)
     return v;
 }
 
-float coverage_rank(uint2 pix, uint salt)
+float coverage_rank(uint2 pix, uint salt, uint frame)
 {
     uint rank = 0u;
     [unroll]
@@ -205,6 +205,10 @@ float coverage_rank(uint2 pix, uint salt)
         uint flip = coverage_hash(cell >> 1u, salt + level) >> 30u;
         rank = (rank << 2u) | (digit ^ flip);
     }
+    // A fixed rank bakes the reflection mask into sunlit metal. Rotate
+    // the strata, not the hash: each pixel visits every octile in eight
+    // phases and each tile keeps one sample per rank in every frame.
+    rank ^= reversebits(frame) >> 26u;
     uint sub = coverage_hash(pix, salt + 3u) >> 24u;
     return ((float)(rank * 256u + sub) + 0.5f) * (1.0f / 16384.0f);
 }
@@ -247,7 +251,7 @@ bool eval_rt_stochastic(
 {
     float4 cb256 = asfloat(cb5504.Load4(min(cb5504Base + 256u, RAW_MAX_OFFSET)));
     float ign = stableCoverage
-        ? coverage_rank(uint2(pCenter), 0x68bc21ebu)
+        ? coverage_rank(uint2(pCenter), 0x68bc21ebu, frameIdx5504)
         : eval_ign(pCenter, (float)((frameIdx5504 & 7u) + 4u));
     float ndv = dot(V, specN);
     float2 sc = gbufBit3 ? rtCurve.xy : rtCurve.zw;
