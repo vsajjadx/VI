@@ -118,7 +118,7 @@ internal sealed partial class ViLauncher : Form
     private readonly Panel inputPage = new Panel{Dock=DockStyle.Fill,AutoScroll=true,Visible=false};
     private readonly Panel mappingPage = new Panel{Dock=DockStyle.Fill};
     private readonly Dictionary<string,Panel> qualityGroups = new Dictionary<string,Panel>();
-    private readonly ComboBox quality = Choice(new Option("Optimized (VI)","optimized"),new Option("Low","low"),new Option("Medium","medium"),new Option("High","high"),new Option("Ultra (experimental)","ultra"),new Option("Custom","custom"));
+    private readonly ComboBox quality = Choice(new Option("Optimized (VI)","optimized"),new Option("Low","low"),new Option("Medium","medium"),new Option("High","high"),new Option("Ultra (VI)","vi-ultra"),new Option("Ultra (experimental)","ultra"),new Option("Custom","custom"));
     private readonly Dictionary<Control,ChoiceRow> listRows = new Dictionary<Control,ChoiceRow>();
     private bool updatingQuality;
     private Label fgUnavailable;
@@ -1236,7 +1236,7 @@ internal sealed partial class ViLauncher : Form
         var top=Grid(1);top.Padding=new Padding(18,6,18,0);top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         var list=SettingsList();
         var category=Choice(ViQuality.Groups.Select(group=>new Option(group,group)).ToArray());
-        ListRow(list,0,"Quality preset",quality,"Optimized applies VI's tuned settings. Editing any preset setting selects Custom.");
+        ListRow(list,0,"Quality preset",quality,"Ultra (VI) uses High local shadows and half-resolution lens flares. Other Ultra settings stay unchanged.");
         ListRow(list,1,"Category",category,"Choose which part of the graphics preset to edit.");
         top.Controls.Add(list,0,0);
         foreach(string group in ViQuality.Groups){

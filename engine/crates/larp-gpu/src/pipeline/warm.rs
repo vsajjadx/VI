@@ -22,6 +22,7 @@ struct Profile {
 static PROFILE: OnceLock<Profile> = OnceLock::new();
 static HINT_SCOPE: OnceLock<blake3::Hash> = OnceLock::new();
 struct Verified {
+    local: super::required::Scores,
     receipt: Receipt,
     catalog: PrefetchCatalog,
 }
@@ -44,6 +45,18 @@ struct Bounds {
     created_by: u128,
 }
 
+fn peer_scope(title: &blake3::Hash, console: &str) -> Option<blake3::Hash> {
+    use crate::console::Console;
+    (console == Console::SeriesX.name()).then(|| {
+        blake3::Hasher::new().update(title.as_bytes()).update(Console::SeriesS.name().as_bytes()).finalize()
+    })
+}
+
+fn hint_name(version: u32, scope: &blake3::Hash, driver: &str) -> String {
+    let key = blake3::Hasher::new().update(scope.as_bytes()).update(driver.as_bytes()).finalize();
+    format!("vi-required-v{version}-{}.txt", &key.to_hex()[..24])
+}
+
 pub(super) fn arm(title_hash: &str, console: &str, settings: &Path) {
     if !crate::host::on_wine() && !crate::pix::capturing()
         && let Ok(title) = blake3::Hash::from_hex(title_hash)
@@ -56,12 +69,16 @@ pub(super) fn arm(title_hash: &str, console: &str, settings: &Path) {
     if !reuse_allowed() {
         return;
     }
+    let peer = blake3::Hash::from_hex(title_hash).ok().and_then(|title| peer_scope(&title, console));
     let Ok(worker) = std::thread::Builder::new().name("vi-cache-proof".into()).spawn(move || {
         let receipt = verify(profile)?;
-        let wanted = prefetch_paths_for_driver(&receipt.driver)
-            .map_or_else(Default::default, |(path, previous)| super::required::catalog_scores(&path, previous.as_deref()));
-        let catalog = super::created::prime_disk(&wanted)?;
-        Ok(Verified { receipt, catalog })
+        let (local, candidates, room) = prefetch_paths_for_driver(&receipt.driver)
+            .map_or_else(Default::default, |(path, previous)| {
+                let hints = peer.map(|scope| path.with_file_name(hint_name(2, &scope, &receipt.driver)));
+                super::required::warm_scores(&path, previous.as_deref(), hints.as_deref())
+            });
+        let catalog = super::created::prime_disk(&local, &candidates, room)?;
+        Ok(Verified { receipt, catalog, local })
     }) else { return };
     *CHECK.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
 }
@@ -83,8 +100,7 @@ pub(super) fn prefetch_paths() -> Option<(PathBuf, Option<PathBuf>)> {
 fn prefetch_paths_for_driver(driver: &str) -> Option<(PathBuf, Option<PathBuf>)> {
     let dir = super::blobs::dir()?;
     let filename = |version, scope: &blake3::Hash| {
-        let key = blake3::Hasher::new().update(scope.as_bytes()).update(driver.as_bytes()).finalize();
-        dir.join(format!("vi-required-v{version}-{}.txt", &key.to_hex()[..24]))
+        dir.join(hint_name(version, scope, driver))
     };
     // Hints only select exact recipes already in this title's catalog. The
     // separate receipt still binds the full renderer package and settings.
@@ -96,16 +112,21 @@ pub(super) fn take_prefetch_catalog() -> Option<PrefetchCatalog> {
 }
 
 /// Called once at the first title pipeline creation, when its device exists.
-pub(super) fn select(scores: &super::required::Scores) -> bool {
+pub(super) fn select(scores: &mut super::required::Scores) -> bool {
     let Some(worker) = CHECK.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };
     let result = worker.join().unwrap_or_else(|_| Err("cache validation thread failed".into()));
     match result {
-        Ok(Verified { catalog, .. }) if &catalog.exact != scores => {
+        Ok(Verified { local, .. }) if local != *scores => {
             println!("VI_PRESTART_WARM reused=0 reason=learned-scores-changed");
             tracing::info!("Vi warm startup uses full preparation because learned PSO scores changed during validation");
             false
         }
-        Ok(Verified { receipt, catalog }) if driver().as_deref() == Some(receipt.driver.as_str()) => {
+        Ok(Verified { receipt, catalog, .. }) if driver().as_deref() == Some(receipt.driver.as_str()) => {
+            if catalog.exact.len() > scores.len() {
+                tracing::info!(local = scores.len(), extra = catalog.exact.len() - scores.len(),
+                    "VI extended warm hints with same-title Series S history");
+                scores.clone_from(&catalog.exact);
+            }
             *PREFETCH_CATALOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(catalog);
             ACTIVE.store(true, Ordering::Release);
             println!("VI_PRESTART_WARM reused=1 verified={}", receipt.ready);
@@ -433,6 +454,20 @@ fn hex_name(path: &Path, len: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hint_scope_only_borrows_on_x_for_same_title_and_driver() {
+        use crate::console::Console;
+        let title = blake3::hash(b"one");
+        let sibling = peer_scope(&title, Console::SeriesX.name()).unwrap();
+        assert_eq!(peer_scope(&title, Console::SeriesS.name()), None);
+        assert_eq!(peer_scope(&title, "unknown"), None);
+        assert_ne!(peer_scope(&blake3::hash(b"two"), Console::SeriesX.name()), Some(sibling));
+        assert_ne!(hint_name(2, &sibling, "a"), hint_name(2, &sibling, "b"));
+        let expected = blake3::Hasher::new().update(title.as_bytes()).update(b"Xbox Series S").finalize();
+        let k = blake3::Hasher::new().update(expected.as_bytes()).update(b"a").finalize();
+        assert_eq!(hint_name(2, &sibling, "a"), format!("vi-required-v2-{}.txt", &k.to_hex()[..24]));
+    }
 
     fn test_profile(ini: &str, env: &[(&str, &str)]) -> Profile {
         fingerprint(blake3::hash(b"package"), blake3::hash(b"title"), "series-x", ini,

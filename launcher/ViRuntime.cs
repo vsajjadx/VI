@@ -220,7 +220,7 @@ internal static class ViQuality {
         internal readonly string[] Tiers;
         internal Row(string key,string group,string selected,params string[] tiers){Key=key;Group=group;Selected=selected;Tiers=tiers;}
     }
-    internal static readonly string[] Names={"optimized","low","medium","high","ultra"};
+    internal static readonly string[] Names={"optimized","low","medium","high","ultra","vi-ultra"};
     internal static readonly Row[] Rows={
         new Row("VI_TEXTURE_DETAIL","Textures & streaming","full","2 levels down","1 level down","full","full"),
         new Row("VI_NATIVE_lighting_quality","Lighting & reflections","low","low","medium","high","ultra"),
@@ -298,6 +298,11 @@ internal static class ViQuality {
         new Row("VI_NATIVE_vrs_enabled","Water & effects","on","on","on","off","off"),
     };
     internal static string Value(Row row,string preset){
+        // Preserve the Ultra table. Only two rows use their High values.
+        if (preset == "vi-ultra") {
+            preset = row.Key == "VI_NATIVE_local_shadow_quality" ||
+                     row.Key == "VI_NATIVE_lens_flares_screen_res_div_exponent" ? "high" : "ultra";
+        }
         int n=Array.IndexOf(Names,preset);
         if(n<0)throw new ArgumentException("Unknown graphics quality preset.");
         return n==0?row.Selected:row.Tiers[n-1];

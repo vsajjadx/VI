@@ -1447,10 +1447,12 @@ fn listed() {
         super::manifest::load();
     }
     let scores = if crate::startup::active() {
-        let scores = super::warm::prefetch_paths().map_or_else(Default::default, |(path, previous)| {
+        let mut scores = super::warm::prefetch_paths().map_or_else(Default::default, |(path, previous)| {
             super::required::begin(path, previous.as_deref())
         });
-        if super::warm::select(&scores) {
+        let warm = super::warm::select(&mut scores);
+        super::required::select_prefetch(&scores);
+        if warm {
             let (queued, variants) = queue_warm_hints(&scores);
             println!("VI_PRESTART_BEGIN recipes={queued} variants={variants} unique={}", queued + variants);
             LISTED_QUEUED.store(true, Ordering::Release);

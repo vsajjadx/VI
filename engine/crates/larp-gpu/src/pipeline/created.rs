@@ -445,7 +445,33 @@ fn select_warm_recipes(
     (keys, recipes)
 }
 
-pub(super) fn prime_disk(wanted: &Scores) -> Result<PrefetchCatalog, String> {
+// Apply the budget after validating keys. Only exact, otherwise unselected
+// graphics recipes can use the spare slots. Never expand peer mesh families.
+fn select_with_peer(
+    records: Vec<Listed>,
+    local: &Scores,
+    peer: &Scores,
+    room: usize,
+    mesh: &MeshHints,
+    retained: &BTreeSet<String>,
+) -> (HashSet<String>, HashMap<String, Listed>, Scores) {
+    if room == 0 || peer.is_empty() {
+        let (keys, recipes) = select_warm_recipes(records, local, mesh, retained);
+        return (keys, recipes, local.clone());
+    }
+    let mut candidates = peer.clone();
+    candidates.extend(local.clone());
+    let (keys, mut recipes) = select_warm_recipes(records, &candidates, mesh, retained);
+    let mesh_keys: HashSet<_> = mesh.all_keys().map(String::as_str).collect();
+    candidates.retain(|key, _| !local.contains_key(key)
+        && !mesh_keys.contains(key.as_str()) && !retained.contains(key)
+        && recipes.get(key).is_some_and(|record| !record.is_compute()));
+    let wanted = required::supplement(local, &candidates, room);
+    recipes.retain(|key, _| !candidates.contains_key(key) || wanted.contains_key(key));
+    (keys, recipes, wanted)
+}
+
+pub(super) fn prime_disk(local: &Scores, peer: &Scores, room: usize) -> Result<PrefetchCatalog, String> {
     let dir = super::blobs::dir().ok_or("no local pipeline store")?;
     let lengths = || -> Result<(u64, u64), String> {
         let len = |file| std::fs::metadata(dir.join(file)).map(|m| m.len()).map_err(|e| e.to_string());
@@ -456,11 +482,11 @@ pub(super) fn prime_disk(wanted: &Scores) -> Result<PrefetchCatalog, String> {
     if lengths()? != (whole, shaders_whole) {
         return Err("pipeline catalogs changed while checking the prepared cache".into());
     }
-    let mesh = mesh_hints(&records, wanted);
+    let mesh = mesh_hints(&records, local);
     let weathering = tiled_weathering_keys(&records, &shaders);
     let effects = resident_effect_keys(&records, &shaders);
     let retained = quads.retained.union(&weathering).chain(&effects).cloned().collect();
-    let (keys, recipes) = select_warm_recipes(records, wanted, &mesh, &retained);
+    let (keys, recipes, wanted) = select_with_peer(records, local, peer, room, &mesh, &retained);
     let needed: HashSet<_> = recipes.values()
         .flat_map(|record| record.shaders.iter().map(|(_, hash)| hash.as_str()))
         .collect();
@@ -480,7 +506,7 @@ pub(super) fn prime_disk(wanted: &Scores) -> Result<PrefetchCatalog, String> {
         quads: quads.all,
     };
     DISK.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(disk);
-    Ok(PrefetchCatalog { recipes, containers, exact: wanted.clone(), mesh, quad_bases: quads.retained, weathering, effects })
+    Ok(PrefetchCatalog { recipes, containers, exact: wanted, mesh, quad_bases: quads.retained, weathering, effects })
 }
 
 pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
@@ -997,6 +1023,37 @@ mod tests {
         assert!(!record.is_compute());
         record.shaders.clear();
         assert!(!record.is_compute());
+    }
+
+    #[test]
+    fn only_a_valid_nonresident_peer_recipe_may_consume_the_last_hint_slot() {
+        let compute = Listed { shaders: vec![("compute", format!("{:016x}", 4))], state: None };
+        let key = |n| mesh_pass(n, false).key();
+        let scores = Scores::from([(key(1), 8)]);
+        let peer = Scores::from([(key(1), 999), (key(2), 801), (key(3), 702), (compute.key(), 603),
+            (key(5), 504), (key(6), 405), (key(7), 306)]);
+        let mesh = MeshHints { srgb_d16: vec![key(2)], ..Default::default() };
+        let retained = BTreeSet::from([key(3)]);
+        let mut records: Vec<_> = [1, 2, 3, 6, 7].into_iter().map(|n| mesh_pass(n, false)).collect();
+        records.push(compute);
+        let (all, selected, exact) = select_with_peer(records, &scores, &peer, 1, &mesh, &retained);
+        assert_eq!(exact, Scores::from([(key(1), 8), (key(6), 405)]));
+        assert_eq!(selected.len(), 5);
+        assert_eq!(all.len(), 6);
+        assert!(!selected.contains_key(&key(7)) && !all.contains(&key(5)));
+    }
+
+    #[test]
+    fn no_room_preserves_local_selection_and_never_promotes_peer_families() {
+        let own = mesh_pass(1, false).key();
+        let sibling = mesh_pass(2, false).key();
+        let scores = Scores::from([(own.clone(), 42)]);
+        let peer = Scores::from([(sibling.clone(), 24_000)]);
+        let records = vec![mesh_pass(1, false), mesh_pass(2, false)];
+        let (_, selected, exact) = select_with_peer(records, &scores, &peer, 0,
+            &MeshHints::default(), &BTreeSet::new());
+        assert_eq!(exact, scores);
+        assert!(selected.contains_key(&own) && !selected.contains_key(&sibling));
     }
 
     #[test]

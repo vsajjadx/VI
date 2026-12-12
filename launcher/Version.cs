@@ -1,4 +1,4 @@
-[assembly: System.Reflection.AssemblyVersion("1.2.7.2")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.7.2")]
+[assembly: System.Reflection.AssemblyVersion("1.2.7.5")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.7.5")]
 [assembly: System.Reflection.AssemblyProduct("VI")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.2.7.2")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.2.7.5")]

@@ -1,22 +1,20 @@
-# VI v1.2.7.4 — Native FSR pacing, reflections and the FPS strip
+# VI v1.2.7.5 — Ultra (VI) and Series X pipeline preparation
 
-**[Download the full Windows x64 NVIDIA package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.4/VI-v1.2.7.4-Windows-NVIDIA-OFFLINE-FULL.zip)**
+**[Download the full Windows x64 NVIDIA package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.5/VI-v1.2.7.5-Windows-NVIDIA-OFFLINE-FULL.zip)**
 
 ## Current VI
 
-- Show engine FPS, output FPS, frame time and frame generation in a narrow strip at the top center. This leaves the upper right available for the game HUD.
-- Fix tile bounds in high and ultra reflection history at native resolution. Adapted from Nerr 5.1 via GIMZZY.
-- Reuse original texture bytes for eligible CPU reads and coordinate concurrent upload allocations. Scope and provenance are recorded in SOURCE-IDENTITY.json.
-- Keep native FSR history when consecutive slow frames remain close to the pacing estimate, with valid camera, motion and depth inputs. Explicit resets and discontinuities still interrupt interpolation. Lemon is unchanged.
-- Experimental scoped DXR build barriers and compact tile pools remain off by default.
+- Open **VI-Settings → Quality → Quality preset → Ultra (VI)**. This optional preset keeps Ultra settings except for **Local shadow quality** at High and **Lens flare resolution shift** at 1. These can soften local shadows and lens flares. Ray-traced shadows, reflections, water, texture detail and volumetric lighting keep their Ultra values.
+- Set Series X, 1080p output, DLSS Quality and frame generation Off separately to match the test. The preset leaves those controls and existing profiles alone until you choose and save it.
+- A repeat launch on Series X can use spare pipeline slots for prior Series S hints from the same title and driver. Only matching local recipes in the verified catalog qualify. VI preserves local history and dedicated groups and excludes duplicates. The first launch after upgrading can still need full preparation.
 
-This release contains the tested **1.2.7.3-fps.4** engine, the unchanged **1.2.7.2** launcher and the alternate **1.2.3.1** GTX runtime. The package needs your own game files. The optional trainer is distributed separately.
+## Measurements and limits
 
-## Test results
+On an RTX 3080, two 100-second city movement samples with identical graphics settings recorded **29.88 raw FPS** on v1.2.7.4 and **30.16 raw FPS** on this engine. Intervals above 50 ms fell from 23 to 1. The longest interval was 52.48 ms and the lowest five-second average was 26.4 FPS on the new engine. One incomplete frame was held back in the 20 seconds before movement. Each sample combined 40 and 60 seconds of movement, excluding capture time between sections. Traffic and camera views varied. Other routes, hardware and cache histories can differ.
 
-Two 40-second movement runs on an RTX 3080 with Series X Ultra, 1080p output and DLAA produced **15.25 FPS with generation off** and **27.25 output FPS with FSR 2×**. In the latter run the engine averaged 13.71 FPS over complete internal sampling windows. The longest output intervals were 116.25 ms and 75.95 ms respectively. The routes differed with camera and traffic. These results do not establish an increase in raw FPS. Hitches remain possible.
+The new engine was measured with the prior launcher. Both rebuilt launcher entry points reproduced the measured settings file exactly. GPU and shader suites passed 580 tests with 28 skipped. Seven additional checks passed, including two hardware submission tests. No new GTX gameplay test was performed. See runtime-verification.json.
 
-The default GPU and shader suites passed 575 tests and skipped 28. Seven additional checks passed, including two hardware submission runs. See runtime-verification.json. No new GTX gameplay test was performed.
+The distribution and launcher are **1.2.7.5**. The tested engine retains its build ID **1.2.7.4-raw30.6**. The alternate GTX engine remains **1.2.3.1**.
 
 ## Installation
 
@@ -33,11 +31,13 @@ Open **VI-Settings.exe → Trainer** in Current VI. To use the optional single-p
 
 ## فارسی
 
-در نسخهٔ ۱٫۲٫۷٫۴ شمارندهٔ فریم به شکل نواری باریک در بالای تصویر قرار می‌گیرد. مرزهای بازتاب برای کاهش خطوط آبی اصلاح شده و خواندن بافت و زمان‌بندی FSR تغییر کرده‌اند. تغییرات آزمایشی حافظه و همگام‌سازی رهگیری پرتو به‌صورت پیش‌فرض خاموش‌اند.
+در بخش **Quality** از فهرست **Quality preset** گزینهٔ **Ultra (VI)** را انتخاب و ذخیره کنید. این گزینه کیفیت سایهٔ محلی را روی High و ضریب تقسیم وضوح افکت لنز را روی ۱ می‌گذارد. ممکن است سایهٔ چراغ‌ها و افکت لنز کمی نرم‌تر شوند. نور حجمی، بازتاب‌ها و سایه‌های رهگیری پرتو روی Ultra می‌مانند. برای تکرار شرایط آزمون، پروفایل Series X، خروجی 1080p و DLSS Quality را جداگانه انتخاب و فریم‌جنریشن را خاموش کنید.
 
-روی RTX 3080 با کیفیت Series X Ultra و خروجی 1080p و DLAA، در تست حرکت با تولید فریم خاموش ۱۵٫۲۵ فریم خام و در اجرای جداگانه با FSR دوبرابر ۲۷٫۲۵ فریم خروجی ثبت شد. افزایش پایدار FPS خام تأیید نشده است. هنگام حرکت هنوز امکان مکث وجود دارد.
+در اجرای مجدد، موتور می‌تواند برای انتخاب پایپ‌لاین‌های معتبر از سابقهٔ Series S همان بازی و درایور استفاده کند. در اولین اجرا پس از به‌روزرسانی، آماده‌سازی کامل ممکن است زمان ببرد.
 
-فایل کامل ویندوز را از لینک بالای صفحه بگیرید. قبل از به‌روزرسانی از ذخیره‌ها و تنظیمات خود پشتیبان بگیرید و راهنمای INSTALL-fa.md را بخوانید. شمارهٔ لانچر همچنان ۱٫۲٫۷٫۲ است. فایل بازی و خود ترینر در بسته قرار ندارند.
+در آزمون ۱۰۰ ثانیه‌ای حرکت در شهر روی RTX 3080، با تنظیمات تصویری یکسان میانگین فریم خام از ۲۹٫۸۸ به ۳۰٫۱۶ رسید. تعداد فاصله‌های بالای ۵۰ میلی‌ثانیه از ۲۳ به یک مورد کاهش یافت. کمترین میانگین پنج‌ثانیه‌ای ۲۶٫۴ فریم بود و یک فریم ناقص پیش از شروع حرکت نمایش داده نشد. ترافیک و زاویهٔ دوربین در دو اجرا تفاوت داشتند. این اعداد تضمین ۳۰ فریم ثابت نیستند.
+
+قبل از به‌روزرسانی از ذخیره‌ها و تنظیمات خود پشتیبان بگیرید. بستهٔ کامل را در پوشهٔ تازه استخراج کنید و راهنمای INSTALL-fa.md را بخوانید. فایل‌های بازی و خود ترینر در بسته قرار ندارند.
 
 ## ترینر اختیاری Menyoo
 

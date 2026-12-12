@@ -129,11 +129,33 @@ pub(super) fn catalog_scores(path: &Path, previous: Option<&Path>) -> Scores {
     read_with_previous(path, previous).0.selected()
 }
 
+// Fill unused recent slots for this launch only. A hint can only select a
+// recipe from the independently validated catalog. It never grants residency
+// to an unvalidated binary or changes either profile's learned scores.
+pub(super) fn supplement(local: &Scores, peer: &Scores, room: usize) -> Scores {
+    let mut wanted = local.clone();
+    for key in ranked(peer).into_iter().filter(|k| !local.contains_key(*k)).take(room) {
+        wanted.insert(key.to_owned(), peer[key]);
+    }
+    wanted
+}
+
+pub(super) fn warm_scores(path: &Path, previous: Option<&Path>, peer: Option<&Path>) -> (Scores, Scores, usize) {
+    let learned = read_with_previous(path, previous).0;
+    let local = learned.selected();
+    let room = RECENT_LIMIT.saturating_sub(learned.recent.len());
+    let hints = peer.filter(|_| room > 0).map_or_else(Scores::new, |p| catalog_scores(p, None));
+    (local, hints, room)
+}
+
+pub(super) fn select_prefetch(scores: &Scores) {
+    let _ = PREFETCH.set(scores.keys().cloned().collect());
+}
+
 /// Start learning and select the prior exact-key hints for this startup.
 pub(super) fn begin(path: PathBuf, previous: Option<&Path>) -> Scores {
     let (learned, migrated) = read_with_previous(&path, previous);
     let scores = learned.selected();
-    let _ = PREFETCH.set(scores.keys().cloned().collect());
     *LEARNED.lock().unwrap_or_else(|e| e.into_inner()) = Some(learned);
     if migrated {
         DIRTY.store(true, Ordering::Release);
@@ -331,6 +353,44 @@ fn write_hints(path: &Path, text: String) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supplemental_hints_preserve_local_costs_capacity_and_order() {
+        let local = Scores::from([("a".into(), 9)]);
+        let peer = Scores::from([("a".into(), 900), ("b".into(), 8), ("c".into(), 8), ("d".into(), 20)]);
+        assert_eq!(supplement(&local, &peer, 0), local);
+        assert_eq!(supplement(&local, &peer, 2), Scores::from([("a".into(), 9), ("b".into(), 8), ("d".into(), 20)]));
+        assert_eq!(local.len(), 1);
+    }
+
+    #[test]
+    fn warm_peer_is_read_only_bounded_and_never_promoted_to_a_local_score() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("vi-warm-peer-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let path = base.join("local.txt");
+        let peer = base.join("peer.txt");
+        let own = format!("{:032x}", 10);
+        let other = format!("{:032x}", 20);
+        let local = Scores::from([(own.clone(), 9)]);
+        let original = format!("{own} 9\n");
+        let hints = format!("{own} 200\n{other} 12\ninvalid 600\n{:032x} 7\n", 21);
+        std::fs::write(&path, &original).unwrap();
+        assert_eq!(warm_scores(&path, None, Some(&peer)), (local.clone(), Scores::new(), RECENT_LIMIT));
+        std::fs::write(&peer, &hints).unwrap();
+        assert_eq!(warm_scores(&path, None, None), (local.clone(), Scores::new(), RECENT_LIMIT));
+        let (seen, other_scores, room) = warm_scores(&path, None, Some(&peer));
+        let selected = supplement(&seen, &other_scores, room);
+        assert_eq!(seen, local);
+        assert_eq!(selected, Scores::from([(own, 9), (other, 12)]));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&peer).unwrap(), hints);
+        std::fs::write(&peer, "0".repeat(64 * LIMIT + 1)).unwrap();
+        assert_eq!(warm_scores(&path, None, Some(&peer)), (local, Scores::new(), RECENT_LIMIT));
+        std::fs::remove_file(peer).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(base).unwrap();
+    }
 
     #[test]
     fn learning_keeps_only_exact_slow_keys_and_displaces_the_cheapest() {
