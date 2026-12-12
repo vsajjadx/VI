@@ -342,6 +342,35 @@ pub(crate) fn tight_budget() -> bool {
     }
 }
 
+/// Use finer placement for Series X data on a constrained host. This changes
+/// physical packing only. The title still requests the same textures and LODs.
+pub(crate) fn compact_world() -> bool {
+    // Extra mapping work did not consistently reduce residency or frame time
+    // in the Series X Ultra city route. Keep the existing FSR policy unless
+    // this specific packing experiment is requested for a new comparison.
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| tuning_requested("LARP_COMPACT_WORLD"));
+    *ENABLED && crate::console::current() == crate::console::Console::SeriesX && tight_budget()
+}
+
+pub(crate) fn tuning_requested(name: &str) -> bool {
+    explicit_opt_in(std::env::var(name).ok().as_deref())
+}
+
+fn explicit_opt_in(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim(), "1" | "on" | "true"))
+}
+
+#[test]
+fn experimental_gpu_policies_need_an_explicit_request() {
+    for unset in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("auto")] {
+        assert!(!explicit_opt_in(unset));
+    }
+    for on in ["1", "on", "true", " 1 "] {
+        assert!(explicit_opt_in(Some(on)));
+    }
+}
+
 /// The budget under which the alias pool's host copies share memory
 /// ([`share_pool`]): as a Series S, with a host copy each, the layer held
 /// 9.4 to 9.7 GB on the card. (The system's budget is under the card's

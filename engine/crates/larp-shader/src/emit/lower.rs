@@ -3360,6 +3360,11 @@ impl<'a> Lower<'a> {
         if let StageIo::Cs(cs) = x.native.io {
             s.threads = Some(cs.threads);
             s.lds_dwords = cs.lds_bytes() / 4;
+            // VI local test, adapted 2026-12-12 from Nerr 5.1 via GIMZZY (GPL-3.0-or-later).
+            // https://git.gtahub.st/gimzzy/GimzzyLarp/commit/b74581c0b50b27f2adec5b06fb99a91fc9b0b96b
+            if let Some(bytes) = super::by_hash::reflection_history_lds(&x.native.code) {
+                s.lds_dwords = s.lds_dwords.max(bytes / 4);
+            }
             // by hash: the LDS the program's own arrays take, short of what the console allocates
             let own_barriers = super::by_hash::current_lowering().own_barriers;
             if let Some(own) = own_barriers {

@@ -3278,10 +3278,22 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
     }
     let Some(ready) = made() else { return };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
+        let mut scope = BuildScope::new(scoped_builds());
         for (copy, at, len) in &copies {
             copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
+            // Includes every title scratch (title_scratch records the same Shadow),
+            // and GPU-written geometry and instance sources. An alias-pool buffer
+            // can have other resource identities, so never scope its ordering.
+            if scope.enabled() {
+                let alias = copy.owned() && crate::regions::pool_range_of(*at as usize).is_some();
+                if alias {
+                    scope.global();
+                } else if copy.host_shape().1.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 != 0 {
+                    scope.add(&copy.buffer);
+                }
+            }
         }
-        let passes = record_jobs(ready, l, jobs, rehydrate);
+        let passes = record_jobs(ready, l, jobs, rehydrate, scope);
         if passes {
             // Our passes set the compute root signature and pipeline.
             state.host_compute_lost();
@@ -3369,7 +3381,13 @@ mod indexed_table_tests {
 }
 
 /// [`record`] on the host list `l`; whether a pass of ours ran.
-fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool) -> bool {
+fn record_jobs(
+    ready: &Ready,
+    l: &HostList,
+    mut jobs: Vec<Job>,
+    rehydrate: bool,
+    mut scope: BuildScope,
+) -> bool {
     let _zone = larp_tracy::zone!("ray tracing: host structure builds recorded");
     let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else { return false };
     place_transforms(l, &mut jobs);
@@ -3388,13 +3406,20 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let mut passes = false;
     let mut written: Vec<ID3D12Resource> = Vec::new();
     let mut instances_prepared = InstanceBatch::default();
+    // Geometry writes position copies. The instance pass writes both this
+    // same pool and the counters, even if the build is subsequently refused.
+    scope.add(&ready.copies._pool);
+    if scope.enabled() && jobs.iter().any(|j| j.instances.is_some()) {
+        scope.add(&ready.counts);
+    }
     if decoded > 0
         && let Some(out) = buffer(decoded, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing decoded inputs")
     {
         // The decoders can read title shader writes, just like the builds.
         // SAFETY: an open list and a live buffer.
         let base = unsafe {
-            l.list.ResourceBarrier(&[uav_barrier()]);
+            // The output is fresh. Its UAV -> SRV transition is below.
+            l.list.ResourceBarrier(&scope.barriers());
             out.GetGPUVirtualAddress()
         };
         let mut at = 0u64;
@@ -3503,7 +3528,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             l.list.SetComputeRootUnorderedAccessView(6, array_gpu);
             match synchronize {
                 InstanceWait::None => {}
-                InstanceWait::PriorWork => l.list.ResourceBarrier(&[uav_barrier()]),
+                InstanceWait::PriorWork => l.list.ResourceBarrier(&scope.barriers()),
                 InstanceWait::SameArray => l.list.ResourceBarrier(&[pool_uav_barrier(&ready.copies._pool)]),
             }
             l.list.Dispatch(job.count.div_ceil(64), 1, 1);
@@ -3524,7 +3549,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             l.keep(w);
         }
     }
-    // The builds.
+    // The builds. Preparation has ordered the input buffers, but not
+    // necessarily the AS resources that we discover during placement.
+    let preparation = scope.preparation(passes);
     let mut descs = Vec::new();
     // Each build's scratch: the title's (a host address) or a range of the layer's buffer (an
     // offset in it, for a rehydrate).
@@ -3659,6 +3686,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 info.ResultDataMaxSizeInBytes
             };
             build_memory.push((scratch, need, size));
+            scope.add(&resource);
             l.keep(&resource);
             let span = job.span.as_ref().map(|s| s.0.clone());
             keep_span(l, &span);
@@ -3672,6 +3700,13 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             });
             if let Some(h) = &holds {
                 keep_holds(l, h);
+                // A TLAS may consume any BLAS in this captured snapshot.
+                for buffer in &h.buffers {
+                    if !scope.enabled() {
+                        break;
+                    }
+                    scope.add(buffer);
+                }
             }
             if let Some(r) = &ranges {
                 l.hold(Box::new(r.clone()));
@@ -3805,8 +3840,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if descs.is_empty() {
         // A prepared instance array can still be visible to later title work.
         if !instances_prepared.arrays.is_empty() {
-            // SAFETY: an open list.
-            unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
+            // SAFETY: an open list with held resources.
+            unsafe { l.list.ResourceBarrier(&scope.barriers()) };
         }
         return passes;
     }
@@ -3823,7 +3858,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
             if !instances_prepared.arrays.is_empty() {
                 // SAFETY: an open list with instance array writes to finish.
-                unsafe { l.list.ResourceBarrier(&[uav_barrier()]) };
+                unsafe { l.list.ResourceBarrier(&scope.barriers()) };
             }
             return passes;
         };
@@ -3831,12 +3866,13 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     };
     // SAFETY: a live buffer.
     let base = scratch.as_ref().map_or(0, |s| unsafe { s.GetGPUVirtualAddress() });
-    // If a preparation pass started this batch, it already ordered prior
-    // title work. The output transitions above order the decoded build inputs.
-    let mut before = Vec::new();
-    if !passes {
-        before.push(uav_barrier());
+    if let Some(buffer) = &scratch {
+        scope.add(buffer);
     }
+    // A global preparation barrier already included every AS. Scoped
+    // preparation must also order the newly discovered build destinations.
+    let mut barriers = scope.barriers();
+    let mut before = preparation.before_build(&barriers);
     if let Some(p) = &post {
         before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
     }
@@ -3872,7 +3908,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     scratch_size,
                 )
             }) {
-                l4.ResourceBarrier(&[uav_barrier()]);
+                l4.ResourceBarrier(&barriers);
             }
             let info = slot.map(|s| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
                 DestBuffer: post_gpu + 8 * u64::from(s),
@@ -3880,11 +3916,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             });
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
-        let mut after = vec![uav_barrier()];
         if let Some(p) = &post {
-            after.push(transition(&p.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
+            barriers.push(transition(&p.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
         }
-        l4.ResourceBarrier(&after);
+        l4.ResourceBarrier(&barriers);
     }
     for (dest, resource, gpu, span, holds) in &tops {
         shown_built(l, *dest, resource, *gpu, span, holds);
@@ -3951,7 +3986,9 @@ impl BuildBatch {
         };
         let barrier = self.top.is_some_and(|old| old != top)
             || overlaps(&self.results, dest, dest_end)
-            || overlaps(&self.scratch, scratch, scratch_end);
+            || overlaps(&self.scratch, scratch, scratch_end)
+            || overlaps(&self.scratch, dest, dest_end)
+            || overlaps(&self.results, scratch, scratch_end);
         if barrier {
             self.results.clear();
             self.scratch.clear();
@@ -4300,6 +4337,179 @@ fn count_instances(described: &[[u32; 16]], table: &[u64], offsets: &[u32]) {
     }
 }
 
+// Based on Vodka v0.6.3 scoped AS barriers. VI also tracks input UAVs,
+// pool writes and actual title scratch resources rather than GPU addresses.
+fn scoped_builds() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        // apply_vi_environment forwards VI_RT_SCOPED_BARRIERS before startup.
+        // Per-resource barriers can cost more on drivers which already
+        // coalesce global UAV waits. Retain the proven default until measured.
+        let enabled = crate::cardmem::tuning_requested("LARP_RT_SCOPED_BARRIERS");
+        tracing::info!(enabled, "VI ray tracing scoped build barriers");
+        enabled
+    })
+}
+
+type BuildBarriers = smallvec::SmallVec<[D3D12_RESOURCE_BARRIER; 8]>;
+const MAX_SCOPED_UAVS: usize = 32;
+
+// Keep actual resources alive until the barrier calls. Most batches share
+// one AS block. Bound the linear search and fall back for wide batches.
+struct BuildScope<T = ID3D12Resource>(Option<smallvec::SmallVec<[(usize, T); 8]>>);
+
+// Capture the ordering actually emitted by preparation. Discovering more
+// AS or scratch resources later may change the scope but cannot change it retroactively.
+struct BuildPreparation {
+    globally_ordered: bool,
+}
+
+impl BuildPreparation {
+    fn before_build(self, barriers: &BuildBarriers) -> BuildBarriers {
+        if self.globally_ordered { BuildBarriers::new() } else { barriers.clone() }
+    }
+}
+
+impl<T> BuildScope<T> {
+    fn preparation(&self, passes: bool) -> BuildPreparation {
+        BuildPreparation { globally_ordered: passes && !self.enabled() }
+    }
+
+    fn barriers_with(&self, scoped: impl Fn(&T) -> D3D12_RESOURCE_BARRIER) -> BuildBarriers {
+        match &self.0 {
+            Some(items) if !items.is_empty() => items.iter().map(|(_, r)| scoped(r)).collect(),
+            _ => smallvec::smallvec![uav_barrier()],
+        }
+    }
+
+    fn new(enabled: bool) -> Self {
+        Self(enabled.then(smallvec::SmallVec::new))
+    }
+
+    fn enabled(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn global(&mut self) {
+        self.0 = None;
+    }
+
+    fn track(&mut self, id: usize, hold: impl FnOnce() -> T) {
+        let Some(items) = &mut self.0 else { return };
+        if items.iter().any(|(key, _)| *key == id) {
+            return;
+        }
+        if items.len() >= MAX_SCOPED_UAVS || id == 0 {
+            self.global();
+            return;
+        }
+        items.push((id, hold()));
+    }
+}
+
+impl BuildScope {
+    fn add(&mut self, resource: &ID3D12Resource) {
+        self.track(resource.as_raw() as usize, || resource.clone());
+    }
+
+    fn barriers(&self) -> BuildBarriers {
+        self.barriers_with(pool_uav_barrier)
+    }
+}
+
+#[cfg(test)]
+mod scoped_build_tests {
+    use super::{BuildBatch, BuildScope, MAX_SCOPED_UAVS, uav_barrier};
+
+    #[test]
+    fn scoped_preparation_then_late_overflow_requires_one_global_barrier() {
+        let mut scope = BuildScope::new(true);
+        scope.track(1, || "pool");
+        let preparation = scope.preparation(true);
+        scope.track(2, || "destination");
+        for id in 3..=MAX_SCOPED_UAVS {
+            scope.track(id, || "BLAS");
+        }
+        assert!(scope.enabled());
+        scope.track(MAX_SCOPED_UAVS + 1, || "scratch");
+        let barriers = scope.barriers_with(|_| panic!("partial ordering after overflow"));
+        let before = preparation.before_build(&barriers);
+        assert_eq!(before.len(), 1);
+        // SAFETY: barriers_with only emitted a global UAV here.
+        assert!(unsafe { before[0].Anonymous.UAV.pResource.is_none() });
+    }
+
+    #[test]
+    fn global_preparation_avoids_a_duplicate_before_build() {
+        let mut scope = BuildScope::new(true);
+        scope.global();
+        let preparation = scope.preparation(true);
+        scope.track(2, || "destination");
+        let barriers = scope.barriers_with(|_| panic!("global fallback must persist"));
+        assert_eq!(barriers.len(), 1);
+        assert!(preparation.before_build(&barriers).is_empty());
+    }
+
+    #[test]
+    fn no_preparation_always_orders_as_and_scratch() {
+        for enabled in [false, true] {
+            let mut scope = BuildScope::new(enabled);
+            let preparation = scope.preparation(false);
+            scope.track(2, || "destination");
+            scope.track(3, || "scratch");
+            // Stand in for scoped members with one entry per distinct resource.
+            let barriers = scope.barriers_with(|_| uav_barrier());
+            assert_eq!(preparation.before_build(&barriers).len(), if enabled { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn disabled_or_unknown_scope_keeps_one_global_barrier() {
+        for enabled in [false, true] {
+            let scope = BuildScope::new(enabled);
+            let barriers = scope.barriers();
+            assert_eq!(barriers.len(), 1);
+            // SAFETY: barriers() only returns UAV entries.
+            assert!(unsafe { barriers[0].Anonymous.UAV.pResource.is_none() });
+        }
+    }
+
+    #[test]
+    fn shared_block_is_held_once_and_alias_fallback_is_sticky() {
+        let mut scope = BuildScope::new(true);
+        scope.track(7, || "AS");
+        scope.track(7, || panic!("duplicate hold"));
+        scope.track(9, || "scratch");
+        assert_eq!(scope.0.as_deref().unwrap(), &[(7, "AS"), (9, "scratch")]);
+        scope.global();
+        scope.track(11, || panic!("alias fallback must cover the whole batch"));
+        assert!(!scope.enabled());
+    }
+
+    #[test]
+    fn unknown_or_excess_resources_revert_the_whole_batch() {
+        let mut scope = BuildScope::new(true);
+        for id in 1..=MAX_SCOPED_UAVS {
+            scope.track(id, || ());
+        }
+        assert!(scope.enabled());
+        scope.track(MAX_SCOPED_UAVS + 1, || ());
+        assert!(!scope.enabled());
+        let mut unknown = BuildScope::new(true);
+        unknown.track(0, || ());
+        assert!(!unknown.enabled());
+    }
+
+    #[test]
+    fn overlapping_result_and_scratch_order_both_directions() {
+        for (dest, scratch) in [(0x8080, 0x9000), (0x9000, 0x1080)] {
+            let mut batch = BuildBatch::default();
+            assert!(!batch.push(false, 0x1000, 0x100, 0x8000, 0x100));
+            assert!(batch.push(false, dest, 0x100, scratch, 0x100));
+        }
+    }
+}
+
 fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
     D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
@@ -4314,7 +4524,7 @@ fn pool_uav_barrier(pool: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
     D3D12_RESOURCE_BARRIER {
         Anonymous: D3D12_RESOURCE_BARRIER_0 {
             UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
-                // SAFETY: the barrier borrows the live pool for its call.
+                // SAFETY: the barrier borrows the held resource for its call.
                 pResource: std::mem::ManuallyDrop::new(unsafe { std::mem::transmute_copy(pool) }),
             }),
         },

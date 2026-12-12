@@ -9,6 +9,7 @@ static VI_FG_SIGNATURE_READ:AtomicU64=AtomicU64::new(0);
 static VI_FG_SIGNATURE_LATE:AtomicU64=AtomicU64::new(0);
 static VI_FG_CUT:AtomicU64=AtomicU64::new(0);
 static VI_FG_RESET:AtomicU64=AtomicU64::new(0);
+static VI_FSR_STEADY: AtomicU64 = AtomicU64::new(0);
 static VI_FG_FAILED:AtomicU64=AtomicU64::new(0);
 static VI_FG_PACED_REAL:AtomicU64=AtomicU64::new(0);
 static VI_FG_LATE_REAL:AtomicU64=AtomicU64::new(0);
@@ -26,7 +27,7 @@ fn vi_fg_report(generator: Generator){
     tracing::info!(backend=generator.name(),seconds=elapsed.as_secs_f32(),title=n(&VI_FG_TITLE),
         extra_present_ok=n(&VI_FG_EXTRA_PRESENT),signatures_read=n(&VI_FG_SIGNATURE_READ),
         signatures_not_ready=n(&VI_FG_SIGNATURE_LATE),scene_cuts=n(&VI_FG_CUT),
-        resets=n(&VI_FG_RESET),failed=n(&VI_FG_FAILED),
+        resets=n(&VI_FG_RESET),failed=n(&VI_FG_FAILED),steady_native_pairs=n(&VI_FSR_STEADY),
         paced_real=n(&VI_FG_PACED_REAL),late_real=n(&VI_FG_LATE_REAL),
         max_pacer_late_us=n(&VI_FG_MAX_PACER_LATE_US),
         late_interpolation_skipped=n(&VI_FG_LATE_INTERPOLATION),
@@ -34,6 +35,40 @@ fn vi_fg_report(generator: Generator){
 }
 fn vi_fg_reset_needed(discontinuous:bool,has_feature:bool,frame_ms:f32,previous_cut:bool)->bool{
     discontinuous||!has_feature||!crate::vi_fg::interval_valid(frame_ms)||previous_cut
+}
+
+// Native FSR has the game's motion vectors, depth, camera and reset bit.
+// In a sustained heavy scene, 79/81 ms is a regular pair, not a cut.
+// The pacer just averaged the prior interval and this step with equal weight.
+// A 4 ms deviation from that mean limits the change from the prior estimate
+// to 8 ms. Never extend interpolation after a rejected step or a lost input.
+fn steady_native_pair(
+    native_continuous: bool, history_valid: bool, step_ms: f32, paced_ms: f32,
+) -> bool {
+    native_continuous && history_valid && step_ms > 80.0 && step_ms <= 90.0
+        && (step_ms - paced_ms).abs() <= 4.0
+}
+
+#[test]
+fn native_fsr_accepts_consistent_low_rates_only() {
+    for (previous, step) in [(79u64, 81u64), (82, 85), (84, 90), (73, 81)] {
+        let mut interval = Duration::from_millis(previous);
+        assert!(update_pacing_interval(&mut interval, &mut None, Duration::from_millis(step)));
+        let paced = interval.as_micros() as f32 / 1000.0;
+        assert!(steady_native_pair(true, true, step as f32, paced));
+    }
+    for (ms, paced) in [(80.0, 80.0), (81.0, 76.9), (89.0, 73.0), (90.1, 90.0),
+        (100.0, 100.0), (f32::NAN, 85.0), (85.0, f32::INFINITY)] {
+        assert!(!steady_native_pair(true, true, ms, paced));
+    }
+}
+
+#[test]
+fn native_pair_never_overrides_resets_or_screen_space_history() {
+    for (native, valid) in [(false, true), (true, false), (false, false)] {
+        assert!(!steady_native_pair(native, valid, 82.0, 81.0));
+    }
+    assert!(vi_fg_reset_needed(false, true, 82.0, false));
 }
 #[cfg(test)]
 #[test]
@@ -163,8 +198,16 @@ pub(super) fn present(
             None => { VI_FG_SIGNATURE_LATE.fetch_add(1, Relaxed); }
         }
     }
-    let reset = vi_fg_reset_needed(p.anew, previous.is_some(), frame_ms, previous_cut)
-        || native.is_some_and(|(input, _, _)| input.reset);
+    let steady = steady_native_pair(
+        native.is_some_and(|(input, _, _)| !input.reset),
+        previous.is_some() && !p.anew && !previous_cut && p.rejected_step.is_none(),
+        frame_ms, p.interval.as_secs_f32() * 1000.0,
+    );
+    if steady {
+        VI_FSR_STEADY.fetch_add(1, Relaxed);
+    }
+    let reset = native.is_some_and(|(input, _, _)| input.reset)
+        || (!steady && vi_fg_reset_needed(p.anew, previous.is_some(), frame_ms, previous_cut));
     let feature = if let Some(previous) = previous {
         previous
     } else {
@@ -372,6 +415,7 @@ fn write_lemon_capture(fence: ID3D12Fence, value: u64, capture: Arc<crate::lemon
 
 pub(super) fn generated_presented() {
     VI_FG_EXTRA_PRESENT.fetch_add(1, Relaxed);
+    crate::overlay::perf::generated_presented();
 }
 
 pub(super) fn late_interpolation_skipped() {

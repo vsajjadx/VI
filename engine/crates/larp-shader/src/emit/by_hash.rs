@@ -58,13 +58,35 @@ const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
 
 const S_NOP: u32 = 0xBF80_0000;
 
+// VI local test, adapted 2026-12-12 from Nerr 5.1 via GIMZZY (GPL-3.0-or-later).
+// https://git.gtahub.st/gimzzy/GimzzyLarp/commit/b74581c0b50b27f2adec5b06fb99a91fc9b0b96b
+// None for unrelated programs. Refuse even a length/FNV collision on these two rules.
+fn reflection_history_match(code: &[u8], fnv: u64) -> Option<bool> {
+    let digest: [u8; 32] = match (code.len(), fnv) {
+        (8512, 0x425f4f8eab8c7578) => [0xd3, 0xf2, 0xe8, 0x60, 0x50, 0xdc, 0xfe, 0x23, 0x1d, 0x53, 0xd3, 0x72, 0xbe, 0x38, 0xad, 0x82, 0x8d, 0x34, 0xa4, 0x33, 0x79, 0x23, 0xdf, 0xc0, 0xff, 0x57, 0x14, 0x7a, 0x20, 0xd7, 0x72, 0x9a],
+        (9728, 0x4a913b36d8c4f41d) => [0x22, 0x3d, 0xdf, 0x20, 0x42, 0xc9, 0x86, 0x74, 0xf6, 0x23, 0xac, 0x08, 0xcc, 0xe2, 0x20, 0x57, 0x49, 0xdc, 0xdc, 0xb7, 0xeb, 0xf8, 0xfc, 0x21, 0x7d, 0x3e, 0x23, 0x02, 0xcd, 0xe9, 0x4d, 0x51],
+        _ => return None,
+    };
+    Some(*blake3::hash(code).as_bytes() == digest)
+}
+
+// The counter and 192 records occupy 3076 bytes, rounded up to 3584.
+pub(super) fn reflection_history_lds(code: &[u8]) -> Option<u32> {
+    if !matches!(code.len(), 8512 | 9728) {
+        return None;
+    }
+    (reflection_history_match(code, code_key(code)) == Some(true)).then_some(3584)
+}
+
+
 /// The rules of [`CODE`] for a program's GFX10 code as stored, on this host, in the table's
 /// order: a program may have several, each a stretch of its own.
 pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     let (len, fnv) = (code.len(), code_key(code));
+    let permitted = reflection_history_match(code, fnv) != Some(false);
     CODE.iter()
         .filter(|r| r.every_host || super::host_uses_wave32())
-        .filter(move |r| r.len == len && r.fnv == fnv)
+        .filter(move |r| permitted && r.len == len && r.fnv == fnv)
 }
 
 /// `code` (a program's GFX10 code as stored) with what [`CODE`] replaces in that program on
@@ -521,6 +543,11 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.bool(*every_host);
         any = true;
     }
+    if let Some(bytes) = program.as_ref().and_then(|p| reflection_history_lds(&p.code)) {
+        f.u64(11);
+        f.u32(bytes);
+        any = true;
+    }
     // [`TABLE`], by the code's key
     let r = rules(&c);
     if r != Rules::default() {
@@ -749,6 +776,50 @@ mod tiled_shadow_tests {
                   0x191ecaed66eea3b1] {
             assert_eq!(super::rule_of(h), None, "{h:016x}");
             assert!(stripped_gone_of(h), "missing guarded form: {h:016x}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod reflection_history_tests {
+    use super::*;
+
+    #[test]
+    fn history_replacements_are_disjoint_and_refuse_key_collisions() {
+        for (len, fnv, expected) in [(8512, 0x425f_4f8e_ab8c_7578, 16), (9728, 0x4a91_3b36_d8c4_f41d, 29)] {
+            let code = vec![0u8; len];
+            assert_eq!(reflection_history_match(&code, fnv), Some(false));
+            assert_eq!(reflection_history_lds(&code), None);
+            let mut last = 0;
+            let mut count = 0;
+            for r in CODE.iter().filter(|r| r.len == len && r.fnv == fnv) {
+                assert!(r.every_host && last <= r.from && r.from < r.to && r.to <= len);
+                assert_eq!(r.from % 4, 0);
+                assert_eq!(r.to - r.from, 4 * r.words.len());
+                last = r.to;
+                count += 1;
+            }
+            assert_eq!(count, expected);
+        }
+        assert_eq!(reflection_history_match(&[0; 24], 0), None);
+    }
+
+    #[test]
+    fn history_samples_stay_in_their_own_arrays_at_both_resolutions() {
+        for scale in [1, 2] {
+            for y in 0..8 {
+                for x in 0..8 {
+                    for dy in 0..5 {
+                        for dx in 0..5 {
+                            // Coordinates already include the two-pixel border at the origin.
+                            let index = (x / scale + dx) * 16 + y / scale + dy;
+                            assert!(index < 3 * 64);
+                            assert!(4 + (index + 1) * 12 <= 2308);
+                            assert!(2308 + (index + 1) * 4 <= 3584);
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Panels of text the layer draws over the frame it presents: the settings
 //! menu (`larp_hle::settings`) in the middle, the performance panel
-//! ([`perf`]) in the top left corner, and the pipelines' progress
+//! ([`perf`]) on the upper edge, and the pipelines' progress
 //! (`crate::pipeline`) in the middle of the top, each shown and hidden on
 //! its own.
 //! Drawn on the host side, at the output size, after the title's frame is
@@ -92,7 +92,7 @@ pub struct Panel {
 }
 
 /// A place a panel is drawn at, each with a panel of its own: the middle
-/// of the output (the menu's, [`show`]), its top left corner
+/// of the output (the menu's, [`show`]), its upper edge
 /// ([`show_in_corner`]) and the middle of its top ([`show_at_top`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -150,7 +150,7 @@ pub fn hide() {
     *MENU_OUTPUT.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// Shows `panel` in the top left corner from the next present on, in place
+/// Shows `panel` on the upper edge from the next present on, in place
 /// of the one shown there.
 pub(crate) fn show_in_corner(panel: Panel) {
     put(Place::Corner, panel);
@@ -926,9 +926,39 @@ mod copy {
     }
 
     fn corner_look(panel: &Panel, width: u32, height: u32) -> Option<Look> {
-        let look = Look::corner(corner_scale(height));
+        let scale = corner_scale(height);
+        if vi_look::is_strip(panel) {
+            // Reserve room on either side for the game's own indicators.
+            let scale = scale.min(width as f32 / 976.0).min(height as f32 / 640.0);
+            return (scale >= 0.375).then_some(Look { scale, margin: 4, row: 24, border: false });
+        }
+        let look = Look::corner(scale);
         let (w, h) = size(panel, &look);
         (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(look)
+    }
+
+    fn position(place: Place, width: u32, height: u32, w: u32, h: u32, inset: u32) -> Option<(u32, u32)> {
+        let dx = width.checked_sub(w)?;
+        let dy = height.checked_sub(h)?;
+        match place {
+            Place::Middle => Some((dx / 2, dy / 2)),
+            // A strip carries zero inset with its prepared buffer. A detailed profiler
+            // stays to the left so the game's upper right remains clear in both modes.
+            Place::Corner if inset == 0 => Some((dx / 2, 0)),
+            Place::Corner => Some((0, 0)),
+            Place::Top => (dy >= inset).then_some((dx / 2, inset)),
+        }
+    }
+
+    #[test]
+    fn hud_position_is_flush_centered_and_never_underflows() {
+        assert_eq!(position(Place::Corner, 1920, 1080, 312, 24, 0), Some((804, 0)));
+        assert_eq!(position(Place::Corner, 1365, 768, 312, 24, 0), Some((526, 0)));
+        assert_eq!(position(Place::Corner, 1920, 1080, 280, 400, 12), Some((0, 0)));
+        assert_eq!(position(Place::Middle, 800, 600, 400, 200, 0), Some((200, 200)));
+        assert_eq!(position(Place::Top, 800, 600, 400, 40, 12), Some((200, 12)));
+        assert_eq!(position(Place::Corner, 200, 600, 312, 24, 0), None);
+        assert_eq!(position(Place::Corner, 800, 20, 312, 24, 0), None);
     }
 
     fn prepare(
@@ -961,7 +991,8 @@ mod copy {
         let look = corner_look(panel, width, height)?;
         let picture = vi_look::paint_performance(panel, look.scale, (width, height))
             .unwrap_or_else(|| raster(panel, look));
-        prepare(host, &picture, format, texel(format)?, look.px(CORNER_INSET))
+        let inset = if vi_look::is_strip(panel) { 0 } else { look.px(CORNER_INSET) };
+        prepare(host, &picture, format, texel(format)?, inset)
     }
 
     /// Records into `list` the copies of the panels shown into `back` (in
@@ -1016,7 +1047,7 @@ mod copy {
             Place::Corner | Place::Top => corner_look(panel, width, height),
         };
         if let Some((number, picture, look)) = picture(place, d.number, (width, height), look_of) {
-            let inset = if place == Place::Middle { 0 } else { look.px(CORNER_INSET) };
+            let inset = if place == Place::Middle || !look.border { 0 } else { look.px(CORNER_INSET) };
             d.panel = Some(prepare(host, &picture, format, texel, inset)?);
             d.number = number;
         }
@@ -1034,14 +1065,11 @@ mod copy {
         let Prepared { buffer, footprint, inset } = panel;
         let inset = *inset;
         let f = footprint.Footprint;
-        if f.Width + inset > width || f.Height + inset > height {
+        // The temporary pipeline banner takes precedence while the title is preparing.
+        if place == Place::Corner && SLOTS[Place::Top as usize].shown.load(std::sync::atomic::Ordering::Acquire) {
             return None;
         }
-        let (x, y) = match place {
-            Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
-            Place::Corner => (width - f.Width - inset, inset),
-            Place::Top => ((width - f.Width) / 2, inset),
-        };
+        let (x, y) = position(place, width, height, f.Width, f.Height, inset)?;
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
             pResource: unsafe { std::mem::transmute_copy(buffer) },

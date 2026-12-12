@@ -75,7 +75,7 @@ fn select_block_size(override_mb: Option<&str>, tight_budget: bool) -> u64 {
 
 // Smaller blocks for streaming reduce stranded space on constrained cards.
 // Keep the full block for targets and >4 MiB assets, including a complete
-// 4K BC7 chain. Leave explicit block sizing and the non-FG path alone.
+// 4K BC7 chain. Keep explicit block sizing, including when a Series X run is native.
 fn stream_block_size(block: u64, automatic: bool, generating: bool) -> u64 {
     if automatic && generating && block == BLOCK_COMPACT { block / 2 } else { block }
 }
@@ -101,7 +101,8 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     // through `cardmem::look() -> texheap::bytes()`.
     let override_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
     let block = select_block_size(override_mb.as_deref(), crate::cardmem::tight_budget());
-    let stream_block = stream_block_size(block, override_mb.is_none(), crate::dlssfg::asked() > 0);
+    let compact = crate::cardmem::compact_world();
+    let stream_block = stream_block_size(block, override_mb.is_none(), compact || crate::dlssfg::asked() > 0);
     ALLOCATOR
         .get_or_init(|| {
             // SAFETY: plain queries and object creation; the allocator
@@ -115,6 +116,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     Ok(Allocator { raw: allocator, block })
                 })()
             };
+            tracing::info!(compact, stream_block, "VI streaming texture placement");
             match made {
                 Ok(allocator) => {
                     tracing::info!(

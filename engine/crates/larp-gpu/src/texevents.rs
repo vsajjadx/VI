@@ -89,9 +89,8 @@
 //! `at_handle`): a list moves that one for a use its resting state does
 //! not hold, and back before it closes (`HostList::own_use`).
 //!
-//! The queue's lock protects the queue: upload memory is made with no lock
-//! held and installed under the lock afterwards, what was decided before
-//! decided again there ([`upload_then`]).
+//! Upload memory is made outside the queue lock. Only arena refills share
+//! a producer gate. The queue stays available to drains ([`upload_then`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -1219,8 +1218,7 @@ enum Made {
 /// writes the bytes.
 type Cut = (ID3D12Resource, u64, *mut u8);
 
-/// The upload memory `want` asks for. Called with no lock held: a creation
-/// is a driver call.
+/// The upload memory `want` asks for. Never called with the queue locked.
 fn make_upload(want: Want) -> Option<Made> {
     let host = crate::host::host()?;
     Some(match want {
@@ -1229,7 +1227,12 @@ fn make_upload(want: Want) -> Option<Made> {
             Made::Own(buffer, data)
         }
         Want::Arena => {
+            let started = std::time::Instant::now();
             let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, ARENA)?;
+            let allocation_us = started.elapsed().as_micros() as u64;
+            if allocation_us >= 8_000 {
+                tracing::info!(allocation_us, "VI slow texture upload arena allocation");
+            }
             crate::host::name(&buffer, || "texture events' upload memory".into());
             Made::Arena(Arena { buffer, data, used: 0 })
         }
@@ -1271,35 +1274,65 @@ impl Queue {
 /// queue with the cut in the same lock section. `may` decides under the
 /// lock whether to cut at all (`None` if not).
 ///
-/// `QUEUE` protects the queue only: memory to be made (a new arena, or a
-/// buffer of its own over [`OWN_UPLOAD`]) is made with the lock let go
-/// ([`make_upload`]), so that the drains are not held up by a creation;
-/// then the lock is taken again, `may` decided again, and the cut made
-/// with the new memory, which replaces the arena only if it still lacks
-/// room (another cut may have made one meanwhile; the spare is let go after
-/// the lock).
+/// Many texture workers can hit the same full arena at once. Only one
+/// makes its replacement. Private buffers and cuts that fit bypass the
+/// gate, and a drain never needs it to take already queued work.
 fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut Queue, Cut) -> R) -> Option<R> {
-    let want = {
-        let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        let q = g.get_or_insert_with(Queue::default);
+    static REFILL: Mutex<()> = Mutex::new(());
+    static SINGLE: OnceLock<bool> = OnceLock::new();
+    let single = *SINGLE.get_or_init(|| {
+        let on = crate::enabled_by_default("LARP_UPLOAD_SINGLE");
+        tracing::info!(on, "VI single texture upload arena producer");
+        on
+    });
+    reserve_upload(&QUEUE, single.then_some(&REFILL), len, may, then, Queue::cut, make_upload)
+}
+
+/// The refill guard is the only lock spanning the driver call. Acquire
+/// it outside the queue, then retry from scratch. Returning early (even
+/// when allocation fails) releases the guard so the next caller can try.
+/// The queue and allocator are parameters so races can be tested without
+/// a device or changes to the live queue.
+fn reserve_upload<Q: Default, C, M, R>(
+    queue: &Mutex<Option<Q>>,
+    refill: Option<&Mutex<()>>,
+    len: u64,
+    may: impl Fn(&Q) -> bool,
+    then: impl FnOnce(&mut Q, C) -> R,
+    cut: impl Fn(&mut Q, u64, Option<M>) -> Result<(C, Option<M>), Want>,
+    make: impl FnOnce(Want) -> Option<M>,
+) -> Option<R> {
+    let mut producer = None;
+    let want = loop {
+        let mut g = queue.lock().unwrap_or_else(|e| e.into_inner());
+        let q = g.get_or_insert_with(Q::default);
         if !may(q) {
             return None;
         }
-        match q.cut(len, None) {
-            Ok((cut, _)) => return Some(then(q, cut)),
-            Err(want) => want,
+        match cut(q, len, None) {
+            Ok((piece, _)) => {
+                drop(producer);
+                return Some(then(q, piece));
+            }
+            Err(Want::Arena) if producer.is_none() && refill.is_some() => {
+                drop(g);
+                producer = refill.map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()));
+            }
+            Err(want) => break want,
         }
     };
-    let made = make_upload(want)?;
-    let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-    let q = g.get_or_insert_with(Queue::default);
+    let made = make(want)?;
+    let mut g = queue.lock().unwrap_or_else(|e| e.into_inner());
+    let q = g.get_or_insert_with(Q::default);
     if !may(q) {
         drop(g);
+        drop(producer);
         drop(made);
         return None;
     }
-    let (cut, spare) = q.cut(len, Some(made)).ok()?;
-    let r = then(q, cut);
+    let (piece, spare) = cut(q, len, Some(made)).ok()?;
+    drop(producer);
+    let r = then(q, piece);
     drop(g);
     drop(spare);
     Some(r)
@@ -5246,6 +5279,100 @@ pub mod mips {
                  levels; last events (+n load to n levels, -n drop, =n no change, ?n asked, @frame) {history}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod arena_tests {
+    use super::{Mutex, OWN_UPLOAD, Want, reserve_upload};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    // Model an arena as a number of slots. Returning a slot decrements it
+    // under the queue lock, exactly as Queue::cut advances the byte cursor.
+    fn cut(left: &mut u64, len: u64, made: Option<u64>) -> Result<(u64, Option<u64>), Want> {
+        if len > OWN_UPLOAD {
+            return made.map(|private| (private, None)).ok_or(Want::Own(len));
+        }
+        if *left == 0 {
+            *left = made.ok_or(Want::Arena)?;
+        }
+        *left -= 1;
+        Ok((*left, None))
+    }
+
+    #[test]
+    fn texture_arena_concurrent_misses_share_one_refill_and_distinct_cuts() {
+        const WORKERS: u64 = 12;
+        let queue = Mutex::new(None);
+        let gate = Mutex::new(());
+        let (entered, started) = mpsc::channel();
+        let (retry, missed) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let (q, g) = (&queue, &gate);
+            let first = scope.spawn(move || {
+                reserve_upload(q, Some(g), 1, |_| true, |_, slot| slot, cut, |want| {
+                    assert!(matches!(want, Want::Arena));
+                    assert!(q.try_lock().is_ok());
+                    entered.send(()).unwrap();
+                    for _ in 1..WORKERS {
+                        missed.recv_timeout(timeout).unwrap();
+                    }
+                    Some(WORKERS)
+                })
+            });
+            started.recv_timeout(timeout).unwrap();
+            let mut workers = vec![first];
+            for _ in 1..WORKERS {
+                let retry = retry.clone();
+                workers.push(scope.spawn(move || {
+                    let counted = std::cell::Cell::new(false);
+                    reserve_upload(q, Some(g), 1, |_| {
+                        if !counted.replace(true) {
+                            retry.send(()).unwrap();
+                        }
+                        true
+                    }, |_, slot| slot, cut, |_| panic!("duplicate arena"))
+                }));
+            }
+            let mut slots: Vec<_> = workers.into_iter().map(|w| w.join().unwrap().unwrap()).collect();
+            slots.sort_unstable();
+            assert_eq!(slots, (0..WORKERS).collect::<Vec<_>>());
+        });
+    }
+
+    #[test]
+    fn texture_arena_rechecks_admission_and_recovers_after_failure() {
+        let q = Mutex::new(None);
+        let gate = Mutex::new(());
+        let refused = reserve_upload(&q, Some(&gate), 1, |left| *left == 0, |_, slot| slot, cut, |_| {
+            *q.try_lock().unwrap() = Some(2);
+            Some(3)
+        });
+        assert_eq!(refused, None);
+        assert_eq!(q.lock().unwrap().take(), Some(2));
+        assert!(gate.try_lock().is_ok());
+        assert_eq!(reserve_upload(&q, Some(&gate), 1, |_| true, |_, s| s, cut, |_| None), None);
+        assert!(gate.try_lock().is_ok());
+        assert_eq!(reserve_upload(&q, Some(&gate), 1, |_| true, |_, s| s, cut, |_| Some(1)), Some(0));
+    }
+
+    #[test]
+    fn texture_arena_private_and_disabled_allocations_bypass_the_gate() {
+        let q = Mutex::new(None);
+        let gate = Mutex::new(());
+        let private = reserve_upload(&q, Some(&gate), OWN_UPLOAD + 1, |_| true, |_, s| s, cut, |want| {
+            assert!(matches!(want, Want::Own(_)));
+            assert!(gate.try_lock().is_ok() && q.try_lock().is_ok());
+            Some(9)
+        });
+        assert_eq!(private, Some(9));
+        let legacy = reserve_upload(&q, None, 1, |_| true, |_, s| s, cut, |_| {
+            assert!(q.try_lock().is_ok());
+            Some(2)
+        });
+        assert_eq!(legacy, Some(1));
     }
 }
 

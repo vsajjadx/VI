@@ -44,7 +44,8 @@
 //! submission may use it.
 //!
 //! **The lock.** `POOLS` protects the table of heaps and their free pieces.
-//! The driver call that makes a heap is made with no lock held; the heap is
+//! The driver call runs outside the table lock. Only other misses for the same
+//! kind wait for a heap maker. The new heap is
 //! installed under the lock afterwards, its number looked for again there
 //! ([`take`]). A heap is released after the lock is let go ([`put_back`]).
 
@@ -66,12 +67,20 @@ const MOST: u64 = 32 << 20;
 // growth step and idle spare small on a tight card, while fitting at least
 // two maximum-sized requests. CPU-side heaps keep their usual granularity.
 fn heap_bytes(kind: Kind, tight: bool) -> u64 {
-    if kind == Kind::Card && tight { 2 * MOST } else { HEAP }
+    match kind {
+        // Sparse tiles are small, and a single remaining tile would keep
+        // an entire buffer heap alive. Only share on allocation failure.
+        Kind::GeometryTiles | Kind::TraceTiles => 16 << 20,
+        Kind::Card if tight => 2 * MOST,
+        _ => HEAP,
+    }
 }
 /// What a buffer is placed on (`D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT`).
 const STEP: u64 = 64 << 10;
 /// Let buffers made every frame keep reusing the spare under pressure.
 const SPARE_IDLE_MS: u64 = 5_000;
+/// Limit retries under residency pressure. Free pieces stay usable throughout.
+const TILE_RETRY_MS: u64 = 1_000;
 
 // Concurrent texture uploads during streaming repeatedly cross a heap
 // boundary. Reuse empty upload heaps from loading instead of calling
@@ -101,12 +110,38 @@ pub(crate) enum Kind {
     /// System memory the CPU maps (write-back) and shaders read and write
     /// (`Host::shared_buffer`'s).
     Shared = 3,
+    /// DEFAULT heaps for mapped tiles only. Their lifetime is governed
+    /// by the unmap fence, independently of transient buffer lifetimes.
+    GeometryTiles = 4,
+    TraceTiles = 5,
+}
+
+const KINDS: usize = 6;
+const LOCAL_KINDS: [Kind; 3] = [Kind::Card, Kind::GeometryTiles, Kind::TraceTiles];
+
+fn tile_kind(kind: Kind, pool: crate::hostmem::Pool, bytes: u64, compact: bool) -> Kind {
+    if kind != Kind::Card || !compact || bytes > heap_bytes(Kind::GeometryTiles, true) {
+        return kind;
+    }
+    match pool {
+        crate::hostmem::Pool::Geometry => Kind::GeometryTiles,
+        crate::hostmem::Pool::RayTracing => Kind::TraceTiles,
+        _ => kind,
+    }
 }
 
 impl Kind {
+    fn tile_pool(self) -> bool {
+        matches!(self, Kind::GeometryTiles | Kind::TraceTiles)
+    }
+
+    fn local(self) -> bool {
+        self == Kind::Card || self.tile_pool()
+    }
+
     /// Where its heaps lie, for `crate::hostmem`.
     fn place(self) -> crate::hostmem::Place {
-        if self == Kind::Card { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc }
+        if self.local() { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc }
     }
 }
 
@@ -133,46 +168,35 @@ impl Heap {
 struct Pool {
     /// By number; `None`: released, the number free for the next heap made.
     heaps: Vec<Option<Heap>>,
-    /// Said once: no more heaps of this kind can be made.
-    refused: bool,
+    /// Buffers switch to committed allocations. Reserved tiles cannot, so
+    /// their dedicated pools retry after a short cooldown.
+    failed_at_ms: Option<u64>,
 }
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
-static POOLS: Mutex<[Pool; 4]> = Mutex::new([
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-]);
+static POOLS: Mutex<[Pool; KINDS]> =
+    Mutex::new([const { Pool { heaps: Vec::new(), failed_at_ms: None } }; KINDS]);
+static GROW: [Mutex<()>; KINDS] = [const { Mutex::new(()) }; KINDS];
+static COALESCE: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| crate::enabled_by_default("LARP_UPLOAD_SINGLE"));
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
 /// private data), heaps released.
 static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
+fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A piece of `len` bytes of a heap of `kind`: the heap, its number and the
-/// offset. Taken from the fullest heap with a free piece that long (module
-/// comment, "Heaps go back"), first fit within it; a heap is made when none
-/// has room.
-///
-/// `POOLS` protects the table only: the heap is made with no lock held, so
-/// that a creation (a driver call of up to 128 MiB) never holds up the buffers the
-/// host gives back ([`put_back`]) or another take that finds room. The made
-/// heap is then installed under the lock, in a free number looked for again
-/// (one may have been released meanwhile), with its first piece cut from it.
-/// A heap is in `POOLS` only once installed, so nothing cuts from it or
-/// releases it before. Two takes short of room at once make a heap each; one
-/// that empties goes by the rule for empty heaps, as any other.
-#[track_caller]
-fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
-    {
-        let mut pools = pools();
-        let pool = &mut pools[kind as usize];
-        let fullest = pool
+impl Pool {
+    fn can_grow(&self, kind: Kind, now: u64) -> bool {
+        self.failed_at_ms.is_none_or(|failed| kind.tile_pool() && now.saturating_sub(failed) >= TILE_RETRY_MS)
+    }
+
+    /// Reuse only. Never creates a heap or waits for a maker.
+    fn take_free(&mut self, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
+        let (_, i, at, n) = self
             .heaps
             .iter()
             .enumerate()
@@ -181,28 +205,58 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
                 let (&at, &n) = h.free.iter().find(|&(_, &n)| n >= len)?;
                 Some((h.free_bytes, i, at, n))
             })
-            .min_by_key(|&(free, ..)| free);
-        if let Some((_, i, at, n)) = fullest
-            && let Some(h) = pool.heaps[i].as_mut()
-        {
-            h.free.remove(&at);
-            if n > len {
-                h.free.insert(at + len, n - len);
-            }
-            h.free_bytes -= len;
-            h.empty_since = None;
-            return Some((h.heap.clone(), i, at));
+            .min_by_key(|&(free, ..)| free)?;
+        let h = self.heaps[i].as_mut()?;
+        h.free.remove(&at);
+        if n > len {
+            h.free.insert(at + len, n - len);
         }
-        if pool.refused {
+        h.free_bytes -= len;
+        h.empty_since = None;
+        Some((h.heap.clone(), i, at))
+    }
+}
+
+/// A piece of `len` bytes of a heap of `kind`: the heap, its number and the
+/// offset. Taken from the fullest heap with a free piece that long (module
+/// comment, "Heaps go back"), first fit within it; a heap is made when none
+/// has room.
+///
+/// `POOLS` protects the table only: the heap is made outside that lock, so
+/// that a creation (a driver call of up to 128 MiB) never holds up the buffers the
+/// host gives back ([`put_back`]) or another take that finds room. The made
+/// heap is then installed under the lock, in a free number looked for again
+/// (one may have been released meanwhile), with its first piece cut from it.
+/// A heap is in `POOLS` only once installed, so nothing cuts from it or
+/// releases it before. On a miss, elect a maker per kind and look again.
+/// Returning pieces never takes the maker lock. A failed maker sets the
+/// pool's failure time and releases its guard, including on early return.
+#[track_caller]
+fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
+    let mut maker = None;
+    loop {
+        let mut pools = pools();
+        let pool = &mut pools[kind as usize];
+        if let Some(piece) = pool.take_free(len) {
+            return Some(piece);
+        }
+        if !pool.can_grow(kind, crate::host::now_ms()) {
             return None;
         }
+        // Never block a hit or a release on a driver allocation. The
+        // first waiter to acquire GROW retries the free list as well.
+        if maker.is_some() || !*COALESCE {
+            break;
+        }
+        drop(pools);
+        maker = Some(GROW[kind as usize].lock().unwrap_or_else(|e| e.into_inner()));
     }
     let capacity = heap_bytes(kind, kind == Kind::Card && crate::cardmem::tight_budget());
     debug_assert!(len <= MOST && len <= capacity);
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: capacity,
         Properties: match kind {
-            Kind::Card => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+            Kind::Card | Kind::GeometryTiles | Kind::TraceTiles => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
             Kind::Upload => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
             Kind::ReadBack => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
             Kind::Shared => D3D12_HEAP_PROPERTIES {
@@ -220,17 +274,24 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     // SAFETY: plain creation.
     let made = unsafe { device.CreateHeap(&desc, &mut heap) };
     let elapsed = start.elapsed().as_micros() as u64;
-    if elapsed >= 8_000 || kind == Kind::Card {
+    if elapsed >= 8_000 || kind.local() {
         tracing::info!(kind = kind as usize, capacity, requested = len, allocation_us = elapsed, "VI buffer heap growth");
     }
     let Some(heap) = made.ok().and(heap) else {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
-        if !pool.refused {
-            pool.refused = true;
-            tracing::warn!(kind = kind as usize, "no heap for placed buffers: buffers of this kind are committed from now on");
+        let first = pool.failed_at_ms.replace(crate::host::now_ms()).is_none();
+        // A release may have supplied a piece during CreateHeap.
+        let piece = pool.take_free(len);
+        drop(pools);
+        if first {
+            if kind.tile_pool() {
+                tracing::warn!(kind = kind as usize, retry_ms = TILE_RETRY_MS, "VI sparse heap growth deferred, checking free DEFAULT pieces");
+            } else {
+                tracing::warn!(kind = kind as usize, "no heap for placed buffers: buffers of this kind are committed from now on");
+            }
         }
-        return None;
+        return piece;
     };
     crate::made::at("heap of placed buffers", capacity);
     crate::hostmem::heap_of_pieces(kind.place(), capacity);
@@ -242,6 +303,9 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let made = Heap { heap: heap.clone(), capacity, free, free_bytes: capacity - len, empty_since: None };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
+    if kind.tile_pool() {
+        pool.failed_at_ms = None;
+    }
     let number = match pool.heaps.iter().position(Option::is_none) {
         Some(i) => {
             pool.heaps[i] = Some(made);
@@ -285,7 +349,7 @@ fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
         if !h.empty() {
             return;
         }
-        if kind == Kind::Card {
+        if kind.local() {
             h.empty_since = Some(crate::host::now_ms());
         }
         let limit = spare_limit(kind);
@@ -346,13 +410,19 @@ pub(crate) fn trim_idle_card_spare() {
         return;
     }
     let now = crate::host::now_ms();
+    // Bound retirement work to one heap per sweep, including tile heaps.
     let released = {
         let mut pools = pools();
-        pools[Kind::Card as usize].heaps.iter_mut()
-            .find(|h| h.as_ref().is_some_and(|h| spare_idle(h.empty_since, now)))
-            .and_then(Option::take)
+        LOCAL_KINDS.into_iter().find_map(|kind| {
+            let heap = pools[kind as usize].heaps.iter_mut()
+                .find(|h| h.as_ref().is_some_and(|h| spare_idle(h.empty_since, now)))
+                .and_then(Option::take)?;
+            Some((kind, heap))
+        })
     };
-    release(Kind::Card, released);
+    if let Some((kind, heap)) = released {
+        release(kind, Some(heap));
+    }
 }
 
 #[cfg(test)]
@@ -380,6 +450,64 @@ mod tests {
             let bytes = heap_bytes(kind, true);
             assert!(bytes >= 2 * MOST && bytes.is_multiple_of(STEP));
             assert_eq!(bytes < HEAP, kind == Kind::Card);
+        }
+    }
+
+    #[test]
+    fn tile_heaps_only_split_local_bounded_streaming_allocations() {
+        use crate::hostmem::Pool;
+        for (pool, target) in [(Pool::Geometry, Kind::GeometryTiles), (Pool::RayTracing, Kind::TraceTiles)] {
+            let capacity = heap_bytes(target, true);
+            assert!(target.local() && capacity.is_multiple_of(STEP));
+            assert!(capacity < heap_bytes(Kind::Card, true));
+            for size in [STEP, 512 << 10, 4 << 20, capacity] {
+                assert!(tile_kind(Kind::Card, pool, size, true) == target);
+                assert!(tile_kind(Kind::Card, pool, size, false) == Kind::Card);
+                assert!(tile_kind(Kind::Shared, pool, size, true) == Kind::Shared);
+            }
+            assert!(tile_kind(Kind::Card, pool, capacity + STEP, true) == Kind::Card);
+        }
+        assert!(tile_kind(Kind::Card, Pool::Bind, STEP, true) == Kind::Card);
+        assert!(LOCAL_KINDS.iter().all(|kind| kind.local() && (*kind as usize) < KINDS));
+    }
+
+    #[test]
+    fn tile_growth_retries_after_each_failure_but_buffer_policy_stays_permanent() {
+        let mut pool = Pool::default();
+        for kind in [Kind::GeometryTiles, Kind::TraceTiles] {
+            assert!(pool.can_grow(kind, 0));
+            for failed in [10, 10 + TILE_RETRY_MS] {
+                pool.failed_at_ms = Some(failed);
+                assert!(!pool.can_grow(kind, failed - 1));
+                assert!(!pool.can_grow(kind, failed + TILE_RETRY_MS - 1));
+                assert!(pool.can_grow(kind, failed + TILE_RETRY_MS));
+            }
+            pool.failed_at_ms = None;
+            assert!(pool.can_grow(kind, 0));
+        }
+        pool.failed_at_ms = Some(0);
+        for kind in [Kind::Card, Kind::Shared, Kind::Upload, Kind::ReadBack] {
+            assert!(!pool.can_grow(kind, u64::MAX));
+        }
+    }
+
+    #[test]
+    fn tile_fallback_keeps_the_return_pool_and_only_tries_card_once() {
+        let piece = (7usize, 3 * STEP);
+        for kind in [Kind::GeometryTiles, Kind::TraceTiles] {
+            let hit = tile_piece(kind, Some(piece), || panic!("unexpected fallback"));
+            assert!(hit == Some((kind, piece)));
+            let mut attempts = 0;
+            let borrowed = tile_piece(kind, None, || {
+                attempts += 1;
+                Some(piece)
+            });
+            assert!(borrowed == Some((Kind::Card, piece)));
+            assert_eq!(attempts, 1);
+            assert!(tile_piece::<()>(kind, None, || None).is_none());
+        }
+        for kind in [Kind::Card, Kind::Shared, Kind::Upload, Kind::ReadBack] {
+            assert!(tile_piece::<()>(kind, None, || panic!("unexpected fallback")).is_none());
         }
     }
 
@@ -568,6 +696,16 @@ impl Drop for Tiles {
     }
 }
 
+/// Heap numbers are local to each kind. Carry the actual owner through to
+/// Tiles::drop, including when a dedicated pool borrows a free Card piece.
+fn tile_piece<T>(kind: Kind, preferred: Option<T>, free_card: impl FnOnce() -> Option<T>) -> Option<(Kind, T)> {
+    match preferred {
+        Some(piece) => Some((kind, piece)),
+        None if kind.tile_pool() => free_card().map(|piece| (Kind::Card, piece)),
+        None => None,
+    }
+}
+
 /// A piece of `len` bytes (whole 64 KiB tiles, at most the largest piece a buffer is cut from)
 /// of a heap of `kind` for `pool`, with no buffer in it; `None` where it is larger or no heap
 /// has room and none can be made.
@@ -575,7 +713,12 @@ pub(crate) fn tiles(device: &ID3D12Device, kind: Kind, pool: crate::hostmem::Poo
     if len == 0 || !len.is_multiple_of(STEP) || len > MOST {
         return None;
     }
-    let (heap, number, at) = take(device, kind, len)?;
+    let kind = tile_kind(kind, pool, len, crate::cardmem::compact_world());
+    // take has released both the maker and table locks. A failed 16 MiB
+    // allocation must never trigger a larger allocation on the fallback.
+    let (kind, (heap, number, at)) = tile_piece(kind, take(device, kind, len), || {
+        pools()[Kind::Card as usize].take_free(len)
+    })?;
     crate::hostmem::piece(pool, kind.place(), len);
     Some(Tiles { heap, number, at, len, kind, pool })
 }

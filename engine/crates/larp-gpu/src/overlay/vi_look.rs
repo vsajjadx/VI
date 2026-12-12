@@ -461,60 +461,55 @@ pub(super) fn paint(panel:&Panel,w:u32,h:u32)->Option<Picture>{
     Some(Picture{width:w,height:h,pixels:c.finish().into_iter().map(|p|[p[0],p[1],p[2]]).collect()})
 }
 
-/// The compact HUD uses the existing DPI-aware corner scale (0.75 at 96
-/// DPI). Stacked metric rows keep it narrow without shortening the measured
-/// present-rate label. The mode row carries no brand/title text, including
-/// when the bitmap fallback is used. Digits have fixed right-hand anchors.
+/// Keep the same one-line layout in the GDI and bitmap renderers.
+pub(super) fn is_strip(panel: &Panel) -> bool {
+    panel.columns == 40 && matches!(&panel.rows[..], [row] if row.spans.len() == 6
+        && row.spans[0].text == "GAME" && row.spans[2].text == "OUT")
+}
+
 pub(super) fn paint_performance(panel: &Panel, scale: f32, output: (u32, u32)) -> Option<Picture> {
-    if panel.columns != 14 || panel.rows.len() != 4 {
+    if !is_strip(panel) || !scale.is_finite() || scale <= 0.0 {
         return None;
     }
-    let value = |row: usize| panel.rows.get(row)?.spans.get(1).map(|s| s.text.as_str());
-    if !panel.rows.first()?.spans.first()?.text.is_empty()
-        || panel.rows[1].spans.first()?.text != "Game FPS"
-        || panel.rows[2].spans.first()?.text != "Present FPS"
-        || panel.rows[3].spans.first()?.text != "Frame time"
-    {
+    let k = (scale / 0.75).min(output.0 as f32 / 624.0).min(output.1 as f32 / 480.0);
+    if k < 0.5 {
         return None;
     }
-    let k = scale / 0.75;
-    if !k.is_finite() || k <= 0.0 {
-        return None;
-    }
-    let w = (144.0 * k).round() as u32;
-    let h = (68.0 * k).round() as u32;
-    if w > output.0 || h > output.1 {
-        return None;
-    }
+    let w = (312.0 * k).round() as u32;
+    let h = (24.0 * k).round() as u32;
+    let spans = &panel.rows[0].spans;
+    let mode = spans[5].text.as_str();
     let mut c = Canvas::new(w, h, false)?;
     let px = |n: f32| n * k;
-    let font = |face: &'static str, n: f32, weight: i32| (face, (n * k).round().max(7.0) as u32, weight);
-    let background = (0x1C, 0x12, 0x25);
-    c.gradient(0.0, 0.0, w as f32, h as f32, background, (0x2E, 0x1B, 0x36));
-    c.outline(0.0, 0.0, w as f32, h as f32, k.max(1.0), (0x59, 0x37, 0x61), 1.0);
-    c.rect(0.0, 0.0, w as f32, px(2.0), PINK, 1.0, true);
-    c.text(px(10.0), px(18.0), "GAME FPS", font(BODY_FACE, 9.0, 400), DIM);
-    c.text(px(10.0), px(39.0), "Present FPS", font(BODY_FACE, 10.0, 400), DIM);
-
-    for (row, mid, height, colour) in [(1, 18.0, 24.0, WHITE), (2, 39.0, 18.0, LILAC)] {
-        let text = value(row)?;
-        let mut digits = font("Consolas", height, 600);
-        while c.width(text, digits) > px(54.0) && digits.1 > (12.0 * k).round().max(7.0) as u32 {
-            digits.1 -= 1;
-        }
-        c.text_right(px(134.0), px(mid), text, digits, colour);
+    let mid = (h as f32 - 1.0) / 2.0;
+    let edge = (0x63, 0x45, 0x67);
+    c.gradient(0., 0., w as f32, h as f32, (0x19, 0x12, 0x22), (0x32, 0x1D, 0x36));
+    c.gradient(0., h as f32 - 1., w as f32, h as f32, PINK, (0x9E, 0x70, 0xDB));
+    for left in [87., 163., 243.] {
+        let x = px(left).round();
+        c.rect(x, px(5.), x + k.max(1.).round(), px(18.), edge, 1., true);
     }
-
-    c.rect(px(1.0), px(50.0), w as f32 - px(1.0), h as f32 - px(1.0), background, 0.70, true);
-    c.line((px(10.0), px(50.0)), (px(134.0), px(50.0)), k.max(1.0), (0x58, 0x38, 0x60));
-    c.text(px(10.0), px(59.0), value(3)?, font("Consolas", 10.0, 400), IVORY);
-
-    let mode = value(0)?;
-    let badge = font("Consolas", 9.0, 600);
-    let badge_w = c.width(mode, badge) + px(10.0);
-    let badge_right = px(134.0);
-    c.capsule(badge_right - badge_w, px(52.0), badge_w, px(14.0), (0x45, 0x2A, 0x50));
-    c.text_right(badge_right - px(5.0), px(59.0), mode, badge, if mode == "FG OFF" { DIM } else { LILAC });
-
+    // Fit each field separately, even when the OS substitutes another font.
+    let mut field = |text: &str, x: f32, end: f32, size: f32, rgb: Rgb, align: i8| {
+        let mut font = (if align < 0 { BODY_FACE } else { "Consolas" }, px(size).round() as u32, 600);
+        let room = px(end - x);
+        while c.width(text, font) > room && font.1 > 5 {
+            font.1 -= 1;
+        }
+        let width = c.width(text, font);
+        let at = match align {
+            -1 => px(x),
+            1 => px(end) - width,
+            _ => px(x) + (room - width) / 2.,
+        };
+        c.text(at, mid, text, font, rgb);
+    };
+    field("GAME", 9., 43., 10., (0xDA, 0xC6, 0xE2), -1);
+    field(&spans[1].text, 45., 78., 16., WHITE, 1);
+    field("OUT", 96., 122., 10., (0xDA, 0xC6, 0xE2), -1);
+    field(&spans[3].text, 123., 155., 16., (0xFF, 0x99, 0xC7), 1);
+    field(&spans[4].text, 168., 238., 13., IVORY, 0);
+    let status = match mode { "FG OFF" => DIM, "FG IDLE" => (0xFF, 0xCF, 0x87), _ => (0xB0, 0xF5, 0xDB) };
+    field(mode, 247., 308., 13., status, 0);
     Some(Picture { width: w, height: h, pixels: c.finish().into_iter().map(|p| [p[0], p[1], p[2]]).collect() })
 }

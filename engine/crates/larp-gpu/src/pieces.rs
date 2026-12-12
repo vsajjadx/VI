@@ -137,17 +137,20 @@ const CHUNK: u64 = 4 << 20;
 
 /// The on-card mapping granularity only. The virtual range, LODs, piece
 /// lengths and lifetime of every referenced tile are unchanged. During
-/// FSR on a constrained card, a small surviving piece would otherwise
+/// FSR or Series X on a constrained card, a small surviving piece would otherwise
 /// pin four MiB throughout streaming. Use eight whole D3D12 tiles.
-fn geometry_chunk(tight: bool, fsr: bool) -> u64 {
-    if tight && fsr { 512 << 10 } else { CHUNK }
+fn geometry_chunk(tight: bool, fsr: bool, compact: bool) -> u64 {
+    if tight && (fsr || compact) { 512 << 10 } else { CHUNK }
 }
 
 #[test]
 fn fsr_sparse_chunks_preserve_whole_tiles_and_buffer_boundaries() {
     for tight in [false, true] {
         for fsr in [false, true] {
-            let bytes = geometry_chunk(tight, fsr);
+            let bytes = geometry_chunk(tight, fsr, false);
+            let compact = geometry_chunk(tight, fsr, true);
+            assert_eq!(compact, if tight { 512 << 10 } else { CHUNK });
+            assert!(LARGE.is_multiple_of(compact) && compact.is_multiple_of(64 << 10));
             assert!(bytes.is_multiple_of(64 << 10));
             assert!(LARGE.is_multiple_of(bytes));
             assert_eq!(bytes < CHUNK, tight && fsr);
@@ -418,7 +421,11 @@ impl State {
         let sparse = if large {
             let sparse = crate::sparse::Sparse::new(
                 size,
-                geometry_chunk(crate::cardmem::tight_budget(), crate::dlssfg::running() == Some(crate::dlssfg::Generator::Fsr)),
+                geometry_chunk(
+                    crate::cardmem::tight_budget(),
+                    crate::dlssfg::running() == Some(crate::dlssfg::Generator::Fsr),
+                    crate::cardmem::compact_world(),
+                ),
                 windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
                 crate::sparse::Class::Geometry,
             );

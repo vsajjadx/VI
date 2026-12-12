@@ -1686,6 +1686,7 @@ extern "system" fn init_loaded(texture: u64, map: u64) -> u64 {
                 desc: std::array::from_fn(|i| desc.get32(4 * i)),
                 memory: memory as usize,
                 size: u64::from(size),
+                row_bytes: row_read_size(get::<u16>(tex + 0x38)),
             }))
         };
         // placement {0, 0, memory, count * stride}, dword +32 and byte +36 0.
@@ -2244,6 +2245,24 @@ extern "system" fn ramp_layout(block: u64) -> u64 {
 /// ([`release`]). Shared, so a release leaves a reader its bytes.
 static ROWS_MEMORY: LazyLock<std::sync::RwLock<HashMap<u64, std::sync::Arc<[u8]>>>> = LazyLock::new(Default::default);
 
+/// The CPU row reader addresses complete groups of words, without
+/// interpreting the texture layout. Use the same width as rows_from_memory.
+fn row_read_size(width: u16) -> usize {
+    let width = usize::from(width);
+    let words = 0x100usize >> (width & 7);
+    (width / words) * words * 4
+}
+
+#[test]
+fn row_size_matches_the_title_for_all_texture_widths() {
+    for w in 0..=u16::MAX {
+        let width = u32::from(w);
+        let rows = width >> (8 - (width & 7));
+        let words = 0x100u32 >> (width & 7);
+        assert_eq!(row_read_size(w), (4 * rows * words) as usize);
+    }
+}
+
 /// The value that ends a row before its length (0x14404D959).
 const ROW_END: u32 = 0xFFFF_BBFF;
 
@@ -2392,7 +2411,11 @@ extern "system" fn rows_from_memory(object: u64) {
 /// resource object, whose content the title's lists may have changed) is
 /// said by the layer and the title is stopped here.
 fn rows_memory(handle: u64, len: usize) -> std::sync::Arc<[u8]> {
-    if let Some(bytes) = ROWS_MEMORY.read().unwrap_or_else(|e| e.into_inner()).get(&handle)
+    if let Some(bytes) = layer::placed_rows(handle, len) {
+        return bytes;
+    }
+    if layer::may_reuse_rows(handle)
+        && let Some(bytes) = ROWS_MEMORY.read().unwrap_or_else(|e| e.into_inner()).get(&handle)
         && bytes.len() >= len
     {
         return bytes.clone();
@@ -2401,7 +2424,9 @@ fn rows_memory(handle: u64, len: usize) -> std::sync::Arc<[u8]> {
         unreached(0x1_4404_D956, "the rows' loaded texture has no memory the layer can rebuild")
     };
     let bytes: std::sync::Arc<[u8]> = bytes.into();
-    ROWS_MEMORY.write().unwrap_or_else(|e| e.into_inner()).insert(handle, bytes.clone());
+    if layer::may_reuse_rows(handle) {
+        ROWS_MEMORY.write().unwrap_or_else(|e| e.into_inner()).insert(handle, bytes.clone());
+    }
     bytes
 }
 

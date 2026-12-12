@@ -1947,6 +1947,55 @@ pub struct Loaded {
     /// chunks are read before its place), and their size.
     pub memory: usize,
     pub size: u64,
+    /// Byte ceiling of the title's linear row reader for this width.
+    pub row_bytes: usize,
+}
+
+fn mip_read_opt() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("VI_MIP_READ_OPT").or_else(|_| std::env::var("LARP_MIP_READ_OPT"))
+            .map_or(true, |v| v.trim() != "0")
+    })
+}
+
+// The linear CPU reader consumes the placed bytes, including any padding.
+// Its footprint is at most 4 * u16::MAX, even for a very large texture.
+// Keep this small prefix independent of the full snapshot eviction queue.
+const ROW_BUDGET: usize = 32 << 20;
+static ROW_USED: AtomicUsize = AtomicUsize::new(0);
+
+struct PlacedRows {
+    bytes: Arc<[u8]>,
+    charge: usize,
+}
+
+fn reserve_rows(used: &AtomicUsize, len: usize) -> Option<usize> {
+    if len == 0 || len > 4 * usize::from(u16::MAX) {
+        return None;
+    }
+    let charge = len + 64; // include the Arc header and allocation overhead
+    used.fetch_update(Relaxed, Relaxed, |n| n.checked_add(charge).filter(|&v| v <= ROW_BUDGET)).ok()?;
+    Some(charge)
+}
+
+impl PlacedRows {
+    fn new(source: &[u8], requested: usize) -> Option<Self> {
+        // A short placement may contain a valid row terminator. Never read past it.
+        let len = requested.min(source.len());
+        let charge = reserve_rows(&ROW_USED, len)?;
+        Some(Self { bytes: Arc::from(&source[..len]), charge })
+    }
+
+    fn read(&self, len: usize, placement_size: u64) -> Option<Arc<[u8]>> {
+        (self.bytes.len() >= len || self.bytes.len() as u64 == placement_size).then(|| self.bytes.clone())
+    }
+}
+
+impl Drop for PlacedRows {
+    fn drop(&mut self) {
+        ROW_USED.fetch_sub(self.charge, Relaxed);
+    }
 }
 
 /// A loaded handle's own part of its record.
@@ -1962,6 +2011,7 @@ struct Loading {
     /// Once the title can use the native resource in a list, its contents may
     /// change even after the last resource object's release.
     exposed: bool,
+    rows: Option<PlacedRows>,
     /// Its upload while the drain has not sent it ([`sent`]): where
     /// [`level_image`] reads its levels; and whether the drain has sent its
     /// upload and exchange (its texture is in its resting state from then).
@@ -2051,6 +2101,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             told: false,
             objects: 0,
             exposed: false,
+            rows: None,
             unsent: None,
             sent: false,
             landing: None,
@@ -2068,6 +2119,9 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
         let bytes = unsafe { std::slice::from_raw_parts(l.memory as *const u8, l.size as usize) };
         let loading = record.loaded.as_mut().expect("new loaded record");
         record.shown = Some((0, shape.clone(), hosted.clone()));
+        if mip_read_opt() {
+            loading.rows = PlacedRows::new(bytes, l.row_bytes);
+        }
         // Reuse the staging memory sample before taking the handles' lock.
         let (staged, retained) = snapshot_budgets(
             crate::host::available_physical_ram(), crate::host::available_commit_headroom(),
@@ -2182,6 +2236,9 @@ impl Drop for Snapshot {
 struct LoadedSnapshots {
     entries: HashMap<u64, (u64, Arc<Vec<u8>>)>,
     order: BTreeMap<u64, u64>,
+    // Also index the bulky uploads so evicting them never scans under MIPS.
+    large: BTreeMap<u64, u64>,
+    small_bytes: usize,
     tick: u64,
     bytes: usize,
     budget: usize,
@@ -2189,11 +2246,18 @@ struct LoadedSnapshots {
 
 impl Default for LoadedSnapshots {
     fn default() -> Self {
-        Self { entries: HashMap::new(), order: BTreeMap::new(), tick: 0, bytes: 0, budget: SNAPSHOT_MIN }
+        Self {
+            entries: HashMap::new(), order: BTreeMap::new(), large: BTreeMap::new(),
+            small_bytes: 0, tick: 0, bytes: 0, budget: SNAPSHOT_MIN,
+        }
     }
 }
 
 impl LoadedSnapshots {
+    // Limit protection to a quarter of the same budget. Keep room for large
+    // textures and evict strictly by age when the entry limit is reached.
+    const SMALL: usize = 128 << 10;
+
     fn count_limit(&self) -> usize {
         (self.budget / (128 << 10)).clamp(512, 2048)
     }
@@ -2209,10 +2273,10 @@ impl LoadedSnapshots {
 
     fn trim(&mut self, incoming: usize, count: usize, retired: &mut Vec<Arc<Vec<u8>>>) {
         while self.bytes + incoming > self.budget || self.entries.len() + count > self.count_limit() {
-            let (_, handle) = self.order.pop_first().expect("nonempty snapshot cache");
-            let (_, oldest) = self.entries.remove(&handle).expect("indexed snapshot");
-            self.bytes -= oldest.capacity();
-            retired.push(oldest);
+            let protect = self.small_bytes <= self.budget / 4 && self.entries.len() + count <= self.count_limit();
+            let victim = if protect { self.large.first_key_value() } else { None };
+            let handle = *victim.or_else(|| self.order.first_key_value()).expect("nonempty snapshot cache").1;
+            retired.push(self.remove(handle).expect("indexed snapshot"));
         }
     }
 
@@ -2228,6 +2292,11 @@ impl LoadedSnapshots {
         self.tick += 1;
         self.bytes += bytes.capacity();
         self.order.insert(self.tick, handle);
+        if bytes.capacity() <= Self::SMALL {
+            self.small_bytes += bytes.capacity();
+        } else if mip_read_opt() {
+            self.large.insert(self.tick, handle);
+        }
         self.entries.insert(handle, (self.tick, bytes));
     }
 
@@ -2238,6 +2307,11 @@ impl LoadedSnapshots {
     fn remove(&mut self, handle: u64) -> Option<Arc<Vec<u8>>> {
         let (tick, bytes) = self.entries.remove(&handle)?;
         self.order.remove(&tick);
+        if bytes.capacity() <= Self::SMALL {
+            self.small_bytes -= bytes.capacity();
+        } else {
+            self.large.remove(&tick);
+        }
         self.bytes -= bytes.capacity();
         Some(bytes)
     }
@@ -2443,6 +2517,7 @@ pub(crate) fn object_asked(handle: u64, words: &[u32; 14], layout: u32) -> AtHan
         if let Some(l) = r.loaded.as_mut() {
             l.objects += 1;
             l.exposed = true;
+            l.rows = None;
         }
         m.loaded_snapshots.remove(handle);
         Ok(hosted)
@@ -2683,8 +2758,64 @@ fn read_card(
     let read = crate::host::host()
         .zip(hosted.made())
         .and_then(|(host, texture)| host.read_now(texture, parts, total));
-    add(WAIT_US, began.elapsed().as_micros() as u64);
+    let elapsed = began.elapsed().as_micros() as u64;
+    add(WAIT_US, elapsed);
+    if elapsed > 8000 && mip_read_opt() {
+        let d = hosted.desc();
+        tracing::info!(elapsed_us = elapsed, bytes = total, parts = parts.len(),
+            width = d.Width, height = d.Height, format = d.Format.0, "mips: synchronous readback over 8 ms");
+    }
     read
+}
+
+/// A reader pins the original bytes at the same point as the handle check.
+/// A full snapshot is the original placement, before detiling. When prefix
+/// storage is full, pin the snapshot under MIPS but copy only after unlocking.
+enum RowSource {
+    Prefix(Arc<[u8]>),
+    Placement(Arc<Vec<u8>>, u64),
+}
+
+impl RowSource {
+    fn bytes(self, len: usize) -> Option<Arc<[u8]>> {
+        match self {
+            Self::Prefix(bytes) => Some(bytes),
+            Self::Placement(bytes, size) => {
+                let count = len.min(usize::try_from(size).ok()?);
+                Some(Arc::from(bytes.get(..count)?))
+            }
+        }
+    }
+}
+
+/// Even a temporary resource object permanently revokes this path.
+pub fn placed_rows(handle: u64, len: usize) -> Option<Arc<[u8]>> {
+    if !mip_read_opt() || len > 4 * usize::from(u16::MAX) {
+        return None;
+    }
+    let source = with_mips(|m| {
+        let r = record(m, handle).ok()?;
+        let l = r.loaded.as_ref()?;
+        if l.exposed || l.objects != 0 {
+            return None;
+        }
+        let size = r.range.size;
+        if let Some(prefix) = l.rows.as_ref().and_then(|rows| rows.read(len, size)) {
+            return Some(RowSource::Prefix(prefix));
+        }
+        if !l.sent {
+            return None;
+        }
+        Some(RowSource::Placement(m.loaded_snapshots.get(handle)?, size))
+    })?;
+    source.bytes(len)
+}
+
+/// The front end's fallback cache must not outlive a resource exposure either.
+pub fn may_reuse_rows(handle: u64) -> bool {
+    with_mips(|m| record(m, handle).is_ok_and(|r| {
+        r.loaded.as_ref().is_some_and(|l| !l.exposed && l.objects == 0)
+    }))
 }
 
 /// The first `len` bytes of loaded handle `handle`'s memory as the title
@@ -3323,6 +3454,57 @@ mod prefix_readback_tests {
             height: rows,
             depth,
         }
+    }
+
+    #[test]
+    fn placed_rows_keep_original_padding_and_never_overread() {
+        let mut original = vec![0x31, 0xDE, 0x29, 0xAA, 1, 2];
+        let saved = PlacedRows::new(&original, 4).unwrap();
+        original.fill(0);
+        let pinned = saved.read(4, 6).unwrap();
+        assert!(saved.read(5, 6).is_none());
+        drop(saved);
+        assert_eq!(&*pinned, &[0x31, 0xDE, 0x29, 0xAA]);
+        let short = PlacedRows::new(&pinned, 128).unwrap();
+        assert_eq!(short.read(128, 4).unwrap(), pinned);
+        let used = AtomicUsize::new(ROW_BUDGET - 68);
+        assert_eq!(reserve_rows(&used, 4), Some(68));
+        assert!(reserve_rows(&used, 1).is_none());
+        assert!(reserve_rows(&used, 0).is_none());
+        assert!(reserve_rows(&used, usize::MAX).is_none());
+        assert_eq!(used.load(Relaxed), ROW_BUDGET);
+    }
+
+    #[test]
+    fn snapshot_rows_keep_padding_after_eviction_and_clip_to_placement() {
+        let mut images = LoadedSnapshots::default();
+        let mut retired = Vec::new();
+        images.insert(42, Arc::new(vec![2, 0xDE, 0xAD, 7, 9]), &mut retired);
+        let pinned = images.get(42).unwrap();
+        images.remove(42);
+        assert!(images.get(42).is_none());
+        let prefix = RowSource::Placement(pinned.clone(), 5).bytes(3).unwrap();
+        assert_eq!(&*prefix, &[2, 0xDE, 0xAD]);
+        let short = RowSource::Placement(pinned.clone(), 4).bytes(8).unwrap();
+        assert_eq!(&*short, &[2, 0xDE, 0xAD, 7]);
+        assert!(RowSource::Placement(pinned, 7).bytes(6).is_none());
+    }
+
+    #[test]
+    fn small_snapshots_survive_bulk_churn_within_the_same_budget() {
+        let mut images = LoadedSnapshots { budget: 2 << 20, ..Default::default() };
+        let mut retired = Vec::new();
+        images.insert(1, Arc::new(vec![1; 4096]), &mut retired);
+        for id in 2..=10 {
+            images.insert(id, Arc::new(vec![0; 256 << 10]), &mut retired);
+            retired.clear();
+            assert!(images.bytes <= images.budget);
+        }
+        assert_eq!(images.get(1).is_some(), mip_read_opt());
+        assert!(images.get(2).is_none());
+        images.resize(0, &mut retired);
+        assert!(images.large.is_empty() && images.order.is_empty() && images.entries.is_empty());
+        assert_eq!((images.bytes, images.small_bytes), (0, 0));
     }
 
     #[test]

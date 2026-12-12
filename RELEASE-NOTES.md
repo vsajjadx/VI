@@ -1,21 +1,22 @@
-# VI v1.2.7.3 — City frame pacing and texture streaming
+# VI v1.2.7.4 — Native FSR pacing, reflections and the FPS strip
 
-**[Download the full Windows x64 NVIDIA package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.3/VI-v1.2.7.3-Windows-NVIDIA-OFFLINE-FULL.zip)**
+**[Download the full Windows x64 NVIDIA package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.4/VI-v1.2.7.4-Windows-NVIDIA-OFFLINE-FULL.zip)**
 
-## Changes in Current VI
+## Current VI
 
-- Prepare more traffic and character pipeline variants before gameplay. Reuse validated cache records when the package, driver and inputs match.
-- Keep FSR frame pacing from following an isolated slow frame. Reuse presentation buffers and prepare the FSR context in the background.
-- Adapt texture upload reuse, retained mip data and geometry allocations to available memory. Texture resolution and graphics presets are unchanged.
-- Preserve partially rendered surfaces used in water compositing to address purple streaks.
+- Show engine FPS, output FPS, frame time and frame generation in a narrow strip at the top center. This leaves the upper right available for the game HUD.
+- Fix tile bounds in high and ultra reflection history at native resolution. Adapted from Nerr 5.1 via GIMZZY.
+- Reuse original texture bytes for eligible CPU reads and coordinate concurrent upload allocations. Scope and provenance are recorded in SOURCE-IDENTITY.json.
+- Keep native FSR history when consecutive slow frames remain close to the pacing estimate, with valid camera, motion and depth inputs. Explicit resets and discontinuities still interrupt interpolation. Lemon is unchanged.
+- Experimental scoped DXR build barriers and compact tile pools remain off by default.
 
-The package ships the tested **1.2.7.2-stream.11** renderer. The launcher retains version **1.2.7.2**, including its optional Trainer page. The alternate GTX runtime remains **1.2.3.1**.
+This release contains the tested **1.2.7.3-fps.4** engine, the unchanged **1.2.7.2** launcher and the alternate **1.2.3.1** GTX runtime. The package needs your own game files. The optional trainer is distributed separately.
 
-## City test
+## Test results
 
-On one RTX 3080 with 1080p output, DLSS Quality and FSR frame generation at 2×, a 100-second movement test averaged 56.60 FPS including generated frames. The engine measured 28.22 base FPS across complete sampling windows. The longest output interval was 62.86 ms. A 40-second repeat with a warm cache averaged 59.55 output FPS with a maximum interval of 58.30 ms. Neither run reproduced the earlier 171 ms and 183 ms stalls during movement. Shorter pauses remain during scene entry and texture reads. Results vary with scene, traffic and hardware.
+Two 40-second movement runs on an RTX 3080 with Series X Ultra, 1080p output and DLAA produced **15.25 FPS with generation off** and **27.25 output FPS with FSR 2×**. In the latter run the engine averaged 13.71 FPS over complete internal sampling windows. The longest output intervals were 116.25 ms and 75.95 ms respectively. The routes differed with camera and traffic. These results do not establish an increase in raw FPS. Hitches remain possible.
 
-The engine and shader suites passed 551 tests with 28 skipped. Two additional GPU submission tests passed on the RTX 3080. See runtime-verification.json for the scope of these checks.
+The default GPU and shader suites passed 575 tests and skipped 28. Seven additional checks passed, including two hardware submission runs. See runtime-verification.json. No new GTX gameplay test was performed.
 
 ## Installation
 
@@ -32,11 +33,11 @@ Open **VI-Settings.exe → Trainer** in Current VI. To use the optional single-p
 
 ## فارسی
 
-در نسخهٔ ۱.۲.۷.۳ زمان‌بندی فریم‌های FSR، آماده‌سازی پایپ‌لاین‌های خودرو و شخصیت و مدیریت حافظهٔ بافت و هندسه تغییر کرده است. برای رفع خطوط بنفش روی آب هم داده‌های لازم برای ترکیب تصویر آب حفظ می‌شوند. تنظیمات کیفیت تصویر تغییری نکرده‌اند.
+در نسخهٔ ۱٫۲٫۷٫۴ شمارندهٔ فریم به شکل نواری باریک در بالای تصویر قرار می‌گیرد. مرزهای بازتاب برای کاهش خطوط آبی اصلاح شده و خواندن بافت و زمان‌بندی FSR تغییر کرده‌اند. تغییرات آزمایشی حافظه و همگام‌سازی رهگیری پرتو به‌صورت پیش‌فرض خاموش‌اند.
 
-در تست ۱۰۰ ثانیه‌ای شهر روی RTX 3080 با DLSS Quality و تولید فریم FSR دوبرابر، میانگین خروجی ۵۶٫۶ و میانگین نرخ پایه در نمونه‌های کامل ۲۸٫۲۲ فریم بر ثانیه بود. مکث‌های ۱۷۱ و ۱۸۳ میلی‌ثانیه‌ای حین حرکت تکرار نشدند. هنگام ورود به صحنه و خواندن بافت هنوز مکث‌های کوتاه‌تری دیده شد.
+روی RTX 3080 با کیفیت Series X Ultra و خروجی 1080p و DLAA، در تست حرکت با تولید فریم خاموش ۱۵٫۲۵ فریم خام و در اجرای جداگانه با FSR دوبرابر ۲۷٫۲۵ فریم خروجی ثبت شد. افزایش پایدار FPS خام تأیید نشده است. هنگام حرکت هنوز امکان مکث وجود دارد.
 
-فایل کامل ویندوز را از لینک بالای صفحه بگیرید. قبل از به‌روزرسانی از ذخیره‌ها و تنظیمات خود پشتیبان بگیرید و راهنمای INSTALL-fa.md را بخوانید. شمارهٔ لانچر همچنان ۱.۲.۷.۲ است. فایل بازی و خود ترینر در بسته قرار ندارند.
+فایل کامل ویندوز را از لینک بالای صفحه بگیرید. قبل از به‌روزرسانی از ذخیره‌ها و تنظیمات خود پشتیبان بگیرید و راهنمای INSTALL-fa.md را بخوانید. شمارهٔ لانچر همچنان ۱٫۲٫۷٫۲ است. فایل بازی و خود ترینر در بسته قرار ندارند.
 
 ## ترینر اختیاری Menyoo
 

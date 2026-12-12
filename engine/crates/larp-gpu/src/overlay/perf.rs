@@ -1,18 +1,6 @@
-//! The performance panel, in the output's top right corner
-//! ([`super::show_in_corner`]): the title's frame rate and frame time over
-//! the last second (with the rate frame generation presents at, while it
-//! runs, in brackets after the title's) and a graph of the last frames'
-//! times, the same pair
-//! for the slowest hundredth and thousandth of the last minute's frames and
-//! for its longest frame, how busy the card is and what a frame copies, how
-//! busy the processors are (this process and the whole PC), the
-//! process's and the card's memory (the card's as use / the limit of the
-//! kept textures / budget), what of the card's memory each of the layer's
-//! pools holds (`crate::hostmem`), and the host pipelines made and being
-//! made. Toggled with F9/F10 (`larp_hle`'s
-//! gameinput), shown from the start with `LARP_PERF_OVERLAY=1`. The
-//! settings menu, in the middle, shows beside it.
-//!
+//! The upper-edge FPS strip shows independently measured game and output
+//! rates, frame time, and frame generation activity. The detailed panel adds
+//! a graph, lows, memory pools, utilization, and pipeline statistics.
 //! Hidden, a present reads one atomic here. Shown, each of the title's
 //! frames at the host's present notes its time ([`frame`]), and four times a
 //! second a worker makes and draws the panel from the recorded times, the
@@ -59,9 +47,17 @@ fn toggles() -> u32 {
     TOGGLES.load(Ordering::Acquire)
 }
 
-/// Cycles the performance overlay: Off -> Full -> Simple -> Off.
+fn next_size(current: Size) -> Size {
+    match current {
+        Size::Off => Size::Simple,
+        Size::Simple => Size::Full,
+        Size::Full => Size::Off,
+    }
+}
+
+/// Show the strip first. The detailed profiler remains one more press away.
 pub fn toggle() {
-    change_size(|current| Size::of(current as u32 + 1));
+    change_size(next_size);
 }
 
 /// Shows the last visible size (compact by default), or hides the HUD.
@@ -112,6 +108,12 @@ fn change_size(select: impl FnOnce(Size) -> Size) {
 /// Swap chain presents so far, on either path (the title's frames, and
 /// frame generation's own with them).
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
+static EXTRAS: AtomicU64 = AtomicU64::new(0);
+
+/// A successful generated present already counted by the normal present path.
+pub(crate) fn generated_presented() {
+    EXTRAS.fetch_add(1, Ordering::Relaxed);
+}
 
 /// A swap chain present was made.
 pub(crate) fn presented() {
@@ -122,6 +124,7 @@ pub(crate) fn presented() {
 /// frame generation adds to it.
 pub(crate) fn presented_more(n: u64) {
     PRESENTS.fetch_add(n, Ordering::Relaxed);
+    EXTRAS.fetch_add(n, Ordering::Relaxed);
 }
 
 /// The frame line's figures of its last second, as f32 bits (NaN before
@@ -183,7 +186,7 @@ mod sampler {
 
     use super::super::{Band, CornerOutput, Panel, Place as OverlayPlace, Prepared, Row, Span, Tone, mark_shown, prepare_corner};
     use crate::hostmem::{Place, Pool};
-    use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, toggles};
+    use super::{BUSY, COPIED, EXTRAS, Ordering, PRESENTS, Size, TOGGLES, toggles};
 
     /// The panel's width in characters. The graph has a bar for each three
     /// pixels of it before scaling ([`GRAPH`] frames).
@@ -214,6 +217,8 @@ mod sampler {
         refreshed: Option<Instant>,
         /// The presents' count at the last refreshes, oldest first.
         presents: VecDeque<(Instant, u64)>,
+        // Same sampling window as presents, without guessing activity from a requested multiplier.
+        extras: VecDeque<u64>,
     }
 
     impl Sampler {
@@ -226,6 +231,7 @@ mod sampler {
                 minute_ms: 0.0,
                 refreshed: None,
                 presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
+                extras: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
             }
         }
 
@@ -244,6 +250,7 @@ mod sampler {
             self.times.clone_from(&from.times);
             self.minute.clone_from(&from.minute);
             self.presents.clone_from(&from.presents);
+            self.extras.clone_from(&from.extras);
         }
     }
 
@@ -321,6 +328,7 @@ mod sampler {
     fn stage(sampler: &Sampler) {
         let mut work = WORK.lock().unwrap_or_else(|e| e.into_inner());
         let new_session = work.session != sampler.toggles;
+        let stale = if new_session { work.drawn.take() } else { None };
         work.session = sampler.toggles;
         let mut figures = work.pending.take().or_else(|| work.spare.take())
             .unwrap_or_else(|| Sampler::new(sampler.toggles, sampler.last));
@@ -329,6 +337,7 @@ mod sampler {
         work.changed = true;
         WAKE.notify_one();
         drop(work);
+        drop(stale);
         if new_session {
             mark_shown(OverlayPlace::Corner);
         }
@@ -407,8 +416,10 @@ mod sampler {
         }
         s.refreshed = Some(now);
         s.presents.push_back((now, PRESENTS.load(Ordering::Relaxed)));
+        s.extras.push_back(EXTRAS.load(Ordering::Relaxed));
         if s.presents.len() > PRESENT_SAMPLES {
             s.presents.pop_front();
+            s.extras.pop_front();
         }
         if start_worker() {
             stage(s);
@@ -572,20 +583,30 @@ mod sampler {
         }
     }
 
+    fn sampled_mode(each: u32, asked: u32, extras: &VecDeque<u64>) -> String {
+        let active = matches!((extras.front(), extras.back()), (Some(a), Some(b)) if b > a);
+        fg_mode(if active { each } else { 0 }, asked.max(each))
+    }
+
     fn compact_panel(rates: &Rates, mode: String) -> Panel {
-        const NARROW: u16 = 14;
-        let row = |label: &str, value: String, tone: Tone| {
-            let at = NARROW.saturating_sub(value.chars().count() as u16);
-            Row { band: Band::Plain, spans: vec![span(0, label, Tone::Dim), span(at, value, tone)] }
-        };
+        let game = rates.game.map_or_else(|| "-".to_string(), |v| format!("{v:.0}"));
+        let output = rates.present.map_or_else(|| "-".to_string(), |v| format!("{v:.0}"));
+        let time = rates.frame_ms.map_or_else(|| "-".to_string(), |v| format!("{v:.1} ms"));
+        // Single row even with the bitmap font. Numeric fields keep a fixed right edge.
+        let end = |at: u16, text: String, tone| span(at.saturating_sub(text.chars().count() as u16), text, tone);
         Panel {
-            columns: NARROW,
-            rows: vec![
-                row("", mode, Tone::Rgb(GENERATED)),
-                row("Game FPS", rates.game.map_or_else(|| "-".to_string(), |v| format!("{v:.0}")), Tone::Rgb(HUD_WHITE)),
-                row("Present FPS", rates.present.map_or_else(|| "-".to_string(), |v| format!("{v:.0}")), Tone::Rgb(GENERATED)),
-                row("Frame time", rates.frame_ms.map_or_else(|| "-".to_string(), |v| format!("{v:.1} ms")), Tone::Rgb(HUD_WHITE)),
-            ],
+            columns: 40,
+            rows: vec![Row {
+                band: Band::Plain,
+                spans: vec![
+                    span(0, "GAME", Tone::Dim),
+                    end(9, game, Tone::Rgb(HUD_WHITE)),
+                    span(11, "OUT", Tone::Dim),
+                    end(19, output, Tone::Rgb(GENERATED)),
+                    end(30, time, Tone::Rgb(HUD_WHITE)),
+                    end(40, mode, Tone::Rgb(GENERATED)),
+                ],
+            }],
         }
     }
 
@@ -597,7 +618,7 @@ mod sampler {
             } else {
                 crate::dlssfg::generated_each()
             };
-            let mode = fg_mode(each, crate::dlssfg::asked());
+            let mode = sampled_mode(each, crate::dlssfg::asked(), &self.extras);
             if Size::of(self.toggles) == Size::Simple {
                 return compact_panel(&rates, mode);
             }
@@ -700,9 +721,10 @@ mod sampler {
             assert_eq!(r.frame_ms, Some(40.0));
             assert_eq!(r.present, Some(37.0));
             let panel = compact_panel(&r, fg_mode(1, 1));
-            assert_eq!(panel.rows[1].spans[1].text, "25");
-            assert_eq!(panel.rows[2].spans[1].text, "37");
-            assert_eq!(panel.rows[3].spans[1].text, "40.0 ms");
+            assert_eq!(panel.rows.len(), 1);
+            assert_eq!(panel.rows[0].spans[1].text, "25");
+            assert_eq!(panel.rows[0].spans[3].text, "37");
+            assert_eq!(panel.rows[0].spans[4].text, "40.0 ms");
         }
 
         #[test]
@@ -710,9 +732,9 @@ mod sampler {
             let t = Instant::now();
             let r = rates(&VecDeque::from([20.0; 50]), &VecDeque::from([(t, 0), (t + Duration::from_secs(1), 49)]));
             let panel = compact_panel(&r, fg_mode(0, 0));
-            assert_eq!(panel.rows[0].spans[1].text, "FG OFF");
-            assert_eq!(panel.rows[1].spans[1].text, "50");
-            assert_eq!(panel.rows[2].spans[1].text, "49");
+            assert_eq!(panel.rows[0].spans[5].text, "FG OFF");
+            assert_eq!(panel.rows[0].spans[1].text, "50");
+            assert_eq!(panel.rows[0].spans[3].text, "49");
             assert_eq!(fg_mode(0, 1), "FG IDLE");
         }
 
@@ -724,7 +746,40 @@ mod sampler {
             let r = rates(&VecDeque::from([0.0]), &VecDeque::from([(t, 99), (t + Duration::from_secs(1), 1)]));
             assert_eq!((r.game, r.frame_ms, r.present), (None, None, None));
             let panel = compact_panel(&r, fg_mode(1, 1));
-            assert!(panel.rows[1..].iter().all(|row| row.spans[1].text == "-"));
+            assert!([1, 3, 4].iter().all(|&i| panel.rows[0].spans[i].text == "-"));
+        }
+
+        #[test]
+        fn hud_cycles_strip_first_and_reports_only_successful_generation() {
+            use super::super::next_size;
+            assert_eq!(next_size(Size::Off), Size::Simple);
+            assert_eq!(next_size(Size::Simple), Size::Full);
+            assert_eq!(next_size(Size::Full), Size::Off);
+            assert_eq!(sampled_mode(1, 1, &VecDeque::from([9, 9])), "FG IDLE");
+            assert_eq!(sampled_mode(5, 5, &VecDeque::from([9, 10])), "FG 6×");
+            assert_eq!(sampled_mode(0, 0, &VecDeque::from([9, 10])), "FG OFF");
+        }
+
+        #[test]
+        fn hud_strip_fits_outputs_and_keeps_right_corner_free() {
+            use crate::overlay::{vi_look, raster, Look};
+            let rates = Rates { game: Some(1000.), frame_ms: Some(1234.5), present: Some(6000.) };
+            let panel = compact_panel(&rates, "FG IDLE".to_string());
+            let spans = &panel.rows[0].spans;
+            assert!(spans.windows(2).all(|p| p[0].column as usize + p[0].text.chars().count() < p[1].column as usize));
+            for (scale, output) in [(0.75, (1920, 1080)), (1.5, (1280, 720)), (1.125, (3440, 1440)), (3.0, (3840, 2160))] {
+                let pic = vi_look::paint_performance(&panel, scale, output).expect("FPS strip");
+                assert!(pic.height <= output.1 / 20 && pic.width <= output.0 / 2);
+                assert_eq!(pic.pixels.len() as u32, pic.width * pic.height);
+                assert!(pic.pixels.iter().any(|rgb| rgb[1] > 170));
+                if scale == 0.75 {
+                    assert_eq!((pic.width, pic.height), (312, 24));
+                }
+            }
+            assert!(vi_look::paint_performance(&panel, 1.0, (8, 8)).is_none());
+            assert!(vi_look::paint_performance(&panel, f32::NAN, (1920, 1080)).is_none());
+            let bitmap = raster(&panel, Look { scale: 0.75, margin: 4, row: 24, border: false });
+            assert_eq!(bitmap.height, 24);
         }
     }
 
