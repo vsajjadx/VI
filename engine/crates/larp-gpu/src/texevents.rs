@@ -104,12 +104,21 @@ const BUFFER: u32 = 1;
 /// The most upload bytes that wait for a submission; past it an event's
 /// bytes are read and detiled at the drain instead.
 const BOUND: u64 = 256 << 20;
-/// Upload memory is cut from buffers of this size; a request over
+/// Normal upload arena size. A request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
 const ARENA: u64 = 32 << 20;
 const OWN_UPLOAD: u64 = 8 << 20;
 /// `D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT`.
 const PLACEMENT: u64 = 512;
+
+fn arena_bytes(tight: bool) -> u64 {
+    if tight { 2 * OWN_UPLOAD } else { ARENA }
+}
+
+fn arena_fits(capacity: u64, used: u64, aligned_len: u64) -> bool {
+    used.checked_add(aligned_len).is_some_and(|end| end <= capacity)
+}
+
 /// The host's shader-read state for textures.
 const SHADER_READ: D3D12_RESOURCE_STATES =
     D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0 | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0);
@@ -1179,6 +1188,8 @@ fn send_late(late: &Arc<Late>) {
 struct Arena {
     buffer: ID3D12Resource,
     data: *mut u8,
+    /// The allocation can outlive a change in available memory.
+    capacity: u64,
     used: u64,
 }
 
@@ -1227,14 +1238,15 @@ fn make_upload(want: Want) -> Option<Made> {
             Made::Own(buffer, data)
         }
         Want::Arena => {
+            let capacity = arena_bytes(crate::heaps::upload_pressure());
             let started = std::time::Instant::now();
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, ARENA)?;
+            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, capacity)?;
             let allocation_us = started.elapsed().as_micros() as u64;
             if allocation_us >= 8_000 {
-                tracing::info!(allocation_us, "VI slow texture upload arena allocation");
+                tracing::info!(allocation_us, capacity, "VI slow texture upload arena allocation");
             }
             crate::host::name(&buffer, || "texture events' upload memory".into());
-            Made::Arena(Arena { buffer, data, used: 0 })
+            Made::Arena(Arena { buffer, data, capacity, used: 0 })
         }
     })
 }
@@ -1254,9 +1266,9 @@ impl Queue {
             };
         }
         let len = len.next_multiple_of(PLACEMENT);
-        let spare = if self.arena.as_ref().is_none_or(|a| a.used + len > ARENA) {
+        let spare = if self.arena.as_ref().is_none_or(|a| !arena_fits(a.capacity, a.used, len)) {
             match made {
-                Some(Made::Arena(a)) => self.arena.replace(a).map(Made::Arena),
+                Some(Made::Arena(a)) if arena_fits(a.capacity, a.used, len) => self.arena.replace(a).map(Made::Arena),
                 _ => return Err(Want::Arena),
             }
         } else {
@@ -1265,7 +1277,7 @@ impl Queue {
         let a = self.arena.as_mut().ok_or(Want::Arena)?;
         let at = a.used;
         a.used += len;
-        // SAFETY: inside the arena's mapping (`ARENA` bytes).
+        // SAFETY: the aligned cut fits the selected arena's own mapped capacity.
         Ok(((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }), spare))
     }
 }
@@ -5284,9 +5296,27 @@ pub mod mips {
 
 #[cfg(test)]
 mod arena_tests {
-    use super::{Mutex, OWN_UPLOAD, Want, reserve_upload};
+    use super::{Mutex, OWN_UPLOAD, PLACEMENT, Want, arena_bytes, arena_fits, reserve_upload};
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn texture_arena_bounds_follow_the_mapping_across_pressure_changes() {
+        let tight = arena_bytes(true);
+        let standard = arena_bytes(false);
+        assert_eq!((tight, standard), (16 << 20, 32 << 20));
+        for capacity in [standard, tight] {
+            assert!(arena_fits(capacity, capacity - OWN_UPLOAD, OWN_UPLOAD));
+            assert!(arena_fits(capacity, capacity - PLACEMENT, PLACEMENT));
+            assert!(!arena_fits(capacity, capacity - PLACEMENT, 2 * PLACEMENT));
+            assert!(!arena_fits(capacity, capacity, PLACEMENT));
+            assert!(!arena_fits(capacity, u64::MAX, PLACEMENT));
+        }
+        // A pre-pressure arena can still serve its last two large cuts.
+        // A small arena never grows when memory pressure subsides.
+        assert!(arena_fits(standard, tight, OWN_UPLOAD));
+        assert!(!arena_fits(tight, tight, OWN_UPLOAD));
+    }
 
     // Model an arena as a number of slots. Returning a slot decrements it
     // under the queue lock, exactly as Queue::cut advances the byte cursor.

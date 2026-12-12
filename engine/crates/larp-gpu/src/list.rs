@@ -147,6 +147,7 @@ const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
 
 /// Runs `f` with the host list and draw state of a title list, if there
 /// is a host GPU.
+#[track_caller]
 pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State)) {
     // A title list written down: the list of ours, its stream translated so far.
     let this = thin::for_external(this);
@@ -199,6 +200,7 @@ pub(crate) fn host_parts(this: This) -> Vec<usize> {
 }
 
 /// The host list behind a title list, if there is a host GPU.
+#[track_caller]
 pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
     let this = thin::for_external(this);
     if this.is_null() {
@@ -233,6 +235,7 @@ pub(crate) fn has_setup_sync(this: This) -> bool {
 /// Runs `f` on the host list and draw state of the title's list `this`, if it is one of
 /// ours (its function table is ours) and has a host list: for work of the layer's that a
 /// hooked call of the title records in the middle of the list (`crate::rt`).
+#[track_caller]
 pub(crate) fn with_recording<R>(
     this: This,
     f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State) -> R,

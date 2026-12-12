@@ -287,6 +287,8 @@ pub(super) struct PrefetchCatalog {
     pub quad_bases: BTreeSet<String>,
     pub weathering: BTreeSet<String>,
     pub effects: BTreeSet<String>,
+    // Exact witnessed transitions, kept out of DISK until the title records them.
+    pub optional_skin: Vec<String>,
 }
 
 impl PrefetchCatalog {
@@ -626,7 +628,15 @@ pub(super) fn prime_disk(local: &Scores, peer: &Scores, room: usize) -> Result<P
     let weathering = tiled_weathering_keys(&records, &shaders);
     let effects = resident_effect_keys(&records, &shaders);
     let retained = quads.retained.union(&weathering).chain(&effects).cloned().collect();
-    let (keys, recipes, wanted) = select_with_peer(records, local, peer, room, &mesh, &retained);
+    let hints = skin_hints(&records, &shaders);
+    let (keys, mut recipes, wanted) = select_with_peer(records, local, peer, room, &mesh, &retained);
+    let mut optional_skin = Vec::new();
+    for (key, recipe) in hints {
+        if !keys.contains(&key) {
+            optional_skin.push(key.clone());
+            recipes.insert(key, recipe);
+        }
+    }
     let needed: HashSet<_> = recipes.values()
         .flat_map(|record| record.shaders.iter().map(|(_, hash)| hash.as_str()))
         .collect();
@@ -646,7 +656,7 @@ pub(super) fn prime_disk(local: &Scores, peer: &Scores, room: usize) -> Result<P
         quads: quads.all,
     };
     DISK.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(disk);
-    Ok(PrefetchCatalog { recipes, containers, exact: wanted, mesh, quad_bases: quads.retained, weathering, effects })
+    Ok(PrefetchCatalog { recipes, containers, exact: wanted, mesh, quad_bases: quads.retained, weathering, effects, optional_skin })
 }
 
 pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
@@ -944,14 +954,45 @@ pub(super) fn predict_fades(
     }).collect()
 }
 
-pub(super) fn predict_srgb_d16(records: &[Listed], containers: &HashMap<String, Vec<u8>>) -> Vec<super::make::Pending> {
+// A cache hit for these character variants can serialize behind another
+// skin shader inside the driver. Build a small number of native objects
+// at startup. Never widen the attachment predictor or promote a prediction
+// to the persistent record of observed creations.
+const MAX_RESIDENT_SKIN: usize = 48;
+
+fn skin_pair(mesh: &str, pixel: &str) -> bool {
+    entry_pair(mesh, pixel, "MSNC_VS_PedTransformSkinD_", "PS_DeferredPedTexturedNC_")
+        || entry_pair(mesh, pixel, "MSNC_VS_PedTransformSkinD_Packed_", "PS_DeferredPedTexturedNC_Packed_")
+}
+
+fn skin_pass(record: &Listed, containers: &HashMap<String, Vec<u8>>) -> bool {
+    let Some((mesh, Some(pixel))) = record.mesh_stages() else { return false };
+    let name = |hash: &str| containers.get(hash)
+        .and_then(|code| crate::cullfirst::program_name(code)).and_then(|s| s.rsplit(':').next());
+    matches!((name(mesh), name(pixel)), (Some(m), Some(p)) if skin_pair(m, p))
+}
+
+fn skin_hints(records: &[Listed], containers: &HashMap<String, Vec<u8>>) -> Vec<(String, Listed)> {
+    predict_srgb_d16_records(records, MAX_SRGB_D16_PREDICTIONS).into_iter()
+        .filter(|candidate| skin_pass(candidate.source, containers))
+        .take(MAX_RESIDENT_SKIN)
+        .map(|candidate| (candidate.key, Listed {
+            shaders: candidate.source.shaders.clone(), state: candidate.target.state.clone(),
+        })).collect()
+}
+
+pub(super) fn predict_srgb_d16(records: &[Listed], containers: &HashMap<String, Vec<u8>>) -> Vec<(super::make::Pending, bool)> {
     let candidates = predict_srgb_d16_records(records, MAX_SRGB_D16_PREDICTIONS);
+    let mut remaining = MAX_RESIDENT_SKIN;
     candidates.into_iter().filter_map(|candidate| {
         let shaders = candidate.source.shaders.iter().map(|(stage, hash)| {
             containers.get(hash).map(|container| super::shader(stage, container))
         }).collect::<Option<Vec<_>>>()?;
         let pipeline = super::make::Pending::new(shaders, Some(candidate.target.graphics()?));
-        (pipeline.key() == candidate.key).then_some(pipeline)
+        if pipeline.key() != candidate.key { return None; }
+        let keep = remaining > 0 && skin_pass(candidate.source, containers);
+        if keep { remaining -= 1; }
+        Some((pipeline, keep))
     }).collect()
 }
 
@@ -1213,7 +1254,7 @@ mod tests {
         assert_eq!(recipes.len(), 4);
         assert!(recipes.contains_key(&learned) && recipes.contains_key(&hinted));
         let catalog = PrefetchCatalog {
-            recipes, containers: HashMap::new(), exact: scores, mesh, quad_bases, weathering: BTreeSet::new(), effects: BTreeSet::new(),
+            recipes, containers: HashMap::new(), exact: scores, mesh, quad_bases, weathering: BTreeSet::new(), effects: BTreeSet::new(), optional_skin: Vec::new(),
         };
         let mut expected = [compute(4).key(), compute(5).key()];
         expected.sort_unstable();
@@ -1478,6 +1519,46 @@ mod tests {
     }
 
     #[test]
+    fn resident_skin_pairs_require_matching_ids_and_packing() {
+        assert!(skin_pair("MSNC_VS_PedTransformSkinD_12345678", "PS_DeferredPedTexturedNC_12345678"));
+        assert!(skin_pair("MSNC_VS_PedTransformSkinD_Packed_12345678", "PS_DeferredPedTexturedNC_Packed_12345678"));
+        assert!(!skin_pair("MSNC_VS_PedTransformSkinD_Packed_12345678", "PS_DeferredPedTexturedNC_12345678"));
+        assert!(!skin_pair("MSNC_VS_PedTransformSkinD_12345678", "PS_DeferredPedTexturedNC_12345679"));
+        assert!(!skin_pair("MSNC_VS_PedTransformSkinD_missing", "PS_DeferredPedTexturedNC_missing"));
+    }
+
+    #[test]
+    #[ignore = "offline replay of a catalog prefix with VI_TEST_PSO_CATALOG"]
+    fn verify_skin_passes_before_their_first_creation() {
+        let dir = std::path::PathBuf::from(std::env::var_os("VI_TEST_PSO_CATALOG").unwrap());
+        let bytes = std::fs::read(dir.join(FILE)).unwrap();
+        let (records, end) = parse(&bytes);
+        assert_eq!(end, bytes.len() as u64);
+        let bytes = std::fs::read(dir.join(SHADERS_FILE)).unwrap();
+        let (containers, end) = parse_shaders(&bytes);
+        assert_eq!(end, bytes.len() as u64);
+        let count = std::env::var("VI_TEST_RECORDS").unwrap().parse::<usize>().unwrap();
+        let unseen = &records[count..];
+        let hints = skin_hints(&records[..count], &containers);
+        assert!(hints.len() <= MAX_RESIDENT_SKIN);
+        let keys: BTreeSet<_> = hints.iter().map(|(key, recipe)| {
+            assert_eq!(recipe.key(), *key);
+            assert!(recipe.graphics().unwrap().is_srgb_d16_depth_pass());
+            key.clone()
+        }).collect();
+        let expected: Vec<_> = unseen.iter().filter(|r| r.srgb_d16_mesh_key().is_some() && skin_pass(r, &containers))
+            .map(Listed::key).collect();
+        assert!(!expected.is_empty());
+        for key in &expected { assert!(keys.contains(key), "missing prediction {key}"); }
+        let actual: BTreeSet<_> = predict_srgb_d16(&records[..count], &containers).into_iter()
+            .filter(|(_, retain)| *retain).map(|(p, _)| p.key().to_string()).collect();
+        assert_eq!(keys, actual);
+        let now = skin_hints(&records, &containers);
+        assert!(now.iter().all(|(k, _)| !expected.contains(k)));
+        println!("{} bounded hints, {} later recorded exact matches", keys.len(), expected.len());
+    }
+
+    #[test]
     #[ignore = "read-only check of VI_TEST_PSO_CATALOG and VI_TEST_EFFECT_KEYS"]
     fn recorded_effects_are_available_before_the_first_draw() {
         let dir = std::path::PathBuf::from(std::env::var_os("VI_TEST_PSO_CATALOG").unwrap());
@@ -1493,7 +1574,7 @@ mod tests {
         let (_, recipes) = select_warm_recipes(records, &Scores::new(), &MeshHints::default(), &keys);
         let mut catalog = PrefetchCatalog {
             recipes, containers, exact: Scores::new(), mesh: MeshHints::default(),
-            quad_bases: BTreeSet::new(), weathering: BTreeSet::new(), effects: keys,
+            quad_bases: BTreeSet::new(), weathering: BTreeSet::new(), effects: keys, optional_skin: Vec::new(),
         };
         let expected = std::env::var("VI_TEST_EFFECT_KEYS").unwrap();
         let mut prepared = Vec::new();

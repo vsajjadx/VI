@@ -452,6 +452,7 @@ thread_local! {
     /// and whether [`pipeline`] passed one over because it had one.
     static WARMING: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
     static LAST_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
+    static RETAIN_OPTIONAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static OPTIONAL_FILL: std::cell::Cell<Option<OptionalFill>> = const { std::cell::Cell::new(None) };
 }
 
@@ -464,9 +465,11 @@ pub(super) enum OptionalFill {
 
 /// A separate startup job can fill an ordinary exact cache entry without
 /// changing the required creation or persistence accounting.
-pub(super) fn fill_optional_blob(make: impl FnOnce()) -> OptionalFill {
+pub(super) fn fill_optional_blob(retain: bool, make: impl FnOnce()) -> OptionalFill {
+    let previous_keep = RETAIN_OPTIONAL.replace(retain);
     let previous = OPTIONAL_FILL.replace(Some(OptionalFill::Unavailable));
-    unless_on_disk(true, make);
+    unless_on_disk(!retain, make);
+    RETAIN_OPTIONAL.set(previous_keep);
     OPTIONAL_FILL.replace(previous).unwrap_or(OptionalFill::Unavailable)
 }
 
@@ -807,6 +810,18 @@ fn optional_pipeline(
     create: impl FnOnce(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     if on_disk(name) {
+        if RETAIN_OPTIONAL.get() {
+            // Validate and instantiate the cached PSO before publishing it.
+            // Rejection stays local to this optional hint. A real request
+            // will use the normal path, including any needed cache repair.
+            let Found::Blob(blob) = read(name) else {
+                return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
+            };
+            let _call = call("optional cached startup", name);
+            let pso = create(Some(&blob))?;
+            OPTIONAL_FILL.set(Some(OptionalFill::Cached));
+            return Ok(pso);
+        }
         OPTIONAL_FILL.set(Some(OptionalFill::Cached));
         WARMING.set((true, true));
         return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
@@ -1567,7 +1582,12 @@ mod tests {
         assert!(!write(&blocked, &index, "01000000000000000000000000000000", b"optional", false, false));
         assert_eq!(COUNTS.write_failed.load(Acquire), failed);
         assert_eq!(COUNTS.blob_failed.load(Acquire), no_blob);
-        assert!(matches!(fill_optional_blob(|| ()), OptionalFill::Unavailable));
+        assert!(matches!(fill_optional_blob(false, || ()), OptionalFill::Unavailable));
+        assert!(matches!(fill_optional_blob(true, || {
+            assert!(RETAIN_OPTIONAL.get() && filling_optional_blob());
+            assert!(!WARMING.get().0);
+        }), OptionalFill::Unavailable));
+        assert!(!RETAIN_OPTIONAL.get());
         assert!(!filling_optional_blob());
         std::fs::remove_file(blocked)
     }

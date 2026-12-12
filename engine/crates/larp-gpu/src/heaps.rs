@@ -65,13 +65,13 @@ const MOST: u64 = 32 << 20;
 
 // A new DEFAULT heap can force an immediate residency transfer. Keep the
 // growth step and idle spare small on a tight card, while fitting at least
-// two maximum-sized requests. CPU-side heaps keep their usual granularity.
+// two maximum-sized requests. Upload growth uses its own host memory sample.
 fn heap_bytes(kind: Kind, tight: bool) -> u64 {
     match kind {
         // Sparse tiles are small, and a single remaining tile would keep
         // an entire buffer heap alive. Only share on allocation failure.
         Kind::GeometryTiles | Kind::TraceTiles => 16 << 20,
-        Kind::Card if tight => 2 * MOST,
+        Kind::Card | Kind::Upload if tight => 2 * MOST,
         _ => HEAP,
     }
 }
@@ -85,16 +85,36 @@ const TILE_RETRY_MS: u64 = 1_000;
 // Concurrent texture uploads during streaming repeatedly cross a heap
 // boundary. Reuse empty upload heaps from loading instead of calling
 // CreateHeap on the first frame of the burst. No speculative allocations.
-// At most four extra spares, bounded by 1/16 of available RAM and commit.
-static UPLOAD_SPARES: AtomicU32 = AtomicU32::new(1);
+// The budget is in 128 MiB units. Zero means no complete sample yet.
+// In that case keep the original growth size and one spare's worth of bytes.
+static UPLOAD_SPARES: AtomicU32 = AtomicU32::new(0);
 
-fn upload_spare_limit(physical: Option<u64>, commit: Option<u64>) -> u32 {
-    let headroom = physical.unwrap_or_default().min(commit.unwrap_or_default());
+fn upload_sample(physical: Option<u64>, commit: Option<u64>) -> u32 {
+    let (Some(physical), Some(commit)) = (physical, commit) else { return 0 };
+    let headroom = physical.min(commit);
     1 + (headroom / (16 * HEAP)).min(4) as u32
 }
 
+/// One measured unit means less than 2 GiB free RAM or commit headroom.
+pub(crate) fn upload_pressure() -> bool {
+    UPLOAD_SPARES.load(Ordering::Relaxed) == 1
+}
+
 fn spare_limit(kind: Kind) -> usize {
-    if kind == Kind::Upload { UPLOAD_SPARES.load(Ordering::Relaxed) as usize } else { 1 }
+    if kind == Kind::Upload { UPLOAD_SPARES.load(Ordering::Relaxed).max(1) as usize } else { 1 }
+}
+
+// A 128 MiB heap may outlive a pressure transition, and two 64 MiB
+// empties cost the same as one of the old spares. Count actual capacity.
+fn excess_upload(empty: impl Iterator<Item = (usize, u64)>, limit: usize) -> Option<usize> {
+    let mut remaining = HEAP * limit as u64;
+    for (slot, bytes) in empty {
+        if bytes > remaining {
+            return Some(slot);
+        }
+        remaining -= bytes;
+    }
+    None
 }
 
 /// Where a buffer's memory is and how it is reached.
@@ -190,6 +210,13 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
 }
 
 impl Pool {
+    fn excess_upload_spare(&self, limit: usize) -> Option<usize> {
+        let empty = self.heaps.iter().enumerate().filter_map(|(i, slot)| {
+            slot.as_ref().filter(|h| h.empty()).map(|h| (i, h.capacity))
+        });
+        excess_upload(empty, limit)
+    }
+
     fn can_grow(&self, kind: Kind, now: u64) -> bool {
         self.failed_at_ms.is_none_or(|failed| kind.tile_pool() && now.saturating_sub(failed) >= TILE_RETRY_MS)
     }
@@ -251,7 +278,12 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         drop(pools);
         maker = Some(GROW[kind as usize].lock().unwrap_or_else(|e| e.into_inner()));
     }
-    let capacity = heap_bytes(kind, kind == Kind::Card && crate::cardmem::tight_budget());
+    let tight = match kind {
+        Kind::Card => crate::cardmem::tight_budget(),
+        Kind::Upload => upload_pressure(),
+        _ => false,
+    };
+    let capacity = heap_bytes(kind, tight);
     debug_assert!(len <= MOST && len <= capacity);
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: capacity,
@@ -353,7 +385,14 @@ fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
             h.empty_since = Some(crate::host::now_ms());
         }
         let limit = spare_limit(kind);
-        if pool.heaps.iter().flatten().filter(|h| h.empty()).nth(limit).is_some() {
+        let over = if kind == Kind::Upload {
+            pool.excess_upload_spare(limit).is_some()
+        } else {
+            pool.heaps.iter().flatten().filter(|h| h.empty()).nth(limit).is_some()
+        };
+        if over {
+            // Return the entire newly freed heap. A smaller existing spare
+            // might not be enough to bring the pool back under its budget.
             pool.heaps[heap].take()
         } else {
             None
@@ -378,20 +417,19 @@ fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
 /// Once a second, outside the hot allocator. When RAM becomes tight,
 /// return surplus upload spares without holding POOLS over the driver call.
 fn trim_upload_spares() {
-    let limit = upload_spare_limit(crate::host::available_physical_ram(), crate::host::available_commit_headroom());
-    let previous = UPLOAD_SPARES.swap(limit, Ordering::Relaxed);
-    if previous == limit {
+    let sample = upload_sample(crate::host::available_physical_ram(), crate::host::available_commit_headroom());
+    let previous = UPLOAD_SPARES.swap(sample, Ordering::Relaxed);
+    if previous == sample {
         return;
     }
-    tracing::info!(limit, "VI streaming upload spare limit");
-    if previous > limit {
+    let limit = sample.max(1);
+    tracing::info!(limit, compact = sample == 1, "VI streaming upload spare limit");
+    if previous.max(1) > limit {
         loop {
             let removed = {
                 let mut pools = pools();
-                pools[Kind::Upload as usize].heaps.iter_mut()
-                    .filter(|slot| slot.as_ref().is_some_and(Heap::empty))
-                    .nth(limit as usize)
-                    .and_then(Option::take)
+                let pool = &mut pools[Kind::Upload as usize];
+                pool.excess_upload_spare(limit as usize).and_then(|i| pool.heaps[i].take())
             };
             if removed.is_none() {
                 break;
@@ -432,24 +470,49 @@ mod tests {
     #[test]
     fn upload_spares_respect_both_memory_limits_and_stay_bounded() {
         let gib = 1 << 30;
-        assert_eq!(upload_spare_limit(None, Some(12 * gib)), 1);
-        assert_eq!(upload_spare_limit(Some(32 * gib), None), 1);
-        assert_eq!(upload_spare_limit(Some(gib), Some(12 * gib)), 1);
-        assert_eq!(upload_spare_limit(Some(16 * gib), Some(4 * gib)), 3);
-        assert_eq!(upload_spare_limit(Some(6 * gib), Some(16 * gib)), 4);
-        assert_eq!(upload_spare_limit(Some(16 * gib), Some(32 * gib)), 5);
+        assert_eq!(upload_sample(None, Some(12 * gib)), 0);
+        assert_eq!(upload_sample(Some(32 * gib), None), 0);
+        assert_eq!(upload_sample(Some(gib), Some(12 * gib)), 1);
+        assert_eq!(upload_sample(Some(16 * gib), Some(4 * gib)), 3);
+        assert_eq!(upload_sample(Some(6 * gib), Some(16 * gib)), 4);
+        assert_eq!(upload_sample(Some(16 * gib), Some(32 * gib)), 5);
         assert_eq!(spare_limit(Kind::Card), 1);
         assert_eq!(spare_limit(Kind::Shared), 1);
         assert_eq!(spare_limit(Kind::ReadBack), 1);
     }
 
     #[test]
-    fn default_heap_growth_only_shrinks_on_tight_cards() {
+    fn upload_growth_follows_measured_headroom_without_affecting_other_pools() {
+        let boundary = 2 << 30;
+        for (physical, commit, expected) in [
+            (None, None, HEAP),
+            (Some(boundary), Some(boundary), HEAP),
+            (Some(boundary - 1), Some(boundary), HEAP / 2),
+            (Some(boundary), Some(boundary - 1), HEAP / 2),
+            (Some(boundary), Some(boundary), HEAP),
+        ] {
+            assert_eq!(heap_bytes(Kind::Upload, upload_sample(physical, commit) == 1), expected);
+        }
+    }
+
+    #[test]
+    fn upload_trim_accounts_for_mixed_heap_sizes_and_sparse_slots() {
+        let small = HEAP / 2;
+        let empty = [(1, small), (3, HEAP), (7, small)];
+        assert_eq!(excess_upload(empty.into_iter(), 2), None);
+        assert_eq!(excess_upload(empty.into_iter(), 1), Some(3));
+        assert_eq!(excess_upload([(1, small), (7, small)].into_iter(), 1), None);
+        assert_eq!(excess_upload([(1, HEAP), (7, small)].into_iter(), 1), Some(7));
+        assert_eq!(excess_upload([(7, small); 3].into_iter(), 1), Some(7));
+    }
+
+    #[test]
+    fn only_card_and_upload_growth_shrink_under_their_respective_pressure() {
         for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared, Kind::Card] {
             assert_eq!(heap_bytes(kind, false), HEAP);
             let bytes = heap_bytes(kind, true);
             assert!(bytes >= 2 * MOST && bytes.is_multiple_of(STEP));
-            assert_eq!(bytes < HEAP, kind == Kind::Card);
+            assert_eq!(bytes < HEAP, matches!(kind, Kind::Card | Kind::Upload));
         }
     }
 

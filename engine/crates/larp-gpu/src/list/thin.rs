@@ -816,6 +816,7 @@ pub(crate) fn is_front(this: This) -> bool {
 /// build's recording): what was handed over before is translated first, so
 /// the call takes its place in order. `this` itself if it is not a title
 /// list written down; null if it has no recording.
+#[track_caller]
 pub(crate) fn for_external(this: This) -> This {
     if !is_front(this) {
         return this;
@@ -829,14 +830,18 @@ pub(crate) fn for_external(this: This) -> This {
     recording.heap_free.store(false, Release);
     // External GPU calls (including upscaling) must preserve command order.
     // Time only the drain preceding the call, never the effect itself.
-    let started = (recording.translated.load(Acquire) < recording.handed.load(Acquire))
-        .then(std::time::Instant::now);
+    let translated = recording.translated.load(Acquire);
+    let pending = recording.handed.load(Acquire).saturating_sub(translated);
+    let started = (pending != 0).then(std::time::Instant::now);
     recording.wait(false);
     if let Some(started) = started {
         let waited_us = started.elapsed().as_micros() as u64;
         if waited_us >= 8_000 {
+            let site = std::panic::Location::caller();
+            let caller = site.file().rsplit(['/', '\\']).next().unwrap_or_default();
             tracing::warn!(target: "larp_gpu::frame", waited_us, frame = crate::frame::current(),
                 kind = recording.kind, had_pso_pause = recording.first_pause.load(Acquire) != u64::MAX,
+                pending_chunks = pending, caller, line = site.line(), wait_end_us = crate::host::now_us(),
                 "VI external GPU call waited for earlier list commands");
         }
     }

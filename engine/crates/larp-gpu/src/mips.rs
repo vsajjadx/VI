@@ -2110,6 +2110,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
     let mut job = None;
     let mut upload = None;
     let mut retained_budget = None;
+    let mut inline_snapshot = None;
     let has_bytes = l.memory != 0 && l.size != 0;
     if let (Some(shape), Some(hosted)) = (&shape, &hosted)
         && has_bytes
@@ -2133,8 +2134,12 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             job = Some(LoadedDetile { texture, shape: shape.clone(), hosted: hosted.clone(), snapshot, landing });
         } else {
             add(FALLBACK, 1);
-            (upload, loading.unsent, _) = loaded_detile(texture, shape, hosted, bytes);
+            let retain;
+            (upload, loading.unsent, retain) = loaded_detile(texture, shape, hosted, bytes);
             loading.sent = upload.is_none();
+            // The detile may have let other jobs finish. Retry once for a
+            // complete, read-only placement, still under the same staging cap.
+            inline_snapshot = Snapshot::after_inline(bytes, staged, retain);
         }
     } else {
         premise(PLACE, || {
@@ -2159,6 +2164,11 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             if job.is_some() {
                 crate::texevents::handle_shows(handle, key, 0, shape, hosted);
             } else {
+                // The new handle is not visible outside MIPS yet. The same
+                // exposure and release paths revoke both kinds of snapshot.
+                if let Some(snapshot) = inline_snapshot {
+                    m.loaded_snapshots.insert(handle, Arc::new(snapshot.into_bytes()), &mut retired);
+                }
                 // The entry and the inline detile's ops publish together.
                 let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
                 crate::texevents::handle_shows(handle, key, 0, shape, hosted.clone());
@@ -2216,6 +2226,13 @@ impl Snapshot {
         Some(Self(snapshot))
     }
 
+    fn after_inline(bytes: &[u8], cap: usize, retain: bool) -> Option<Self> {
+        if !retain || bytes.is_empty() || bytes.len() > LoadedSnapshots::TINY || !mip_read_opt() {
+            return None;
+        }
+        Self::reserve(bytes, cap)
+    }
+
     fn into_bytes(mut self) -> Vec<u8> {
         let bytes = std::mem::take(&mut self.0);
         STAGED.fetch_sub(bytes.len(), Relaxed);
@@ -2239,6 +2256,7 @@ struct LoadedSnapshots {
     // Also index the bulky uploads so evicting them never scans under MIPS.
     large: BTreeMap<u64, u64>,
     small_bytes: usize,
+    tiny_count: usize,
     tick: u64,
     bytes: usize,
     budget: usize,
@@ -2248,15 +2266,17 @@ impl Default for LoadedSnapshots {
     fn default() -> Self {
         Self {
             entries: HashMap::new(), order: BTreeMap::new(), large: BTreeMap::new(),
-            small_bytes: 0, tick: 0, bytes: 0, budget: SNAPSHOT_MIN,
+            small_bytes: 0, tiny_count: 0, tick: 0, bytes: 0, budget: SNAPSHOT_MIN,
         }
     }
 }
 
 impl LoadedSnapshots {
-    // Limit protection to a quarter of the same budget. Keep room for large
-    // textures and evict strictly by age when the entry limit is reached.
+    // Under byte pressure, protect small snapshots up to a quarter of the
+    // budget. Under slot pressure protect at most a quarter of the slots,
+    // only for placements no larger than one 64 KiB tile.
     const SMALL: usize = 128 << 10;
+    const TINY: usize = 64 << 10;
 
     fn count_limit(&self) -> usize {
         (self.budget / (128 << 10)).clamp(512, 2048)
@@ -2273,9 +2293,15 @@ impl LoadedSnapshots {
 
     fn trim(&mut self, incoming: usize, count: usize, retired: &mut Vec<Arc<Vec<u8>>>) {
         while self.bytes + incoming > self.budget || self.entries.len() + count > self.count_limit() {
-            let protect = self.small_bytes <= self.budget / 4 && self.entries.len() + count <= self.count_limit();
+            let oldest = self.order.first_key_value().expect("nonempty snapshot cache");
+            let protect = if self.entries.len() + count > self.count_limit() {
+                self.tiny_count <= self.count_limit() / 4
+                    && self.entries[oldest.1].1.capacity() <= Self::TINY
+            } else {
+                self.small_bytes <= self.budget / 4
+            };
             let victim = if protect { self.large.first_key_value() } else { None };
-            let handle = *victim.or_else(|| self.order.first_key_value()).expect("nonempty snapshot cache").1;
+            let handle = *victim.unwrap_or(oldest).1;
             retired.push(self.remove(handle).expect("indexed snapshot"));
         }
     }
@@ -2294,6 +2320,7 @@ impl LoadedSnapshots {
         self.order.insert(self.tick, handle);
         if bytes.capacity() <= Self::SMALL {
             self.small_bytes += bytes.capacity();
+            self.tiny_count += usize::from(bytes.capacity() <= Self::TINY);
         } else if mip_read_opt() {
             self.large.insert(self.tick, handle);
         }
@@ -2309,6 +2336,7 @@ impl LoadedSnapshots {
         self.order.remove(&tick);
         if bytes.capacity() <= Self::SMALL {
             self.small_bytes -= bytes.capacity();
+            self.tiny_count -= usize::from(bytes.capacity() <= Self::TINY);
         } else {
             self.large.remove(&tick);
         }
@@ -3505,6 +3533,65 @@ mod prefix_readback_tests {
         images.resize(0, &mut retired);
         assert!(images.large.is_empty() && images.order.is_empty() && images.entries.is_empty());
         assert_eq!((images.bytes, images.small_bytes), (0, 0));
+    }
+
+    #[test]
+    fn full_index_keeps_tiny_placements_without_extending_their_lifetime() {
+        let mut images = LoadedSnapshots::default();
+        let mut retired = Vec::new();
+        let limit = images.count_limit();
+        let tiny = handle_of(1, 1);
+        let large = handle_of(2, 1);
+        images.insert(tiny, Arc::new(vec![37; 4096]), &mut retired);
+        images.insert(large, Arc::new(vec![8; 256 << 10]), &mut retired);
+        let medium = Arc::new(vec![0; LoadedSnapshots::TINY + 1]);
+        for id in 3..=(limit + 1) {
+            images.insert(handle_of(id as u32, 1), medium.clone(), &mut retired);
+        }
+        assert_eq!(images.entries.len(), limit);
+        assert!(images.bytes <= images.budget);
+        assert_eq!(images.get(tiny).is_some(), mip_read_opt());
+        assert_eq!(images.get(large).is_some(), !mip_read_opt());
+        assert_eq!(retired.len(), 1);
+        images.remove(tiny);
+        assert!(images.get(tiny).is_none());
+        assert!(images.get(handle_of(1, 2)).is_none());
+        assert_eq!(images.tiny_count, 0);
+        images.resize(0, &mut retired);
+        assert!(images.large.is_empty() && images.order.is_empty() && images.entries.is_empty());
+        assert_eq!((images.bytes, images.small_bytes, images.tiny_count), (0, 0, 0));
+    }
+
+    #[test]
+    fn tiny_placements_cannot_monopolize_snapshot_slots() {
+        let mut images = LoadedSnapshots::default();
+        let mut retired = Vec::new();
+        let limit = images.count_limit();
+        let tiny = Arc::new(vec![1; 4096]);
+        for id in 1..limit {
+            images.insert(id as u64, tiny.clone(), &mut retired);
+        }
+        images.insert(limit as u64, Arc::new(vec![8; 256 << 10]), &mut retired);
+        images.insert(0, tiny, &mut retired);
+        assert!(images.get(1).is_none());
+        assert!(images.get(limit as u64).is_some());
+        assert_eq!((images.entries.len(), images.tiny_count), (limit, limit - 1));
+        images.insert(0, Arc::new(vec![7; 256 << 10]), &mut retired);
+        assert_eq!(images.tiny_count, limit - 2);
+    }
+
+    #[test]
+    fn inline_snapshot_retry_requires_a_complete_read_only_upload_and_staging_room() {
+        let mut source = vec![37; 4096];
+        assert!(Snapshot::after_inline(&source, STAGED_MAX as usize, false).is_none());
+        assert!(Snapshot::after_inline(&source, 4095, true).is_none());
+        assert!(Snapshot::after_inline(&vec![0; LoadedSnapshots::TINY + 1], STAGED_MAX as usize, true).is_none());
+        let copy = Snapshot::after_inline(&source, STAGED_MAX as usize, true);
+        source.fill(0);
+        assert_eq!(copy.is_some(), mip_read_opt());
+        if let Some(copy) = copy {
+            assert_eq!(copy.into_bytes(), vec![37; 4096]);
+        }
     }
 
     #[test]

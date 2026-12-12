@@ -1249,10 +1249,25 @@ fn quad_key(key: &str) -> String {
 /// the same.
 static SHARED: Mutex<Option<HashMap<String, Arc<Pending>>>> = Mutex::new(None);
 
-/// The one pipeline with `p`'s key.
+// Bounded successful native predictions only. No pending placeholder is
+// inserted into SHARED or the persistent title catalog by a guess.
+// A title creation claiming the same key takes the object exactly once.
+type SpareObjects<T> = HashMap<String, Mutex<Option<T>>>;
+static OPTIONAL_OBJECTS: OnceLock<SpareObjects<HostPipeline>> = OnceLock::new();
+
+fn consume_hint<T>(hints: &SpareObjects<T>, key: &str) -> Option<T> {
+    hints.get(key)?.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// The one pipeline with this exact key.
 pub(crate) fn shared(p: Pending) -> Arc<Pending> {
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    shared.get_or_insert_with(HashMap::new).entry(p.key.clone()).or_insert_with(|| Arc::new(p)).clone()
+    shared.get_or_insert_with(HashMap::new).entry(p.key.clone()).or_insert_with(|| {
+        if let Some(native) = OPTIONAL_OBJECTS.get().and_then(|hints| consume_hint(hints, p.key())) {
+            p.keep_for_draw(native);
+        }
+        Arc::new(p)
+    }).clone()
 }
 
 /// Only retained or observed jobs are included in warm startup_counts.
@@ -1386,8 +1401,8 @@ fn retire_weathering_hints(keys: &BTreeSet<String>, scores: &super::required::Sc
     }
 }
 
-fn queue_warm_hints(scores: &super::required::Scores) -> (usize, usize) {
-    let Some(mut catalog) = super::warm::take_prefetch_catalog() else { return (0, 0) };
+fn queue_warm_hints(scores: &super::required::Scores) -> (usize, usize, Vec<(Pending, bool)>) {
+    let Some(mut catalog) = super::warm::take_prefetch_catalog() else { return (0, 0, Vec::new()) };
     let mesh = std::mem::take(&mut catalog.mesh);
     super::required::set_mesh_hints(&mesh);
     let exact = super::required::ranked(scores);
@@ -1422,7 +1437,9 @@ fn queue_warm_hints(scores: &super::required::Scores) -> (usize, usize) {
         mesh_srgb_d16 = mesh.srgb_d16.iter().filter(|key| queued.contains(key.as_str())).count(),
         mesh_families = mesh.families,
         "VI startup retains learned PSOs from the verified warm catalog");
-    (queued.len(), variants)
+    let skin = std::mem::take(&mut catalog.optional_skin).into_iter()
+        .filter_map(|key| catalog.pending(&key).map(|p| (p, true))).collect();
+    (queued.len(), variants, skin)
 }
 
 /// Queues every pipeline the list of earlier runs names
@@ -1453,8 +1470,17 @@ fn listed() {
         let warm = super::warm::select(&mut scores);
         super::required::select_prefetch(&scores);
         if warm {
-            let (queued, variants) = queue_warm_hints(&scores);
+            let (queued, variants, skin) = queue_warm_hints(&scores);
             println!("VI_PRESTART_BEGIN recipes={queued} variants={variants} unique={}", queued + variants);
+            // The first title creation must return so required jobs can run.
+            if !skin.is_empty() && !crate::startup::prepare_only() {
+                let started = std::thread::Builder::new().name("vi-warm-skin".into()).spawn(move || {
+                    fill_optional_startup(skin);
+                    LISTED_QUEUED.store(true, Ordering::Release);
+                });
+                if started.is_ok() { return; }
+                tracing::warn!("VI could not start optional resident preparation");
+            }
             LISTED_QUEUED.store(true, Ordering::Release);
             return;
         }
@@ -1576,7 +1602,7 @@ fn listed() {
             if !std::env::var_os("LARP_DISCOVERY_ONLY").is_some_and(|value| value == "1") {
                 let mut candidates = super::created::predict_srgb_d16(&list, &containers);
                 tracing::info!(predicted_fades = fades.len(), "VI preparing optional mask variants");
-                candidates.extend(fades);
+                candidates.extend(fades.into_iter().map(|p| (p, false)));
                 fill_optional_startup(candidates);
             }
         }
@@ -1619,7 +1645,7 @@ fn optional_startup_progress() -> OptionalStartupProgress {
 
 /// Fill exact blobs after the observed work has drained and before startup
 /// can publish its receipt. These jobs never enter the title's PSO map.
-fn fill_optional_startup(candidates: Vec<Pending>) {
+fn fill_optional_startup(candidates: Vec<(Pending, bool)>) {
     let total = candidates.len();
     if total == 0 {
         return;
@@ -1637,6 +1663,8 @@ fn fill_optional_startup(candidates: Vec<Pending>) {
         return;
     }
 
+    let keep_live = !crate::startup::prepare_only();
+    let live = Mutex::new(SpareObjects::new());
     let candidates = Mutex::new(candidates.into_iter());
     std::thread::scope(|scope| {
         for index in 0..workers {
@@ -1645,12 +1673,17 @@ fn fill_optional_startup(candidates: Vec<Pending>) {
                     disable_worker_power_throttling();
                     loop {
                         let next = candidates.lock().unwrap_or_else(|error| error.into_inner()).next();
-                        let Some(pipeline) = next else { break };
+                        let Some((pipeline, predicted)) = next else { break };
+                        let keep = keep_live && predicted && super::skipped_shader(&pipeline.shaders).is_none();
                         let slot = optional_startup_slot();
-                        let result = super::blobs::fill_optional_blob(|| {
+                        let result = super::blobs::fill_optional_blob(keep, || {
                             super::blobs::label(format!("{:?}", pipeline.shaders));
-                            let _ = HostPipeline::new(&pipeline.shaders, pipeline.graphics_state(),
+                            let made = HostPipeline::new(&pipeline.shaders, pipeline.graphics_state(),
                                 pipeline.base.is_some(), |_| {});
+                            if keep && let Some(native) = made {
+                                live.lock().unwrap_or_else(|e| e.into_inner())
+                                    .insert(pipeline.key().to_owned(), Mutex::new(Some(native)));
+                            }
                         });
                         drop(slot);
                         let mut progress = OPTIONAL_STARTUP.lock().unwrap_or_else(|error| error.into_inner());
@@ -1667,6 +1700,11 @@ fn fill_optional_startup(candidates: Vec<Pending>) {
         }
     });
     let mut progress = OPTIONAL_STARTUP.lock().unwrap_or_else(|error| error.into_inner());
+    let objects = live.into_inner().unwrap_or_else(|e| e.into_inner());
+    if !objects.is_empty() {
+        tracing::info!(resident = objects.len(), "VI native skin predictions ready");
+        let _ = OPTIONAL_OBJECTS.set(objects);
+    }
     progress.unavailable += total - progress.finished();
     println!("VI_PRESTART_OPTIONAL_RESULT total={total} cached={} written={} unavailable={}",
         progress.cached, progress.written, progress.unavailable);
@@ -2427,6 +2465,14 @@ fn leaves(index: usize, steady: usize, holding: bool) -> bool {
     index >= steady && !holding
 }
 
+// A driver cache hit can still block behind an unrelated cold creation.
+// Reuse the once-per-second RAM/commit sample, never query the OS under
+// QUEUE. Always let a requested PSO use all the existing worker slots.
+fn gameplay_admission(busy: usize, slots: usize, tight: bool) -> (bool, bool) {
+    let speculative = if tight { 1 } else { slots.saturating_sub(1).max(1) };
+    (busy < slots, busy < speculative && busy < slots)
+}
+
 fn next(worker: usize, steady: usize, background_slots: usize) -> Option<(Arc<Pending>, Option<WorkPermit>)> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     let cap = in_world_worker_cap();
@@ -2447,7 +2493,7 @@ fn next(worker: usize, steady: usize, background_slots: usize) -> Option<(Arc<Pe
         // A backlog of long prefetch compiles must leave capacity for the
         // next demanded pipeline. A single-slot machine still makes progress.
         let (available, speculate) = if background {
-            (queue.background_busy < background_slots, queue.background_busy < background_slots.saturating_sub(1).max(1))
+            gameplay_admission(queue.background_busy, background_slots, crate::heaps::upload_pressure())
         } else {
             (startup || worker < req_cap, startup || worker < cap)
         };
@@ -2471,6 +2517,28 @@ fn next(worker: usize, steady: usize, background_slots: usize) -> Option<(Arc<Pe
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn memory_pressure_limits_only_speculative_gameplay_work() {
+        for slots in 1..=8 {
+            for busy in 0..=slots {
+                let (demand, background) = gameplay_admission(busy, slots, true);
+                assert_eq!(demand, busy < slots);
+                assert_eq!(background, busy == 0);
+                assert_eq!(gameplay_admission(busy, slots, false),
+                    (demand, busy < slots.saturating_sub(1).max(1)));
+            }
+        }
+        assert_eq!(gameplay_admission(0, 0, true), (false, false));
+    }
+
+    #[test]
+    fn exact_reserved_object_consumed_once_without_substitution() {
+        let map = HashMap::from([("a".to_string(), Mutex::new(Some(42)))]);
+        assert_eq!(consume_hint(&map, "b"), None);
+        assert_eq!(consume_hint(&map, "a"), Some(42));
+        assert_eq!(consume_hint(&map, "a"), None);
+    }
 
     #[test]
     fn warm_compute_is_counted_but_leaves_graphics_and_live_requests_first() {
