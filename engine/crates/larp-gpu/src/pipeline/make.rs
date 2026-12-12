@@ -1403,6 +1403,10 @@ fn retire_weathering_hints(keys: &BTreeSet<String>, scores: &super::required::Sc
 
 fn queue_warm_hints(scores: &super::required::Scores) -> (usize, usize, Vec<(Pending, bool)>) {
     let Some(mut catalog) = super::warm::take_prefetch_catalog() else { return (0, 0, Vec::new()) };
+    // Extract the unobserved hints first. Even a score from a different
+    // profile must not promote one into the required queue.
+    let skin = std::mem::take(&mut catalog.optional_skin).into_iter()
+        .filter_map(|key| catalog.pending(&key).map(|p| (p, true))).collect();
     let mesh = std::mem::take(&mut catalog.mesh);
     super::required::set_mesh_hints(&mesh);
     let exact = super::required::ranked(scores);
@@ -1437,8 +1441,6 @@ fn queue_warm_hints(scores: &super::required::Scores) -> (usize, usize, Vec<(Pen
         mesh_srgb_d16 = mesh.srgb_d16.iter().filter(|key| queued.contains(key.as_str())).count(),
         mesh_families = mesh.families,
         "VI startup retains learned PSOs from the verified warm catalog");
-    let skin = std::mem::take(&mut catalog.optional_skin).into_iter()
-        .filter_map(|key| catalog.pending(&key).map(|p| (p, true))).collect();
     (queued.len(), variants, skin)
 }
 
@@ -2434,7 +2436,7 @@ fn optional_startup_slot() -> WorkPermit {
 }
 
 /// How many pipeline workers may run concurrently during active gameplay
-/// (`!bulk_building()`): `(logical / 6).clamp(1, 3)` (MiniXS #501 — 2 on 6C/12T),
+/// (`!bulk_building()`): `(logical / 6).clamp(1, 3)` (MiniXS #501 â€” 2 on 6C/12T),
 /// overrideable via `LARP_IN_WORLD_PIPELINE_WORKERS`.
 fn in_world_worker_cap() -> usize {
     static CAP: OnceLock<usize> = OnceLock::new();
@@ -2742,7 +2744,7 @@ fn total_ram_gib() -> Option<u64> {
 }
 
 /// The most pipeline workers a PC's physical memory lets compile concurrently
-/// (~400–600 MB driver working set each; 32 GiB capped at 8 so PCs with
+/// (~400â€“600 MB driver working set each; 32 GiB capped at 8 so PCs with
 /// background apps open do not exhaust physical RAM and thrash the pagefile, #239).
 fn memory_cap(ram_gib: Option<u64>) -> usize {
     match ram_gib {
