@@ -1,8 +1,10 @@
 VI optional add-ons
 
-Menyoo DX12 Trainer
+VI Trainer
 
-Open VI-Settings.exe → Trainer in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.1.0](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) from its author. Choose Install from ZIP and select the original Menyoo-DX12-v4.1.0-Windows-x64.zip without extracting it. VI verifies the ZIP and the trainer before use. Select Trainer ON or Trainer OFF and choose Save or Play. Both launcher shortcuts use this preference.
+On first setup, VI saves a backup of the trainer configuration, applies the launcher colors and disables the startup notification. The English menu uses the VI Trainer title. Other selected languages and custom bindings are preserved.
+
+Open VI-Settings.exe → VI Trainer in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.1.0](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) from its author. Choose Install from ZIP and select the original Menyoo-DX12-v4.1.0-Windows-x64.zip without extracting it. VI verifies the ZIP and the trainer before use. Select Trainer ON or Trainer OFF and choose Save or Play. Both launcher shortcuts use this preference.
 
 - Open or close the menu with F7 or hold R1 / RB and press D-pad Down.
 - Navigate with the D-pad or arrow keys. Select with Cross / A / Enter. Go back with Circle / B / Backspace. Mouse support follows Menyoo settings.

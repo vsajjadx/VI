@@ -1,6 +1,6 @@
 {
-  "distribution_version": "1.2.7.6",
-  "distribution_tag": null,
+  "distribution_version": "1.2.7.7",
+  "distribution_tag": "v1.2.7.7",
   "baseline_release_commit": "0a5a6c793e974b1b68c96d8477fbc667cefe7af2",
   "renderer_origin": {
     "version": "v0.5.5",
@@ -15,20 +15,20 @@
   "engine_sha256": "131b6635c88f707bd253dc94f99c47dafbaffc9d4a17c1cec732397562ff6cac",
   "engine_bytes": 28997632,
   "engine_component_version": "0.1.0",
-  "launcher_source_tree": "8f4dfb11e997e2811a702fcb6d791fc66e91503a",
-  "launcher_component_version": "1.2.7.6",
+  "launcher_source_tree": "1bfe32bbab30ac649995249987287c32c2b7e28c",
+  "launcher_component_version": "1.2.7.7",
   "launcher_binaries": {
     "GTA-VI.exe": {
       "bytes": 2638848,
-      "sha256": "b70c4541231c28db6facddb021d17607b91d066bb3fedfe34d04e0745a2d5aca"
+      "sha256": "c1ac4f4037692cb1cb3e4039c4ef239747f512c5f46c90c0989a6cef85a24156"
     },
     "VI-Settings.exe": {
       "bytes": 2638848,
-      "sha256": "30e077d1fa8e5425b481ca765137388273c04e89beee360e129f3af1b1bb57ea"
+      "sha256": "20dea5b3a5a4083b8d776a956cc5638eb1648d8a34a088f74cc35af5b2ec49b9"
     },
     "bin/VI-Runner.exe": {
       "bytes": 116224,
-      "sha256": "9feffe69878760c9ea61cf5d2c0bb3fea33cf8c18b15d06a340be0e364d5979a"
+      "sha256": "7d4b24da7865c0b1b2276fc41454ef2cc535ef9b02351c88ce8438e4a6874f56"
     }
   },
   "legacy_runtime": {
@@ -50,7 +50,7 @@
     "revision": "8fbe7b23d164bbcbe967a1613ee962963bc93c70",
     "license": "GPL-3.0-or-later"
   },
-  "launcher_build_source_tree": "8f4dfb11e997e2811a702fcb6d791fc66e91503a",
+  "launcher_build_source_tree": "1bfe32bbab30ac649995249987287c32c2b7e28c",
   "optional_trainer": {
     "name": "Menyoo DX12",
     "version": "4.1.0",
@@ -80,6 +80,6 @@
       "default_enabled": false
     }
   },
-  "distribution_channel": "local",
-  "launcher_change": "VI Trainer palette, English menu title and startup toast setting. Stock trainer required."
+  "distribution_channel": "release",
+  "launcher_change": "VI Trainer uses the launcher palette, adds an English menu title and disables the startup notification on first setup. Requires the original optional single-player trainer."
 }

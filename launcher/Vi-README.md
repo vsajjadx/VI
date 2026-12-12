@@ -1,4 +1,4 @@
-# VI 1.2.7.2
+# VI 1.2.7.7
 
 ## Start and configure
 
@@ -77,7 +77,7 @@ used by that run.
 
 ## VI Trainer
 
-VI applies the launcher colors and disables the startup toast the first time the verified trainer is enabled. English installations use the VI Trainer language pack. VI preserves other selected languages, hotkeys and controller bindings. The original settings are saved beside the configuration in bin/menyooStuff/vi-trainer-original-v1.ini.bak. To restore them, close the game and copy the backup over menyooConfig.ini, keeping the backup in place.
+VI applies the launcher colors and disables the startup toast on first setup of the verified trainer. English installations use the VI Trainer language pack. VI preserves other selected languages, hotkeys and controller bindings. The original settings are saved beside the configuration in bin/menyooStuff/vi-trainer-original-v1.ini.bak. To restore them, close the game and copy the backup over menyooConfig.ini, keeping the backup in place.
 
 Open **VI-Settings.exe → VI Trainer** in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.1.0](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) from its author. Choose **Install from ZIP** and select the original **Menyoo-DX12-v4.1.0-Windows-x64.zip** without extracting it. VI verifies the ZIP and the trainer before use. Select **Trainer ON** or **Trainer OFF** and choose **Save** or **Play**. Both launcher shortcuts use this preference.
 

@@ -1,4 +1,4 @@
-# VI 1.2.7.6
+# VI 1.2.7.7
 
 VI incorporates the [Larp-derived engine](https://github.com/gamingwithhomie/larp). Original copyright, license and provenance notices remain in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt).
 
@@ -18,7 +18,7 @@ The first run can require full pipeline preparation. For repeat launches on Seri
 
 ## VI Trainer
 
-VI applies the launcher colors and disables the startup toast the first time the verified trainer is enabled. English installations use the VI Trainer language pack. VI preserves other selected languages, hotkeys and controller bindings. The original settings are saved beside the configuration in bin/menyooStuff/vi-trainer-original-v1.ini.bak. To restore them, close the game and copy the backup over menyooConfig.ini, keeping the backup in place.
+VI applies the launcher colors and disables the startup toast on first setup of the verified trainer. English installations use the VI Trainer language pack. VI preserves other selected languages, hotkeys and controller bindings. The original settings are saved beside the configuration in bin/menyooStuff/vi-trainer-original-v1.ini.bak. To restore them, close the game and copy the backup over menyooConfig.ini, keeping the backup in place.
 
 Open **VI-Settings.exe → VI Trainer** in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.1.0](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) from its author. Choose **Install from ZIP** and select the original **Menyoo-DX12-v4.1.0-Windows-x64.zip** without extracting it. VI verifies the ZIP and the trainer before use. Select **Trainer ON** or **Trainer OFF** and choose **Save** or **Play**. Both launcher shortcuts use this preference.
 
@@ -31,7 +31,7 @@ Open **VI-Settings.exe → VI Trainer** in Current VI. To use the optional singl
 
 - **engine/** contains the native source. **launcher/** contains Settings, Play and Runner sources. The corresponding source for the bundled v1.2.3.1 engine is a separate release asset.
 - **SOURCE-IDENTITY.json** identifies the engine snapshots, launcher source tree and binary checksums.
-- Distribution **1.2.7.6** ships launcher **1.2.7.6** and the tested engine build **1.2.7.5-light.1**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
+- Distribution **1.2.7.7** ships launcher **1.2.7.7** and the tested engine build **1.2.7.5-light.1**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
 - **.gitattributes** preserves source bytes. Do not normalize line endings when reproducing cache identities.
 
 See [RELEASE-NOTES.md](RELEASE-NOTES.md) for the selection rules, installation and the verification scope.
