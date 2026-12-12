@@ -1,4 +1,4 @@
-# VI 1.2.7.0-local
+# VI 1.2.7.2
 
 ## Start and configure
 
@@ -47,7 +47,7 @@ The existing shader and pipeline cache is reused when compatible. The prepared n
 
 ## Package and validation
 
-The runtime is bin/VI-Engine.exe and the process supervisor is bin/VI-Runner.exe. The package includes the required offline graphics dependencies and the 176 primary shader replacement files. Keep the complete package together; the launcher checks its file inventory before starting.
+The runtime is bin/VI-Engine.exe and the process supervisor is bin/VI-Runner.exe. The package includes the required offline graphics dependencies and the 163 primary shader replacement files. Keep the complete package together; the launcher checks its file inventory before starting.
 
 Runtime and package test results are recorded in runtime-verification.json.
 
@@ -74,3 +74,12 @@ complete preparation and render on a given driver still depends on the shaders
 used by that run.
 
 [Official Vi v1.2.3.1 release, archive, and source](https://github.com/vsajjadx/VI/releases/tag/v1.2.3.1)
+
+## Menyoo DX12 Trainer
+
+Open **VI-Settings.exe → Trainer** in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.1.0](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) from its author. Choose **Install from ZIP** and select the original **Menyoo-DX12-v4.1.0-Windows-x64.zip** without extracting it. VI verifies the ZIP and the trainer before use. Select **Trainer ON** or **Trainer OFF** and choose **Save** or **Play**. Both launcher shortcuts use this preference.
+
+- Open or close the menu with **F7** or hold **R1 / RB** and press **D-pad Down**.
+- Navigate with the D-pad or arrow keys. Select with Cross / A / Enter. Go back with Circle / B / Backspace. Mouse support follows Menyoo settings.
+- The optional trainer uses the Current VI engine. GTX compatibility mode and pipeline preparation do not load it. If the trainer check fails or other DLL or ASI plug-ins share the mods folder, VI leaves it off.
+- The trainer is distributed separately by [joeplenty](https://github.com/joeplenty/menyoo-dx12/blob/v4.1.0/LICENSE). VI and the local ZIP import work offline. No online co-op module is installed.

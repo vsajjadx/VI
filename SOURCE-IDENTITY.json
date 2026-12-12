@@ -1,6 +1,6 @@
 {
-  "distribution_version": "1.2.7.2-graphics.2",
-  "distribution_tag": null,
+  "distribution_version": "1.2.7.2",
+  "distribution_tag": "v1.2.7.2",
   "baseline_release_commit": "8c24da305f3a300cd03b21edb8ac296e78dcc032",
   "renderer_origin": {
     "version": "v0.5.5",
@@ -15,20 +15,20 @@
   "engine_sha256": "6d6a4832c161b6c8ec33b376737ff97185c701a9ede9d2e1e582114db5cac89e",
   "engine_bytes": 28845568,
   "engine_component_version": "0.1.0",
-  "launcher_source_tree": "43d7ac3ceeb7546ae26df62e1b139f6707b8c755",
-  "launcher_component_version": "1.2.7.0",
+  "launcher_source_tree": "0af1c9c3cb998ba3ad62d141ec7ad85c7592e893",
+  "launcher_component_version": "1.2.7.2",
   "launcher_binaries": {
     "GTA-VI.exe": {
-      "bytes": 2614784,
-      "sha256": "820188eb5bb83ded6e4156ca10ab1452df7dbdf57205ed37889f5d54b366c88a"
+      "bytes": 2626048,
+      "sha256": "3460833e0f0df2c2d21d9b5d5046b158e290f1230a4eb38ad0fccf5823b3cda8"
     },
     "VI-Settings.exe": {
-      "bytes": 2614784,
-      "sha256": "7a709cd6bca94729fe8e6c5a6109ab35fb0b2397f26aed6f0838a87ee4f6554e"
+      "bytes": 2626048,
+      "sha256": "a5a72131abfda7fe754209b9a2f7c732ab35ac2efedbb396ab4bdd458ca58293"
     },
     "bin/VI-Runner.exe": {
       "bytes": 116224,
-      "sha256": "9f7ec6b081486d82f2f7cdf965a02d22d2948a51153189666cd4637deb1ae235"
+      "sha256": "e88883f542f62fe0c63aaf3a2753b59104cb56162105c8d80c4aab465b270909"
     }
   },
   "legacy_runtime": {
@@ -50,5 +50,14 @@
     "revision": "8fbe7b23d164bbcbe967a1613ee962963bc93c70",
     "license": "GPL-3.0-or-later"
   },
-  "launcher_build_source_tree": "2cf1e5ffb88b51e0b913114170ff53891c7ab4d9"
+  "launcher_build_source_tree": "0af1c9c3cb998ba3ad62d141ec7ad85c7592e893",
+  "optional_trainer": {
+    "name": "Menyoo DX12",
+    "version": "4.1.0",
+    "mode": "trainer",
+    "source": "https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0",
+    "release_archive_sha256": "c9b9ace451625317c0c6f562290246f4b72b9cb0573e951f7cec2da9895d0c1f",
+    "trainer_sha256": "fde476720c90c421ac1342ecb3a1ab72dc751954452ebad1df3f71e6ed6e2086",
+    "included_in_runtime_archive": false
+  }
 }

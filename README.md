@@ -1,4 +1,4 @@
-# VI 1.2.7.2-graphics.2
+# VI 1.2.7.2
 
 VI incorporates the [Larp-derived engine](https://github.com/gamingwithhomie/larp). Original copyright, license and provenance notices remain in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt).
 
@@ -6,11 +6,20 @@ This build integrates the VODKA 0.5.5 engine into the existing VI launcher. The 
 
 The runtime package uses your own game files and keeps the existing personal data directory.
 
+## Menyoo DX12 Trainer
+
+Open **VI-Settings.exe → Trainer** in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.1.0](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) from its author. Choose **Install from ZIP** and select the original **Menyoo-DX12-v4.1.0-Windows-x64.zip** without extracting it. VI verifies the ZIP and the trainer before use. Select **Trainer ON** or **Trainer OFF** and choose **Save** or **Play**. Both launcher shortcuts use this preference.
+
+- Open or close the menu with **F7** or hold **R1 / RB** and press **D-pad Down**.
+- Navigate with the D-pad or arrow keys. Select with Cross / A / Enter. Go back with Circle / B / Backspace. Mouse support follows Menyoo settings.
+- The optional trainer uses the Current VI engine. GTX compatibility mode and pipeline preparation do not load it. If the trainer check fails or other DLL or ASI plug-ins share the mods folder, VI leaves it off.
+- The trainer is distributed separately by [joeplenty](https://github.com/joeplenty/menyoo-dx12/blob/v4.1.0/LICENSE). VI and the local ZIP import work offline. No online co-op module is installed.
+
 ## Source and release identity
 
 - **engine/** contains the native source. **launcher/** contains Settings, Play and Runner sources. The corresponding source for the bundled v1.2.3.1 engine is a separate release asset.
 - **SOURCE-IDENTITY.json** identifies the engine snapshots, launcher source tree and binary checksums.
-- The distribution version is **1.2.7.2-graphics.2**. The launcher file version is **1.2.7.0**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
+- The distribution and launcher version is **1.2.7.2**. The unchanged engine retains build ID **1.2.7.2-graphics.2**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
 - **.gitattributes** preserves source bytes. Do not normalize line endings when reproducing cache identities.
 
 See [RELEASE-NOTES.md](RELEASE-NOTES.md) for the selection rules, installation and the verification scope.

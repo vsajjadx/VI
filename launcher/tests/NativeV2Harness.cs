@@ -29,6 +29,17 @@ internal static class NativeV2Harness
         string cache = ViRuntime.NativeV2CacheDirectory(Path.Combine(root, "my-cache"));
         TestFrameRate(root,cache,Path.Combine(data,"vi-bindings.ini"));
         if(Array.IndexOf(args,"--frame-rate-only")>=0)return;
+        {
+            var originalMenu = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<ViSettings>("{}");
+            Check(originalMenu.MenyooEnabled, "Existing profiles keep local trainer support");
+            originalMenu = ViRuntime.Load();
+            var menuOff = ViRuntime.CopySettings(originalMenu);
+            menuOff.MenyooEnabled = false;
+            Check(!ViRuntime.CopySettings(menuOff).MenyooEnabled, "Trainer preference survives serialization");
+            Check(!ViRuntime.MergeLiveSettings(originalMenu,menuOff,originalMenu).MenyooEnabled, "Trainer edits survive F1 merge");
+            Check(!ViRuntime.MergeLiveSettings(originalMenu,originalMenu,menuOff).MenyooEnabled, "Preserve trainer changes from another launcher");
+            Check(ViRuntime.TrainerProblem(Path.Combine(root,"no-trainer"))!=null, "Uninstalled trainer is unavailable");
+        }
         TestForegroundHandoff(root);
         var launcher = typeof(ViLauncher).Assembly;
         Check(((AssemblyTitleAttribute)Attribute.GetCustomAttribute(launcher,typeof(AssemblyTitleAttribute))).Title=="VI Settings" &&

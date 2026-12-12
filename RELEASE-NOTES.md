@@ -1,19 +1,32 @@
-# VI 1.2.7.2-graphics.2
+# VI v1.2.7.2 — Trainer integration
 
-This offline Windows x64 build keeps the launcher, the GTX alternate engine and the preparation flow from VI 1.2.7.1. The current engine includes the sun-shadow sampling adjustment from GIMZZY, the light-ray checks and upload batching from MiniXS, and the raytracing barrier change from kestrel-next.
+Download **[VI-v1.2.7.2-Windows-NVIDIA-OFFLINE-FULL.zip](https://github.com/vsajjadx/VI/releases/download/v1.2.7.2/VI-v1.2.7.2-Windows-NVIDIA-OFFLINE-FULL.zip)** for Windows x64. The package includes both VI launchers, the Current VI renderer, graphics dependencies and the alternate GTX runtime. Use your own compatible game files.
 
-The texture and mip queues now transfer ownership of upload buffers to the retirement batch after recording the copy commands. Up to four distinct buffers share an inline key array. Larger batches use a hash set. The renderer retains one reference per distinct buffer until its submission is complete.
+## Menyoo DX12 Trainer
 
-## Verification
+Open **VI-Settings.exe → Trainer** in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.1.0](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) from its author. Choose **Install from ZIP** and select the original **Menyoo-DX12-v4.1.0-Windows-x64.zip** without extracting it. VI verifies the ZIP and the trainer before use. Select **Trainer ON** or **Trainer OFF** and choose **Save** or **Play**. Both launcher shortcuts use this preference.
 
-The default test suites passed 378 renderer tests and 155 shader tests. Separate D3D12 tests on an RTX 3080 checked deferred submissions, resource lifetimes, readbacks and first use of 1,317 selected effect pipelines. The pipeline checks measure CPU access to already prepared effects.
+- Open or close the menu with **F7** or hold **R1 / RB** and press **D-pad Down**.
+- Navigate with the D-pad or arrow keys. Select with Cross / A / Enter. Go back with Circle / B / Backspace. Mouse support follows Menyoo settings.
+- The optional trainer uses the Current VI engine. GTX compatibility mode and pipeline preparation do not load it. If the trainer check fails or other DLL or ASI plug-ins share the mods folder, VI leaves it off.
+- The trainer is distributed separately by [joeplenty](https://github.com/joeplenty/menyoo-dx12/blob/v4.1.0/LICENSE). VI and the local ZIP import work offline. No online co-op module is installed.
 
-The unchanged shadow code matched all 20,480 coordinate checks and all 2,560 output pairs in the prior isolated GPU capture. The larger shader workload had a median cost of 4.096 microseconds per dispatch, up from 3.968. Neither the game nor the launcher was run for this build. Gameplay FPS, visible artifacts around the G9 wall and frame pacing remain unverified.
+## Other changes since v1.2.7.1
 
-The portable archive includes the runtime dependencies. Game data, saves and machine-specific caches stay outside the archive. See INSTALL.md and INSTALL-fa.md for update instructions. The accompanying source archives are Vi-Source-1.2.7.2-graphics.2.zip and Vi-Legacy-Source-1.2.3.1-VI.zip.
+This build includes the graphics preview’s sun-shadow sampling adjustment, light-ray validation, ray-tracing barrier correction and texture upload buffer lifetime changes. The renderer is unchanged from 1.2.7.2-graphics.2.
 
-## راهنمای فارسی
+## Installation and verification
 
-این بیلد انتخاب نمونه‌های سایهٔ خورشید و بررسی ورودی پرتوهای نور را اصلاح می‌کند. بافرهای بارگذاری بافت پس از ثبت دستور کپی به صف آزادسازی منتقل می‌شوند. برای هر بافر فقط یک ارجاع تا پایان کار GPU نگه داشته می‌شود.
+Close VI and back up your saves and settings before updating. Extract the full ZIP into a fresh folder and follow INSTALL.md or INSTALL-fa.md. Check the downloads against SHA256SUMS.txt. The source archives for the current and legacy runtimes are supplied separately. See COPYING-NOTICES.txt for attribution and third-party terms.
 
-آزمون‌های مستقل موتور و شیدرها موفق بودند. بازی و لانچر برای این بیلد اجرا نشده‌اند. تأثیر بر فریم‌ریت، مکث‌ها و ظاهر دیوار G9 هنوز مشخص نیست. راهنمای نصب در فایل INSTALL-fa.md و جزئیات آزمون‌ها در runtime-verification.json آمده است.
+Package checks covered the offline manifest and hashes. Launcher tests covered local ZIP import, rejection of an invalid archive, the saved switch in both launchers and GTX selection. The in-game trainer overlay, controller response and gameplay performance have not been verified on this build.
+
+## فارسی
+
+فایل کامل ویندوز را از لینک بالای صفحه دریافت کنید. قبل از به‌روزرسانی از سیوها و تنظیمات نسخهٔ پشتیبان بگیرید. راهنمای فارسی داخل INSTALL-fa.md است. فایل خود ترینر را باید جداگانه از سازنده بگیرید. عملکرد منو و دسته داخل بازی در این نسخه هنوز آزمایش نشده است.
+
+## ترینر اختیاری Menyoo
+
+در موتور Current VI تب Trainer را در VI Settings باز کنید. فایل اصلی [Menyoo DX12 نسخهٔ ۴.۱.۰](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) را از صفحهٔ سازنده دریافت کنید. در تب Trainer گزینهٔ Install from ZIP را بزنید و فایل Menyoo-DX12-v4.1.0-Windows-x64.zip را بدون استخراج انتخاب کنید. نصب از روی فایل محلی آفلاین است. برای روشن یا خاموش کردن ترینر، روی Trainer ON یا Trainer OFF کلیک کنید و Save یا Play را بزنید. تنظیم برای اجرای مستقیم هم ذخیره می‌شود.
+
+برای باز و بسته کردن منو F7 را بزنید یا R1 را نگه دارید و جهت پایین را فشار دهید. با کلیدهای جهت‌دار حرکت کنید، با ضربدر یا Enter تأیید کنید و با دایره یا Backspace برگردید. این قابلیت برای حالت تک‌نفرهٔ موتور فعلی است. نسخهٔ سازگار با GTX و آماده‌سازی کش به روال قبل اجرا می‌شوند.

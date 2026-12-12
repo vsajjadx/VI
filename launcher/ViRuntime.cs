@@ -423,6 +423,7 @@ internal sealed class ViSettings
     public int Framegen { get; set; }
     public int LemonResumeMultiplier { get; set; }
     public bool FramegenReady { get; set; }
+    public bool MenyooEnabled { get; set; }
     public bool MouseKeyboard { get; set; }
     public Dictionary<string, int[]> MouseBindings { get; set; }
     public Dictionary<string,string> NativeBindings { get; set; }
@@ -449,6 +450,7 @@ internal sealed class ViSettings
         Dlss = "dlaa";
         FramegenType = "fsr";
         Framegen = 2;
+        MenyooEnabled = true;
         MouseKeyboard = true;
         MouseSensitivity = 467;
         MouseAimSensitivity = 150;
@@ -468,7 +470,7 @@ internal sealed class ViSettings
 
 
 
-internal static class ViRuntime {
+internal static partial class ViRuntime {
     internal const int MouseBindingSlots=4;
     internal const string AutoRuntime = "auto";
     internal const string CurrentRuntime = "current";
@@ -1095,6 +1097,7 @@ internal static class ViRuntime {
         if(draft.MouseSensitivity==baseline.MouseSensitivity)merged.MouseSensitivity=latest.MouseSensitivity;
         if(draft.MouseAimSensitivity==baseline.MouseAimSensitivity)merged.MouseAimSensitivity=latest.MouseAimSensitivity;
         if(draft.MouseKeyboard==baseline.MouseKeyboard)merged.MouseKeyboard=latest.MouseKeyboard;
+        if(draft.MenyooEnabled==baseline.MenyooEnabled)merged.MenyooEnabled=latest.MenyooEnabled;
         merged.AdvancedOptions=MergeMap(baseline.AdvancedOptions,draft.AdvancedOptions,latest.AdvancedOptions,(a,b)=>a==b);
         merged.MouseBindings=MergeMap(baseline.MouseBindings,draft.MouseBindings,latest.MouseBindings,SameKeys);
         merged.NativeBindings=MergeMap(baseline.NativeBindings,draft.NativeBindings,latest.NativeBindings,(a,b)=>a==b);
@@ -1800,6 +1803,7 @@ internal static class ViRuntime {
         }else{
             start.EnvironmentVariables["VI_START_ACK"]=ack;
             if(NativeV2){
+                ConfigureMenyooForPlay(start, Path.GetDirectoryName(EnginePath), s.MenyooEnabled, progress);
                 start.EnvironmentVariables[ViRestart.Enabled]="1";
                 start.EnvironmentVariables[ViRestart.LauncherHash]=verifiedPackage.Single(
                     entry=>String.Equals(entry.path,"GTA-VI.exe",StringComparison.OrdinalIgnoreCase)).sha256;

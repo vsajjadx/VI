@@ -21,7 +21,7 @@ using System.Windows.Forms;
 #endif
 
 
-internal sealed class ViLauncher : Form
+internal sealed partial class ViLauncher : Form
 {
     private static readonly Color Background = Color.FromArgb(69, 36, 86);
     private static readonly Color Surface = Color.FromArgb(90, 46, 99);
@@ -236,10 +236,11 @@ internal sealed class ViLauncher : Form
         graphicsTab.Click += (sender, args) => SelectPage(LauncherPage.Graphics);
         mouseTab.Click += (sender, args) => SelectPage(LauncherPage.Mouse);
         debugTab.Click += (sender, args) => SelectPage(LauncherPage.System);
+        trainerTab.Click += (sender, args) => SelectPage(LauncherPage.Trainer);
         savesTab.Click += (sender, args) => SelectPage(LauncherPage.Saves);
-        foreach(var tab in new[]{debugTab,graphicsTab,mouseTab,savesTab})tabs.Controls.Add(tab);
+        foreach(var tab in new[]{debugTab,graphicsTab,mouseTab,trainerTab,savesTab})tabs.Controls.Add(tab);
         tabs.WrapContents=true;
-        foreach(var page in new[]{debugPage,graphicsWorkspace,mousePage,savesPage})pages.Controls.Add(page);
+        foreach(var page in new[]{debugPage,graphicsWorkspace,mousePage,trainerPage,savesPage})pages.Controls.Add(page);
         content.Controls.Add(pages);
         content.Controls.Add(tabs);
         content.Controls.Add(header);
@@ -250,6 +251,7 @@ internal sealed class ViLauncher : Form
         BuildGraphicsWorkspace();
         BuildMousePage();
         BuildControlPreferences();
+        BuildTrainerPage();
         BuildSavesPage();
         BuildDebugPage();
         SelectPage(LauncherPage.System);
@@ -279,6 +281,7 @@ internal sealed class ViLauncher : Form
         boosterOptions.Visible = boosterEnabled.Checked;
         boosterEnabled.CheckedChanged += (sender,args) => boosterOptions.Visible = boosterEnabled.Checked;
         mouseKeyboard.Checked = settings.MouseKeyboard;
+        trainerEnabled.Checked = settings.MenyooEnabled;
         profile.SelectedIndexChanged += (sender, args) => {
             SetProfileUpscalers(Value(dlss));
             SetResolutions(Value(resolution));
@@ -486,12 +489,15 @@ internal sealed class ViLauncher : Form
         fgUnavailable=Caption("");fgUnavailable.Visible=false;gen.Controls.Add(fgUnavailable,0,3);
         outer.Controls.Add(gen,0,0);
     }
-    private enum LauncherPage{System,Graphics,Mouse,Saves}
+    private enum LauncherPage{System,Graphics,Mouse,Saves,Trainer}
     private void SelectPage(LauncherPage page){
         graphicsWorkspace.Visible=page==LauncherPage.Graphics;
         mousePage.Visible=page==LauncherPage.Mouse;
         debugPage.Visible=page==LauncherPage.System;
         savesPage.Visible=page==LauncherPage.Saves;
+        trainerPage.Visible=page==LauncherPage.Trainer;
+        SelectTab(trainerTab,page==LauncherPage.Trainer);
+        if(page==LauncherPage.Trainer)RefreshTrainer();
         SelectTab(graphicsTab,page==LauncherPage.Graphics);
         SelectTab(mouseTab,page==LauncherPage.Mouse);
         SelectTab(debugTab,page==LauncherPage.System);
@@ -510,6 +516,7 @@ internal sealed class ViLauncher : Form
     {
         base.OnActivated(args);
         UpdateControllerPolling(true);
+        if (trainerPage.Visible && !busy) RefreshTrainer();
     }
 
     protected override void OnDeactivate(EventArgs args)
@@ -1714,6 +1721,7 @@ internal sealed class ViLauncher : Form
             CloseOnLaunch = closeOnLaunch.Checked,
             FocusPlayOnStart = focusPlay.Checked,
             FramegenReady = framegenReady.Checked && (ViRuntime.NativeV2 || ViRuntime.SupportsFramegen(Value(resolution),Value(dlss))),
+            MenyooEnabled = trainerEnabled.Checked,
             MouseKeyboard = mouseKeyboard.Checked,
             MouseBindings = mouseBindings,
             NativeBindings = nativeBindings,
@@ -1747,6 +1755,7 @@ internal sealed class ViLauncher : Form
             SelectValue(framegenType,s.FramegenType);
             SelectNumber(framegen,s.Framegen,3,6,"x (saved)");
             mouseKeyboard.Checked=s.MouseKeyboard;
+            trainerEnabled.Checked=s.MenyooEnabled;
             mouseSensitivity=s.MouseSensitivity;mouseAimSensitivity=s.MouseAimSensitivity;
             lookSlider.Value=Math.Max(lookSlider.Minimum,Math.Min(lookSlider.Maximum,s.MouseSensitivity??100));
             aimSlider.Value=Math.Max(aimSlider.Minimum,Math.Min(aimSlider.Maximum,s.MouseAimSensitivity??100));
@@ -1759,6 +1768,7 @@ internal sealed class ViLauncher : Form
         }finally{updatingQuality=false;syncingSettings=false;}
         UpdateFramegenChoices();UpdateQualityPreset();
         openedSettings=ViRuntime.CopySettings(ReadSettings());
+        if (trainerPage.Visible) RefreshTrainer();
     }
     private void SaveSettings()
     {
@@ -1826,7 +1836,7 @@ internal sealed class ViLauncher : Form
     private void SetBusy(bool active)
     {
         busy = active;
-        graphicsPage.Enabled = mousePage.Enabled = advancedPage.Enabled = framesPage.Enabled = savesPage.Enabled = debugPage.Enabled = actions.Enabled = !active;
+        graphicsPage.Enabled = mousePage.Enabled = advancedPage.Enabled = framesPage.Enabled = savesPage.Enabled = trainerPage.Enabled = debugPage.Enabled = actions.Enabled = !active;
         UpdateControllerPolling(ActiveForm == this);
         string discard;while(progressUpdates.TryDequeue(out discard)){}
         progress.Visible = active;
