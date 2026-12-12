@@ -851,6 +851,14 @@ impl Hosted {
         self.ready.store(true, Relaxed);
     }
 
+    /// Reuse via a weak reference only after the drain has landed.
+    /// This path is restricted to complete, immutable named mip textures.
+    pub(crate) fn drained_mip(&self) -> bool {
+        let sent = self.sent.load(Relaxed);
+        sent != 0 && sent <= crate::host::finished() && self.ready()
+            && self.queued.load(Relaxed) == 0 && self.bytes().is_some()
+    }
+
     /// Whether every list that runs after a write of a slot now is ordered
     /// after its first copy: the copy is on the queue, and every submission
     /// sent before it has finished (the host's one queue runs them in

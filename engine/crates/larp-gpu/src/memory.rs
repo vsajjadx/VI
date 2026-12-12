@@ -76,6 +76,8 @@ struct Memory {
     by_shadow: HashMap<(usize, u64), u32>,
     /// Numbers given back, free.
     free: Vec<u32>,
+    /// Removed from the index, still held until ready() leaves MEMORY.
+    retired: Vec<Arc<Shadow>>,
     /// Numbers handed out so far: each hand-out's id (`Numbered::id`).
     handed: u64,
     /// Per host view heap (by address): the first slot of its run, the
@@ -129,6 +131,35 @@ struct HeapRun {
 /// reaches the copy through the directory (they find the page empty, note
 /// a fault, and it gets a number again).
 const IDLE_FRAMES: u64 = 8;
+
+// A cold area's directory can contain thousands of pages. Cap both the
+// number of retirements and the volatile page clears in a single frame.
+const RECLAIM_COPIES: usize = 4;
+const RECLAIM_PAGES: usize = 512;
+
+fn can_reclaim<T>(
+    shadow: &Arc<T>,
+    used: u64,
+    now: u64,
+    pages: usize,
+    remaining: usize,
+    protected: impl FnOnce(&T) -> bool,
+) -> bool {
+    pages <= remaining
+        && now.saturating_sub(used) >= IDLE_FRAMES
+        && Arc::strong_count(shadow) == 1
+        && !protected(shadow)
+}
+
+impl HeapRun {
+    fn invalidate_slot(&mut self, n: usize) {
+        // Keep shown[n] intact: on next bind we must replace that actual
+        // descriptor with null, or with the new generation if n was reused.
+        if self.shown.get(n).is_some_and(|&id| id != 0) {
+            self.handed = 0;
+        }
+    }
+}
 
 /// Per frame: numbers given back, pages left without a copy for want of a
 /// number (diagnostics).
@@ -210,6 +241,7 @@ impl Memory {
             copies: Vec::new(),
             by_shadow: HashMap::new(),
             free: Vec::new(),
+            retired: Vec::new(),
             handed: 0,
             heaps: HashMap::new(),
             frame: u64::MAX,
@@ -401,7 +433,40 @@ impl Memory {
         }
         self.by_shadow.remove(&c.key());
         self.free.push(n as u32);
+        // Keep the host resource alive while the current heap is rewritten.
+        // Each other heap also retains its own COM reference until rebound.
+        self.retired.push(c.shadow);
         GIVEN_BACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Leave registered buffers and loose windows alone: their lookup tables
+    /// retain a strong owner. Recorded lists, pending submissions and cached
+    /// thread-local lookups also count. A weak maintenance observer can upgrade
+    /// concurrently, so the count is only a selection hint, never a fence.
+    fn reclaim_idle(&mut self) {
+        let mut pages = RECLAIM_PAGES;
+        let mut left = RECLAIM_COPIES;
+        for n in 0..self.copies.len() {
+            let Some(c) = &self.copies[n] else { continue };
+            if c.section.is_some()
+                || !can_reclaim(&c.shadow, c.used.get(), self.now, c.pages.len(), pages, |s| {
+                    s.only_held() || s.writes_pending()
+                })
+            {
+                continue;
+            }
+            pages -= c.pages.len();
+            self.give_back(n);
+            // Unlike number(), a pressure trim may not immediately hand n
+            // out again. Force existing heaps showing this slot to visit it.
+            for run in self.heaps.values_mut() {
+                run.invalidate_slot(n);
+            }
+            left -= 1;
+            if left == 0 || pages == 0 {
+                break;
+            }
+        }
     }
 
     /// The pages shaders found empty since the last frame: each gets its
@@ -577,9 +642,29 @@ pub(crate) fn ready(
         *guard = Memory::new();
     }
     let m = guard.as_mut()?;
+    let result = ready_locked(m, list, heap, addresses, constants, writes);
+    // Also on allocation failure, retire the entire batch after unlocking.
+    // host::retire keeps the shadows through all currently submitted flights.
+    let retired = std::mem::take(&mut m.retired);
+    drop(guard);
+    if !retired.is_empty() {
+        crate::host::retire(retired);
+    }
+    result
+}
+
+fn ready_locked(
+    m: &mut Memory,
+    list: &HostList,
+    heap: &HostHeap,
+    addresses: &[u64],
+    constants: &[u32],
+    writes: bool,
+) -> Option<Ready> {
     let frame = crate::frame::current();
     m.now = frame;
-    if m.frame != frame {
+    let first = m.frame != frame;
+    if first {
         m.frame = frame;
         m.refused.clear();
         m.take_faults();
@@ -600,6 +685,10 @@ pub(crate) fn ready(
         if c >= 0x0100_0000 {
             m.name(u64::from(c) << 8);
         }
+    }
+    // Resolve the new frame's faults and roots before selecting idle copies.
+    if first && (crate::cardmem::severe_pressure() || crate::heaps::upload_pressure()) {
+        m.reclaim_idle();
     }
     let key = std::ptr::from_ref(heap) as usize;
     if !m.heaps.contains_key(&key) {
@@ -698,4 +787,46 @@ pub(crate) fn ready(
         list.keep(&m.faults.0);
     }
     Some(Ready { directory: m.directory.2, faults: m.faults.2, base })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_reclaim_counts_the_table_as_an_owner_and_protects_active_lists() {
+        let slot = Arc::new(());
+        let registry = slot.clone();
+        let recording = slot.clone();
+        let eligible = || can_reclaim(&slot, 10, 10 + IDLE_FRAMES, 1, 1, |_| false);
+        assert!(!eligible());
+        drop(registry);
+        assert!(!eligible());
+        drop(recording);
+        assert!(eligible());
+        assert!(!can_reclaim(&slot, 10, 10 + IDLE_FRAMES, 1, 1, |_| true));
+    }
+
+    #[test]
+    fn idle_reclaim_respects_frame_age_and_directory_work_limit() {
+        let slot = Arc::new(());
+        let eligible = |now, pages| can_reclaim(&slot, 20, now, pages, RECLAIM_PAGES, |_| false);
+        assert!(!eligible(19, 1));
+        assert!(!eligible(20 + IDLE_FRAMES - 1, 1));
+        assert!(eligible(20 + IDLE_FRAMES, RECLAIM_PAGES));
+        assert!(!eligible(20 + IDLE_FRAMES, RECLAIM_PAGES + 1));
+    }
+
+    #[test]
+    fn idle_reclaim_invalidates_only_heaps_displaying_the_removed_slot() {
+        let mut run = HeapRun { base: 1, shown: vec![0, 7], handed: 9 };
+        run.invalidate_slot(0);
+        run.invalidate_slot(2);
+        assert_eq!(run.handed, 9);
+        run.invalidate_slot(1);
+        assert_eq!(run.handed, 0);
+        // A vacated slot must compare unequal to both null and a reissued id.
+        assert_ne!(run.shown[1], 0);
+        assert_ne!(run.shown[1], 10);
+    }
 }

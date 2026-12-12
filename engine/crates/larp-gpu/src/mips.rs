@@ -1689,6 +1689,93 @@ struct Stored {
     hashes: Option<Arc<Hashes>>,
 }
 
+// A descriptor can still hold an immutable mip for two frames after a
+// budget eviction. A Weak never keeps the texture (or its VRAM) alive.
+// Keep the original accounting until a matching request actually takes it.
+struct Recent<T> {
+    key: [u32; 14],
+    texture: std::sync::Weak<T>,
+    serial: u64,
+}
+
+struct Departure {
+    started: u64,
+    frame: u64,
+    bytes: u64,
+    hint: Option<Name>,
+}
+
+struct Departures<T> {
+    queue: VecDeque<Departure>,
+    first: u64,
+    bytes: u64,
+    hints: HashMap<Name, Recent<T>>,
+}
+
+impl<T> Default for Departures<T> {
+    fn default() -> Self {
+        Self { queue: VecDeque::new(), first: 0, bytes: 0, hints: HashMap::new() }
+    }
+}
+
+impl<T> Departures<T> {
+    const MAX_HINTS: usize = 2048;
+
+    fn push(&mut self, started: u64, frame: u64, bytes: u64, hint: Option<(Name, [u32; 14], &Arc<T>)>) {
+        self.bytes += bytes;
+        let hint = hint.filter(|_| self.queue.len() < Self::MAX_HINTS).map(|(name, key, texture)| {
+            let serial = self.first.wrapping_add(self.queue.len() as u64);
+            self.hints.insert(name, Recent { key, texture: Arc::downgrade(texture), serial });
+            name
+        });
+        if hint.is_none() && let Some(last) = self.queue.back_mut()
+            && last.hint.is_none() && last.started == started && last.frame == frame
+        {
+            last.bytes += bytes;
+            return;
+        }
+        self.queue.push_back(Departure { started, frame, bytes, hint });
+    }
+
+    fn expire(&mut self, finished: u64, frame: u64) {
+        while let Some(front) = self.queue.front() {
+            if front.started > finished || frame.saturating_sub(front.frame) < GOING_FRAMES {
+                break;
+            }
+            if let Some(name) = front.hint
+                && self.hints.get(&name).is_some_and(|h| h.serial == self.first)
+            {
+                self.hints.remove(&name);
+            }
+            self.bytes -= front.bytes;
+            self.queue.pop_front();
+            self.first = self.first.wrapping_add(1);
+        }
+    }
+
+    fn recover(&mut self, name: Name, key: &[u32; 14], frame: u64, ready: impl FnOnce(&T) -> bool) -> Option<Arc<T>> {
+        let hint = self.hints.remove(&name)?;
+        if hint.key != *key {
+            return None;
+        }
+        let event = self.queue.get_mut(hint.serial.wrapping_sub(self.first) as usize)?;
+        if event.hint != Some(name) || frame.saturating_sub(event.frame) >= GOING_FRAMES {
+            return None;
+        }
+        let texture = hint.texture.upgrade()?;
+        if !ready(&texture) {
+            return None;
+        }
+        // It is no longer on its way out. Do not spend its bytes twice.
+        self.bytes -= std::mem::take(&mut event.bytes);
+        event.hint = None;
+        if self.queue.back().is_some_and(|last| last.bytes == 0 && last.hint.is_none()) {
+            self.queue.pop_back();
+        }
+        Some(texture)
+    }
+}
+
 /// Every complete mip texture on the card by its name (module comment,
 /// "Kept textures"). Under the handles' lock.
 #[derive(Default)]
@@ -1700,7 +1787,7 @@ struct Store {
     kept_bytes: u64,
     /// Bytes dropped that the system may count still: submissions started
     /// and the frame at the drop, the bytes.
-    going: VecDeque<(u64, u64, u64)>,
+    going: Departures<Hosted>,
     /// The frame of the last look at the card's memory ([`Store::trim`]).
     looked: Option<u64>,
     /// The kept-side ceiling at that look (zero without a budget).
@@ -1713,6 +1800,16 @@ impl Store {
     /// hashes; none: not on the card (counted).
     fn find(&mut self, name: Name, key: &[u32; 14], texinfo: usize) -> Option<(Arc<Hosted>, Option<Arc<Hashes>>)> {
         let Some(s) = self.by_name.get_mut(&name) else {
+            if self.limit != 0 && !self.going.hints.is_empty() && crate::cardmem::severe_pressure()
+                && let Some(hosted) = self.going.recover(name, key, crate::frame::current(), Hosted::drained_mip)
+            {
+                self.by_name.insert(name, Stored {
+                    hosted: hosted.clone(), key: *key, users: 1, since: 0, bytes: 0, hashes: None,
+                });
+                add(FROM_KEPT, 1);
+                crate::cardmem::add(crate::cardmem::MIP_REUSED, 1);
+                return Some((hosted, None));
+            }
             add(NOT_FOUND, 1);
             return None;
         };
@@ -1754,6 +1851,7 @@ impl Store {
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(SUPERSEDED, 1);
         }
+        self.going.hints.remove(&name);
         self.by_name.insert(name, Stored { hosted: hosted.clone(), key, users: 1, since: 0, bytes: 0, hashes });
         true
     }
@@ -1787,6 +1885,9 @@ impl Store {
     /// at every keep because a frame can release tens of textures.
     fn trim(&mut self) {
         if self.kept.is_empty() {
+            if !self.going.queue.is_empty() {
+                self.going.expire(crate::host::finished(), crate::frame::current());
+            }
             return;
         }
         let frame = crate::frame::current();
@@ -1796,7 +1897,7 @@ impl Store {
         }
         self.looked = Some(frame);
         let finished = crate::host::finished();
-        self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
+        self.going.expire(finished, frame);
         let Some(f) = crate::cardmem::figures() else {
             premise(KEPT_NO_BUDGET, || "the system reports no budget for the card's memory: nothing is kept".into());
             self.limit = 0;
@@ -1805,7 +1906,7 @@ impl Store {
         };
         self.limit = kept_limit(f.target(), kept_cap());
         self.trim_to_limit(frame);
-        let going: u64 = self.going.iter().map(|g| g.2).sum();
+        let going = self.going.bytes;
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
         if asked == 0 {
             return;
@@ -1832,7 +1933,10 @@ impl Store {
         let (_, name) = self.kept.pop_first()?;
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
-        self.going.push_back((crate::host::started(), frame, s.bytes));
+        let hint = (self.limit != 0 && crate::cardmem::severe_pressure()
+            && !kept_check() && s.hashes.is_none() && Arc::strong_count(&s.hosted) > 1 && s.hosted.drained_mip())
+            .then_some((name, s.key, &s.hosted));
+        self.going.push(crate::host::started(), frame, s.bytes, hint);
         add(DROPPED, 1);
         add(DROPPED_BYTES, s.bytes);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
@@ -2124,9 +2228,8 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             loading.rows = PlacedRows::new(bytes, l.row_bytes);
         }
         // Reuse the staging memory sample before taking the handles' lock.
-        let (staged, retained) = snapshot_budgets(
-            crate::host::available_physical_ram(), crate::host::available_commit_headroom(),
-        );
+        let (physical, commit) = crate::host::memory_headroom();
+        let (staged, retained) = snapshot_budgets(physical, commit);
         retained_budget = Some(retained);
         if let Some(snapshot) = Snapshot::reserve(bytes, staged) {
             let landing = Arc::new(Landing::default());
@@ -3446,6 +3549,82 @@ pub(crate) fn line(frames: f64) {
         let all: Vec<String> =
             wrong.iter().zip(PREMISE_NAMES).filter(|(n, _)| **n > 0).map(|(n, name)| format!("{name} {n}")).collect();
         tracing::warn!("mip handles: premises found wrong since the start (each said once): {}", all.join("; "));
+    }
+}
+
+#[cfg(test)]
+mod departures_tests {
+    use super::*;
+    const A: Name = Name { path: 3, index: 4, first: 5 };
+
+    #[test]
+    fn only_a_live_exact_mip_can_be_reused_once() {
+        let mut d = Departures::default();
+        let texture = Arc::new(72);
+        d.push(5, 6, 2048, Some((A, [8; 14], &texture)));
+        assert_eq!(Arc::strong_count(&texture), 1);
+        assert!(d.recover(Name { first: 4, ..A }, &[8; 14], 7, |_| true).is_none());
+        let again = d.recover(A, &[8; 14], 8, |t| *t == 72).unwrap();
+        assert!(Arc::ptr_eq(&again, &texture));
+        assert!(d.recover(A, &[8; 14], 8, |_| true).is_none());
+        assert_eq!(d.bytes, 0);
+        d.expire(5, 9);
+        assert!(d.queue.is_empty());
+    }
+
+    #[test]
+    fn a_mismatch_unfinished_copy_or_expired_hint_falls_back() {
+        for (frame, key, ready, live) in [(7, 9, true, true), (7, 8, false, true), (9, 8, true, true), (6, 8, true, false)] {
+            let mut d = Departures::default();
+            let texture = Arc::new(1);
+            d.push(5, 6, 2048, Some((A, [8; 14], &texture)));
+            if !live { drop(texture); }
+            assert!(d.recover(A, &[key; 14], frame, |_| ready).is_none());
+            assert_eq!(d.bytes, 2048);
+            d.expire(4, 20);
+            assert_eq!(d.bytes, 2048);
+            d.expire(5, 20);
+            assert_eq!(d.bytes, 0);
+        }
+    }
+
+    #[test]
+    fn departure_replacement_and_accounting_survive_burst_evictions() {
+        let mut d = Departures::default();
+        let t1 = Arc::new(1);
+        let t2 = Arc::new(2);
+        d.push(1, 1, 1024, Some((A, [8; 14], &t1)));
+        for _ in 0..25788 { d.push(1, 1, 16, None); }
+        d.push(2, 2, 4096, Some((A, [8; 14], &t2)));
+        assert_eq!(d.queue.len(), 3);
+        d.expire(2, 4);
+        assert_eq!(d.bytes, 4096);
+        assert!(Arc::ptr_eq(&d.recover(A, &[8; 14], 4, |_| true).unwrap(), &t2));
+        assert_eq!(d.bytes, 0);
+    }
+
+    #[test]
+    fn repeat_reuse_does_not_accumulate_zero_byte_departures() {
+        let t = Arc::new(1);
+        let mut d = Departures::default();
+        for _ in 0..5000 {
+            d.push(5, 6, 32, Some((A, [8; 14], &t)));
+            assert!(d.recover(A, &[8; 14], 6, |_| true).is_some());
+        }
+        assert!(d.queue.is_empty() && d.hints.is_empty() && d.bytes == 0);
+    }
+
+    #[test]
+    fn hints_are_bounded_and_do_not_hold_the_asset() {
+        let mut d = Departures::default();
+        let t = Arc::new(0u8);
+        for path in 0..5000 {
+            d.push(1, 1, 16, Some((Name { path, ..A }, [1; 14], &t)));
+        }
+        assert_eq!(d.hints.len(), Departures::<u8>::MAX_HINTS);
+        assert_eq!(Arc::strong_count(&t), 1);
+        d.expire(1, 4);
+        assert!(d.hints.is_empty() && d.queue.is_empty() && d.bytes == 0);
     }
 }
 

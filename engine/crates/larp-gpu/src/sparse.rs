@@ -23,8 +23,8 @@
 //! span's drop counts the users down. A chunk is unmapped (no memory), taken (its piece, the
 //! mapping not yet on a queue) or mapped. A taken chunk whose users go to none gives its piece
 //! back at once: nothing on a queue maps it. A mapped chunk with no user for [`IDLE_US`] is
-//! unmapped: a structure freed and another built in its place a frame later costs no queue
-//! operation.
+//! unmapped. Severe residency pressure also permits a bounded earlier pass after one second.
+//! A structure freed and another built a frame later still costs no queue operation.
 //!
 //! Acceleration structures (the ray-tracing specification, "Acceleration structure memory
 //! restrictions"): "if a tile is ever mapped into an ASB and a non-ASB simultaneously ... this
@@ -183,10 +183,61 @@ fn registry() -> std::sync::MutexGuard<'static, Registry> {
 /// set under [`SPARSE`]'s lock, read without it.
 static URGENT: AtomicBool = AtomicBool::new(false);
 
-/// Earliest `crate::host::now_us()` timestamp at which the oldest entry in
-/// `idle` becomes eligible to unmap (`u64::MAX`: `idle` is empty). Avoids
-/// locking [`SPARSE`] on every submission during the 2 s idle grace period.
-static NEXT_IDLE_US: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Store the oldest release time, not a deadline. An existing queue must
+/// follow changes in pressure without waiting for another span to drop.
+static OLDEST_IDLE_US: AtomicU64 = AtomicU64::new(u64::MAX);
+static SEVERE_PRESSURE: AtomicBool = AtomicBool::new(false);
+static LAST_EARLY_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Called by the host's periodic budget check, outside the sparse lock.
+pub(crate) fn set_residency_pressure(severe: bool) {
+    SEVERE_PRESSURE.store(severe, Ordering::Release);
+}
+
+// Multiple split submissions can reach send in one frame. Bound both
+// stale-record visits and additional mappings to NULL for the whole frame.
+// The normal two-second drain and required maps/dead buffers stay uncapped.
+const EARLY_IDLE_US: u64 = 1_000_000;
+const EARLY_CHECKS: usize = 256;
+const EARLY_UNMAPS: usize = 16;
+
+struct IdlePass {
+    early: bool,
+    checked: usize,
+    unmapped: usize,
+}
+
+impl IdlePass {
+    fn new(severe: bool, frame: u64, last_early: u64) -> Self {
+        Self { early: severe && frame != last_early, checked: 0, unmapped: 0 }
+    }
+
+    fn due(&self, at: u64, now: u64) -> bool {
+        let age = now.saturating_sub(at);
+        age >= IDLE_US || (self.early && age >= EARLY_IDLE_US && self.checked < EARLY_CHECKS && self.unmapped < EARLY_UNMAPS)
+    }
+
+    fn next(&mut self, idle: &mut VecDeque<(u64, u64, u32)>, now: u64) -> Option<(u64, u64, u32)> {
+        let &(at, _, _) = idle.front()?;
+        if !self.due(at, now) {
+            return None;
+        }
+        if now.saturating_sub(at) < IDLE_US {
+            self.checked += 1;
+        }
+        idle.pop_front()
+    }
+
+    fn retired(&mut self, at: u64, now: u64) {
+        if now.saturating_sub(at) < IDLE_US {
+            self.unmapped += 1;
+        }
+    }
+}
+
+fn still_idle(mapped: bool, users: u32, idle_at: Option<u64>, at: u64) -> bool {
+    mapped && users == 0 && idle_at == Some(at)
+}
 
 /// The device's tiled resources tier, asked once (-1: not yet).
 static TIER: AtomicI32 = AtomicI32::new(-1);
@@ -416,7 +467,7 @@ fn release(r: &mut Registry, id: u64, first: u32, last: u32) {
             k.idle_at = Some(now);
             idle.push_back((now, id, c));
             if let Some(&(front_at, _, _)) = idle.front() {
-                NEXT_IDLE_US.store(front_at.saturating_add(IDLE_US), Ordering::Release);
+                OLDEST_IDLE_US.store(front_at, Ordering::Release);
             }
         } else {
             entry.chunks.remove(&c);
@@ -441,19 +492,20 @@ struct Op {
 /// back once this submission has finished (and an ended buffer with it).
 pub(crate) fn send(host: &crate::host::Host) {
     let urgent = URGENT.load(Ordering::Acquire);
-    let now = if urgent {
-        crate::host::now_us()
-    } else {
-        let next = NEXT_IDLE_US.load(Ordering::Acquire);
-        if next == u64::MAX {
-            return;
-        }
-        let now = crate::host::now_us();
-        if now < next {
-            return;
-        }
-        now
-    };
+    let oldest = OLDEST_IDLE_US.load(Ordering::Acquire);
+    if !urgent && oldest == u64::MAX {
+        return;
+    }
+    let frame = crate::frame::current();
+    let mut pass = IdlePass::new(
+        SEVERE_PRESSURE.load(Ordering::Acquire),
+        frame,
+        LAST_EARLY_FRAME.load(Ordering::Relaxed),
+    );
+    let now = crate::host::now_us();
+    if !urgent && !pass.due(oldest, now) {
+        return;
+    }
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
     // Whether a chunk of the pieces' buffers is among those mapped (module comment).
     let mut geometry = false;
@@ -480,16 +532,13 @@ pub(crate) fn send(host: &crate::host::Host) {
             MAPPED[e.class as usize].fetch_add(1, Ordering::Relaxed);
             MAPS[e.class as usize].fetch_add(1, Ordering::Relaxed);
         }
-        while let Some(&(at, id, c)) = idle.front() {
-            if at + IDLE_US > now {
-                break;
-            }
-            idle.pop_front();
+        while let Some((at, id, c)) = pass.next(idle, now) {
             let Some(e) = buffers.get_mut(&id).filter(|e| !e.dead) else { continue };
-            if !e.chunks.get(&c).is_some_and(|k| k.mapped && k.users == 0 && k.idle_at == Some(at)) {
+            if !e.chunks.get(&c).is_some_and(|k| still_idle(k.mapped, k.users, k.idle_at, at)) {
                 continue;
             }
             let Some(k) = e.chunks.remove(&c) else { continue };
+            pass.retired(at, now);
             let tiles = (e.chunk / TILE) as u32;
             unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
             back.push(k.tiles);
@@ -513,10 +562,10 @@ pub(crate) fn send(host: &crate::host::Host) {
             ended.push(e.resource);
         }
         URGENT.store(!to_map.is_empty() || !dead.is_empty(), Ordering::Release);
-        NEXT_IDLE_US.store(
-            idle.front().map_or(u64::MAX, |&(at, _, _)| at.saturating_add(IDLE_US)),
-            Ordering::Release,
-        );
+        if pass.checked > 0 {
+            LAST_EARLY_FRAME.store(frame, Ordering::Relaxed);
+        }
+        OLDEST_IDLE_US.store(idle.front().map_or(u64::MAX, |&(at, _, _)| at), Ordering::Release);
     }
     if !unmaps.is_empty() {
         host.tiles_send(true, |queue| update(queue, &mut unmaps));
@@ -643,7 +692,60 @@ pub(crate) fn counts(class: Class) -> Counts {
 
 #[cfg(test)]
 mod tests {
-    use super::{TileRun, coalesce_runs};
+    use super::{EARLY_CHECKS, EARLY_IDLE_US, EARLY_UNMAPS, IDLE_US, IdlePass, TileRun, coalesce_runs, still_idle};
+    use std::collections::VecDeque;
+
+    #[test]
+    fn idle_deadline_tracks_pressure_without_releasing_again() {
+        let at = 100;
+        let mut idle = VecDeque::from([(at, 4, 9)]);
+        let mut normal = IdlePass::new(false, 8, 0);
+        let mut severe = IdlePass::new(true, 8, 0);
+        assert!(!severe.due(u64::MAX, at + IDLE_US));
+        assert!(!severe.due(at, at - 1));
+        assert_eq!(severe.next(&mut idle, at + EARLY_IDLE_US - 1), None);
+        assert!(severe.due(at, at + EARLY_IDLE_US));
+        assert_eq!(normal.next(&mut idle, at + IDLE_US - 1), None);
+        assert_eq!(severe.next(&mut idle, at + EARLY_IDLE_US), Some((at, 4, 9)));
+    }
+
+    #[test]
+    fn reused_and_released_again_chunks_ignore_the_old_timestamp() {
+        assert!(!still_idle(true, 1, None, 100));
+        assert!(!still_idle(true, 1, Some(100), 100));
+        assert!(!still_idle(false, 0, Some(100), 100));
+        assert!(!still_idle(true, 0, Some(120), 100));
+        assert!(still_idle(true, 0, Some(120), 120));
+    }
+
+    #[test]
+    fn pressure_work_is_bounded_across_split_submissions_in_fifo_order() {
+        let mut idle: VecDeque<_> = (0..=EARLY_UNMAPS as u32).map(|c| (0, 7, c)).collect();
+        let mut pass = IdlePass::new(true, 7, 6);
+        for c in 0..EARLY_UNMAPS as u32 {
+            assert_eq!(pass.next(&mut idle, EARLY_IDLE_US), Some((0, 7, c)));
+            pass.retired(0, EARLY_IDLE_US);
+        }
+        assert_eq!(pass.next(&mut idle, EARLY_IDLE_US), None);
+        assert_eq!(IdlePass::new(true, 7, 7).next(&mut idle, EARLY_IDLE_US), None);
+        let next = IdlePass::new(true, 8, 7).next(&mut idle, EARLY_IDLE_US);
+        assert_eq!(next, Some((0, 7, EARLY_UNMAPS as u32)));
+    }
+
+    #[test]
+    fn stale_pressure_scan_is_limited_and_regular_drain_still_runs() {
+        let mut idle: VecDeque<_> = (0..2 * EARLY_CHECKS as u32).map(|c| (0, 7, c)).collect();
+        let mut pass = IdlePass::new(true, 7, 6);
+        while pass.next(&mut idle, EARLY_IDLE_US).is_some() {}
+        assert_eq!(idle.len(), EARLY_CHECKS);
+        assert_eq!(pass.unmapped, 0);
+        let mut same_frame = IdlePass::new(true, 7, 7);
+        while let Some((at, _, _)) = same_frame.next(&mut idle, IDLE_US) {
+            same_frame.retired(at, IDLE_US);
+        }
+        assert!(idle.is_empty());
+        assert_eq!((same_frame.unmapped, same_frame.checked), (0, 0));
+    }
 
     #[test]
     fn coalesce_contiguous_mapped_and_null_runs() {

@@ -20,10 +20,9 @@
 //! first pages, as many as its chunk's size rounded to 64 KiB (the title
 //! maps no more of a block), and a small page, at the hand-out; all of them
 //! when the block or the emptied small page goes back to the free ones
-//! (one a storage read still writes: when it leaves its rest). So what the
-//! process has committed of the arena is what is handed out, and a title
-//! or layer access to memory given back faults as it would on the console
-//! once the unmap ran, where it read whatever the next owner wrote. The
+//! (one a storage read still writes: when it leaves its rest), except
+//! for a bounded cache of returned pages. The cache shrinks under host
+//! pressure. A stale access may fault after the pages are decommitted. The
 //! layer's own reads of title memory at an address it holds from before a
 //! release go through the kernel and fail there (`crate::safecopy`). Two
 //! of its accesses come after the recording. The rectangle expansion
@@ -438,6 +437,19 @@ impl Buddy {
         Some(at)
     }
 
+    /// Only trim a run wholly inside a free block. A cached bit can also
+    /// be in the unused tail of a live or resting non-power-of-two chunk.
+    fn free_run(&self, page: u32) -> u32 {
+        for (order, free) in self.free.iter().enumerate() {
+            let width = 1u32 << order;
+            let first = page & !(width - 1);
+            if free.contains(&first) {
+                return width - (page - first);
+            }
+        }
+        0
+    }
+
     fn give(&mut self, mut at: u32, mut order: usize) {
         while order < MAX_ORDER {
             let buddy = at ^ (1 << order);
@@ -483,6 +495,9 @@ struct State {
     /// one bit per arena page, plus the total kept page count.
     kept_bits: Vec<u64>,
     kept: u32,
+    keep_limit: u32,
+    /// Walk back from high addresses, leaving the buddy's preferred low pages hot.
+    trim_word: usize,
 }
 
 /// Up to this many arena pages given back stay committed instead of being
@@ -504,6 +519,41 @@ fn keep_pages() -> u32 {
         }
         pages as u32
     })
+}
+
+/// Only returned pages are optional. Keep the title's admission budget and
+/// its live resources independent of pressure on the host.
+fn idle_limit(configured: u32, physical: Option<u64>, commit: Option<u64>) -> u32 {
+    let free = physical.into_iter().chain(commit).min().unwrap_or(u64::MAX);
+    let mb: usize = if free < (512 << 20) {
+        16
+    } else if free < (2 << 30) {
+        64
+    } else {
+        return configured;
+    };
+    configured.min(((mb << 20) / PAGE) as u32)
+}
+
+/// Called by the host sweep. Never queue behind a hand-out, take the
+/// title lock, or poll storage. A failed trim can wait for another sweep.
+pub(crate) fn trim_idle_pages(physical: Option<u64>, commit: Option<u64>) {
+    if ARENA[1].load(Relaxed) == 0 {
+        return;
+    }
+    let Ok(mut guard) = STATE.try_lock() else { return };
+    let Some(st) = guard.as_mut() else { return };
+    let limit = idle_limit(keep_pages(), physical, commit);
+    let old = st.keep_limit;
+    st.keep_limit = limit;
+    let before = st.kept;
+    let started = std::time::Instant::now();
+    st.trim_kept(|| started.elapsed() >= Duration::from_micros(500), State::decommit_at);
+    let released = before - st.kept;
+    drop(guard);
+    if limit != old || released != 0 {
+        tracing::info!(limit_pages = limit, released_pages = released, "VI streaming arena idle pages");
+    }
 }
 
 /// Settles resting blocks in place, keeping the vector's allocation for later waits.
@@ -543,17 +593,56 @@ impl State {
             counted: 0,
             kept_bits: vec![0; (pages as usize).div_ceil(64)],
             kept: 0,
+            keep_limit: keep_pages(),
+            trim_word: 0,
+        }
+    }
+
+    /// One word is at most 4 MiB. Check the deadline before each OS
+    /// call; a syscall already in progress cannot be interrupted. The
+    /// state lock keeps a free run from being handed out during release.
+    fn trim_kept(&mut self, expired: impl Fn() -> bool, mut release: impl FnMut(usize, u32, u32) -> bool) {
+        let mut calls = 0;
+        for _ in 0..self.kept_bits.len().min(1024) {
+            if self.kept <= self.keep_limit || calls == 4 || expired() {
+                break;
+            }
+            if self.trim_word == 0 {
+                self.trim_word = self.kept_bits.len();
+            }
+            self.trim_word -= 1;
+            let mut bits = self.kept_bits[self.trim_word];
+            while bits != 0 && self.kept > self.keep_limit {
+                if calls == 4 || expired() {
+                    return;
+                }
+                let bit = bits.trailing_zeros();
+                let page = self.trim_word as u32 * 64 + bit;
+                let free = self.buddy.free_run(page);
+                if free == 0 {
+                    bits &= bits - 1;
+                    continue;
+                }
+                let pages = (bits >> bit).trailing_ones().min(free).min(self.kept - self.keep_limit);
+                calls += 1;
+                if !release(self.base, page, pages) {
+                    return;
+                }
+                let removed = self.unkeep(page, pages);
+                debug_assert_eq!(removed, pages);
+                bits &= self.kept_bits[self.trim_word];
+            }
         }
     }
 
     fn let_go_at(
         base: usize,
+        limit: u32,
         kept_bits: &mut [u64],
         kept: &mut u32,
         page: u32,
         pages: u32,
     ) {
-        let limit = keep_pages();
         if limit > 0 && *kept + pages <= limit {
             for p in page..page + pages {
                 let (w, b) = ((p / 64) as usize, p % 64);
@@ -635,7 +724,7 @@ impl State {
             self.resting.push((page, order, committed));
             add(RESTED, 1);
         } else {
-            Self::let_go_at(self.base, &mut self.kept_bits, &mut self.kept, page, committed);
+            Self::let_go_at(self.base, self.keep_limit, &mut self.kept_bits, &mut self.kept, page, committed);
             self.buddy.give(page, order);
         }
     }
@@ -643,13 +732,14 @@ impl State {
     /// The resting blocks whose reads are done go back to the free ones.
     fn settle(&mut self) {
         let base = self.base;
+        let limit = self.keep_limit;
         let (resting, buddy, kept_bits, kept) =
             (&mut self.resting, &mut self.buddy, &mut self.kept_bits, &mut self.kept);
         settle_resting(
             resting,
             |page, order| Self::written_at(base, page, order),
             |page, order, committed| {
-                Self::let_go_at(base, kept_bits, kept, page, committed);
+                Self::let_go_at(base, limit, kept_bits, kept, page, committed);
                 buddy.give(page, order);
             },
         );
@@ -684,13 +774,14 @@ impl State {
         true
     }
 
-    fn decommit_at(base: usize, page: u32, pages: u32) {
+    fn decommit_at(base: usize, page: u32, pages: u32) -> bool {
         use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
         let _zone = larp_tracy::zone_fine!("streamed: arena pages decommitted");
         let started = std::time::Instant::now();
         let (at, len) = (base + page as usize * PAGE, pages as usize * PAGE);
         // SAFETY: pages of the arena's reservation that nothing is handed
-        // out in and no storage read writes (`give`, `settle`).
+        // out in and no storage read writes (`give`, `settle`, or
+        // a still-free buddy run checked under the lock in `trim_kept`).
         let done = unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) } != 0;
         add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
         if !done {
@@ -700,10 +791,11 @@ impl State {
                 error = std::io::Error::last_os_error().to_string(),
                 "streamed memory: the host refused to decommit pages of the arena; they stay committed"
             );
-            return;
+            return false;
         }
         add(DECOMMITS, 1);
         COMMITTED.fetch_sub(len as u64, Relaxed);
+        true
     }
 
     /// A block that holds `bytes`, handed out as `kind`: it counts `bytes`
@@ -1513,6 +1605,105 @@ mod tests {
             map[4 + 3 * i] = size;
         }
         map
+    }
+
+    #[test]
+    fn idle_limit_uses_both_memory_budgets_and_never_raises_the_user_cap() {
+        let pages = |mb: u32| (mb << 20) / PAGE as u32;
+        let normal = pages(256);
+        assert_eq!(idle_limit(normal, None, None), normal);
+        assert_eq!(idle_limit(normal, Some(2 << 30), Some(4 << 30)), normal);
+        assert_eq!(idle_limit(normal, Some(4 << 30), Some(1589 << 20)), pages(64));
+        assert_eq!(idle_limit(normal, Some(1 << 30), None), pages(64));
+        assert_eq!(idle_limit(normal, Some(1 << 30), Some(380 << 20)), pages(16));
+        assert_eq!(idle_limit(0, None, Some(0)), 0);
+        assert_eq!(idle_limit(pages(8), Some(0), None), pages(8));
+    }
+
+    #[test]
+    fn trim_skips_live_and_resting_block_tails_and_small_pages() {
+        let mut st = State::new(0, 8);
+        st.keep_limit = 0;
+        st.kept_bits[0] = 0xff;
+        st.kept = 8;
+        // A 3-page chunk occupies four pages. Its fourth cached bit must
+        // not make the block eligible. A storage read holds pages 6..8.
+        assert_eq!(st.buddy.take(2), Some(0));
+        st.unkeep(0, 3);
+        st.blocks.insert(0, Block { order: 2, kind: Kind::Cpu, committed: 3 });
+        assert_eq!(st.buddy.take(0), Some(4));
+        st.unkeep(4, 1);
+        st.set_small(4, Small { gpu: true, used: 1 });
+        assert_eq!(st.buddy.take(1), Some(6));
+        st.unkeep(6, 1);
+        st.resting.push((6, 1, 1));
+        let mut released = Vec::new();
+        st.trim_kept(|| false, |_, page, pages| {
+            released.push((page, pages));
+            true
+        });
+        assert_eq!(released, [(5, 1)]);
+        assert_eq!(st.kept_bits[0], (1 << 3) | (1 << 7));
+        assert_eq!(st.kept, 2);
+        assert_eq!(st.resting, [(6, 1, 1)]);
+        assert_eq!(st.buddy.take(0), Some(5));
+        assert_eq!(st.buddy.take(0), None);
+    }
+
+    #[test]
+    fn trim_caps_each_sweep_and_preserves_cached_pages_on_failure_or_timeout() {
+        let mut st = State::new(0, 512);
+        st.kept_bits.fill(u64::MAX);
+        st.kept = 512;
+        st.keep_limit = 17;
+        st.trim_kept(|| true, |_, _, _| panic!("deadline expired"));
+        st.trim_kept(|| false, |_, _, _| false);
+        assert_eq!(st.kept, 512);
+        assert!(st.all_kept(0, 512));
+        let mut calls = 0;
+        st.trim_kept(|| false, |_, _, pages| {
+            assert_eq!(pages, 64);
+            calls += 1;
+            true
+        });
+        assert_eq!(calls, 4);
+        assert_eq!(st.kept, 512 - 4 * 64);
+        for _ in 0..3 {
+            st.trim_kept(|| false, |_, _, _| true);
+        }
+        assert_eq!(st.kept, 17);
+        assert_eq!(st.kept_bits.iter().map(|w| w.count_ones()).sum::<u32>(), 17);
+    }
+
+    #[test]
+    fn trimmed_pages_recommit_and_return_zero_without_touching_a_live_neighbor() {
+        with_map_pool(4 * PAGE as u64, 4, |_, st| {
+            st.keep_limit = 4;
+            assert_eq!(st.buddy.take(2), Some(0));
+            assert!(st.commit(0, 4));
+            let original = st.address(0) as *mut u8;
+            let spare = st.address(2) as *mut u8;
+            // SAFETY: committed pages in the fixture's exclusive reservation.
+            unsafe {
+                original.write_volatile(37);
+                spare.write_volatile(91);
+            }
+            st.give(0, 2, 4);
+            assert_eq!(st.buddy.take(0), Some(0));
+            assert!(st.commit(0, 1));
+            st.keep_limit = 0;
+            st.trim_kept(|| false, State::decommit_at);
+            assert_eq!(st.kept, 0);
+            assert_eq!(st.buddy.take(1), Some(2));
+            assert!(st.commit(2, 2));
+            // SAFETY: page 0 remains live; page 2 has been recommitted.
+            unsafe {
+                assert_eq!(original.read_volatile(), 37);
+                assert_eq!(spare.read_volatile(), 0);
+            }
+            st.give(2, 1, 2);
+            st.give(0, 0, 1);
+        });
     }
 
     #[test]

@@ -1366,6 +1366,38 @@ fn prefetch(p: &Arc<Pending>) {
 }
 
 #[cfg(test)]
+pub(super) fn check_skin_residency(predicted: Vec<(Pending, bool)>, requested: Vec<Pending>) {
+    assert!(!predicted.is_empty() && predicted.len() == requested.len());
+    let dir = std::path::PathBuf::from(std::env::var_os("VI_TEST_SCRATCH").unwrap());
+    assert!(dir.is_absolute() && dir.join("vi-test-only").is_file());
+    super::use_pipeline_cache(dir);
+    crate::shader_replace::open().expect("LARP_SHADER_REPLACE points to the staged shaders");
+    crate::shader_cache::prepare_host_for_cache();
+    let host = crate::host::host().expect("D3D12 adapter");
+    println!("adapter: {}", crate::host::wait_test_support::adapter_name(host));
+    crate::startup::arm().expect("LARP_START_ACK must point to a new scratch path");
+    assert!(!crate::startup::prepare_only());
+    fill_optional_startup(predicted);
+    let status = optional_startup_progress();
+    assert_eq!(status.unavailable, 0);
+    if std::env::var_os("VI_TEST_WARM").is_some() {
+        assert_eq!(status.cached, requested.len());
+    } else {
+        assert_eq!(status.written, requested.len());
+    }
+    for p in requested {
+        let start = Instant::now();
+        let claimed = shared(p);
+        assert!(peek(&claimed).is_some(), "unretained pipeline {}", claimed.key());
+        assert!(ready(&claimed, || panic!("cannot fall back")).is_some());
+        let elapsed = start.elapsed();
+        println!("skin {} first use {} ns", claimed.key(), elapsed.as_nanos());
+        assert!(elapsed < Duration::from_millis(8));
+        assert!(consume_hint(OPTIONAL_OBJECTS.get().unwrap(), claimed.key()).is_none());
+    }
+}
+
+#[cfg(test)]
 pub(super) fn check_resident_effects(pipelines: &[Arc<Pending>]) {
     crate::shader_replace::open().expect("point LARP_SHADER_REPLACE at the packaged shader directory");
     crate::shader_cache::prepare_host_for_cache();

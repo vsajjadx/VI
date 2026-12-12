@@ -1556,6 +1556,15 @@ mod tests {
         let now = skin_hints(&records, &containers);
         assert!(now.iter().all(|(k, _)| !expected.contains(k)));
         println!("{} bounded hints, {} later recorded exact matches", keys.len(), expected.len());
+        if std::env::var_os("VI_TEST_RESIDENT_D3D12").is_some() {
+            let selected: Vec<_> = predict_srgb_d16(&records[..count], &containers).into_iter()
+                .filter(|(p, keep)| *keep && expected.iter().any(|k| k == p.key())).collect();
+            let requested = unseen.iter().filter(|r| expected.contains(&r.key())).map(|r| {
+                let shaders = r.shaders.iter().map(|(stage, hash)| super::super::shader(stage, &containers[hash])).collect();
+                super::super::make::Pending::new(shaders, r.graphics())
+            }).collect();
+            super::super::make::check_skin_residency(selected, requested);
+        }
     }
 
     #[test]

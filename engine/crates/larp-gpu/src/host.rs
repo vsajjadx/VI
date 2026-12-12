@@ -590,42 +590,31 @@ pub(crate) fn long_ago(moment: u64, ms: u64, frames: u64) -> bool {
     (now >> 32).saturating_sub(moment >> 32) >= frames && tenths * 100 >= ms
 }
 
-/// Available physical RAM on the host in bytes, from `GlobalMemoryStatusEx`.
-pub(crate) fn available_physical_ram() -> Option<u64> {
+/// Sample both constraints in one call; available physical RAM alone does
+/// not tell us how close the PC is to the system commit limit.
+pub(crate) fn memory_headroom() -> (Option<u64>, Option<u64>) {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    // SAFETY: plain data the call fills in.
+    // SAFETY: sized plain data filled by the OS.
     let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-    // SAFETY: a sized structure.
-    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
-    ok.then_some(m.ullAvailPhys)
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+        return (None, None);
+    }
+    (Some(m.ullAvailPhys), Some(m.ullAvailPageFile))
 }
 
-/// The commit headroom on the host in bytes: the memory the system could
-/// still hand out before the commit limit — RAM plus the pagefile — is
-/// reached (`GlobalMemoryStatusEx`'s `ullAvailPageFile`). The other half
-/// of [`available_physical_ram`] for a caller that must not push a host
-/// into the pagefile: free physical RAM alone says nothing about the
-/// commit charge already standing against it.
 pub(crate) fn available_commit_headroom() -> Option<u64> {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    // SAFETY: plain data the call fills in.
-    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-    // SAFETY: a sized structure.
-    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
-    ok.then_some(m.ullAvailPageFile)
+    memory_headroom().1
 }
 
 /// Effective idle timeout (in milliseconds) for system-RAM caches (loose
-/// shadows), scaled down
-/// when free physical RAM is low. Never returns less than 2,000 ms.
-pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
+/// shadows). Never shorten an active reference's lifetime.
+fn ram_idle_ms(physical: Option<u64>, commit: Option<u64>) -> u64 {
     const GIB: u64 = 1024 * 1024 * 1024;
     const NORMAL_MS: u64 = 10_000;
     const MODERATE_MS: u64 = 5_000;
     const HIGH_MS: u64 = 2_000;
-    let Some(avail) = avail_phys else {
+    let Some(avail) = physical.into_iter().chain(commit).min() else {
         return NORMAL_MS;
     };
     if avail < 2 * GIB {
@@ -635,6 +624,17 @@ pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
     } else {
         NORMAL_MS
     }
+}
+
+#[test]
+fn loose_shadow_idle_budget_obeys_both_host_constraints() {
+    let mib = 1u64 << 20;
+    assert_eq!(ram_idle_ms(Some(4035 * mib), Some(1590 * mib)), 2_000);
+    assert_eq!(ram_idle_ms(Some(3917 * mib), Some(1667 * mib)), 2_000);
+    assert_eq!(ram_idle_ms(Some(1024 * mib), Some(6000 * mib)), 2_000);
+    assert_eq!(ram_idle_ms(Some(2048 * mib), None), 5_000);
+    assert_eq!(ram_idle_ms(None, Some(4096 * mib)), 10_000);
+    assert_eq!(ram_idle_ms(None, None), 10_000);
 }
 
 /// How many references are held on a host object (its COM count): ours
@@ -673,8 +673,11 @@ fn sweep() {
     let sweep_start = std::time::Instant::now();
     crate::pipeline::save_lists_soon();
     crate::drivercache::start();
-    crate::shadow::let_go_idle();
-    crate::heaps::trim_idle_card_spare();
+    let (physical, commit) = memory_headroom();
+    crate::sparse::set_residency_pressure(crate::cardmem::sample_pressure());
+    crate::shadow::let_go_idle(ram_idle_ms(physical, commit));
+    crate::heaps::trim_idle_card_spare(physical, commit);
+    crate::pager::trim_idle_pages(physical, commit);
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);

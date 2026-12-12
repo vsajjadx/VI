@@ -416,8 +416,8 @@ fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
 
 /// Once a second, outside the hot allocator. When RAM becomes tight,
 /// return surplus upload spares without holding POOLS over the driver call.
-fn trim_upload_spares() {
-    let sample = upload_sample(crate::host::available_physical_ram(), crate::host::available_commit_headroom());
+fn trim_upload_spares(physical: Option<u64>, commit: Option<u64>) {
+    let sample = upload_sample(physical, commit);
     let previous = UPLOAD_SPARES.swap(sample, Ordering::Relaxed);
     if previous == sample {
         return;
@@ -442,8 +442,8 @@ fn trim_upload_spares() {
 /// Releases a cold, fully empty DEFAULT heap under local memory pressure.
 /// The pool lock covers the age check and removal, so a racing allocation
 /// either gets the heap and clears its age or searches for another one.
-pub(crate) fn trim_idle_card_spare() {
-    trim_upload_spares();
+pub(crate) fn trim_idle_card_spare(physical: Option<u64>, commit: Option<u64>) {
+    trim_upload_spares(physical, commit);
     if !crate::cardmem::tight_budget() || !crate::cardmem::figures().is_some_and(|f| f.used >= f.target()) {
         return;
     }

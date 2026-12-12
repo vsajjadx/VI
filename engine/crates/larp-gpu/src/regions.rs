@@ -1585,14 +1585,35 @@ pub(crate) fn refused(kind: Refused, at: usize, len: usize) {
     }
 }
 
-/// A window of title memory outside buffers, `[start, start + bytes)` for
-/// an ask of `[at, at + len)` made at `asker`, lies partly over a taken
-/// buffer: it is mirrored as any window, so on the card it shows title
-/// memory's bytes there and not what the GPU wrote into the buffer.
-/// Counted with [`REFUSED`] and said as an error, the first [`SAID_EACH`]
-/// one by one with the buffers met and the frame.
+/// A loose mirror covers at least a 4 MiB aligned window. Its padding
+/// may cover a taken buffer even when the descriptor is fully disjoint.
+/// Root views have no bound. Keep those, actual intersections and real
+/// CPU reads on the existing error path.
+fn padding_only(index: &OwnedIndex, unsized_ask: bool, at: usize, len: usize) -> bool {
+    !unsized_ask && len > 0 && at.checked_add(len).is_some() && !index.touches_taken(at, len)
+}
+
 #[cold]
-pub(crate) fn window_over_taken(at: usize, len: usize, start: usize, bytes: usize, asker: &'static std::panic::Location<'static>) {
+pub(crate) fn window_over_taken(
+    unsized_ask: bool,
+    at: usize,
+    len: usize,
+    start: usize,
+    bytes: usize,
+    asker: &'static std::panic::Location<'static>,
+) {
+    if padding_only(&OWNED, unsized_ask, at, len) {
+        static PADDING: AtomicU64 = AtomicU64::new(0);
+        let nth = PADDING.fetch_add(1, Relaxed) + 1;
+        if nth <= SAID_EACH || nth.is_power_of_two() {
+            tracing::info!(
+                at = format_args!("{at:#x}"), len, window = format_args!("{start:#x}+{bytes:#x}"),
+                asker = %asker, nth, frame = crate::frame::current(),
+                "VI mirror padding overlaps GPU-owned memory outside the requested descriptor"
+            );
+        }
+        return;
+    }
     let nth = REFUSED[Refused::WindowPart as usize].fetch_add(1, Relaxed) + 1;
     if nth <= SAID_EACH || nth.is_power_of_two() {
         tracing::error!(
@@ -1842,6 +1863,26 @@ pub(crate) fn log(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn padding_is_not_a_stale_descriptor_read() {
+        let idx = OwnedIndex::new();
+        let at = 0x19cc52300usize;
+        {
+            let mut t = idx.write();
+            assert!(t.insert_taken(at - 1024, at - 4));
+            assert!(t.insert_taken(at + 3492, at + 4096));
+            t.recompute_bounds();
+            idx.fast.publish(&t);
+        }
+        assert!(idx.touches_taken(at & !0x3fffff, 4 << 20));
+        assert!(padding_only(&idx, false, at, 3492));
+        assert!(!padding_only(&idx, false, at, 3493));
+        assert!(!padding_only(&idx, false, at - 5, 6));
+        assert!(!padding_only(&idx, true, at, 3492));
+        assert!(!padding_only(&idx, false, at, 0));
+        assert!(!padding_only(&idx, false, usize::MAX, 1));
+    }
 
     #[test]
     fn owned_index_pool_taken_and_bounds_exactness() {

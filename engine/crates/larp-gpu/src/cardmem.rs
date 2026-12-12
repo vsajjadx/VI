@@ -188,6 +188,56 @@ pub(crate) fn figures() -> Option<Figures> {
     look().0
 }
 
+// A user-selected cap can be deliberately small. Trigger early retirement
+// of idle backing only on a sustained DXGI overage, not merely on that cap.
+// Sample outside sparse, shadow and page-table locks, once per host sweep.
+static PRESSURE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn next_pressure(previous: u8, sample: Option<Figures>) -> u8 {
+    let Some(f) = sample.filter(|f| f.system != 0) else { return 0 };
+    let over = f.used.saturating_sub(f.system);
+    if over >= 512 << 20 {
+        previous.saturating_add(1).min(2)
+    } else if previous == 2 && over >= 128 << 20 {
+        2
+    } else {
+        0
+    }
+}
+
+pub(crate) fn severe_pressure() -> bool {
+    PRESSURE.load(Relaxed) == 2
+}
+
+pub(crate) fn sample_pressure() -> bool {
+    let before = PRESSURE.load(Relaxed);
+    let sample = figures();
+    let next = next_pressure(before, sample);
+    PRESSURE.store(next, Relaxed);
+    if (before == 2) != (next == 2) {
+        tracing::info!(
+            severe = next == 2,
+            used_mib = sample.map_or(0, |f| f.used >> 20),
+            budget_mib = sample.map_or(0, |f| f.system >> 20),
+            "VI video memory pressure changed"
+        );
+    }
+    next == 2
+}
+
+#[test]
+fn pressure_uses_real_dxgi_headroom_and_does_not_flap() {
+    let sample = |used: u64| Some(Figures { budget: 6144 << 20, system: 7450 << 20, used: used << 20 });
+    assert_eq!(next_pressure(0, sample(7200)), 0);
+    assert_eq!(next_pressure(0, sample(10055)), 1);
+    assert_eq!(next_pressure(1, sample(7450)), 0);
+    assert_eq!(next_pressure(1, sample(10055)), 2);
+    assert_eq!(next_pressure(2, sample(7578)), 2);
+    assert_eq!(next_pressure(2, sample(7577)), 0);
+    assert_eq!(next_pressure(2, None), 0);
+    assert_eq!(next_pressure(2, Some(Figures { budget: 0, system: 0, used: u64::MAX })), 0);
+}
+
 /// The texture detail the player asked for (`larp_game` `settings.rs`
 /// `Target::TextureDetail`): how many levels below the title's choice every
 /// streamed texture is asked for, 0 to 2. The title's own band choice is
@@ -393,7 +443,8 @@ pub(crate) const OWN_HEAP: usize = 5;
 pub(crate) const PLACED: usize = 6;
 pub(crate) const PLACED_SMALL: usize = 7;
 pub(crate) const PLACED_SMALL_SAVED: usize = 8;
-const COUNTS: usize = 9;
+pub(crate) const MIP_REUSED: usize = 9;
+const COUNTS: usize = 10;
 
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -425,9 +476,10 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     let classes = CLASSES.iter().map(|&(class, name)| format!("{name} {}", mb(by[class as usize]))).collect::<Vec<_>>().join(", ");
     let heaps = crate::texheap::blocks().map_or(String::new(), |[blocks, pooled, all]| {
         format!(
-            "; the streamed textures' heaps: {blocks} blocks ({} MB pooled), {} MB in heaps of one texture",
+            "; the streamed textures' heaps: {blocks} blocks ({} MB pooled), {} MB in heaps of one texture, {} pending evictions reused",
             mb(pooled),
-            mb(all.saturating_sub(pooled))
+            mb(all.saturating_sub(pooled)),
+            c[MIP_REUSED]
         )
     });
     format!(
