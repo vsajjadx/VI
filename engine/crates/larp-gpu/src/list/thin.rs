@@ -296,6 +296,13 @@ impl Front {
     }
 
     fn hand_over(&mut self) {
+        self.hand_over_mode(false);
+    }
+
+    // Only the final chunk at a synchronous boundary is eligible. Claim it
+    // under the same scheduling lock as a worker. If a translation already
+    // owns this recording, append to it in order and never start a second.
+    fn hand_over_mode(&mut self, synchronous: bool) {
         let Some(recording) = &self.recording else { return };
         if self.words.is_empty() {
             return;
@@ -317,10 +324,9 @@ impl Front {
             // chunk too, in order.
             return;
         }
-        // Not deferring: translated here, at once, as without the deferral
-        // ([`adapt`]). Not while this thread rewrites a global table: the
-        // translation would wait for the rewrite it is inside.
-        if !deferring() && !REWRITING.get() {
+        // A synchronous caller would immediately try to reclaim the very
+        // same recording from READY. Skip that handoff, never the work.
+        if inline_chunk(synchronous, deferring(), REWRITING.get()) {
             recording.clone().run_guarded();
             return;
         }
@@ -443,6 +449,20 @@ fn give_back(streams: Vec<Vec<u64>>) {
         for s in spill {
             words.keep(s);
         }
+    }
+}
+
+fn inline_chunk(synchronous: bool, deferred: bool, rewriting: bool) -> bool {
+    !rewriting && (synchronous || !deferred)
+}
+
+#[test]
+fn sync_tail_respects_descriptor_rewrites_and_normal_deferral() {
+    for deferred in [false, true] {
+        assert!(inline_chunk(true, deferred, false));
+        assert_eq!(inline_chunk(false, deferred, false), !deferred);
+        assert!(!inline_chunk(true, deferred, true));
+        assert!(!inline_chunk(false, deferred, true));
     }
 }
 
@@ -822,17 +842,17 @@ pub(crate) fn for_external(this: This) -> This {
         return this;
     }
     let front = front(this);
-    front.hand_over();
     let Some(recording) = front.recording.clone() else {
         return std::ptr::null();
     };
     front.borrows_heap = true;
     recording.heap_free.store(false, Release);
-    // External GPU calls (including upscaling) must preserve command order.
-    // Time only the drain preceding the call, never the effect itself.
+    // Include the synchronous translation itself in the wait measurement.
     let translated = recording.translated.load(Acquire);
-    let pending = recording.handed.load(Acquire).saturating_sub(translated);
+    let tail = !front.words.is_empty();
+    let pending = recording.handed.load(Acquire).saturating_sub(translated) + u64::from(tail);
     let started = (pending != 0).then(std::time::Instant::now);
+    front.hand_over_mode(crate::startup::handed_off());
     recording.wait(false);
     if let Some(started) = started {
         let waited_us = started.elapsed().as_micros() as u64;
