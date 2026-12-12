@@ -1,7 +1,7 @@
 {
   "distribution_version": "1.2.7.6",
-  "distribution_tag": "v1.2.7.6",
-  "baseline_release_commit": "5e3a689db602d3ad29f50a82cd16bf1a9f5f1245",
+  "distribution_tag": null,
+  "baseline_release_commit": "0a5a6c793e974b1b68c96d8477fbc667cefe7af2",
   "renderer_origin": {
     "version": "v0.5.5",
     "commit": "8c65543e1b02bdb7c3c84e28a6f285f5685c7121",
@@ -15,20 +15,20 @@
   "engine_sha256": "131b6635c88f707bd253dc94f99c47dafbaffc9d4a17c1cec732397562ff6cac",
   "engine_bytes": 28997632,
   "engine_component_version": "0.1.0",
-  "launcher_source_tree": "72c4ed97e83ee3aebba38eba5b87891be7147a9e",
+  "launcher_source_tree": "8f4dfb11e997e2811a702fcb6d791fc66e91503a",
   "launcher_component_version": "1.2.7.6",
   "launcher_binaries": {
     "GTA-VI.exe": {
-      "bytes": 2626048,
-      "sha256": "f3b5ee5e30dafbf29bba5c23444d94528c84f9ef2caf8b9b17a45b89510aeda0"
+      "bytes": 2638848,
+      "sha256": "b70c4541231c28db6facddb021d17607b91d066bb3fedfe34d04e0745a2d5aca"
     },
     "VI-Settings.exe": {
-      "bytes": 2626048,
-      "sha256": "a66fcfd9189b8caa26c19348c903358bb526482bf4f15781d9bab84dbc4b4c12"
+      "bytes": 2638848,
+      "sha256": "30e077d1fa8e5425b481ca765137388273c04e89beee360e129f3af1b1bb57ea"
     },
     "bin/VI-Runner.exe": {
       "bytes": 116224,
-      "sha256": "9f89076e4e4e9bf533b2f0af05a53eb966eef35f8f2893cf7f0b74c5041b5a9c"
+      "sha256": "9feffe69878760c9ea61cf5d2c0bb3fea33cf8c18b15d06a340be0e364d5979a"
     }
   },
   "legacy_runtime": {
@@ -50,7 +50,7 @@
     "revision": "8fbe7b23d164bbcbe967a1613ee962963bc93c70",
     "license": "GPL-3.0-or-later"
   },
-  "launcher_build_source_tree": "72c4ed97e83ee3aebba38eba5b87891be7147a9e",
+  "launcher_build_source_tree": "8f4dfb11e997e2811a702fcb6d791fc66e91503a",
   "optional_trainer": {
     "name": "Menyoo DX12",
     "version": "4.1.0",
@@ -79,5 +79,7 @@
       "source": "https://github.com/skuza-oss/vodka/blob/v0.6.3/crates/larp-gpu/src/rt.rs#L3856-L3916",
       "default_enabled": false
     }
-  }
+  },
+  "distribution_channel": "local",
+  "launcher_change": "VI Trainer palette, English menu title and startup toast setting. Stock trainer required."
 }

@@ -16,9 +16,11 @@ Open **VI-Settings → Quality → Quality preset → Ultra (VI)**. The preset u
 
 The first run can require full pipeline preparation. For repeat launches on Series X, VI can fill unused slots with hints recorded on Series S for the same title and driver. The engine selects only matching recipes from the validated catalog. Local entries and reserved groups have priority. No shared history is required.
 
-## Menyoo DX12 Trainer
+## VI Trainer
 
-Open **VI-Settings.exe → Trainer** in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.1.0](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) from its author. Choose **Install from ZIP** and select the original **Menyoo-DX12-v4.1.0-Windows-x64.zip** without extracting it. VI verifies the ZIP and the trainer before use. Select **Trainer ON** or **Trainer OFF** and choose **Save** or **Play**. Both launcher shortcuts use this preference.
+VI applies the launcher colors and disables the startup toast the first time the verified trainer is enabled. English installations use the VI Trainer language pack. VI preserves other selected languages, hotkeys and controller bindings. The original settings are saved beside the configuration in bin/menyooStuff/vi-trainer-original-v1.ini.bak. To restore them, close the game and copy the backup over menyooConfig.ini, keeping the backup in place.
+
+Open **VI-Settings.exe → VI Trainer** in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.1.0](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) from its author. Choose **Install from ZIP** and select the original **Menyoo-DX12-v4.1.0-Windows-x64.zip** without extracting it. VI verifies the ZIP and the trainer before use. Select **Trainer ON** or **Trainer OFF** and choose **Save** or **Play**. Both launcher shortcuts use this preference.
 
 - Open or close the menu with **F7** or hold **R1 / RB** and press **D-pad Down**.
 - Navigate with the D-pad or arrow keys. Select with Cross / A / Enter. Go back with Circle / B / Backspace. Mouse support follows Menyoo settings.

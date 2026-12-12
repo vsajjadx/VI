@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Drawing;
 using System.Diagnostics;
 using System.IO;
@@ -33,21 +36,169 @@ internal static partial class ViRuntime
             var mods=LocalPath(Path.Combine(bin, "mods"));
             var data=LocalPath(Path.Combine(bin, "menyooStuff"));
             var dll=LocalPath(TrainerPath(bin));
-            if (MixedMods(mods)) return "Other plug-ins detected in bin\\mods. Menyoo will stay off.";
-            if (File.Exists(Path.Combine(data, "disabled.flag"))) return "Disabled by disabled.flag in the Menyoo folder.";
-            if (!File.Exists(dll)) return "Install the official Menyoo DX12 4.1.0 ZIP to enable the trainer.";
+            if (MixedMods(mods)) return "Other plug-ins detected in bin\\mods. VI Trainer will stay off.";
+            if (File.Exists(Path.Combine(data, "disabled.flag"))) return "VI Trainer is disabled by menyooStuff\\disabled.flag.";
+            if (!File.Exists(dll)) return "Import the official Menyoo DX12 4.1.0 ZIP to enable VI Trainer.";
             var mode=LocalPath(Path.Combine(data, "install_mode.txt"));
             if (!File.Exists(mode) || File.ReadAllText(mode).Trim() != "trainer")
                 return "This build requires the single-player Trainer edition.";
             if (!File.Exists(LocalPath(Path.Combine(data, "menyooConfig.ini"))) ||
                 !File.Exists(LocalPath(Path.Combine(data, "languages", "en-US.json"))))
-                return "Trainer settings or language files are missing.";
+                return "VI Trainer settings or language files are missing.";
             if (!String.Equals(Hash(dll),TrainerHash,StringComparison.OrdinalIgnoreCase))
-                return "Trainer verification failed. This build requires Menyoo DX12 4.1.0.";
+                return "VI Trainer verification failed. Use the supported Menyoo DX12 4.1.0 package.";
             return null;
         } catch (IOException) { return "Could not verify the local trainer files."; }
           catch (UnauthorizedAccessException) { return "Cannot read the local trainer files."; }
     }
+
+    // The verified Trainer DLL stays stock. Apply a local colour preset once,
+    // before Play or inside a fresh import. Keep the backup when restoring it
+    // over menyooConfig.ini so the next launch respects that choice.
+    private const string TrainerBackup = "vi-trainer-original-v1.ini.bak";
+    private const bool TrainerModernUi = true;
+    private const string TrainerEnglish = @"{
+  ""code"": ""en-VI"",
+  ""name"": ""English (VI Trainer)"",
+  ""version"": 2,
+  ""strings"": {
+    ""Menyoo"": ""VI Trainer"",
+    ""MENYOO"": ""VI TRAINER"",
+    ""Menyoo DX12"": ""VI Trainer"",
+    ""MENYOO DX12"": ""VI TRAINER"",
+    ""Menyoo DX12 Trainer (Offline)"": ""VI Trainer"",
+    ""Menyoo DX12 Overlay — Pure-Rust DirectX 12 Mod Menu"": ""VI Trainer"",
+    ""Menyoo Version"": ""Trainer Version"",
+    ""Menyoo Customs"": ""VI Customs"",
+    ""Menyoo Arsenal"": ""VI Arsenal"",
+    ""Main Menu"": ""VI Trainer"",
+    ""MENYOO TRAINER"": ""VI Trainer"",
+    ""Menyoo Trainer"": ""VI Trainer"",
+    ""MENYOO TRAINER v4.1.0"": ""VI Trainer"",
+    ""MENYOO TRAINER V4.1.0"": ""VI Trainer"",
+    ""Menyoo Trainer v4.1.0"": ""VI Trainer"",
+    ""Menyoo Trainer V4.1.0"": ""VI Trainer"",
+    ""Menyoo DX12 v4.1.0"": ""VI Trainer"",
+    ""MENYOO TRAINER v{}"": ""VI Trainer"",
+    ""MENYOO TRAINER v{version}"": ""VI Trainer"",
+    ""MENYOO TRAINER v"": ""VI Trainer"",
+    ""Controller controls the game while Menyoo is open (keyboard navigates menu)!"": ""Controller controls the game while VI Trainer is open (keyboard navigates menu)!"",
+    ""Controller navigates Menyoo normally while the menu is open."": ""Controller navigates VI Trainer normally while the menu is open."",
+    ""ON: blocks game movement, camera, shooting & controller while Menyoo is open!"": ""ON: blocks game movement, camera, shooting & controller while VI Trainer is open!"",
+    ""ON: blocks movement, camera, shooting & controller while Menyoo is open!"": ""ON: blocks movement, camera, shooting & controller while VI Trainer is open!"",
+    ""Search every option across all Menyoo submenus instantly (or press Ctrl+F)!"": ""Search all VI Trainer menus with Ctrl+F."",
+    ""Type a new query to search every option across all Menyoo submenus (Ctrl+F)!"": ""Type to search all VI Trainer menus (Ctrl+F)."",
+    ""Instant search across all available Menyoo DX12 options!"": ""Search all VI Trainer options."",
+    ""Instant search across every option in Menyoo — press Enter to jump straight to any feature!"": ""Search VI Trainer and press Enter to open a result.""
+  }
+}
+";
+
+    private static Dictionary<string, string> TrainerValues(params string[] values)
+    {
+        var result=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        for (int i=0;i<values.Length;i+=2) result.Add(values[i],values[i+1]);
+        return result;
+    }
+
+    private static string TrainerIni(string input, bool useEnglish)
+    {
+        var sections=new Dictionary<string,Dictionary<string,string>>(StringComparer.OrdinalIgnoreCase);
+        sections["settings"]=TrainerValues("Titlebox_Globe","false","centre_title","true","centre_options","false",
+            "centre_breaks","true","category_banners","false","modern_ui",TrainerModernUi?"true":"false");
+        var colours=sections["colours"]=TrainerValues("gradients","true","rainbow_mode","false","thin_line_over_footer","true");
+        Action<string,int[]> paint=(key,values)=>{
+            for(int i=0;i<values.Length;i++) colours[key+"_"+"RGBA"[i]]=values[i].ToString(System.Globalization.CultureInfo.InvariantCulture);
+        };
+        paint("titlebox",new[]{90,46,99,255});
+        paint("BG",new[]{69,36,86,245});
+        paint("titletext",new[]{255,255,255,255});
+        paint("optiontext",new[]{255,255,255,255});
+        paint("selectedtext",new[]{36,0,56,255});
+        paint("optionbreaks",new[]{220,192,226,255});
+        paint("optioncount",new[]{220,192,226,255});
+        paint("selectionhi",new[]{251,243,237,255});
+        paint("accent",new[]{253,116,175});
+        sections["hud"]=TrainerValues("startup_toast","false");
+        if (useEnglish) sections["ui"]=TrainerValues("language","en-VI");
+
+        // Match only the owning section. Retain the original encoding marker,
+        // newline on each existing line, comments, unknown and duplicate keys.
+        var lines=Regex.Split(input,@"(\r\n|\n|\r)");
+        string nl=lines.Length>1 ? lines[1] : "\r\n";
+        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var end=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+        string section="";
+        for(int i=0;i<lines.Length;i+=2) {
+            var head=Regex.Match(lines[i],@"^\s*\[([^\]]+)\]");
+            if(head.Success) {
+                end[section]=i;
+                section=head.Groups[1].Value.Trim();
+                continue;
+            }
+            Dictionary<string,string> values;
+            if(!sections.TryGetValue(section,out values))continue;
+            var pair=Regex.Match(lines[i],@"^(\s*([^;#=\s]+)\s*=\s*)([^;#]*?)(\s*(?:[;#].*)?)$");
+            if(!pair.Success) continue;
+            string key=pair.Groups[2].Value,value;
+            if(!values.TryGetValue(key,out value))continue;
+            seen.Add(section+"/"+key);
+            if(key.Equals("language",StringComparison.OrdinalIgnoreCase) &&
+               !Regex.IsMatch(pair.Groups[3].Value,@"^(en|en-US)?$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))continue;
+            lines[i]=pair.Groups[1].Value+value+pair.Groups[4].Value;
+        }
+        end[section]=lines.Length;
+        var tail=new StringBuilder();
+        foreach(var group in sections) {
+            var missing=new StringBuilder();
+            foreach(var pair in group.Value)
+                if(!seen.Contains(group.Key+"/"+pair.Key))missing.Append(pair.Key+" = "+pair.Value+nl);
+            if(missing.Length==0)continue;
+            int at;
+            if(!end.TryGetValue(group.Key,out at))tail.Append("["+group.Key+"]"+nl);
+            else if(at<lines.Length){lines[at]=missing.ToString()+lines[at];continue;}
+            else {tail.Insert(0,missing.ToString());continue;}
+            tail.Append(missing);
+        }
+        var text=String.Concat(lines);
+        return tail.Length==0 ? text : text+(Regex.IsMatch(text,@"[\r\n]$")?"":nl)+tail;
+    }
+
+    private static void ApplyTrainerTheme(string bin)
+    {
+        string data=LocalPath(Path.Combine(bin,"menyooStuff"));
+        string backup=LocalPath(Path.Combine(data,TrainerBackup));
+        if(File.Exists(backup))return;
+        string config=LocalPath(Path.Combine(data,"menyooConfig.ini"));
+        string english=LocalPath(Path.Combine(data,"languages","en-VI.json"));
+        var utf8=new UTF8Encoding(false,true);
+        // Keep a UTF-8 BOM, if any, as a character. This preserves existing
+        // files exactly instead of adding a BOM to ANSI-compatible UTF-8.
+        var original=File.ReadAllBytes(config);
+        string text=utf8.GetString(original);
+        string bom=text.StartsWith("\uFEFF",StringComparison.Ordinal)?"\uFEFF":"";
+        bool present=File.Exists(english);
+        bool useEnglish=!present || File.ReadAllText(english).Replace("\r\n","\n").Trim()==TrainerEnglish.Replace("\r\n","\n").Trim();
+        string next=bom+TrainerIni(text.Substring(bom.Length),useEnglish);
+        string id=Guid.NewGuid().ToString("N");
+        string iniTmp=config+"."+id+".tmp",langTmp=english+"."+id+".tmp";
+        try {
+            if(next!=text) File.WriteAllText(iniTmp,next,utf8);
+            if(!present) {
+                File.WriteAllText(langTmp,TrainerEnglish,utf8);
+                File.Move(langTmp,english); // no overwrite, even on a concurrent import
+            }
+            if(next!=text) {
+                if(File.Exists(backup) || !original.SequenceEqual(File.ReadAllBytes(config)))
+                    throw new IOException("Trainer settings changed during setup.");
+                File.Replace(iniTmp,config,backup);
+            }
+        } finally {
+            if(File.Exists(iniTmp))File.Delete(iniTmp);
+            if(File.Exists(langTmp))File.Delete(langTmp);
+        }
+    }
+
 
     private static void ConfigureMenyooForPlay(ProcessStartInfo start, string bin, bool enabled, Action<string> report)
     {
@@ -58,8 +209,14 @@ internal static partial class ViRuntime
         env.Remove("LARP_NO_MODS");
         if (!enabled || !File.Exists(TrainerPath(bin))) return;
         string problem=TrainerProblem(bin);
-        if (problem==null) env["VI_NO_MODS"]="0";
-        if (report!=null) report(problem ?? "Menyoo DX12 4.1.0 enabled for Play.");
+        if (problem==null) {
+            env["VI_NO_MODS"]="0";
+            try { ApplyTrainerTheme(bin); }
+            catch(IOException) { problem="VI Trainer enabled. Could not apply the theme."; }
+            catch(UnauthorizedAccessException) { problem="VI Trainer enabled. Trainer settings are read-only."; }
+            catch(DecoderFallbackException) { problem="VI Trainer enabled. Original settings encoding preserved."; }
+        }
+        if (report!=null) report(problem ?? "VI Trainer enabled for Play.");
     }
 
     internal static bool CanInstallTrainer()
@@ -71,7 +228,7 @@ internal static partial class ViRuntime
     // Never overwrite an existing Menyoo installation or its settings.
     internal static void InstallTrainer(string archive)
     {
-        if (AnyEngine()) throw new IOException("Close VI before installing Menyoo.");
+        if (AnyEngine()) throw new IOException("Close VI before installing VI Trainer.");
         string bin=LocalPath(TrainerBin), mods=LocalPath(Path.Combine(bin,"mods"));
         string data=LocalPath(TrainerData), dll=LocalPath(TrainerPath(bin));
         if (!CanInstallTrainer() || MixedMods(mods)) throw new IOException("The trainer folders are already in use.");
@@ -105,6 +262,7 @@ internal static partial class ViRuntime
             File.WriteAllText(Path.Combine(sub,"install_mode.txt"),"trainer\r\n");
             string issue=TrainerProblem(temp);
             if (issue!=null) throw new IOException(issue);
+            ApplyTrainerTheme(temp);
             if (AnyEngine() || !CanInstallTrainer() || MixedMods(mods)) throw new IOException("Close VI and check the trainer folder.");
             if (!Directory.Exists(mods)) { Directory.CreateDirectory(mods); madeMods=true; }
             Directory.Move(sub,data); movedData=true;
@@ -121,9 +279,9 @@ internal static partial class ViRuntime
 
 internal sealed partial class ViLauncher
 {
-    private readonly Button trainerTab=MenuTab("Trainer");
+    private readonly Button trainerTab=MenuTab("VI Trainer");
     private readonly Panel trainerPage=new Panel { Dock=DockStyle.Fill, AutoScroll=true, BackColor=Color.Transparent, Visible=false };
-    private readonly CheckBox trainerEnabled=Toggle("Enable Menyoo on Play");
+    private readonly CheckBox trainerEnabled=Toggle("Enable VI Trainer on Play");
     private readonly Label trainerState=Caption("");
     private Button trainerInstall, trainerFolder, trainerSource;
     private string trainerIssue;
@@ -136,7 +294,7 @@ internal sealed partial class ViLauncher
         trainerInstall.Visible=!legacy && ViRuntime.CanInstallTrainer();
         trainerSource.Visible=trainerInstall.Visible;
         trainerFolder.Visible=Directory.Exists(ViRuntime.TrainerData);
-        if (legacy) trainerIssue="Select Current VI in System to use Menyoo.";
+        if (legacy) trainerIssue="Select Current VI in System to use VI Trainer.";
         ShowTrainerState();
     }
 
@@ -148,7 +306,7 @@ internal sealed partial class ViLauncher
         trainerEnabled.ForeColor=on ? AccentInk : Foreground;
         trainerEnabled.FlatAppearance.MouseOverBackColor=on ? Color.FromArgb(255,164,206) : Hover;
         trainerEnabled.FlatAppearance.MouseDownBackColor=on ? Selection : Surface;
-        trainerState.Text=trainerIssue ?? (on ? "Ready for the next launch" : "VI will start without Menyoo");
+        trainerState.Text=trainerIssue ?? (on ? "Ready for the next launch" : "VI will start without VI Trainer");
         trainerState.ForeColor=trainerIssue!=null ? Accent : trainerEnabled.Checked ? Color.FromArgb(160,246,213) : Muted;
         trainerState.AccessibleName=trainerState.Text;
     }
@@ -156,15 +314,15 @@ internal sealed partial class ViLauncher
     private async void ImportTrainer()
     {
         if (busy) return;
-        using(var pick=new OpenFileDialog { Title="Install Menyoo DX12 4.1.0", Filter="Official Menyoo release (*.zip)|*.zip", CheckFileExists=true, FileName=ViRuntime.TrainerZip }) {
+        using(var pick=new OpenFileDialog { Title="Install VI Trainer from ZIP", Filter="Official Menyoo release (*.zip)|*.zip", CheckFileExists=true, FileName=ViRuntime.TrainerZip }) {
             if(pick.ShowDialog(this)!=DialogResult.OK) return;
             string archive=pick.FileName;
             SetBusy(true);
             try {
-                status.Text="Checking the local Menyoo package...";
+                status.Text="Checking the local trainer package...";
                 await Task.Run(()=>ViRuntime.InstallTrainer(archive));
                 trainerEnabled.Checked=true;
-                status.Text="Menyoo installed. Choose Save or Play to keep it enabled.";
+                status.Text="VI Trainer installed. Choose Save or Play to keep it enabled.";
             } catch(Exception e) { ShowError(e); }
             finally { SetBusy(false); RefreshTrainer(); }
         }
@@ -173,7 +331,7 @@ internal sealed partial class ViLauncher
     private void BuildTrainerPage()
     {
         var outer=PageList(trainerPage);
-        var box=Section("Menyoo DX12   \u00b7   4.1.0");
+        var box=Section("VI Trainer");
         var row=ButtonRow();
         row.WrapContents=true;
         row.BackColor=Color.Transparent;
@@ -186,7 +344,7 @@ internal sealed partial class ViLauncher
         trainerEnabled.FlatAppearance.CheckedBackColor=Accent;
         trainerEnabled.FlatAppearance.BorderSize=0;
         trainerEnabled.Name="MenyooEnabled";
-        trainerEnabled.AccessibleName="Enable Menyoo on Play";
+        trainerEnabled.AccessibleName="Enable VI Trainer on Play";
         trainerEnabled.CheckedChanged+=(o,e)=>ShowTrainerState();
         help.SetToolTip(trainerEnabled,"Use the single-player trainer in Current VI. Save or Play applies this choice.");
         trainerState.Name="MenyooStatus";
@@ -210,7 +368,7 @@ internal sealed partial class ViLauncher
         trainerSource.Visible=false;
         AddAction(tools,"Verify trainer",()=>{
             RefreshTrainer();
-            status.Text=trainerIssue ?? "Verified Menyoo DX12 4.1.0 and its required settings.";
+            status.Text=trainerIssue ?? "VI Trainer and its settings passed verification.";
         });
         trainerFolder=AddAction(tools,"Open trainer folder",()=>{
             try { Process.Start(new ProcessStartInfo(ViRuntime.TrainerData){UseShellExecute=true}); }
@@ -245,7 +403,7 @@ internal sealed partial class ViLauncher
             }
         }
         bindings.Controls.Add(keys,0,1);
-        var hint=Caption("Mouse support and custom shortcuts are available in the in-game Menyoo settings.");
+        var hint=Caption("Adjust mouse controls and shortcuts in VI Trainer settings.");
         hint.Margin=new Padding(0,9,0,0);
         bindings.Controls.Add(hint,0,2);
         outer.Controls.Add(bindings,0,1);

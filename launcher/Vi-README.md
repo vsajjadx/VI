@@ -75,9 +75,11 @@ used by that run.
 
 [Official Vi v1.2.3.1 release, archive, and source](https://github.com/vsajjadx/VI/releases/tag/v1.2.3.1)
 
-## Menyoo DX12 Trainer
+## VI Trainer
 
-Open **VI-Settings.exe → Trainer** in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.1.0](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) from its author. Choose **Install from ZIP** and select the original **Menyoo-DX12-v4.1.0-Windows-x64.zip** without extracting it. VI verifies the ZIP and the trainer before use. Select **Trainer ON** or **Trainer OFF** and choose **Save** or **Play**. Both launcher shortcuts use this preference.
+VI applies the launcher colors and disables the startup toast the first time the verified trainer is enabled. English installations use the VI Trainer language pack. VI preserves other selected languages, hotkeys and controller bindings. The original settings are saved beside the configuration in bin/menyooStuff/vi-trainer-original-v1.ini.bak. To restore them, close the game and copy the backup over menyooConfig.ini, keeping the backup in place.
+
+Open **VI-Settings.exe → VI Trainer** in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.1.0](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) from its author. Choose **Install from ZIP** and select the original **Menyoo-DX12-v4.1.0-Windows-x64.zip** without extracting it. VI verifies the ZIP and the trainer before use. Select **Trainer ON** or **Trainer OFF** and choose **Save** or **Play**. Both launcher shortcuts use this preference.
 
 - Open or close the menu with **F7** or hold **R1 / RB** and press **D-pad Down**.
 - Navigate with the D-pad or arrow keys. Select with Cross / A / Enter. Go back with Circle / B / Backspace. Mouse support follows Menyoo settings.
