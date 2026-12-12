@@ -5808,6 +5808,61 @@ impl State {
         }
     }
 
+    // The title counts 16x16 tiles in its one-dimensional indirect argument.
+    // These two filters operate on four independent 8x8 quadrants at full
+    // resolution. A tagged USER_GROUP_BASE tells the matching shader which.
+    #[inline]
+    fn full_reflection_tiles(&self, p: &HostPipeline, dword: u32) -> bool {
+        let [stage] = p.stages.as_slice() else { return false };
+        let index = match stage.shader.hash.as_str() {
+            "63381c3250b287fa" => 0,
+            "ff6fdf23ce0b9048" => 1,
+            _ => return false,
+        };
+        let t = stage.translated();
+        let base = RootType::Other(larp_shader::emit::USER_GROUP_BASE);
+        let marked = t.host.user_data.iter().any(|u| {
+            u.root == base && u.slot == 1 && u.index == dword && u.dword == 0
+        });
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !marked || t.replaced || t.threads != Some([8, 8, 1])
+            || !*ENABLED.get_or_init(|| std::env::var("LARP_RT_SPATIAL_FILTER").as_deref() != Ok("0"))
+        {
+            return false;
+        }
+        let size = |offset: u32, kind: ResourceType| -> Option<(u64, u32)> {
+            let used = t.used.iter().find(|u| {
+                u.root == RootType::Table && u.slot == 1 && u.table_offset_dwords == offset
+                    && u.kind == kind && u.dwords == 8
+            })?;
+            let &Root::Table(table) = self.roots_ref(true).get(usize::from(used.slot))? else {
+                return None;
+            };
+            let handle = table.checked_add(u64::from(offset) * 4)?;
+            let heap = self.heap_of(table)?;
+            if table == 0 || !table.is_multiple_of(32) || heap.index(handle)? != heap.index(table)?.checked_add(offset / 8)? {
+                return None;
+            }
+            // Only default views or a 2D view at mip zero. The first mip of a
+            // texture SRV is word 4; the UAV's mip slice is word 2.
+            let address = match (kind, crate::descriptor::view(handle)?) {
+                (ResourceType::Srv, View::Shader(r, None | Some([_, 4, _, _, 0, ..]))) => r,
+                (ResourceType::Uav, View::Unordered(r, 0, None | Some([_, 4, 0, ..]))) => r,
+                _ => return None,
+            };
+            crate::resource::held_texture(address)?.reflection_dimensions()
+        };
+        let traced = size(64, ResourceType::Srv);
+        let written = size(72, ResourceType::Uav);
+        let full = full_reflection_grid(traced, written);
+        static SEEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+        let bit = if full { 1 } else { 2 };
+        if SEEN[index].load(Ordering::Relaxed) & bit == 0 && SEEN[index].fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+            tracing::info!(shader = %stage.shader.hash, ?traced, ?written, full, "VI_REFLECTION_COVERAGE");
+        }
+        full
+    }
+
     fn observe_rr_dispatch(&self, p: &HostPipeline) {
         if !crate::rr::ready() {
             return;
@@ -7923,6 +7978,21 @@ impl State {
                 list.list.SetComputeRoot32BitConstant(param, 0, dword);
             }
             self.sent.forget(true, param);
+        } else if let Some((param, dword)) = based
+            && self.full_reflection_tiles(p, dword)
+        {
+            // SAFETY: the same validated, single-record dispatch and live
+            // resources as below. Each tag covers a disjoint quadrant. Reuse
+            // the normal tile count even at 4K (no count overflow, no shifted
+            // argument address). Restore the root word before the next bind.
+            unsafe {
+                for q in 0..4 {
+                    list.list.SetComputeRoot32BitConstant(param, reflection_group_tag(q), dword);
+                    list.list.ExecuteIndirect(signature, 1, bounded, at, None, 0);
+                }
+                list.list.SetComputeRoot32BitConstant(param, 0, dword);
+            }
+            self.sent.forget(true, param);
         } else {
             unsafe {
                 list.list.ExecuteIndirect(
@@ -7947,6 +8017,34 @@ impl State {
             inc_drawn();
         }
         true
+    }
+}
+
+fn full_reflection_grid(traced: Option<(u64, u32)>, written: Option<(u64, u32)>) -> bool {
+    traced == written && traced.is_some_and(|(w, h)| {
+        (16..=3840).contains(&w) && (16..=2160).contains(&h) && w.is_multiple_of(8) && h.is_multiple_of(8)
+    })
+}
+
+fn reflection_group_tag(quarter: u32) -> u32 {
+    0x8000_0000 | (quarter << 29)
+}
+
+#[test]
+fn reflection_grid_only_accepts_verified_full_extents() {
+    for size in [(1280, 720), (1920, 1072), (3840, 2160)] {
+        assert!(full_reflection_grid(Some(size), Some(size)));
+        assert!(!full_reflection_grid(Some((size.0 / 2, size.1 / 2)), Some(size)));
+        assert!(!full_reflection_grid(Some((size.0, size.1 / 2)), Some(size)));
+        assert!(!full_reflection_grid(None, Some(size)));
+        assert!(size.0.div_ceil(16) * u64::from(size.1.div_ceil(16)) < 65535);
+    }
+    for size in [None, Some((0, 0)), Some((1920, 1079)), Some((7680, 4320))] {
+        assert!(!full_reflection_grid(size, size));
+    }
+    for q in 0..4 {
+        let word = reflection_group_tag(q) + 32639;
+        assert_eq!((word >> 31, (word >> 29) & 3, word & 0x1fff_ffff), (1, q, 32639));
     }
 }
 

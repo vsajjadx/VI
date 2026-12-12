@@ -51,7 +51,6 @@ struct SPIRV_Cross_Input
     uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
-groupshared uint _91[640];
 
 #include "trace_shadow_rays.hlsli"
 
@@ -111,14 +110,20 @@ void comp_main()
         uint _291 = _285 ? _283 : (_262 ? _264 : ((1u == _261) ? _283 : _264));
         uint _302 = uint(int(_275 + (uint(int(_275) >> int(31u)) >> 29u)) >> int(3u)) + _291;
         uint _303 = uint(int(_282 + (uint(int(_282) >> int(31u)) >> 29u)) >> int(3u)) + _290;
-        float4 _316 = heap_rwtex2d_float(min(asuint(asfloat(_54.Load<uint>((_167 >> 2u) * 4 + 0))), 999999u))[uint2(_302, _303)].xxxx;
-        uint _320 = asuint(_316.x);
+        uint viOwner = _261 * 8u;
+        uint viFlags = 0u;
+        if (WaveGetLaneIndex() == viOwner)
+        {
+            float4 _316 = heap_rwtex2d_float(min(asuint(asfloat(_54.Load<uint>((_167 >> 2u) * 4 + 0))), 999999u))[uint2(_302, _303)].xxxx;
+            viFlags = asuint(_316.x);
+            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_167 >> 2u) * 4 + 0))), 999999u))[uint2(_302, _303)] = 0.0f.xxxx;
+        }
+        uint _320 = vi_shadow_word(viFlags, viOwner);
         uint _325 = min((((_119 + 768u) >> 5u) << 2u), 2147483584u);
         uint _335 = min((((_119 + 1728u) >> 5u) << 2u), 2147483584u);
         uint _345 = (_259 & 3u) | (_219 << 2u);
         bool _346 = 1u == (1u & (_320 >> 4u));
         uint _347 = (0u == (2u & _320)) ? uint(asfloat(asuint(table_cbv(asuint(asfloat(_54.Load<uint>((_126 >> 2u) * 4 + 0))), 12u)).y)) : 0u;
-        heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_167 >> 2u) * 4 + 0))), 999999u))[uint2(_302, _303)] = 0.0f.xxxx;
         uint _364 = min((((_119 + 4384u) >> 5u) << 2u), 2147483584u);
         uint _393 = _291 << 3u;
         uint _394 = _290 << 3u;
@@ -4023,9 +4028,10 @@ void comp_main()
         uint _15551 = min(asuint(asfloat(_54.Load<uint>((_167 >> 2u) * 4 + 0))), 999999u);
         bool _15558 = ((_15493 >> 21u) & 1u) != 0u;
         uint _15564 = min(asuint(asfloat(_54.Load<uint>((_181 >> 2u) * 4 + 0))), 999999u);
-        heap_rwtex2d_float(_15551)[uint2(_302, _303)] = asfloat(_15545 ? 2u : 0u).x;
         uint _15580 = (asuint(asfloat(heap_srv_raw(_15564).Load<uint>(shifted(_15564, (min((_215 + 52u), 2147483584u) >> 2u) * 4 + 0)))) >> 16u) & 511u;
-        heap_rwtex2d_float(_15551)[uint2(_302, _303)] = asfloat(asuint(heap_rwtex2d_float(_15551)[uint2(_302, _303)].xxxx.x) | (16u & _320)).x;
+        uint viNextFlags = (_15545 ? 2u : 0u) | (_320 & 16u);
+        if (WaveGetLaneIndex() == viOwner)
+            heap_rwtex2d_float(_15551)[uint2(_302, _303)] = asfloat(viNextFlags).x;
         uint _15585 = _15545 ? 0u : 1065353216u;
         uint _15588 = (WaveGetLaneIndex() & 3u) << 1u;
         uint _15592 = WaveGetLaneIndex() & 4294967292u;
@@ -5563,13 +5569,10 @@ void comp_main()
             _19172 = uint(mad(_17255, 255.0f, 0.5f));
             _19173 = _17967;
         }
-        uint _19174 = _261 << 2u;
         uint _19176 = (_19166 < _19172) ? _19166 : _19172;
         uint _19178 = (_19176 < _19171) ? _19176 : _19171;
         uint _19180 = (_19166 > _19172) ? _19166 : _19172;
         uint _19182 = (_19180 > _19171) ? _19180 : _19171;
-        uint _19183 = 2048u + _19174;
-        uint _19185 = 2064u + _19174;
         float _19187 = asfloat(_19169);
         float _19188 = 8388608.0f * _19187;
         float _19194 = asfloat(_19168);
@@ -5578,39 +5581,17 @@ void comp_main()
         uint _19203 = (_19201 < _19173) ? _19201 : _19173;
         uint _19205 = (_19165 > _19170) ? _19165 : _19170;
         uint _19207 = (_19205 > _19173) ? _19205 : _19173;
-        uint _19208 = _19185 >> 2u;
-        _91[_19208] = 4294967295u;
-        uint _19211 = (_19185 + 8u) >> 2u;
-        _91[_19211] = 0u;
-        uint _19213 = _19183 >> 2u;
-        _91[_19213] = 0u;
-        uint _19216 = (_19183 + 8u) >> 2u;
-        _91[_19216] = 0u;
-        uint _19218;
-        InterlockedMin(_91[_19208], (_19178 < _19167) ? _19178 : _19167, _19218);
-        uint _19222 = (_19174 + 2072u) >> 2u;
-        uint _19224;
-        InterlockedMax(_91[_19222], (_19182 > _19167) ? _19182 : _19167, _19224);
-        uint _19228 = _91[_19208];
-        uint _19229 = _91[_19211];
-        _91[_19208] = 4294967295u;
-        _91[_19211] = 0u;
-        uint _19232;
-        InterlockedAdd(_91[_19213], uint((_19187 == 0.0f) ? 0.0f : _19188), _19232);
-        uint _19237;
-        InterlockedAdd(_91[(_19174 + 2056u) >> 2u], uint((_19194 == 0.0f) ? 0.0f : _19195), _19237);
-        uint _19238;
-        InterlockedMin(_91[_19208], (_19203 < _19164) ? _19203 : _19164, _19238);
-        uint _19239;
-        InterlockedMax(_91[_19222], (_19207 > _19164) ? _19207 : _19164, _19239);
-        uint _19240 = _91[_19213];
-        uint _19242 = _91[_19208];
-        uint _19243 = _91[_19211];
+        uint2 viLo = uint2(min(_19178, _19167), min(_19203, _19164));
+        uint2 viHi = uint2(max(_19182, _19167), max(_19207, _19164));
+        uint2 viSums = uint2(uint((_19187 == 0.0f) ? 0.0f : _19188), uint((_19194 == 0.0f) ? 0.0f : _19195));
+        vi_reduce_shadow_tile(true, viLo, viHi, viSums);
+        uint _19228 = viLo.x, _19229 = viHi.x, _19242 = viLo.y, _19243 = viHi.y;
+        uint _19240 = viSums.x;
         float _19244 = 1.0f / _15487;
         float _19254 = _15491 * _19244;
         bool _19262 = _19228 == _19229;
         bool _19264 = _19242 == _19243;
-        float _19265 = float(_91[_19216]);
+        float _19265 = float(viSums.y);
         float _19267 = WaveActiveMin(asfloat((((-1000.0f) < _15482) || ((-1000.0f) > _15482)) ? asuint(((_15491 == 0.0f) || (_19244 == 0.0f)) ? 0.0f : _19254) : 1176256512u));
         uint4 _19273 = WaveActiveBallot(_19228 != _19229);
         bool _19278 = uint(countbits(_19273.x) != 0u) != 0u;
@@ -5622,7 +5603,9 @@ void comp_main()
         float _19303 = asfloat(_19302);
         float _19304 = min(_19303, 0.0f);
         uint _19313 = uint(((_19302 & 2147483647u) > 2139095040u) ? min(_19304, 64.0f) : max(_19304, min(max(_19303, 0.0f), 64.0f)));
-        heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 512u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_302, _303)] = asfloat(_19313).xxxx;
+        if (WaveGetLaneIndex() == viOwner)
+            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 512u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_302, _303)] = asfloat(_19313).xxxx;
+        uint viWord = 0u;
         if (0u == _345)
         {
             uint _19330 = min((((_118 + 384u) >> 5u) << 2u), 2147483584u);
@@ -5690,7 +5673,7 @@ void comp_main()
                     }
                     _19399 = _20951;
                 }
-                uint4 _19400 = WaveActiveBallot(_19378);
+                uint4 _19400 = _19379;
                 uint _19401 = _19400.x;
                 uint _19403 = WaveReadLaneAt(_19399, firstbitlow(_19401));
                 uint _19412 = _19403 + countbits(_19401 & ((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)));
@@ -5737,7 +5720,7 @@ void comp_main()
                             }
                             _19465 = _20950;
                         }
-                        uint4 _19466 = WaveActiveBallot(_19446);
+                        uint4 _19466 = _19447;
                         if (!_19417)
                         {
                             uint _19477 = min(asuint(asfloat(_54.Load<uint>((min((((_118 + 448u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u);
@@ -5746,7 +5729,7 @@ void comp_main()
                             heap_uav_raw(_19477).Store<uint>(shifted(_19477, _19501 * 4 + 0), (_19363 | _19364) | _19361);
                             heap_uav_raw(_19477).Store<uint>(shifted(_19477, (_19501 + 1u) * 4 + 0), _19362);
                             heap_uav_raw(_19477).Store<uint>(shifted(_19477, (_19501 + 2u) * 4 + 0), 0u);
-                            heap_rwtex2d_float(_19483)[uint2(_302, _303)] = asfloat(1u | asuint(heap_rwtex2d_float(_19483)[uint2(_302, _303)].xxxx.x)).x;
+                            heap_rwtex2d_float(_19483)[uint2(_302, _303)] = asfloat(viNextFlags | 1u).x;
                         }
                     }
                     _20949 = _19412;
@@ -5755,21 +5738,21 @@ void comp_main()
             }
             bool _19541 = 4294967295u != _19515;
             uint _19542 = 256u + _19515;
-            uint _19544 = _19541 ? _19542 : _19166;
+            uint _19544 = _19541 ? _19542 : vi_shadow_constant(_19166, _19262, _19334);
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_302, _303)] = asfloat(_19544).xxxx;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 544u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_302, _303)] = asfloat(_19541 ? _19542 : _19165).xxxx;
-            _91[(_19174 + 2080u) >> 2u] = _19544;
+            viWord = _19544;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_302, _303)] = asfloat(_263).xxxx;
         }
+        uint viAtlas = vi_shadow_word(viWord, viOwner);
         float _19571 = float(_19166);
         uint _19576 = min((((_118 + 576u) >> 5u) << 2u), 2147483584u);
-        uint _19578 = (_19174 + 2080u) >> 2u;
         float _19581 = 0.0039215688593685626983642578125f * _19571;
         uint _19588 = min((((_118 + 608u) >> 5u) << 2u), 2147483584u);
         float _19589 = 0.5f + float(_19165);
         uint _19591 = uint(_19589);
-        bool _19595 = 255u < _91[_19578];
-        uint _19596 = 4294967040u + _91[_19578];
+        bool _19595 = 255u < viAtlas;
+        uint _19596 = 4294967040u + viAtlas;
         bool _19598 = _984 > _19596;
         bool _19602 = _19595 ? (!_19598) : true;
         if (!_19602)

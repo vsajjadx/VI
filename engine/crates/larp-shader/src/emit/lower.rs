@@ -4606,7 +4606,10 @@ impl<'a> Lower<'a> {
                     return id;
                 }
                 let Val::I32(id) = id else { unreachable!() };
-                let base = self.host_word(RootType::Other(super::shader::USER_GROUP_BASE), 0, 0);
+                // Slot 1 is an interface marker only. Stale translations without
+                // the quadrant-aware mapping must never receive tagged group IDs.
+                let slot = u8::from(super::by_hash::spatial_filter(&self.x.native.code));
+                let base = self.host_word(RootType::Other(super::shader::USER_GROUP_BASE), slot, 0);
                 return Val::I32(self.s.m.bin(self.s.entry, Bin::Add, id, base));
             }
             Input::GroupInfo => return Val::Missing("the thread-group info SGPR"),

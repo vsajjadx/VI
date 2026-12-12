@@ -82,7 +82,6 @@ struct SPIRV_Cross_Input
     uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
-groupshared uint _77[640];
 
 // view_shifts (t253 space1), table_cbv and spvTextureSize come with the include.
 #include "trace_shadow_rays.hlsli"
@@ -160,13 +159,19 @@ void comp_main()
         uint _350 = asuint(asfloat(heap_ByteAddressBuffer(_285).Load<uint>((min(((_342 < _294) ? _341 : _342), 2147483584u) >> 2u) * 4 + 0)));
         uint _360 = uint(int(_340 + (uint(int(_340) >> int(31u)) >> 29u)) >> int(3u)) + _266;
         uint _361 = uint(int(_350 + (uint(int(_350) >> int(31u)) >> 29u)) >> int(3u)) + _272;
-        float4 _362 = heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_185 >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)].xxxx;
-        uint _366 = WaveReadLaneFirst(asuint(_362.x));
+        uint viOwner = 0u;
+        uint viFlags = 0u;
+        if (WaveGetLaneIndex() == viOwner)
+        {
+            float4 _362 = heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_185 >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)].xxxx;
+            viFlags = asuint(_362.x);
+            heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_185 >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = 0.0f.xxxx;
+        }
+        uint _366 = vi_shadow_word(viFlags, viOwner);
         uint _371 = (((_104 << 1u) & 2u) | (1u & _101)) + (2147483646u & _222);
         uint _374 = WaveReadLaneFirst(uint(_219.y));
         bool _377 = (1u & (_366 >> 1u)) == 1u;
         uint _378 = _377 ? 0u : _374;
-        heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_185 >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = 0.0f.xxxx;
         uint _395 = min((((_110 + 4384u) >> 5u) << 2u), 2147483584u);
         uint _407 = 63u & _230;
         uint _409 = _371 << 1u;
@@ -4278,11 +4283,12 @@ void comp_main()
             uint _17660 = _17649 + 4u;
             uint _17661 = _17660 + _17639;
             uint _17669 = asuint(asfloat(heap_ByteAddressBuffer(_17630).Load<uint>((min(((_17661 < _17639) ? _17660 : _17661), 2147483584u) >> 2u) * 4 + 0)));
-            heap_RWTexture2D_float4(_17645)[uint2(_360, _361)] = asfloat(_17624 ? 2u : 0u).x;
             uint _17677 = _17650 + _17639;
             uint _17687 = (_17669 >> 21u) & 1u;
             bool _17688 = _17687 != 0u;
-            heap_RWTexture2D_float4(_17645)[uint2(_360, _361)] = asfloat(WaveReadLaneFirst(asuint(heap_RWTexture2D_float4(_17645)[uint2(_360, _361)].xxxx.x)) | (_366 & 16u)).x;
+            uint viNextFlags = (_17624 ? 2u : 0u) | (_366 & 16u);
+            if (WaveGetLaneIndex() == viOwner)
+                heap_RWTexture2D_float4(_17645)[uint2(_360, _361)] = asfloat(viNextFlags).x;
             bool _17699 = !_17688;
             uint _30633;
             uint _30634;
@@ -8261,7 +8267,9 @@ void comp_main()
                 float _33352 = asfloat(_33351);
                 float _33353 = min(_33352, 0.0f);
                 uint _33362 = uint(((_33351 & 2147483647u) > 2139095040u) ? min(_33353, 64.0f) : max(_33353, min(max(_33352, 0.0f), 64.0f)));
-                heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 512u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_33362).xxxx;
+                if (WaveGetLaneIndex() == viOwner)
+                    heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 512u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_33362).xxxx;
+                uint viWord = 0u;
                 if (0u == ((_104 << 2u) + _101))
                 {
                     uint _33379 = min((((_106 + 384u) >> 5u) << 2u), 2147483584u);
@@ -8333,7 +8341,7 @@ void comp_main()
                             }
                             _33459 = _35442;
                         }
-                        uint4 _33460 = WaveActiveBallot(_33430);
+                        uint4 _33460 = _33431;
                         uint _33461 = _33460.x;
                         uint _33463 = WaveReadLaneAt(_33459, firstbitlow(_33461));
                         uint _33472 = _33463 + countbits(_33461 & ((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)));
@@ -8386,7 +8394,7 @@ void comp_main()
                                     }
                                     _33545 = _35441;
                                 }
-                                uint4 _33546 = WaveActiveBallot(_33514);
+                                uint4 _33546 = _33515;
                                 if (!_33477)
                                 {
                                     uint _33565 = asuint(asfloat(table_lists.Load<uint>((min((((_106 + 448u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
@@ -8399,7 +8407,7 @@ void comp_main()
                                     heap_RWByteAddressBuffer(_33566).Store<uint>(_33592 * 4 + 0, (_33418 | _33417) | _33411);
                                     heap_RWByteAddressBuffer(_33566).Store<uint>((_33592 + 1u) * 4 + 0, _33412);
                                     heap_RWByteAddressBuffer(_33566).Store<uint>((_33592 + 2u) * 4 + 0, 0u);
-                                    heap_RWTexture2D_float4(_33584)[uint2(_360, _361)] = asfloat(WaveReadLaneFirst(asuint(heap_RWTexture2D_float4(_33584)[uint2(_360, _361)].xxxx.x)) | 1u).x;
+                                    heap_RWTexture2D_float4(_33584)[uint2(_360, _361)] = asfloat(viNextFlags | 1u).x;
                                 }
                             }
                             _35440 = _33472;
@@ -8408,20 +8416,21 @@ void comp_main()
                     }
                     bool _33646 = 4294967295u != _33607;
                     uint _33647 = 256u + _33607;
-                    uint _33649 = _33646 ? _33647 : _33228;
-                    _77[512u] = _33649;
+                    uint _33649 = _33646 ? _33647 : vi_shadow_constant(_33228, _33317, _33383);
+                    viWord = _33649;
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_33649).xxxx;
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 544u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_33646 ? _33647 : _33231).xxxx;
                     heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_106 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_360, _361)] = asfloat(_330).xxxx;
                 }
+                uint viAtlas = vi_shadow_word(viWord, viOwner);
                 float _33660 = float(_33228);
                 uint _33665 = min((((_106 + 576u) >> 5u) << 2u), 2147483584u);
                 float _33668 = 0.0039215688593685626983642578125f * _33660;
                 uint _33675 = min((((_106 + 608u) >> 5u) << 2u), 2147483584u);
                 float _33676 = 0.5f + float(_33231);
                 uint _33678 = uint(_33676);
-                uint _33683 = 4294967040u + _77[512u];
-                bool _33689 = (255u < _77[512u]) ? (!(_963 > _33683)) : true;
+                uint _33683 = 4294967040u + viAtlas;
+                bool _33689 = (255u < viAtlas) ? (!(_963 > _33683)) : true;
                 if (!_33689)
                 {
                     uint _33694 = asuint(asfloat(table_lists.Load<uint>((_117 >> 2u) * 4 + 0)));

@@ -671,3 +671,74 @@ ShadowRaysHit shadow_rays_trace(RaytracingAccelerationStructure scene, float3 or
 {
     return shadow_rays_trace_at(scene, origin, tmin, direction, tmax, p, s0, 0u, 0.0f);
 }
+
+// Eighth traces four independent 8x8 tiles per wave32. Quarter traces two:
+// bit 3 selects the tile in both layouts, and Quarter also pairs lanes
+// across bit 4. Keep each tile's visibility/class extrema and the two
+// fixed-point sums in registers. Interlocked LDS ops do not order the
+// non-atomic resets and reads around them; a stale range can classify an
+// entire mixed-visibility tile as uniformly lit or uniformly occluded.
+void vi_reduce_shadow_tile(bool quarter, inout uint2 lo, inout uint2 hi, inout uint2 sums)
+{
+    uint active = WaveActiveBallot(true).x;
+    uint lane = WaveGetLaneIndex();
+    [branch] if (active == 0xffffffffu)
+    {
+        [unroll] for (uint step = 1u; step <= 4u; step <<= 1u)
+        {
+            lo = min(lo, WaveReadLaneAt(lo, lane ^ step));
+            hi = max(hi, WaveReadLaneAt(hi, lane ^ step));
+            sums += WaveReadLaneAt(sums, lane ^ step);
+        }
+        if (quarter)
+        {
+            lo = min(lo, WaveReadLaneAt(lo, lane ^ 16u));
+            hi = max(hi, WaveReadLaneAt(hi, lane ^ 16u));
+            sums += WaveReadLaneAt(sums, lane ^ 16u);
+        }
+    }
+    else
+    {
+        // A ray walk can exit early. Visit only active sources in a
+        // wave-uniform loop; never shuffle from an inactive lane.
+        uint2 a = lo, b = hi, c = sums;
+        sums = 0u;
+        uint key = quarter ? 8u : 24u;
+        [loop] while (active != 0u)
+        {
+            uint other = firstbitlow(active);
+            uint2 x = WaveReadLaneAt(a, other);
+            uint2 y = WaveReadLaneAt(b, other);
+            uint2 z = WaveReadLaneAt(c, other);
+            if (((lane ^ other) & key) == 0u)
+            {
+                lo = min(lo, x);
+                hi = max(hi, y);
+                sums += z;
+            }
+            active &= active - 1u;
+        }
+    }
+}
+
+// One lane publishes the table word. An exited owner cannot supply an
+// atlas address; in that case never write an unallocated atlas slot.
+uint vi_shadow_word(uint word, uint owner)
+{
+    bool valid = (WaveActiveBallot(true).x & (1u << owner)) != 0u;
+    uint value = WaveReadLaneAt(word, valid ? owner : WaveGetLaneIndex());
+    return valid ? value : 0u;
+}
+
+// A tile can miss the detailed atlas either by the variance cutoff or
+// because all blocks are already occupied. In that case the table stores
+// one linear byte for all 64 pixels. Never use the first ray alone for
+// mixed coverage: one hit on a moving leaf would shadow the entire tile.
+// Reuse the same 64-sample mean used by the variance test. Preserve the
+// exact constant fast path and never let a fallback become an atlas index.
+uint vi_shadow_constant(uint sample0, bool uniformVisibility, float mean)
+{
+    if (uniformVisibility || !isfinite(mean))
+        return min(sample0, 255u);
+    return uint(mad(saturate(mean), 255.0f, 0.5f));
+}

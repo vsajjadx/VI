@@ -2223,12 +2223,11 @@ struct Job {
     array: Option<Arc<Range>>,
     /// The host's sizes of the structure, built in full ([`size_job`]).
     info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO,
-    /// A build's: the [`Block`] its destination lies in ([`placed`]). `None` for a rehydrate's
-    /// (a prebuilt structure, in a [`Slab`]).
-    block: Option<ID3D12Resource>,
-    /// A build's in a reserved block: the span of its destination's bytes, and the bytes it was
-    /// taken for ([`placed`]).
-    span: Option<(Arc<Span>, u64)>,
+    /// Title block and validated write size, also for blocks without a sparse span.
+    /// Slab-backed builds and rehydrates have no title block.
+    block: Option<(ID3D12Resource, u64)>,
+    /// Reserved title memory retained while the build uses it.
+    span: Option<Arc<Span>>,
     /// A build's: its range of the title's scratch buffer, the host address and the bytes
     /// ([`title_scratch`]). `None` for a rehydrate's: the title gives a rehydrate no scratch,
     /// and the layer's own is used.
@@ -2272,25 +2271,34 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         let posts = post_asks(d);
         if let Some(mut job) = job(dest, d + 8) {
             job.posts = posts;
-            size_job(ready, &mut job);
-            // An update writes where its source stands and needs the source's bytes (D3D12: "the
-            // memory requirement for the output acceleration structure is the same as in the
-            // input"), not a full build's: the title updates a compacted structure in the range
-            // it allocated at the compacted size. An update with no structure to update is made
-            // a full build ([`record_jobs`]) and needs a full build's.
-            let standing = (job.flags & 0x20 != 0)
-                .then(|| map_read().as_ref().and_then(|m| m.get(&dest)).filter(|s| s.top == job.top && s.updatable).map(|s| s.size))
-                .flatten();
+            // Only a compatible update may use a compacted source's byte count.
+            // Otherwise reserve the full build now, while placed can select a BLAS slab.
+            let standing = size_job(ready, &mut job).and_then(|sig| {
+                let source = map_read().as_ref().and_then(|m| m.get(&dest)).map(|s| {
+                    ((s.top, s.updatable, s.build_flags, s.geom_sig), s.size)
+                });
+                let bytes = update_bytes(source, job.top, job.flags, sig);
+                if source.is_some() && bytes.is_none() {
+                    trace_update(UpdateEvent::Incompatible, &job);
+                }
+                bytes
+            });
             let (need, what) = match standing {
                 Some(size) => (size, "an update"),
-                None if job.flags & 0x20 != 0 => (job.info.ResultDataMaxSizeInBytes, "an update with no structure, a full build"),
+                None if job.flags & 0x20 != 0 => (job.info.ResultDataMaxSizeInBytes, "an update requiring a full build"),
                 None => (job.info.ResultDataMaxSizeInBytes, "a build"),
             };
-            let Some(placement) = placed(dest, need, job.top, what) else { continue };
-            let Some(scratch) = title_scratch(dest, scratches[i as usize], &ordered_scratches) else { continue };
+            let Some(placement) = placed(dest, need, job.top, what) else {
+                trace_update(UpdateEvent::PlacementRefused, &job);
+                continue;
+            };
+            let Some(scratch) = title_scratch(dest, scratches[i as usize], &ordered_scratches) else {
+                trace_update(UpdateEvent::ScratchRefused, &job);
+                continue;
+            };
             if let Placement::Block(block, span) = placement {
-                job.block = Some(block);
-                job.span = span.map(|s| (s, need));
+                job.block = Some((block, need));
+                job.span = span;
             }
             job.scratch = Some(scratch);
             jobs.push(job);
@@ -2448,7 +2456,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
             job.flags &= !0x20;
-            size_job(ready, &mut job);
+            let _ = size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
             leaf_flags(&job, d, cpu as u64, i);
             jobs.push(job);
@@ -2759,7 +2767,8 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
 /// The host's sizes of `job` built in full (an update's scratch beside them), into
 /// [`Job::info`]: the prebuild of the inputs the build will take, with the addresses the
 /// build sets later (transforms, decoded indices and positions, the instances) present.
-fn size_job(ready: &Ready, job: &mut Job) {
+/// Return the update signature with pending transforms marked present, just as at recording.
+fn size_job(ready: &Ready, job: &mut Job) -> Option<u64> {
     let stand_in = ready.empty_gpu;
     let mut geometries = job.geometries.clone();
     for g in job.transforms.iter().map(|t| t.0) {
@@ -2775,6 +2784,7 @@ fn size_job(ready: &Ready, job: &mut Job) {
     let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &geometries, instances);
     // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
     unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
+    (job.flags & 0x20 != 0).then(|| geom_signature(job.top, job.count, &geometries))
 }
 
 thread_local! {
@@ -3627,8 +3637,9 @@ fn record_jobs(
             // structure, [`Lease`]): into the mapped one's range where that is one and large
             // enough (the console's rehydrate is in place too, at the same address), else into
             // a new range, and the mapped one's goes back when the new one replaces it.
+            let live_rebuild = update && !updating && mapped.is_some() && !job.top;
             let placed = match &job.block {
-                Some(block) => Some((block.clone(), job.dest, None)),
+                Some((block, _)) => Some((block.clone(), job.dest, None)),
                 None => match mapped.filter(|s| {
                     s.0 == job.top && s.5.as_ref().is_some_and(|l| updating || l.len >= info.ResultDataMaxSizeInBytes)
                 }) {
@@ -3640,34 +3651,54 @@ fn record_jobs(
                         .map(|l| (l.resource.clone(), l.gpu, Some(Arc::new(l)))),
                 },
             };
+            // The title budgeted update scratch. Recover only a converted live BLAS
+            // with a valid but short range, without risking the rest of the batch.
+            let need = if updating { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
+            let mut scratch_range = job.scratch;
+            if placed.is_some()
+                && let Some(bytes) = rebuild_scratch_bytes(live_rebuild, scratch_range, need)
+                && let Some(buf) = buffer(bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing rebuild scratch")
+            {
+                // SAFETY: the live buffer is retained by the list before use.
+                let at = unsafe { buf.GetGPUVirtualAddress() };
+                if at != 0 && at.is_multiple_of(256) {
+                    scope.add(&buf);
+                    l.keep(&buf);
+                    scratch_range = Some((at, bytes));
+                    trace_update(UpdateEvent::PrivateScratch, job);
+                }
+            }
             let mut m = map();
             let m = m.get_or_insert_with(BTreeMap::new);
             let Some((resource, gpu, lease)) = placed else {
+                trace_update(UpdateEvent::PlacementRefused, job);
                 gone(m, job.dest);
                 continue;
             };
-            if updating && !m.get(&job.dest).is_some_and(|s| s.gpu == gpu && s.top == job.top && s.updatable) {
+            if updating && !m.get(&job.dest).is_some_and(|s| {
+                s.gpu == gpu && update_compatible((s.top, s.updatable, s.build_flags, s.geom_sig), job.top, flags, geom_sig)
+            }) {
+                trace_update(UpdateEvent::SourceChanged, job);
                 gone(m, job.dest);
                 continue;
             }
-            // In a reserved block the build writes only bytes its span was taken for at the call
-            // ([`built`]): an update the structure there no longer takes is a full build here,
-            // larger than the standing structure the span covers, and is refused as a structure
-            // larger than its range.
-            if let Some((_, spanned)) = &job.span {
+            // A source can still change after placement. Never grow a write past
+            // the validated size, even if the title block is not sparse.
+            if let Some((_, spanned)) = &job.block {
                 let full = info.ResultDataMaxSizeInBytes;
                 let writes = if updating { m.get(&job.dest).map_or(full, |s| s.size) } else { full };
                 if writes > *spanned {
+                    trace_update(UpdateEvent::RangeRefused, job);
                     C[C_LARGER].fetch_add(1, Ordering::Relaxed);
                     gone(m, job.dest);
                     continue;
                 }
             }
-            let need = if updating { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
-            let scratch = match job.scratch {
+            let scratch = match scratch_range {
                 // (an update the layer makes a full build needs the full build's scratch, more
                 // than the title gave it)
                 Some((_, range)) if need > range => {
+                    trace_update(UpdateEvent::ScratchRefused, job);
                     C[C_SCRATCH_SHORT].fetch_add(1, Ordering::Relaxed);
                     gone(m, job.dest);
                     continue;
@@ -3688,7 +3719,7 @@ fn record_jobs(
             build_memory.push((scratch, need, size));
             scope.add(&resource);
             l.keep(&resource);
-            let span = job.span.as_ref().map(|s| s.0.clone());
+            let span = job.span.clone();
             keep_span(l, &span);
             // (a prebuilt structure's range: not handed out again before this list has run,
             // should its memory be taken back first)
@@ -5888,6 +5919,42 @@ pub(crate) fn report(frames: f64) {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum UpdateEvent {
+    Incompatible,
+    PlacementRefused,
+    SourceChanged,
+    RangeRefused,
+    ScratchRefused,
+    PrivateScratch,
+}
+
+fn trace_update(event: UpdateEvent, job: &Job) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if job.flags & 0x20 == 0 || !*ENABLED.get_or_init(|| crate::cardmem::tuning_requested("LARP_RT_TRACE_UPDATES")) {
+        return;
+    }
+    static COUNTS: [[AtomicU64; 2]; 6] = [const { [const { AtomicU64::new(0) }; 2] }; 6];
+    let count = COUNTS[event as usize][job.top as usize].fetch_add(1, Ordering::Relaxed) + 1;
+    if count.is_power_of_two() {
+        tracing::info!(?event, top = job.top, count, dest = job.dest, full = job.info.ResultDataMaxSizeInBytes, "VI_RT_UPDATE");
+    }
+}
+
+fn update_bytes(source: Option<((bool, bool, u32, u64), u64)>, top: bool, flags: u32, sig: u64) -> Option<u64> {
+    let (existing, bytes) = source?;
+    update_compatible(existing, top, flags, sig).then_some(bytes)
+}
+
+fn rebuild_scratch_bytes(live_rebuild: bool, scratch: Option<(u64, u64)>, need: u64) -> Option<u64> {
+    let (at, range) = scratch?;
+    if live_rebuild && at != 0 && at.is_multiple_of(256) && range != 0 && need > range {
+        need.checked_next_multiple_of(256)
+    } else {
+        None
+    }
+}
+
 /// Checks whether an existing structure `(top, updatable, build_flags, geom_sig)` can legally be
 /// updated in place with `PERFORM_UPDATE` (`flags` and `geom_sig`; larp #5464).
 #[inline]
@@ -5964,6 +6031,32 @@ mod triangles_shader_tests {
     }
 
     #[test]
+    fn incompatible_update_reserves_full_blas_before_placement() {
+        let compact = Some(((false, true, 0x07, 42), 512));
+        let full = 4096;
+        let need = |flags, sig| update_bytes(compact, false, flags, sig).unwrap_or(full);
+        assert_eq!(need(0x25, 42), 512);
+        assert!(!needs_blas_slab(false, 512, need(0x25, 42)));
+        for bytes in [need(0x29, 42), need(0x25, 43), update_bytes(None, false, 0x25, 42).unwrap_or(full)] {
+            assert_eq!(bytes, full);
+            assert!(needs_blas_slab(false, 512, bytes));
+            assert!(!needs_blas_slab(true, 512, bytes));
+        }
+    }
+
+    #[test]
+    fn private_scratch_only_for_valid_short_live_rebuilds() {
+        let title = Some((0x1000, 512));
+        assert_eq!(rebuild_scratch_bytes(true, title, 513), Some(768));
+        assert_eq!(rebuild_scratch_bytes(false, title, 513), None);
+        assert_eq!(rebuild_scratch_bytes(true, title, 512), None);
+        assert_eq!(rebuild_scratch_bytes(true, title, u64::MAX), None);
+        for invalid in [None, Some((0, 512)), Some((1, 512)), Some((0x1000, 0))] {
+            assert_eq!(rebuild_scratch_bytes(true, invalid, 513), None);
+        }
+    }
+
+    #[test]
     fn update_compatible_rejects_flag_and_geometry_mismatches() {
         let make_tri = |vcount, icount, ifmt, transform, flags| D3D12_RAYTRACING_GEOMETRY_DESC {
             Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
@@ -5995,6 +6088,8 @@ mod triangles_shader_tests {
         let diff_icount = [make_tri(100, 303, DXGI_FORMAT_R16_UINT, 0, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE)];
         let diff_ifmt = [make_tri(100, 300, DXGI_FORMAT_R32_UINT, 0, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE)];
         let diff_xform = [make_tri(100, 300, DXGI_FORMAT_R16_UINT, 0x1000, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE)];
+        let final_xform = [make_tri(100, 300, DXGI_FORMAT_R16_UINT, 0x8000, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE)];
+        assert_eq!(geom_signature(false, 1, &diff_xform), geom_signature(false, 1, &final_xform));
         let diff_gflag = [make_tri(100, 300, DXGI_FORMAT_R16_UINT, 0, D3D12_RAYTRACING_GEOMETRY_FLAG_NONE)];
         for alt in [&diff_vcount, &diff_icount, &diff_ifmt, &diff_xform, &diff_gflag] {
             assert!(!update_compatible(existing, false, 0x25, geom_signature(false, 1, alt)));

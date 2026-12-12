@@ -79,11 +79,32 @@ pub(super) fn reflection_history_lds(code: &[u8]) -> Option<u32> {
 }
 
 
+// Only the two original spatial filter programs. The group-base user word is
+// tagged at lowering only when the spatial mapping rules below were applied.
+fn spatial_filter_match(code: &[u8], fnv: u64) -> Option<bool> {
+    let digest: [u8; 32] = match (code.len(), fnv) {
+        (5504, 0x5760_82ff_a6c8_171c) => [
+            0x56, 0x3b, 0xc7, 0x71, 0xaf, 0xb6, 0xad, 0x15, 0x79, 0xb3, 0x3b, 0x98, 0x92, 0xd8, 0xf7, 0x15,
+            0xfe, 0xb4, 0x75, 0x86, 0x23, 0x83, 0xda, 0x54, 0x27, 0xc0, 0x2a, 0xe0, 0x9b, 0x22, 0xec, 0x85,
+        ],
+        (14336, 0x0af3_8db4_05c5_9ec3) => [
+            0x5b, 0x1a, 0x08, 0x4d, 0x48, 0x91, 0xec, 0x57, 0x66, 0xf5, 0x59, 0x9a, 0x53, 0xb3, 0xf9, 0x12,
+            0xff, 0xe6, 0x35, 0x53, 0x80, 0x94, 0x6f, 0xb8, 0x6c, 0x82, 0xa8, 0xb7, 0x0e, 0xb5, 0xbc, 0xe0,
+        ],
+        _ => return None,
+    };
+    Some(*blake3::hash(code).as_bytes() == digest)
+}
+
+pub(super) fn spatial_filter(code: &[u8]) -> bool {
+    matches!(code.len(), 5504 | 14336) && spatial_filter_match(code, code_key(code)) == Some(true)
+}
+
 /// The rules of [`CODE`] for a program's GFX10 code as stored, on this host, in the table's
 /// order: a program may have several, each a stretch of its own.
 pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     let (len, fnv) = (code.len(), code_key(code));
-    let permitted = reflection_history_match(code, fnv) != Some(false);
+    let permitted = reflection_history_match(code, fnv) != Some(false) && spatial_filter_match(code, fnv) != Some(false);
     CODE.iter()
         .filter(|r| r.every_host || super::host_uses_wave32())
         .filter(move |r| permitted && r.len == len && r.fnv == fnv)
@@ -819,6 +840,74 @@ mod reflection_history_tests {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod spatial_filter_tests {
+    use super::*;
+
+    // Execute the actual SOP2 words of the replacement prologue. A wrong
+    // register or literal would be invisible in a test of the formula alone.
+    fn prologue(words: &[u32], group: u32, scale: u32) -> [u32; 96] {
+        let mut r = [0u32; 96];
+        r[6] = scale;
+        r[7] = scale * scale;
+        r[10] = group;
+        for &word in words {
+            let src = |v: u32| match v {
+                0..=95 => r[v as usize],
+                128..=192 => v - 128,
+                193 => u32::MAX,
+                _ => panic!("unexpected operand {v}"),
+            };
+            let (a, b) = (src(word & 255), src((word >> 8) & 255));
+            r[((word >> 16) & 127) as usize] = match word >> 23 {
+                0x102 => a.wrapping_add(b),
+                0x103 => a.wrapping_sub(b),
+                0x10e => a & b,
+                0x110 => a | b,
+                0x11e => a << b,
+                0x120 => a >> b,
+                _ => panic!("unexpected instruction {word:#x}"),
+            };
+        }
+        r
+    }
+
+    #[test]
+    fn spatial_quadrants_preserve_fallback_and_cover_each_tile_once() {
+        for (len, fnv, start) in [(5504, 0x5760_82ff_a6c8_171c, 80), (14336, 0x0af3_8db4_05c5_9ec3, 86)] {
+            assert_eq!(spatial_filter_match(&vec![0; len], fnv), Some(false));
+            let rules: Vec<_> = CODE.iter().filter(|r| r.len == len && r.fnv == fnv).collect();
+            assert_eq!(rules.len(), 7);
+            let mut last = 0;
+            for r in &rules {
+                assert!(r.every_host && last <= r.from && r.from + r.words.len() * 4 <= r.to && r.to <= len);
+                last = r.to;
+            }
+            assert_eq!(rules[0].from, 0x68);
+            for group in [0, 1, 2, 3, 4, 3599, 8039, 32639, 65534] {
+                for scale in [1, 2] {
+                    let r = prologue(rules[0].words, group, scale);
+                    assert_eq!((r[9], r[8]), (group / (scale * scale), group % (scale * scale)));
+                    assert_eq!(&r[start..start + 3], &[0, 1, 1]);
+                }
+                let mut covered = [false; 256];
+                for q in 0..4 {
+                    let id = (0x8000_0000 | (q << 29)) + group;
+                    let r = prologue(rules[0].words, id, 2);
+                    assert_eq!((r[9], r[8]), (group, q));
+                    assert_eq!(&r[start..start + 3], &[1, 0, 0x8000]);
+                    for lane in 0..64 {
+                        let x = 8 * (r[8] & 1) + lane % 8;
+                        let y = 8 * (r[8] >> 1) + lane / 8;
+                        assert!(!std::mem::replace(&mut covered[(y * 16 + x) as usize], true));
+                    }
+                }
+                assert!(covered.iter().all(|&v| v));
             }
         }
     }

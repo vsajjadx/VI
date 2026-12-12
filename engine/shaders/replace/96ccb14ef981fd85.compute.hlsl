@@ -51,7 +51,6 @@ struct SPIRV_Cross_Input
     uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
-groupshared uint _92[640];
 
 #include "trace_shadow_rays.hlsli"
 
@@ -107,10 +106,16 @@ void comp_main()
         uint _275 = _271 ? _254 : (_238 ? _211 : ((1u == _237) ? _254 : _211));
         uint _286 = uint(int(_253 + (uint(int(_253) >> int(31u)) >> 29u)) >> int(3u)) + _274;
         uint _287 = uint(int(_246 + (uint(int(_246) >> int(31u)) >> 29u)) >> int(3u)) + _275;
-        float4 _300 = heap_rwtex2d_float(min(asuint(asfloat(_54.Load<uint>((_260 >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)].xxxx;
-        uint _304 = asuint(_300.x);
+        uint viOwner = _237 * 8u;
+        uint viFlags = 0u;
+        if (WaveGetLaneIndex() == viOwner)
+        {
+            float4 _300 = heap_rwtex2d_float(min(asuint(asfloat(_54.Load<uint>((_260 >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)].xxxx;
+            viFlags = asuint(_300.x);
+            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_260 >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)] = 0.0f.xxxx;
+        }
+        uint _304 = vi_shadow_word(viFlags, viOwner);
         uint _309 = (0u == (2u & _304)) ? uint(asfloat(asuint(table_cbv(asuint(asfloat(_54.Load<uint>((_126 >> 2u) * 4 + 0))), 12u)).y)) : 0u;
-        heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((_260 >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)] = 0.0f.xxxx;
         uint _326 = min((((_119 + 4384u) >> 5u) << 2u), 2147483584u);
         uint _344 = min((((_118 + 192u) >> 5u) << 2u), 2147483584u);
         uint _350 = min(asuint(asfloat(_54.Load<uint>((_344 >> 2u) * 4 + 0))), 999999u);
@@ -4333,11 +4338,11 @@ void comp_main()
         uint _15587 = min(asuint(asfloat(_54.Load<uint>((_260 >> 2u) * 4 + 0))), 999999u);
         bool _15594 = ((_15535 >> 21u) & 1u) != 0u;
         uint _15600 = min(asuint(asfloat(_54.Load<uint>((_180 >> 2u) * 4 + 0))), 999999u);
-        heap_rwtex2d_float(_15587)[uint2(_287, _286)] = asfloat(_15581 ? 2u : 0u).x;
-        float4 _15611 = heap_rwtex2d_float(_15587)[uint2(_287, _286)].xxxx;
-        uint _15614 = asuint(_15611.x);
+        uint _15614 = _15581 ? 2u : 0u;
         uint _15617 = (asuint(asfloat(heap_srv_raw(_15600).Load<uint>(shifted(_15600, (min((_209 + 52u), 2147483584u) >> 2u) * 4 + 0)))) >> 16u) & 511u;
-        heap_rwtex2d_float(_15587)[uint2(_287, _286)] = asfloat(_15614 | (16u & _304)).x;
+        uint viNextFlags = (_15581 ? 2u : 0u) | (_304 & 16u);
+        if (WaveGetLaneIndex() == viOwner)
+            heap_rwtex2d_float(_15587)[uint2(_287, _286)] = asfloat(viNextFlags).x;
         uint _15622 = _15581 ? 0u : 1065353216u;
         uint _15625 = (WaveGetLaneIndex() & 3u) << 1u;
         uint _15629 = WaveGetLaneIndex() & 4294967292u;
@@ -7085,7 +7090,6 @@ void comp_main()
         uint _22208 = (_22206 > _22181) ? _22206 : _22181;
         uint _22210 = (_22180 > _22193) ? _22180 : _22193;
         uint _22212 = (_22210 > _22196) ? _22210 : _22196;
-        uint _22213 = _237 << 2u;
         uint _22215 = (_22182 > _22184) ? _22182 : _22184;
         uint _22217 = (_22215 > _22190) ? _22215 : _22190;
         uint _22219 = (_22200 < _22204) ? _22200 : _22204;
@@ -7098,8 +7102,6 @@ void comp_main()
         uint _22233 = (_22231 < _22190) ? _22231 : _22190;
         uint _22235 = (_22191 < _22192) ? _22191 : _22192;
         uint _22237 = (_22235 < _22194) ? _22235 : _22194;
-        uint _22238 = 2048u + _22213;
-        uint _22240 = 2080u + _22213;
         uint _22243 = (_22217 > _22225) ? _22217 : _22225;
         uint _22245 = (_22243 > _22195) ? _22243 : _22195;
         float _22246 = asfloat(_22186);
@@ -7108,39 +7110,17 @@ void comp_main()
         uint _22256 = (_22254 < _22195) ? _22254 : _22195;
         float _22257 = asfloat(_22188);
         float _22258 = 8388608.0f * _22257;
-        uint _22263 = _22240 >> 2u;
-        _92[_22263] = 4294967295u;
-        uint _22266 = (_22240 + 16u) >> 2u;
-        _92[_22266] = 0u;
-        uint _22268 = _22238 >> 2u;
-        _92[_22268] = 0u;
-        uint _22271 = (_22238 + 16u) >> 2u;
-        _92[_22271] = 0u;
-        uint _22273;
-        InterlockedMin(_92[_22263], (_22221 < _22187) ? _22221 : _22187, _22273);
-        uint _22277 = (_22213 + 2096u) >> 2u;
-        uint _22279;
-        InterlockedMax(_92[_22277], (_22229 > _22187) ? _22229 : _22187, _22279);
-        uint _22285 = _92[_22263];
-        uint _22286 = _92[_22266];
-        _92[_22263] = 4294967295u;
-        _92[_22266] = 0u;
-        uint _22287;
-        InterlockedAdd(_92[_22268], uint((_22246 == 0.0f) ? 0.0f : _22247), _22287);
-        uint _22292;
-        InterlockedAdd(_92[(_22213 + 2064u) >> 2u], uint((_22257 == 0.0f) ? 0.0f : _22258), _22292);
-        uint _22293;
-        InterlockedMin(_92[_22263], (_22256 < _22179) ? _22256 : _22179, _22293);
-        uint _22294;
-        InterlockedMax(_92[_22277], (_22245 > _22179) ? _22245 : _22179, _22294);
-        uint _22295 = _92[_22268];
-        uint _22297 = _92[_22263];
-        uint _22298 = _92[_22266];
+        uint2 viLo = uint2(min(_22221, _22187), min(_22256, _22179));
+        uint2 viHi = uint2(max(_22229, _22187), max(_22245, _22179));
+        uint2 viSums = uint2(uint((_22246 == 0.0f) ? 0.0f : _22247), uint((_22257 == 0.0f) ? 0.0f : _22258));
+        vi_reduce_shadow_tile(false, viLo, viHi, viSums);
+        uint _22285 = viLo.x, _22286 = viHi.x, _22297 = viLo.y, _22298 = viHi.y;
+        uint _22295 = viSums.x;
         float _22299 = 1.0f / _15515;
         float _22308 = _15524 * _22299;
         bool _22317 = _22285 == _22286;
         bool _22319 = _22297 == _22298;
-        float _22320 = float(_92[_22271]);
+        float _22320 = float(viSums.y);
         float _22322 = WaveActiveMin(asfloat((((-1000.0f) < _15517) || ((-1000.0f) > _15517)) ? asuint(((_15524 == 0.0f) || (_22299 == 0.0f)) ? 0.0f : _22308) : 1176256512u));
         uint4 _22328 = WaveActiveBallot(_22285 != _22286);
         bool _22333 = uint(countbits(_22328.x) != 0u) != 0u;
@@ -7152,9 +7132,11 @@ void comp_main()
         float _22359 = asfloat(_22358);
         float _22360 = min(_22359, 0.0f);
         uint _22369 = uint(((_22358 & 2147483647u) > 2139095040u) ? min(_22360, 64.0f) : max(_22360, min(max(_22359, 0.0f), 64.0f)));
-        heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 512u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)] = asfloat(_22369).xxxx;
+        if (WaveGetLaneIndex() == viOwner)
+            heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 512u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)] = asfloat(_22369).xxxx;
         uint4 _22390 = asuint(table_cbv(asuint(asfloat(_54.Load<uint>((_126 >> 2u) * 4 + 0))), 5u));
         uint _22391 = _22390.y;
+        uint viWord = 0u;
         if (0u == _382)
         {
             uint _22397 = min((((_118 + 384u) >> 5u) << 2u), 2147483584u);
@@ -7223,7 +7205,7 @@ void comp_main()
                     }
                     _22469 = _24222;
                 }
-                uint4 _22470 = WaveActiveBallot(_22448);
+                uint4 _22470 = _22449;
                 uint _22471 = _22470.x;
                 uint _22473 = WaveReadLaneAt(_22469, firstbitlow(_22471));
                 uint _22482 = _22473 + countbits(_22471 & ((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)));
@@ -7270,7 +7252,7 @@ void comp_main()
                             }
                             _22535 = _24221;
                         }
-                        uint4 _22536 = WaveActiveBallot(_22516);
+                        uint4 _22536 = _22517;
                         if (!_22487)
                         {
                             uint _22547 = min(asuint(asfloat(_54.Load<uint>((min((((_118 + 416u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u);
@@ -7279,7 +7261,7 @@ void comp_main()
                             heap_uav_raw(_22547).Store<uint>(shifted(_22547, _22571 * 4 + 0), (_22433 | _22434) | _22431);
                             heap_uav_raw(_22547).Store<uint>(shifted(_22547, (_22571 + 1u) * 4 + 0), _22432);
                             heap_uav_raw(_22547).Store<uint>(shifted(_22547, (_22571 + 2u) * 4 + 0), 0u);
-                            heap_rwtex2d_float(_22553)[uint2(_287, _286)] = asfloat(1u | asuint(heap_rwtex2d_float(_22553)[uint2(_287, _286)].xxxx.x)).x;
+                            heap_rwtex2d_float(_22553)[uint2(_287, _286)] = asfloat(viNextFlags | 1u).x;
                         }
                     }
                     _24220 = _22482;
@@ -7288,15 +7270,15 @@ void comp_main()
             }
             bool _22611 = 4294967295u != _22585;
             uint _22612 = 256u + _22585;
-            uint _22614 = _22611 ? _22612 : _22183;
+            uint _22614 = _22611 ? _22612 : vi_shadow_constant(_22183, _22317, _22401);
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)] = asfloat(_22614).xxxx;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 544u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)] = asfloat(_22611 ? _22612 : _22182).xxxx;
-            _92[(_22213 + 2112u) >> 2u] = _22614;
+            viWord = _22614;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)] = asfloat(_239).xxxx;
         }
+        uint viAtlas = vi_shadow_word(viWord, viOwner);
         uint _22644 = min((((_118 + 576u) >> 5u) << 2u), 2147483584u);
         uint _22649 = min((((_118 + 608u) >> 5u) << 2u), 2147483584u);
-        uint _22651 = (_22213 + 2112u) >> 2u;
         uint _22994;
         uint _22654 = 0u;
         uint _22656 = 0u;
@@ -7308,10 +7290,10 @@ void comp_main()
         for (;;)
         {
             bool _22658 = _22656 == 2u;
-            _22659 = 4294967040u + _92[_22651];
+            _22659 = 4294967040u + viAtlas;
             bool _22660 = _22656 == 3u;
             bool _22662 = _22656 == 4u;
-            _22663 = 255u < _92[_22651];
+            _22663 = 255u < viAtlas;
             bool _22666 = _22656 == 5u;
             _22667 = _22391 > _22659;
             bool _22670 = _22656 == 6u;

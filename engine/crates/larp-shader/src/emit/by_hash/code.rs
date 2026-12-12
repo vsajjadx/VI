@@ -1473,5 +1473,218 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0x1B00_001B,
         ],
     },
+
+    // VI spatial reflection coverage, adapted from Nerr 5.1 via GIMZZY (GPL-3.0-or-later).
+    // https://git.gtahub.st/gimzzy/GimzzyLarp/commit/b74581c0b50b27f2adec5b06fb99a91fc9b0b96b
+    // CS_SpatialFilter_Std (63381c3250b287fa) and CS_SpatialFilter (ff6fdf23ce0b9048).
+    // At full scale each tile covers four 8x8 groups. The original record has only
+    // one group per tile. Instead of reading a second argument buffer record at an
+    // assumed offset, draw.rs repeats the validated record with a quadrant in
+    // USER_GROUP_BASE bits 29..30 and bit 31 set. Turn that into group 4*i+q.
+    // Without a tag the original group, corner and stores are retained. The shader
+    // also requires its full scale (s6 == 2). The ordinary scale is s6 == 1.
+    // At full scale double the half-size tile corner and store at the actual pixel.
+    // The other three 2x2 stores go out of bounds via bit 15 (discarded UAV writes).
+    // s80..82 in the first, s86..88 in the second are unused by the original.
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x68,
+        to: 0xc0,
+        every_host: true,
+        words: &[
+            0x9050_9F0A, // tag = group >> 31
+            0x8151_C106, // full = scale - 1
+            0x8750_5150, // active = tag & full
+            0x9052_9D0A, // quarter = group >> 29
+            0x8752_8352, // quarter &= 3
+            0x81D1_5080, // mask = -active
+            0x8752_5152, // quarter &= mask
+            0x8F0A_830A, // group <<= 3
+            0x900A_830A, // group >>= 3 (strip tag and quarter)
+            0x8F51_8150, // shift = 2 * active
+            0x8F0A_510A, // group <<= shift
+            0x880A_520A, // group |= quarter
+            0x9009_8107, // log2(groups per tile): 1 -> 0, 4 -> 2
+            0x9009_090A, // tile index
+            0x8108_C107, // groups per tile - 1
+            0x8708_080A, // local group
+            0x81D1_5081, // store shift = 1 - active
+            0x8F52_8F50, // out-of-bounds offset for extra stores
+            0x8852_5152, // extra offset = 1 or 0x8000
+        ],
+    },
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0xe0,
+        to: 0xf0,
+        every_host: true,
+        words: &[
+            0x8F03_5003, // e0 s_lshl_b32 s3, s3, s80
+            0x8F02_5002, // e4 s_lshl_b32 s2, s2, s80
+            0xBF80_0000, // e8 s_nop 0
+            0xBF80_0000, // ec s_nop 0
+        ],
+    },
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x100,
+        to: 0x108,
+        every_host: true,
+        words: &[
+            0xD516_0003, // Preserve the original quadrant row shift: s6 was decremented at 0xfc.
+            0x0000_0006,
+        ],
+    },
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x13dc,
+        to: 0x13e8,
+        every_host: true,
+        words: &[
+            0xD76F_0008, // 13dc v_lshl_or_b32 v8, v1, s81, s82
+            0x0148_A301,
+            0x340E_0051, // 13e4 v_lshlrev_b32_e32 v7, s81, v0
+        ],
+    },
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x1410,
+        to: 0x1420,
+        every_host: true,
+        words: &[
+            0xD76F_0003, // 1410 v_lshl_or_b32 v3, v1, s81, s82
+            0x0148_A301,
+            0xD76F_0002, // 1418 v_lshl_or_b32 v2, v0, s81, s82
+            0x0148_A300,
+        ],
+    },
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x145c,
+        to: 0x1468,
+        every_host: true,
+        words: &[
+            0x3406_0251, // 145c v_lshlrev_b32_e32 v3, s81, v1
+            0xD76F_0002, // 1460 v_lshl_or_b32 v2, v0, s81, s82
+            0x0148_A300,
+        ],
+    },
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x14a4,
+        to: 0x14ac,
+        every_host: true,
+        words: &[
+            0x3406_0251, // 14a4 v_lshlrev_b32_e32 v3, s81, v1
+            0x3404_0051, // 14a8 v_lshlrev_b32_e32 v2, s81, v0
+        ],
+    },
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x68,
+        to: 0xc0,
+        every_host: true,
+        words: &[
+            0x9056_9F0A, // tag = group >> 31
+            0x8157_C106, // full = scale - 1
+            0x8756_5756, // active = tag & full
+            0x9058_9D0A, // quarter = group >> 29
+            0x8758_8358, // quarter &= 3
+            0x81D7_5680, // mask = -active
+            0x8758_5758, // quarter &= mask
+            0x8F0A_830A, // group <<= 3
+            0x900A_830A, // group >>= 3 (strip tag and quarter)
+            0x8F57_8156, // shift = 2 * active
+            0x8F0A_570A, // group <<= shift
+            0x880A_580A, // group |= quarter
+            0x9009_8107, // log2(groups per tile): 1 -> 0, 4 -> 2
+            0x9009_090A, // tile index
+            0x8108_C107, // groups per tile - 1
+            0x8708_080A, // local group
+            0x81D7_5681, // store shift = 1 - active
+            0x8F58_8F56, // out-of-bounds offset for extra stores
+            0x8858_5758, // extra offset = 1 or 0x8000
+        ],
+    },
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0xe0,
+        to: 0xf0,
+        every_host: true,
+        words: &[
+            0x8F03_5603, // e0 s_lshl_b32 s3, s3, s86
+            0x8F02_5602, // e4 s_lshl_b32 s2, s2, s86
+            0xBF80_0000, // e8 s_nop 0
+            0xBF80_0000, // ec s_nop 0
+        ],
+    },
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x100,
+        to: 0x108,
+        every_host: true,
+        words: &[
+            0xD516_0003, // Preserve the original quadrant row shift: s6 was decremented at 0xfc.
+            0x0000_0006,
+        ],
+    },
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x366c,
+        to: 0x3678,
+        every_host: true,
+        words: &[
+            0xD76F_000C, // 366c v_lshl_or_b32 v12, v1, s87, s88
+            0x0160_AF01,
+            0x3416_0057, // 3674 v_lshlrev_b32_e32 v11, s87, v0
+        ],
+    },
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x36a0,
+        to: 0x36b0,
+        every_host: true,
+        words: &[
+            0xD76F_0003, // 36a0 v_lshl_or_b32 v3, v1, s87, s88
+            0x0160_AF01,
+            0xD76F_0002, // 36a8 v_lshl_or_b32 v2, v0, s87, s88
+            0x0160_AF00,
+        ],
+    },
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x36ec,
+        to: 0x36f8,
+        every_host: true,
+        words: &[
+            0x3406_0257, // 36ec v_lshlrev_b32_e32 v3, s87, v1
+            0xD76F_0002, // 36f0 v_lshl_or_b32 v2, v0, s87, s88
+            0x0160_AF00,
+        ],
+    },
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x3734,
+        to: 0x373c,
+        every_host: true,
+        words: &[
+            0x3406_0257, // 3734 v_lshlrev_b32_e32 v3, s87, v1
+            0x3404_0057, // 3738 v_lshlrev_b32_e32 v2, s87, v0
+        ],
+    },
 ]
 }

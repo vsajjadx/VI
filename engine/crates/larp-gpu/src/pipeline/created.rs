@@ -367,7 +367,136 @@ pub(super) fn tiled_weathering_keys(
 /// Separate limits keep a large material family from displacing the others.
 // Traffic introduces several paint/livery states in the same submission.
 // Separate budgets keep those bursts out of the first frame of a new block.
-const EFFECT_LIMITS: [usize; 9] = [512, 768, 256, 64, 256, 256, 128, 320, 16];
+// Entry can also need static depth and UI text before a learned score
+// exists. Reserve small independent budgets, using only complete recordings.
+const ENTRY_DEPTH: usize = 9;
+const ENTRY_TEXT: usize = 10;
+const ENTRY_STUDIO: usize = 11;
+const TRAFFIC_LIVERY: usize = 12;
+const EFFECT_LIMITS: [usize; 13] = [512, 768, 256, 64, 256, 256, 128, 320, 16, 96, 8, 32, 16];
+
+fn entry_id<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
+    name.strip_prefix(prefix).filter(|id| id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn entry_pair(transform: &str, pixel: &str, first: &str, second: &str) -> bool {
+    entry_id(transform, first).is_some_and(|id| pixel.strip_prefix(second) == Some(id))
+}
+
+// The studio vertex and pixel stages carry independent IDs. Accept the
+// lighting variants as a family, but require complete names and the
+// recorded pass state. Never substitute one lighting pipeline for another.
+fn studio_lighting(transform: &str, pixel: &str) -> bool {
+    if entry_id(transform, "vs_classfied_fullScreen_").is_none() {
+        return false;
+    }
+    let Some(material) = pixel.strip_prefix("PS_STUDIOSHOT_PBR_MATERIAL_") else { return false };
+    let Some((variant, id)) = material.rsplit_once("_LIGHTING_") else { return false };
+    id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit())
+        && variant.split('_').all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+}
+
+// Require all eight explicit stream subobjects. Compare the descriptor
+// fields, never padding or shader hashes. Each accepted blend variant keeps
+// its own original key; the opposite cull direction is a different pass.
+fn recorded_studio_or_livery(state: &[(u32, Vec<u8>)], group: usize) -> bool {
+    use std::mem::offset_of;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+
+    let vehicle = group == TRAFFIC_LIVERY;
+    let starts = |bytes: &[u8], expected: &[i32]| bytes.len() >= expected.len() * 4
+        && bytes.chunks_exact(4).zip(expected).all(|(part, n)| part == n.to_le_bytes());
+    let words = |kind: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE, expected: &[i32]| {
+        state.iter().any(|(k, bytes)| *k == kind.0 as u32 && starts(bytes, expected))
+    };
+    if state.len() != 8
+        || !words(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, &[1, 0])
+        || !words(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, &[-1])
+        || !words(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY, &[D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE.0])
+    {
+        return false;
+    }
+    let (rt, dsv, cull, func, pass, masks) = if vehicle {
+        let rgba = DXGI_FORMAT_R8G8B8A8_UNORM.0;
+        ([DXGI_FORMAT_R8G8B8A8_UNORM_SRGB.0, rgba, rgba, rgba, DXGI_FORMAT_R16G16_FLOAT.0, rgba, 0, 0, 6],
+            DXGI_FORMAT_D32_FLOAT_S8X24_UINT, D3D12_CULL_MODE_FRONT, D3D12_COMPARISON_FUNC_GREATER_EQUAL,
+            D3D12_STENCIL_OP_REPLACE, 0xffffu16)
+    } else {
+        ([DXGI_FORMAT_R16G16B16A16_FLOAT.0, DXGI_FORMAT_R32_UINT.0, 0, 0, 0, 0, 0, 0, 2],
+            DXGI_FORMAT_D16_UNORM, D3D12_CULL_MODE_NONE, D3D12_COMPARISON_FUNC_EQUAL,
+            D3D12_STENCIL_OP_KEEP, 0x00ffu16)
+    };
+    let get = |kind: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE| {
+        state.iter().find(|(k, _)| *k == kind.0 as u32).map(|(_, data)| data.as_slice())
+    };
+    let Some(depth) = get(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1) else { return false };
+    let Some(blend) = get(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND) else { return false };
+    let flag = i32::from(vehicle);
+    let face = offset_of!(D3D12_DEPTH_STENCIL_DESC1, FrontFace);
+    let keep = D3D12_STENCIL_OP_KEEP.0;
+    let always = D3D12_COMPARISON_FUNC_ALWAYS.0;
+    let mask_at = offset_of!(D3D12_DEPTH_STENCIL_DESC1, StencilReadMask);
+    let blend_at = offset_of!(D3D12_BLEND_DESC, RenderTarget);
+    let mask = offset_of!(D3D12_RENDER_TARGET_BLEND_DESC, RenderTargetWriteMask);
+    words(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, &rt)
+        && words(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, &[dsv.0])
+        && words(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER,
+            &[D3D12_FILL_MODE_SOLID.0, cull.0, 1, 0, 0, 0, 1, 0, 0, 0, 0])
+        && words(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, &[1, flag, func.0, flag])
+        && depth.len() >= size_of::<D3D12_DEPTH_STENCIL_DESC1>()
+        && depth[mask_at..mask_at + 2] == masks.to_le_bytes()
+        && starts(&depth[face..], &[keep, keep, pass.0, always, keep, keep, pass.0, always, 0])
+        && words(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, &[0, flag])
+        && blend.len() >= size_of::<D3D12_BLEND_DESC>()
+        && blend[blend_at..].chunks_exact(size_of::<D3D12_RENDER_TARGET_BLEND_DESC>()).take(8)
+            .enumerate().all(|(i, target)| starts(target, &[0, 0, 2, 1, 1, 2, 1, 1, 4]) && match (vehicle, i) {
+                (true, 4) => target[mask] == 3,
+                (true, 5) => matches!(target[mask], 0 | 15),
+                _ => target[mask] == 15,
+            })
+}
+
+// Recorded subobjects start at the first field of each D3D12 descriptor.
+// Require the observed explicit DESC1 layout. Missing or ambiguous fields
+// must not select a recipe just because the default state would match.
+fn recorded_entry_layout(record: &Listed, group: usize) -> bool {
+    use std::mem::offset_of;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN};
+
+    let Some(state) = &record.state else { return false };
+    if matches!(group, ENTRY_STUDIO | TRAFFIC_LIVERY) {
+        return recorded_studio_or_livery(state, group);
+    }
+    let field = |kind: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE, offset: usize| {
+        let mut objects = state.iter().filter(|(k, _)| *k == kind.0 as u32);
+        let (_, data) = objects.next()?;
+        if objects.next().is_some() { return None; }
+        Some(i32::from_le_bytes(data.get(offset..offset + 4)?.try_into().ok()?))
+    };
+    let depth = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1;
+    let targets = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS;
+    let count = field(targets, offset_of!(D3D12_RT_FORMAT_ARRAY, NumRenderTargets));
+    let dsv = field(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, 0);
+    let enabled = field(depth, offset_of!(D3D12_DEPTH_STENCIL_DESC1, DepthEnable));
+    let writes = field(depth, offset_of!(D3D12_DEPTH_STENCIL_DESC1, DepthWriteMask));
+    if state.iter().any(|(kind, _)| *kind == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL.0 as u32)
+        || field(depth, offset_of!(D3D12_DEPTH_STENCIL_DESC1, StencilEnable)) != Some(0)
+        || field(depth, offset_of!(D3D12_DEPTH_STENCIL_DESC1, DepthBoundsTestEnable)) != Some(0)
+    {
+        return false;
+    }
+    match group {
+        ENTRY_DEPTH => count == Some(0) && dsv == Some(DXGI_FORMAT_D16_UNORM.0)
+            && enabled == Some(1) && writes == Some(D3D12_DEPTH_WRITE_MASK_ALL.0)
+            && field(depth, offset_of!(D3D12_DEPTH_STENCIL_DESC1, DepthFunc)) == Some(D3D12_COMPARISON_FUNC_LESS_EQUAL.0)
+            && field(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, offset_of!(D3D12_RASTERIZER_DESC, CullMode))
+                == Some(D3D12_CULL_MODE_BACK.0),
+        ENTRY_TEXT => count == Some(1) && dsv == Some(DXGI_FORMAT_UNKNOWN.0)
+            && enabled == Some(0) && writes == Some(D3D12_DEPTH_WRITE_MASK_ZERO.0)
+            && field(targets, offset_of!(D3D12_RT_FORMAT_ARRAY, RTFormats)) == Some(DXGI_FORMAT_R8G8B8A8_UNORM.0),
+        _ => false,
+    }
+}
 
 fn effect_group(stage: &str, transform: &str, pixel: &str) -> Option<usize> {
     match stage {
@@ -386,6 +515,11 @@ fn effect_group(stage: &str, transform: &str, pixel: &str) -> Option<usize> {
                 && pixel.starts_with("PS_LinearDepth_")) => Some(7),
         "vertex" if transform.starts_with("VS_HairStrandGeometry_")
             && pixel.starts_with("PS_SmhCascadeShadow_") => Some(8),
+        "mesh" if entry_pair(transform, pixel, "MS_VS_LinearDepth_", "PS_LinearDepthOpaque_") => Some(ENTRY_DEPTH),
+        "vertex" if entry_pair(transform, pixel, "VBatchText_", "FText_") => Some(ENTRY_TEXT),
+        "vertex" if studio_lighting(transform, pixel) => Some(ENTRY_STUDIO),
+        "mesh" if entry_pair(transform, pixel, "MS_VS_TransformD_DetailMapsOff_",
+            "PS_VehicleLiveryOnDetailMapsOffDeferred_") => Some(TRAFFIC_LIVERY),
         "vertex" if transform.starts_with("ptfx_VS_") && pixel.starts_with("ptfx_PS_") => Some(0),
         "mesh" | "vertex" if pixel.starts_with("PS_AlphaPrepass_") => Some(1),
         "vertex" if transform.starts_with("VS_TiledLighting_") && pixel.starts_with("TL_PS_") => Some(2),
@@ -417,7 +551,13 @@ pub(super) fn resident_effect_keys(
         let transform = program(first);
         if transform.is_empty() { continue; }
         let Some(group) = effect_group(stage, transform, program(second)) else { continue };
-        if remaining[group] != 0 && keys.insert(record.key()) {
+        if remaining[group] == 0 { continue; }
+        if matches!(group, ENTRY_DEPTH | ENTRY_TEXT | ENTRY_STUDIO | TRAFFIC_LIVERY)
+            && !recorded_entry_layout(record, group)
+        {
+            continue;
+        }
+        if keys.insert(record.key()) {
             remaining[group] -= 1;
         }
     }
@@ -1159,6 +1299,173 @@ mod tests {
         assert!(!keys.contains(&records[EFFECT_LIMITS[3] + 1].key()));
         assert_eq!(effect_group("vertex", "VS_TiledLighting_A", "TL_PS_PBR_A"), Some(2));
         assert_eq!(effect_group("vertex", "VS_TiledLighting_A", "other"), None);
+    }
+
+    fn entry_pass(id: u64, text: bool) -> Listed {
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN};
+        let mut depth = vec![0; size_of::<D3D12_DEPTH_STENCIL_DESC1>()];
+        let mut raster = vec![0; size_of::<D3D12_RASTERIZER_DESC>()];
+        let mut targets = vec![0; size_of::<D3D12_RT_FORMAT_ARRAY>()];
+        let (stage, pixel, format) = if text {
+            targets[..4].copy_from_slice(&DXGI_FORMAT_R8G8B8A8_UNORM.0.to_le_bytes());
+            targets[32..36].copy_from_slice(&1u32.to_le_bytes());
+            ("vertex", "ffffffffffffffff", DXGI_FORMAT_UNKNOWN)
+        } else {
+            raster[4..8].copy_from_slice(&D3D12_CULL_MODE_BACK.0.to_le_bytes());
+            depth[..4].copy_from_slice(&1u32.to_le_bytes());
+            depth[4..8].copy_from_slice(&D3D12_DEPTH_WRITE_MASK_ALL.0.to_le_bytes());
+            depth[8..12].copy_from_slice(&D3D12_COMPARISON_FUNC_LESS_EQUAL.0.to_le_bytes());
+            ("mesh", "eeeeeeeeeeeeeeee", DXGI_FORMAT_D16_UNORM)
+        };
+        Listed {
+            shaders: vec![(stage, format!("{id:016x}")), ("pixel", pixel.into())],
+            state: Some(vec![(10, raster), (21, depth), (15, targets), (16, format.0.to_le_bytes().to_vec())]),
+        }
+    }
+
+    #[test]
+    fn entry_effects_require_the_recorded_pair_and_explicit_attachment_state() {
+        let shaders = HashMap::from([
+            ("0000000000000001".into(), b"scene:MS_VS_LinearDepth_1234abcd_Wrapped".to_vec()),
+            ("0000000000000002".into(), b"ui:VBatchText_01020304_Wrapped".to_vec()),
+            ("0000000000000003".into(), b"scene:MS_VS_LinearDepth_1234abce_Wrapped".to_vec()),
+            ("eeeeeeeeeeeeeeee".into(), b"scene:PS_LinearDepthOpaque_1234abcd_Wrapped".to_vec()),
+            ("ffffffffffffffff".into(), b"ui:FText_01020304_Wrapped".to_vec()),
+        ]);
+        let mut wrong = entry_pass(1, false);
+        wrong.shaders[0].0 = "vertex";
+        let mut invalid = vec![entry_pass(3, false), wrong];
+        for (text, kind, offset, value) in [
+            (false, 16, 0, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_D32_FLOAT.0),
+            (false, 15, 32, 1),
+            (false, 21, 4, 0), // read-only
+            (false, 21, 8, D3D12_COMPARISON_FUNC_LESS.0),
+            (false, 10, 4, D3D12_CULL_MODE_NONE.0),
+            (true, 15, 0, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB.0),
+            (true, 16, 0, DXGI_FORMAT_D16_UNORM.0),
+            (true, 21, 12, 1), // stencil
+        ] {
+            let mut record = entry_pass(if text { 2 } else { 1 }, text);
+            let (_, bytes) = record.state.as_mut().unwrap().iter_mut().find(|(k, _)| *k == kind).unwrap();
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            invalid.push(record);
+        }
+        let mut missing = entry_pass(2, true);
+        missing.state.as_mut().unwrap().pop();
+        invalid.push(missing);
+        let mut truncated = entry_pass(1, false);
+        truncated.state.as_mut().unwrap()[1].1.truncate(16);
+        invalid.push(truncated);
+        assert!(resident_effect_keys(&invalid, &shaders).is_empty());
+        let valid = [entry_pass(1, false), entry_pass(2, true)];
+        assert_eq!(resident_effect_keys(&valid, &shaders), BTreeSet::from([valid[0].key(), valid[1].key()]));
+    }
+
+    #[test]
+    fn entry_effects_cap_unique_recorded_keys_without_spending_peer_slots() {
+        let mut shaders = HashMap::from([
+            ("eeeeeeeeeeeeeeee".into(), b"PS_LinearDepthOpaque_000000aa_Wrapped".to_vec()),
+            ("ffffffffffffffff".into(), b"FText_000000bb_Wrapped".to_vec()),
+        ]);
+        let mut records = Vec::new();
+        let mut expected = BTreeSet::new();
+        for (text, group, base, name) in [
+            (false, ENTRY_DEPTH, 0, "MS_VS_LinearDepth_000000aa_Wrapped"),
+            (true, ENTRY_TEXT, 1000, "VBatchText_000000bb_Wrapped"),
+        ] {
+            records.push(entry_pass(base, text)); // duplicate must consume one slot
+            for i in 0..=EFFECT_LIMITS[group] {
+                let id = base + i as u64;
+                shaders.insert(format!("{id:016x}"), name.as_bytes().to_vec());
+                let record = entry_pass(id, text);
+                if i < EFFECT_LIMITS[group] { expected.insert(record.key()); }
+                records.push(record);
+            }
+        }
+        let retained = resident_effect_keys(&records, &shaders);
+        assert_eq!(retained, expected);
+        let extra = mesh_pass(2000, true);
+        let peer_key = extra.key();
+        records.push(extra);
+        let peer = Scores::from([(records[0].key(), 90), (peer_key.clone(), 42)]);
+        let (_, selected, exact) = select_with_peer(records, &Scores::new(), &peer, 1, &MeshHints::default(), &retained);
+        assert_eq!(exact, Scores::from([(peer_key.clone(), 42)]));
+        expected.insert(peer_key);
+        assert_eq!(selected.into_keys().collect::<BTreeSet<_>>(), expected);
+    }
+
+    fn studio_or_livery_pass(id: u64, vehicle: bool) -> Listed {
+        let bytes = |words: &[i32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+        let mut blend = bytes(&[0, i32::from(vehicle)]);
+        for i in 0..8 {
+            let mask = if vehicle && i == 4 { 3 } else { 15 };
+            blend.extend(bytes(&[0, 0, 2, 1, 1, 2, 1, 1, 4, mask]));
+        }
+        let (stage, ps, cull, depth, rt, dsv) = if vehicle {
+            ("mesh", "cccccccccccccccc", 2, [1, 1, 7, 1, 65535, 1, 1, 3, 8, 1, 1, 3, 8, 0],
+                [29, 28, 28, 28, 34, 28, 0, 0, 6], 20)
+        } else {
+            ("vertex", "dddddddddddddddd", 1, [1, 0, 3, 0, 255, 1, 1, 1, 8, 1, 1, 1, 8, 0],
+                [10, 42, 0, 0, 0, 0, 0, 0, 2], 55)
+        };
+        Listed {
+            shaders: vec![(stage, format!("{id:016x}")), ("pixel", ps.into())],
+            state: Some(vec![(8, blend), (9, bytes(&[-1])), (10, bytes(&[3, cull, 1, 0, 0, 0, 1, 0, 0, 0, 0])),
+                (21, bytes(&depth)), (17, bytes(&[1, 0])), (14, bytes(&[3])), (15, bytes(&rt)), (16, bytes(&[dsv]))]),
+        }
+    }
+
+    #[test]
+    fn studio_and_livery_keep_separate_caps_and_reject_other_passes() {
+        let mut shaders = HashMap::from([
+            ("dddddddddddddddd".into(), b"PS_STUDIOSHOT_PBR_MATERIAL_EMISSIVE_LIGHTING_00000011_Wrapped".to_vec()),
+            ("cccccccccccccccc".into(), b"PS_VehicleLiveryOnDetailMapsOffDeferred_00000022_Wrapped".to_vec()),
+        ]);
+        let mut records = Vec::new();
+        let mut expected = BTreeSet::new();
+        for (vehicle, group, id, vs) in [
+            (false, ENTRY_STUDIO, 1, "vs_classfied_fullScreen_000000aa_Wrapped"),
+            (true, TRAFFIC_LIVERY, 100, "MS_VS_TransformD_DetailMapsOff_00000022_Wrapped"),
+        ] {
+            for i in 0..=EFFECT_LIMITS[group] {
+                let key = id + i as u64;
+                let record = studio_or_livery_pass(key, vehicle);
+                shaders.insert(format!("{key:016x}"), vs.as_bytes().to_vec());
+                if i < EFFECT_LIMITS[group] { expected.insert(record.key()); }
+                records.push(record);
+            }
+        }
+        assert_eq!(resident_effect_keys(&records, &shaders), expected);
+        let mut invalid = Vec::new();
+        for (vehicle, kind, offset, change) in [
+            (true, 10, 4, 3), (true, 21, 12, 0), (true, 15, 16, 28), (true, 16, 0, 55),
+            (false, 15, 4, 28), (false, 21, 4, 1), (false, 17, 0, 2), (false, 8, 4, 1),
+        ] {
+            let mut record = studio_or_livery_pass(if vehicle { 100 } else { 1 }, vehicle);
+            let (_, data) = record.state.as_mut().unwrap().iter_mut().find(|(k, _)| *k == kind).unwrap();
+            data[offset] = change;
+            invalid.push(record);
+        }
+        let mut partial = studio_or_livery_pass(1, false);
+        partial.state.as_mut().unwrap()[3].1.truncate(16);
+        invalid.push(partial);
+        assert!(resident_effect_keys(&invalid, &shaders).is_empty());
+        shaders.insert(format!("{:016x}", 100), b"MS_VS_TransformD_DetailMapsOff_00000033_Wrapped".to_vec());
+        assert!(resident_effect_keys(&[studio_or_livery_pass(100, true)], &shaders).is_empty());
+        let vs = "vs_classfied_fullScreen_000000aa";
+        for variant in ["RETROREFLECTION_LIGHTING", "DIFFRACTION_LIGHTING"] {
+            let ps = format!("PS_STUDIOSHOT_PBR_MATERIAL_EMISSIVE_{variant}_00000011");
+            assert_eq!(effect_group("vertex", vs, &ps), Some(ENTRY_STUDIO));
+            assert_eq!(effect_group("mesh", vs, &ps), None);
+        }
+        assert_eq!(effect_group("vertex", vs, "PS_STUDIOSHOT_PBR_MATERIAL_EMISSIVE_LIGHTING_123"), None);
+        assert_eq!(effect_group("vertex", vs, "PS_STUDIOSHOT_PBR_MATERIAL_LIGHTING_00000011"), None);
+        let haze = "PS_STUDIOSHOT_PBR_MATERIAL_HAZE_LIGHTING_72c2682d";
+        assert_eq!(effect_group("vertex", vs, haze), Some(ENTRY_STUDIO));
+        assert_eq!(effect_group("vertex", "vs_classfied_fullScreen_00000xyz", haze), None);
+        for bad in ["_LIGHTING_00000011", "A__B_LIGHTING_00000011", "HAZE_FOG_00000011", "HAZE_LIGHTING_0000abcdX"] {
+            assert_eq!(effect_group("vertex", vs, &format!("PS_STUDIOSHOT_PBR_MATERIAL_{bad}")), None);
+        }
     }
 
     #[test]

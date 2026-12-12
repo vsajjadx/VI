@@ -2125,6 +2125,13 @@ pub(crate) struct Held(This);
 unsafe impl Send for Held {}
 
 impl Held {
+    /// Only live single-slice 2D textures, inspected while pinned. No host allocation.
+    pub(crate) fn reflection_dimensions(&self) -> Option<(u64, u32)> {
+        let d = &resource(self.get()).desc;
+        (d.dimension == 3 && d.depth_or_array_size == 1 && d.sample_count == 1)
+            .then_some((d.width, d.height))
+    }
+
     pub(crate) fn get(&self) -> This {
         self.0
     }
