@@ -8229,24 +8229,8 @@ void comp_main()
                     _33231 = _31745;
                     _33232 = asuint(_32614);
                 }
-                uint _33258;
-                if (countbits(WaveActiveBallot(!(WaveReadLaneAt(_33228, firstbitlow(WaveActiveBallot(true).x)) == _33228)).x) != 0u)
-                {
-                    _33258 = 0u;
-                }
-                else
-                {
-                    _33258 = ((_33229 == _33228) && (((countbits(WaveActiveBallot(!(WaveReadLaneAt(_33229, firstbitlow(WaveActiveBallot(true).x)) == _33229)).x) != 0u) ? 0u : 1u) != 0u)) ? 4294967295u : 0u;
-                }
-                uint _33284;
-                if (countbits(WaveActiveBallot(!(WaveReadLaneAt(_33231, firstbitlow(WaveActiveBallot(true).x)) == _33231)).x) != 0u)
-                {
-                    _33284 = 0u;
-                }
-                else
-                {
-                    _33284 = ((_33227 == _33231) && (((countbits(WaveActiveBallot(!(WaveReadLaneAt(_33227, firstbitlow(WaveActiveBallot(true).x)) == _33227)).x) != 0u) ? 0u : 1u) != 0u)) ? 4294967295u : 0u;
-                }
+                uint _33258 = vi_shadow_pair_uniform(_33228, _33229);
+                uint _33284 = vi_shadow_pair_uniform(_33231, _33227);
                 uint _33291 = WaveActiveMin((_33231 < _33227) ? _33231 : _33227);
                 float _33293 = WaveActiveSum(asfloat(_33232));
                 float _33295 = WaveActiveSum(asfloat(_33230));

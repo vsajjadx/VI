@@ -742,3 +742,14 @@ uint vi_shadow_constant(uint sample0, bool uniformVisibility, float mean)
         return min(sample0, 255u);
     return uint(mad(saturate(mean), 255.0f, 0.5f));
 }
+
+// Each lane represents two pixels of the same 8x8 shadow tile. A vote
+// inside && can exclude the very lanes whose second pixel disagrees
+// under HLSL 2021 short-circuit evaluation. Vote once, with both samples
+// compared to the same reference, before the tile owner makes a decision.
+uint vi_shadow_pair_uniform(uint first, uint second)
+{
+    uint reference = WaveReadLaneFirst(first);
+    bool same = (first == reference) && (second == reference);
+    return WaveActiveAllTrue(same) ? 0xffffffffu : 0u;
+}
