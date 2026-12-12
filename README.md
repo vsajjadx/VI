@@ -1,10 +1,14 @@
-# VI 1.2.7.5
+# VI 1.2.7.6
 
 VI incorporates the [Larp-derived engine](https://github.com/gamingwithhomie/larp). Original copyright, license and provenance notices remain in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt).
 
 This build integrates the VODKA 0.5.5 engine into the existing VI launcher. The original GTX alternate and automatic engine choice remain available. Current VI validates the recorded startup pipelines, waits for completed cache writes and opens the game after the launcher handoff.
 
 The runtime package uses your own game files and keeps the existing personal data directory.
+
+## Local light and shadow stability
+
+This version combines both wave results for shadow tiles, bounds filter writes and protects bright texture detail. A small number of transient dark blocks remain visible in some scenes. See [measurements and limitations](RELEASE-NOTES.md).
 
 ## Series X quality preset
 
@@ -25,7 +29,7 @@ Open **VI-Settings.exe → Trainer** in Current VI. To use the optional single-p
 
 - **engine/** contains the native source. **launcher/** contains Settings, Play and Runner sources. The corresponding source for the bundled v1.2.3.1 engine is a separate release asset.
 - **SOURCE-IDENTITY.json** identifies the engine snapshots, launcher source tree and binary checksums.
-- Distribution **1.2.7.5** ships launcher **1.2.7.5** and the tested engine build **1.2.7.4-raw30.6**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
+- Distribution **1.2.7.6** ships launcher **1.2.7.6** and the tested engine build **1.2.7.5-light.1**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
 - **.gitattributes** preserves source bytes. Do not normalize line endings when reproducing cache identities.
 
 See [RELEASE-NOTES.md](RELEASE-NOTES.md) for the selection rules, installation and the verification scope.
@@ -36,14 +40,14 @@ Use Windows x64, Rust **1.98.1**, the **x86_64-pc-windows-msvc** target, Visual 
 
 From PowerShell in this repository:
 
-    $env:VI_BUILD_ID = '1.2.7.4-raw30.6'
+    $env:VI_BUILD_ID = '1.2.7.5-light.1'
     .\Build-VI-Portable.ps1 -TargetDirectory C:\ViBuild\engine -TargetCpu x86-64-v3 -Offline
 
 The Offline switch requires the Rust toolchain and locked Cargo dependencies to be cached already. Omit it only when fetching missing build dependencies is intended. VisualStudioPath can select an existing Visual Studio installation.
 
 The equivalent engine command from an x64 Visual Studio developer command prompt is:
 
-    set VI_BUILD_ID=1.2.7.4-raw30.6
+    set VI_BUILD_ID=1.2.7.5-light.1
     set RUSTFLAGS=-C target-cpu=x86-64-v3
     set DXC=C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe
     cd engine

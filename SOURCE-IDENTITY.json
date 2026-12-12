@@ -1,7 +1,7 @@
 {
-  "distribution_version": "1.2.7.5",
-  "distribution_tag": "v1.2.7.5",
-  "baseline_release_commit": "5e0d8ee379944fe8cd565dcd733cb5cbdcbc0727",
+  "distribution_version": "1.2.7.6",
+  "distribution_tag": "v1.2.7.6",
+  "baseline_release_commit": "5e3a689db602d3ad29f50a82cd16bf1a9f5f1245",
   "renderer_origin": {
     "version": "v0.5.5",
     "commit": "8c65543e1b02bdb7c3c84e28a6f285f5685c7121",
@@ -9,26 +9,26 @@
     "imported_compatibility_snapshot": "062d175fe7a443caa399ef2930b065d1d3969767"
   },
   "engine_family": "vi-native-v2",
-  "engine_source_tree": "85cb9273e55703f357db0707af2ebad96d54516a",
+  "engine_source_tree": "404d6c7939a582f6fff81352607cb494dd7146b8",
   "engine_target": "x86_64-pc-windows-msvc",
   "engine_target_cpu": "x86-64-v3",
-  "engine_sha256": "731070d3106db551601f0362bcb5ad7e3b30482e4ecee7203cd4ffe27355a174",
-  "engine_bytes": 28981760,
+  "engine_sha256": "131b6635c88f707bd253dc94f99c47dafbaffc9d4a17c1cec732397562ff6cac",
+  "engine_bytes": 28997632,
   "engine_component_version": "0.1.0",
-  "launcher_source_tree": "28f9d59479e4ff9bd41fb14d266d28a909aa5b64",
-  "launcher_component_version": "1.2.7.5",
+  "launcher_source_tree": "72c4ed97e83ee3aebba38eba5b87891be7147a9e",
+  "launcher_component_version": "1.2.7.6",
   "launcher_binaries": {
     "GTA-VI.exe": {
       "bytes": 2626048,
-      "sha256": "d34099e47754fd28a43b25822f9efaeb14af31335361faa8cbaae9b114972660"
+      "sha256": "f3b5ee5e30dafbf29bba5c23444d94528c84f9ef2caf8b9b17a45b89510aeda0"
     },
     "VI-Settings.exe": {
       "bytes": 2626048,
-      "sha256": "23186d986b3652671e6929b4bf62c398a7ff6629e70298e4fda519b97a83eed2"
+      "sha256": "a66fcfd9189b8caa26c19348c903358bb526482bf4f15781d9bab84dbc4b4c12"
     },
     "bin/VI-Runner.exe": {
       "bytes": 116224,
-      "sha256": "5aec875a993d10b8d31c62fb8c4e4662ebd763b1c13ddbc9f1c15496b2c7498e"
+      "sha256": "9f89076e4e4e9bf533b2f0af05a53eb966eef35f8f2893cf7f0b74c5041b5a9c"
     }
   },
   "legacy_runtime": {
@@ -44,13 +44,13 @@
     "runner_sha256": "5f23cf0f339a9d6a21afe12c96a9f34061846735a8683299d0d17e7e33ba66c1",
     "manifest_sha256": "34af28ea4afc161a12def415cd886a7ec6cacca821ab0a1a15dd20d7178fc083"
   },
-  "engine_build_id": "1.2.7.4-raw30.6",
+  "engine_build_id": "1.2.7.5-light.1",
   "lemon_source": {
     "repository": "https://github.com/vsajjadx/shadPS4",
     "revision": "8fbe7b23d164bbcbe967a1613ee962963bc93c70",
     "license": "GPL-3.0-or-later"
   },
-  "launcher_build_source_tree": "28f9d59479e4ff9bd41fb14d266d28a909aa5b64",
+  "launcher_build_source_tree": "72c4ed97e83ee3aebba38eba5b87891be7147a9e",
   "optional_trainer": {
     "name": "Menyoo DX12",
     "version": "4.1.0",
