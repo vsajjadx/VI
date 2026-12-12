@@ -169,9 +169,16 @@ pub(super) fn present(
         previous
     } else {
         let context = match native_key {
-            Some(key) => match make_native_fsr(wanted, key) {
-                Ok(feature) => Some(feature),
-                Err(why) => {
+            Some(key) => match prepare_native_fsr(&mut p.native_setup, wanted, key) {
+                None => {
+                    // Show this real frame normally. Its motion vectors must
+                    // not be interpolated against a later frame.
+                    p.anew = true;
+                    p.vi_fg_signature = None;
+                    return false;
+                }
+                Some(Ok(feature)) => Some(feature),
+                Some(Err(why)) => {
                     let fallback = crate::vi_fg::supported_format(format) && local_fsr_available();
                     tracing::warn!(%why, fallback, "native FSR context creation failed");
                     if fallback {

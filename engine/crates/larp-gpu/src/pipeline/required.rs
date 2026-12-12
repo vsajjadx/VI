@@ -8,7 +8,9 @@ use std::sync::{Mutex, OnceLock};
 const LIMIT: usize = 64;
 // Keep a rolling window even when every historical maximum is a much
 // longer driver stall. The existing top-64 file stays backward compatible.
-const RECENT_LIMIT: usize = 128;
+// Several districts can cover hundreds of short stalls even when they
+// share the same top 64. These are exact keys, never unverified recipes.
+const RECENT_LIMIT: usize = 1024;
 // Protect the first wave of observed graphics stalls from being pushed
 // out by a long play session. Other hints keep ranking and rotating.
 const ENTRY_LIMIT: usize = 64;
@@ -358,7 +360,7 @@ mod tests {
         };
         let recent = |i: usize| format!("{:032x}", LIMIT + i);
         for i in 0..RECENT_LIMIT {
-            assert!(learned.record(&recent(i), 8 + i as u64) == Update::Added);
+            assert!(learned.record(&recent(i), 8 + (i % 128) as u64) == Update::Added);
         }
         learned.record(&recent(0), 72);
         learned.record(&recent(RECENT_LIMIT), 18);
@@ -397,8 +399,8 @@ mod tests {
         assert!(!selected.contains_key(&key(ENTRY_LIMIT)));
         assert!(learned.forget(&key(0)));
         assert!(!learned.selected().contains_key(&key(0)));
-        learned.observe(&key(999), 12);
-        assert!(learned.entry.contains_key(&key(999)));
+        learned.observe(&key(ENTRY_LIMIT + RECENT_LIMIT + 10), 12);
+        assert!(learned.entry.contains_key(&key(ENTRY_LIMIT + RECENT_LIMIT + 10)));
         assert_eq!(learned.selected().len(), LIMIT + ENTRY_LIMIT + RECENT_LIMIT - 1);
     }
 

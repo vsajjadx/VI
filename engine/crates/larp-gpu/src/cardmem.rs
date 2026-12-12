@@ -260,7 +260,24 @@ pub(crate) fn may_place(bytes: u64) -> bool {
 }
 
 fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
-    placement_cap(f.budget, upscaler).saturating_sub(f.used.saturating_add(placed))
+    let room = placement_cap(f.budget, upscaler).saturating_sub(f.used.saturating_add(placed));
+    if room == 0 || !upscaler || crate::dlssfg::running() != Some(crate::dlssfg::Generator::Fsr) {
+        return room;
+    }
+    // Both initial copies and later read-only promotions take this path.
+    // They have a system-memory backing even on hosts without GPU upload.
+    room.min(fsr_copy_room(f.budget, crate::hostmem::local_copy_bytes()))
+}
+
+/// Local copies can fill VRAM before the streamed world, RT and FSR
+/// surfaces are resident. Keep space for those first. Only new duplicate
+/// buffers fall back to the existing shared path. Never evict active data.
+fn fsr_copy_room(budget: u64, local: u64) -> u64 {
+    if budget >= SHARE_UNDER {
+        return u64::MAX;
+    }
+    let allowance = (128u64 << 20) + budget.saturating_sub(8u64 << 30);
+    allowance.saturating_sub(local)
 }
 
 /// What the copies leave on a card under [`SHARE_UNDER`] for Ray
@@ -427,6 +444,15 @@ mod tests {
         let f = Figures { used: upscaled, ..f };
         assert_eq!(placement_room_since(f, 0, true), 0);
         assert!(placement_room_since(f, 0, false) >= UPSCALER_ROOM);
+    }
+
+    #[test]
+    fn fsr_copy_placement_tracks_budget_without_reclaiming_live_buffers() {
+        let mib = 1u64 << 20;
+        assert_eq!(fsr_copy_room(7465 * mib, 80 * mib), 48 * mib);
+        assert_eq!(fsr_copy_room(8 * GIB, 768 * mib), 0);
+        assert_eq!(fsr_copy_room(8 * GIB + 512 * mib, 128 * mib), 512 * mib);
+        assert_eq!(fsr_copy_room(SHARE_UNDER, u64::MAX), u64::MAX);
     }
 
     #[test]

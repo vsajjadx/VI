@@ -251,7 +251,7 @@ fn read_disk(dir: &std::path::Path) -> Disk {
 // On the measured catalog, 380 recorded pairs occupied about 58 MiB of
 // serialized PSO blobs. Driver residency varies. Bound both base and mask
 // counts independently of the size of the checked historical catalog.
-const MAX_RESIDENT_QUAD_PAIRS: usize = 384;
+const MAX_RESIDENT_QUAD_PAIRS: usize = 768;
 
 #[derive(Default)]
 pub(super) struct RecordedQuads {
@@ -365,10 +365,27 @@ pub(super) fn tiled_weathering_keys(
 /// effects on first use can pin a borrowed frame heap across two flips.
 /// Count distinct, complete recorded PSOs, not shader names or sightings.
 /// Separate limits keep a large material family from displacing the others.
-const EFFECT_LIMITS: [usize; 4] = [512, 768, 256, 64];
+// Traffic introduces several paint/livery states in the same submission.
+// Separate budgets keep those bursts out of the first frame of a new block.
+const EFFECT_LIMITS: [usize; 9] = [512, 768, 256, 64, 256, 256, 128, 320, 16];
 
 fn effect_group(stage: &str, transform: &str, pixel: &str) -> Option<usize> {
     match stage {
+        "mesh" if transform.contains("_VS_TransformSkinD_NoDeform_")
+            && (pixel.starts_with("PS_VehicleLiveryOffOnlyDeferred_NoDeform_")
+                || pixel.starts_with("PS_TexturedDeferredNoDeformation_")) => Some(4),
+        "mesh" if transform.contains("_VS_TransformSkinD_")
+            && pixel.starts_with("PS_VehicleLiveryOffOnlyDeferred_") => Some(5),
+        "mesh" if transform.starts_with("MS_VS_TransformLit_")
+            && pixel.starts_with("PS_TexturedDeferred_") => Some(6),
+        // Crowd depth and hair casts appear together when characters
+        // enter the camera. Keep their recorded state, including bias.
+        "mesh" if (transform.starts_with("MSNC_VS_LinearDepthSkin_")
+            && pixel.starts_with("PS_LinearDepthOpaque_"))
+            || (transform.starts_with("MS_VS_LinearDepthPreSkin_")
+                && pixel.starts_with("PS_LinearDepth_")) => Some(7),
+        "vertex" if transform.starts_with("VS_HairStrandGeometry_")
+            && pixel.starts_with("PS_SmhCascadeShadow_") => Some(8),
         "vertex" if transform.starts_with("ptfx_VS_") && pixel.starts_with("ptfx_PS_") => Some(0),
         "mesh" | "vertex" if pixel.starts_with("PS_AlphaPrepass_") => Some(1),
         "vertex" if transform.starts_with("VS_TiledLighting_") && pixel.starts_with("TL_PS_") => Some(2),
@@ -709,6 +726,58 @@ struct PredictedPass<'a> {
 
 /// Candidate PSOs for optional full startup preparation. Callers must pass the
 /// checked title catalog and must keep these outside the observed recipe list.
+// The driver can serialize even a cached PSO behind a cold mask compile.
+// Predict only compact families of matching shader programs for which most
+// exact base states have actually faded. Never mark a prediction as observed.
+fn predict_masks<'a>(
+    records: &'a [Listed], containers: &HashMap<String, Vec<u8>>, observed: &HashSet<String>,
+) -> Vec<&'a Listed> {
+    if observed.len() < 3 {
+        return Vec::new();
+    }
+    let mut names = HashMap::new();
+    let mut program = |hash: &str| {
+        let (id, bytes) = containers.get_key_value(hash)?;
+        *names.entry(id).or_insert_with(|| crate::cullfirst::program_name(bytes)
+            .and_then(|s| s.rsplit(':').next()).filter(|s| !s.is_empty()))
+    };
+    let mut groups = std::collections::BTreeMap::<_, std::collections::BTreeMap<String, &Listed>>::new();
+    for record in records {
+        let [("mesh", mesh), ("pixel", pixel)] = record.shaders.as_slice() else { continue };
+        if record.state.is_none() { continue; }
+        let (Some(m), Some(p)) = (program(mesh), program(pixel)) else { continue };
+        if !p.starts_with("PS_") { continue; }
+        groups.entry((m, p)).or_default().insert(record.key(), record);
+    }
+    let mut out = Vec::new();
+    for group in groups.into_values() {
+        let seen = group.keys().filter(|key| observed.contains(*key)).count();
+        if group.len() > 16 || seen < 3 || seen * 2 < group.len() {
+            continue;
+        }
+        for (key, recipe) in group {
+            if !observed.contains(&key) {
+                out.push(recipe);
+                if out.len() == 32 { return out; }
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn predict_fades(
+    records: &[Listed], containers: &HashMap<String, Vec<u8>>, observed: &HashSet<String>,
+) -> Vec<super::make::Pending> {
+    predict_masks(records, containers, observed).into_iter().filter_map(|record| {
+        let shaders = record.shaders.iter().map(|(stage, hash)| {
+            containers.get(hash).map(|container| super::shader(stage, container))
+        }).collect::<Option<Vec<_>>>()?;
+        if super::replacement_without_quad(&shaders) { return None; }
+        let base = super::make::Pending::new(shaders, Some(record.graphics()?));
+        Some(super::make::Pending::quad_of(&std::sync::Arc::new(base)))
+    }).collect()
+}
+
 pub(super) fn predict_srgb_d16(records: &[Listed], containers: &HashMap<String, Vec<u8>>) -> Vec<super::make::Pending> {
     let candidates = predict_srgb_d16_records(records, MAX_SRGB_D16_PREDICTIONS);
     candidates.into_iter().filter_map(|candidate| {
@@ -1001,6 +1070,18 @@ mod tests {
     }
 
     #[test]
+    fn traffic_variants_cover_mesh_permutations_without_mixing_other_passes() {
+        for transform in ["MS_VS_TransformSkinD_NoDeform_A", "MSR_VS_TransformSkinD_NoDeform_B"] {
+            for pixel in ["PS_VehicleLiveryOffOnlyDeferred_NoDeform_A", "PS_TexturedDeferredNoDeformation_B"] {
+                assert_eq!(effect_group("mesh", transform, pixel), Some(4));
+                assert_eq!(effect_group("vertex", transform, pixel), None);
+            }
+            assert_eq!(effect_group("mesh", transform, "PS_DeferredTextured_D"), None);
+        }
+        assert_eq!(effect_group("mesh", "MS_VS_TransformSkinD_A", "PS_VehicleLiveryOffOnlyDeferred_A"), Some(5));
+    }
+
+    #[test]
     fn effect_limits_are_independent_and_only_count_unique_keys() {
         let mut records = vec![weathering_pass(0, false)];
         let mut shaders = HashMap::from([("ffffffffffffffff".into(), b"PS_Blit_1_Wrapped".to_vec())]);
@@ -1021,6 +1102,15 @@ mod tests {
         assert!(!keys.contains(&records[EFFECT_LIMITS[3] + 1].key()));
         assert_eq!(effect_group("vertex", "VS_TiledLighting_A", "TL_PS_PBR_A"), Some(2));
         assert_eq!(effect_group("vertex", "VS_TiledLighting_A", "other"), None);
+    }
+
+    #[test]
+    fn warm_actor_depth_only_pairs_compatible_stages() {
+        assert_eq!(effect_group("mesh", "MSNC_VS_LinearDepthSkin_A", "PS_LinearDepthOpaque_A"), Some(7));
+        assert_eq!(effect_group("mesh", "MS_VS_LinearDepthPreSkin_A", "PS_LinearDepth_A"), Some(7));
+        assert_eq!(effect_group("vertex", "VS_HairStrandGeometry_A", "PS_SmhCascadeShadow_A"), Some(8));
+        assert_eq!(effect_group("mesh", "VS_HairStrandGeometry_A", "PS_SmhCascadeShadow_A"), None);
+        assert_eq!(effect_group("mesh", "MSNC_VS_LinearDepthSkin_A", "PS_LinearDepth_A"), None);
     }
 
     #[test]
@@ -1116,6 +1206,22 @@ mod tests {
             shaders: vec![("mesh", format!("{id:016x}")), ("pixel", "0000000000000011".into())],
             state: Some(vec![(11, depth), (15, targets), (16, DXGI_FORMAT_D16_UNORM.0.to_le_bytes().to_vec())]),
         }
+    }
+
+    #[test]
+    fn fade_prediction_requires_distinct_matching_observations_and_unseen_base() {
+        let mut shaders = HashMap::from([("0000000000000011".into(), b"material:PS_TexturedDeferred_01_Wrapped".to_vec())]);
+        for id in 0..6 {
+            shaders.insert(format!("{id:016x}"), b"material:MS_VS_TransformLit_01_Wrapped".to_vec());
+        }
+        let mut records: Vec<_> = (0..5).map(|id| mesh_pass(id, false)).collect();
+        let observed: HashSet<_> = records.iter().take(3).map(Listed::key).collect();
+        records.push(mesh_pass(1, false));
+        records.push(mesh_pass(4, false));
+        let mask: HashSet<_> = predict_masks(&records, &shaders, &observed).iter().map(|r| r.key()).collect();
+        assert_eq!(mask, HashSet::from([records[3].key(), records[4].key()]));
+        shaders.remove("0000000000000001");
+        assert!(predict_masks(&records, &shaders, &observed).is_empty());
     }
 
     #[test]

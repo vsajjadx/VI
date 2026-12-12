@@ -43,7 +43,7 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 use windows::core::{HRESULT, Interface};
 
 unsafe extern "C" {
-    fn larp_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, heaps: *mut *mut c_void) -> HRESULT;
+    fn larp_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, stream_block: u64, heaps: *mut *mut c_void) -> HRESULT;
     fn larp_d3d12ma_texture(
         heaps: *mut c_void,
         device: *mut c_void,
@@ -73,6 +73,13 @@ fn select_block_size(override_mb: Option<&str>, tight_budget: bool) -> u64 {
     if tight_budget { BLOCK_COMPACT } else { BLOCK }
 }
 
+// Smaller blocks for streaming reduce stranded space on constrained cards.
+// Keep the full block for targets and >4 MiB assets, including a complete
+// 4K BC7 chain. Leave explicit block sizing and the non-FG path alone.
+fn stream_block_size(block: u64, automatic: bool, generating: bool) -> u64 {
+    if automatic && generating && block == BLOCK_COMPACT { block / 2 } else { block }
+}
+
 /// The allocator and its pools (the shim's `Heaps`), kept for the run.
 struct Allocator {
     raw: *mut c_void,
@@ -94,6 +101,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     // through `cardmem::look() -> texheap::bytes()`.
     let override_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
     let block = select_block_size(override_mb.as_deref(), crate::cardmem::tight_budget());
+    let stream_block = stream_block_size(block, override_mb.is_none(), crate::dlssfg::asked() > 0);
     ALLOCATOR
         .get_or_init(|| {
             // SAFETY: plain queries and object creation; the allocator
@@ -103,7 +111,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
                     let mut allocator = std::ptr::null_mut();
-                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, &mut allocator).ok()?;
+                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, stream_block, &mut allocator).ok()?;
                     Ok(Allocator { raw: allocator, block })
                 })()
             };
@@ -111,8 +119,8 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                 Ok(allocator) => {
                     tracing::info!(
                         "placed textures: host textures cut from D3D12 Memory Allocator's size-segregated pools \
-                         (top block {} MiB)",
-                        block >> 20
+                         (top block {} MiB, stream tier {} MiB)",
+                        block >> 20, stream_block >> 20
                     );
                     Some(allocator)
                 }
@@ -211,6 +219,16 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::{BLOCK, BLOCK_COMPACT, select_block_size};
+
+    #[test]
+    fn smaller_streaming_tier_preserves_large_blocks_and_overrides() {
+        use super::stream_block_size;
+        assert_eq!(stream_block_size(BLOCK_COMPACT, true, true), 16 << 20);
+        assert_eq!(stream_block_size(BLOCK_COMPACT, true, false), BLOCK_COMPACT);
+        assert_eq!(stream_block_size(BLOCK_COMPACT, false, true), BLOCK_COMPACT);
+        assert_eq!(stream_block_size(BLOCK, true, true), BLOCK);
+        assert_eq!(stream_block_size(8 << 20, false, true), 8 << 20);
+    }
 
     #[test]
     fn heap_block_override_is_bounded() {

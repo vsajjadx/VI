@@ -66,7 +66,6 @@ enum Held {
 }
 
 static TRANSLATING: AtomicU64 = AtomicU64::new(0);
-static FIRST_PAUSE: AtomicU64 = AtomicU64::new(u64::MAX);
 static SKIPPED_BOUNDARY: AtomicBool = AtomicBool::new(false);
 static INCOMPLETE_DISPLAY: AtomicBool = AtomicBool::new(false);
 type Progress = (std::sync::Mutex<u64>, std::sync::Condvar);
@@ -95,7 +94,6 @@ fn defer(this: This, batch: crate::list::Deferred) {
         if !queue(this).pinned.swap(true, Ordering::Relaxed) {
             object::add_ref(this);
         }
-        FIRST_PAUSE.fetch_min(batch.first_pause(), Ordering::AcqRel);
         TRANSLATING.fetch_add(1, Ordering::AcqRel);
         held.push_back(Held::Translating(Translation(batch)));
         let mut waiting = lock(&WAITING);
@@ -123,11 +121,17 @@ fn resolve_translations() {
         if !entries.iter().any(|entry| matches!(entry, Held::Translating(t) if t.0.ready())) {
             continue;
         }
+        // This position refers to the original queue, before one translation
+        // expands into multiple host runs. A late omission before the boundary
+        // already cost that display; do not invalidate a second, complete one.
+        let first_current = first_current_entry(&entries);
         let mut ordered = VecDeque::with_capacity(entries.len());
-        for entry in entries.drain(..) {
+        for (index, entry) in entries.drain(..).enumerate() {
             match entry {
                 Held::Translating(t) if t.0.ready() => {
-                    t.0.note_submission();
+                    if index >= first_current {
+                        t.0.note_submission();
+                    }
                     let lists = t.0.backs();
                     #[cfg(feature = "diagnostics")]
                     crate::passes::submitted(q, unsafe { (*(q as *const Queue)).kind },
@@ -187,6 +191,10 @@ fn safe_to_flip_again(held: &VecDeque<Held>) -> bool {
     })
 }
 
+fn first_current_entry(held: &VecDeque<Held>) -> usize {
+    held.iter().rposition(|h| matches!(h, Held::SkippedFlip)).map_or(0, |i| i + 1)
+}
+
 /// The latest undisplayed boundary subsumes earlier ones. Never move a
 /// command or a fence across another command, and never grow an idle line.
 fn mark_skipped_boundary(held: &mut VecDeque<Held>) {
@@ -199,23 +207,18 @@ fn mark_skipped_boundary(held: &mut VecDeque<Held>) {
     held.push_back(Held::SkippedFlip);
 }
 
-/// Never force a dependent queue past an unfinished PSO. All recordings
-/// share the oldest first-use deadline, even across several submissions.
+// Reserve the last 1.5 ms of the 8 ms budget for resolving the prefix
+// and returning to the title. A completed recording must not spend the
+// budget of another submission that happens to use the same display.
+fn grace_remaining(first: u64, now: u64) -> u64 {
+    if first == u64::MAX || first > now { return 0; }
+    6_500u64.saturating_sub(now - first)
+}
+
+/// Never force a dependent queue past an unfinished PSO. All outstanding
+/// recordings share one first-use deadline, even across submissions.
 fn drain_for_display() -> bool {
-    let first = FIRST_PAUSE.swap(u64::MAX, Ordering::AcqRel);
-    if translating() && first != u64::MAX {
-        // A Windows condvar timeout may round out to a full system tick.
-        // Give near-ready workers a short grace period on the high-resolution
-        // sleep path. Leave room for bookkeeping and the return to the title.
-        let until = first.saturating_add(3_000);
-        while translating() {
-            let left = until.saturating_sub(crate::host::now_us());
-            if left < 200 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_micros(left.min(400)));
-        }
-    }
+    let mut checked_grace = false;
     // Decide *before* forcing. The last translation may be dropping in a
     // helper pass that has not yet sent its commands. The forced pass below
     // takes RELEASING, so it must run after any such pass.
@@ -228,6 +231,29 @@ fn drain_for_display() -> bool {
             break;
         }
         let queues = lock(&WAITING).clone();
+        if !checked_grace {
+            checked_grace = true;
+            let mut first = u64::MAX;
+            for &q in &queues {
+                // SAFETY: RELEASING keeps this queue alive until the pass ends.
+                let held = lock(unsafe { &(*(q as *const Queue)).held });
+                for entry in held.iter() {
+                    if let Held::Translating(t) = entry {
+                        first = first.min(t.0.first_pause());
+                    }
+                }
+            }
+            if grace_remaining(first, crate::host::now_us()) >= 200 {
+                // Do not hold the queue or release lock across the wait.
+                drop(one);
+                while translating() {
+                    let left = grace_remaining(first, crate::host::now_us());
+                    if left < 200 { break; }
+                    std::thread::sleep(std::time::Duration::from_micros(left.min(400)));
+                }
+                continue;
+            }
+        }
         if SKIPPED_BOUNDARY.load(Ordering::Acquire) && !queues.iter().all(|&q| {
             // SAFETY: RELEASING keeps this queue alive until the pass ends.
             let held = lock(unsafe { &(*(q as *const Queue)).held });
@@ -262,6 +288,16 @@ fn drain_for_display() -> bool {
 mod suppressed_display_tests {
     use super::*;
 
+    #[test]
+    fn presentation_grace_never_restarts_a_late_job() {
+        assert_eq!(grace_remaining(u64::MAX, 1_000), 0);
+        assert_eq!(grace_remaining(1_000, 900), 0);
+        assert_eq!(grace_remaining(1_000, 1_000), 6_500);
+        assert_eq!(grace_remaining(1_000, 6_000), 1_500);
+        assert_eq!(grace_remaining(1_000, 7_500), 0);
+        assert_eq!(grace_remaining(1_000, 35_000), 0);
+    }
+
     fn fence() -> crate::fence::FenceRef {
         let mut raw = std::ptr::null();
         assert_eq!(crate::fence::create(std::ptr::null(), 0, 0, &crate::fence::FENCE_IIDS[0], &mut raw), S_OK);
@@ -269,6 +305,19 @@ mod suppressed_display_tests {
         // Leave the only reference with the owned guard.
         assert_eq!(object::release(raw), 1);
         owned
+    }
+
+    #[test]
+    fn late_omissions_do_not_invalidate_the_next_display() {
+        let mut line = VecDeque::from([Held::Wait(fence(), 17)]);
+        assert_eq!(first_current_entry(&line), 0);
+        mark_skipped_boundary(&mut line);
+        line.push_back(Held::Signal(fence(), 18));
+        assert_eq!(first_current_entry(&line), 2);
+        mark_skipped_boundary(&mut line);
+        assert_eq!(first_current_entry(&line), 3);
+        line.pop_front();
+        assert_eq!(first_current_entry(&line), 2);
     }
 
     #[test]

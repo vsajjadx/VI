@@ -141,7 +141,7 @@ impl Deferred {
     }
 
     pub(crate) fn first_pause(&self) -> u64 {
-        self.0.iter().map(|r| r.first_pause.load(Acquire)).min().unwrap_or(u64::MAX)
+        self.0.iter().filter(|r| !r.done()).map(|r| r.first_pause.load(Acquire)).min().unwrap_or(u64::MAX)
     }
 
     pub(crate) fn ready(&self) -> bool {

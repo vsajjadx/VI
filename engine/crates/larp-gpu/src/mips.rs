@@ -198,8 +198,9 @@
 //!
 //! A CPU reader's image of a level ([`level_image`]) is made when it
 //! asks, since which textures are read is known only then: from the
-//! upload memory while the upload has not gone to the queue, else by a copy
-//! on the card into a read-back buffer that the asking thread waits for. A
+//! upload memory while the upload has not gone to the queue, then a
+//! retained CPU snapshot of an immutable texture if available, else by
+//! a copy into a read-back buffer that the asking thread waits for. A
 //! texture with an object is refused there (said): its state between lists
 //! is the title's lists' to change.
 //!
@@ -2057,6 +2058,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
     };
     let mut job = None;
     let mut upload = None;
+    let mut retained_budget = None;
     let has_bytes = l.memory != 0 && l.size != 0;
     if let (Some(shape), Some(hosted)) = (&shape, &hosted)
         && has_bytes
@@ -2066,7 +2068,12 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
         let bytes = unsafe { std::slice::from_raw_parts(l.memory as *const u8, l.size as usize) };
         let loading = record.loaded.as_mut().expect("new loaded record");
         record.shown = Some((0, shape.clone(), hosted.clone()));
-        if let Some(snapshot) = Snapshot::reserve(bytes) {
+        // Reuse the staging memory sample before taking the handles' lock.
+        let (staged, retained) = snapshot_budgets(
+            crate::host::available_physical_ram(), crate::host::available_commit_headroom(),
+        );
+        retained_budget = Some(retained);
+        if let Some(snapshot) = Snapshot::reserve(bytes, staged) {
             let landing = Arc::new(Landing::default());
             loading.landing = Some(landing.clone());
             job = Some(LoadedDetile { texture, shape: shape.clone(), hosted: hosted.clone(), snapshot, landing });
@@ -2083,7 +2090,13 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             )
         });
     }
+    // A pressure change can retire multiple allocations. Free them after
+    // publishing the handle, outside the shared lock, even on inline fallback.
+    let mut retired = Vec::new();
     let handle = with_mips(|m| {
+        if let Some(budget) = retained_budget {
+            m.loaded_snapshots.resize(budget, &mut retired);
+        }
         let handle = insert(m, record);
         if handle != HANDLE
             && has_bytes
@@ -2120,19 +2133,23 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
 const STAGED_MAX: u64 = 256 << 20;
 static STAGED: AtomicUsize = AtomicUsize::new(0);
 
-fn staged_cap() -> usize {
-    crate::host::available_physical_ram()
-        .into_iter()
-        .chain(crate::host::available_commit_headroom())
-        .min()
-        .map_or(0, |free| (free / 8).min(STAGED_MAX) as usize)
+const SNAPSHOT_MIN: usize = 64 << 20;
+const SNAPSHOT_MAX: usize = 256 << 20;
+
+/// Keep the original staging policy. Retention uses 1/32 of the smaller
+/// headroom, growing beyond 64 MiB only when both counters are available.
+fn snapshot_budgets(physical: Option<u64>, commit: Option<u64>) -> (usize, usize) {
+    let staged = physical.into_iter().chain(commit).min().map_or(0, |free| (free / 8).min(STAGED_MAX) as usize);
+    let retained = physical.zip(commit).map_or(SNAPSHOT_MIN, |(ram, page)| {
+        (ram.min(page) / 32).clamp(SNAPSHOT_MIN as u64, SNAPSHOT_MAX as u64) as usize
+    });
+    (staged, retained)
 }
 
 struct Snapshot(Vec<u8>);
 
 impl Snapshot {
-    fn reserve(bytes: &[u8]) -> Option<Self> {
-        let cap = staged_cap();
+    fn reserve(bytes: &[u8], cap: usize) -> Option<Self> {
         STAGED
             .fetch_update(Relaxed, Relaxed, |used| used.checked_add(bytes.len()).filter(|&next| next <= cap))
             .ok()?;
@@ -2160,40 +2177,69 @@ impl Drop for Snapshot {
     }
 }
 
-const LOADED_SNAPSHOT_BUDGET: usize = 64 << 20;
-const LOADED_SNAPSHOT_LIMIT: usize = 8 << 20;
-const LOADED_SNAPSHOT_COUNT: usize = 512;
-
-/// Recent CPU snapshots of immutable loaded textures, in upload order.
-#[derive(Default)]
+/// Keep both upload order and a handle index. Reads, release and exposure
+/// never scan the cache while holding MIPS. A reader pins its own Arc.
 struct LoadedSnapshots {
-    entries: VecDeque<(u64, Arc<Vec<u8>>)>,
+    entries: HashMap<u64, (u64, Arc<Vec<u8>>)>,
+    order: BTreeMap<u64, u64>,
+    tick: u64,
     bytes: usize,
+    budget: usize,
+}
+
+impl Default for LoadedSnapshots {
+    fn default() -> Self {
+        Self { entries: HashMap::new(), order: BTreeMap::new(), tick: 0, bytes: 0, budget: SNAPSHOT_MIN }
+    }
 }
 
 impl LoadedSnapshots {
-    fn insert(&mut self, handle: u64, bytes: Vec<u8>) {
-        if bytes.is_empty() || bytes.len() > LOADED_SNAPSHOT_LIMIT {
+    fn count_limit(&self) -> usize {
+        (self.budget / (128 << 10)).clamp(512, 2048)
+    }
+
+    fn item_limit(&self) -> usize {
+        (self.budget / 8).min(16 << 20)
+    }
+
+    fn resize(&mut self, budget: usize, retired: &mut Vec<Arc<Vec<u8>>>) {
+        self.budget = budget;
+        self.trim(0, 0, retired);
+    }
+
+    fn trim(&mut self, incoming: usize, count: usize, retired: &mut Vec<Arc<Vec<u8>>>) {
+        while self.bytes + incoming > self.budget || self.entries.len() + count > self.count_limit() {
+            let (_, handle) = self.order.pop_first().expect("nonempty snapshot cache");
+            let (_, oldest) = self.entries.remove(&handle).expect("indexed snapshot");
+            self.bytes -= oldest.capacity();
+            retired.push(oldest);
+        }
+    }
+
+    fn insert(&mut self, handle: u64, bytes: Arc<Vec<u8>>, retired: &mut Vec<Arc<Vec<u8>>>) {
+        if let Some(previous) = self.remove(handle) {
+            retired.push(previous);
+        }
+        if bytes.is_empty() || bytes.capacity() > self.item_limit() {
+            retired.push(bytes);
             return;
         }
-        while self.bytes > LOADED_SNAPSHOT_BUDGET - bytes.len() || self.entries.len() >= LOADED_SNAPSHOT_COUNT {
-            let (_, oldest) = self.entries.pop_front().expect("full snapshot cache");
-            self.bytes -= oldest.len();
-        }
-        self.bytes += bytes.len();
-        self.entries.push_back((handle, Arc::new(bytes)));
+        self.trim(bytes.capacity(), 1, retired);
+        self.tick += 1;
+        self.bytes += bytes.capacity();
+        self.order.insert(self.tick, handle);
+        self.entries.insert(handle, (self.tick, bytes));
     }
 
     fn get(&self, handle: u64) -> Option<Arc<Vec<u8>>> {
-        self.entries.iter().rev().find(|&&(owner, _)| owner == handle).map(|(_, bytes)| bytes.clone())
+        self.entries.get(&handle).map(|(_, bytes)| bytes.clone())
     }
 
-    fn remove(&mut self, handle: u64) {
-        if let Some(index) = self.entries.iter().position(|&(owner, _)| owner == handle)
-            && let Some((_, bytes)) = self.entries.remove(index)
-        {
-            self.bytes -= bytes.len();
-        }
+    fn remove(&mut self, handle: u64) -> Option<Arc<Vec<u8>>> {
+        let (tick, bytes) = self.entries.remove(&handle)?;
+        self.order.remove(&tick);
+        self.bytes -= bytes.capacity();
+        Some(bytes)
     }
 }
 
@@ -2246,6 +2292,8 @@ fn run_loaded_detile(handle: u64, job: LoadedDetile) {
 }
 
 fn publish_loaded_detile(handle: u64, hosted: &Arc<Hosted>, upload: Option<Op>, unsent: Option<Unsent>, snapshot: Option<Snapshot>) {
+    let mut retained = snapshot;
+    let mut retired = Vec::new();
     with_mips(|m| {
         if let Ok(r) = record(m, handle)
             && let Some(loading) = r.loaded.as_mut()
@@ -2256,8 +2304,8 @@ fn publish_loaded_detile(handle: u64, hosted: &Arc<Hosted>, upload: Option<Op>, 
             loading.sent = upload.is_none();
             loading.unsent = unsent;
             loading.landing = None;
-            if !loading.exposed && let Some(snapshot) = snapshot {
-                m.loaded_snapshots.insert(handle, snapshot.into_bytes());
+            if !loading.exposed && let Some(snapshot) = retained.take() {
+                m.loaded_snapshots.insert(handle, Arc::new(snapshot.into_bytes()), &mut retired);
             }
             queue(upload.into_iter().chain([Op::Shows { handle, hosted: hosted.clone() }]));
         }
@@ -3312,16 +3360,58 @@ mod prefix_readback_tests {
     #[test]
     fn saved_texture_images_evict_and_release_owned_data() {
         let mut images = LoadedSnapshots::default();
-        for handle in 0..=LOADED_SNAPSHOT_COUNT as u64 {
-            images.insert(handle, vec![handle as u8]);
+        let latest = images.count_limit() as u64;
+        let mut retired = Vec::new();
+        for handle in 0..=latest {
+            images.insert(handle, Arc::new(vec![handle as u8]), &mut retired);
         }
         assert!(images.get(0).is_none());
-        let latest = LOADED_SNAPSHOT_COUNT as u64;
         let previously_read = images.get(latest).unwrap();
         images.remove(latest);
         assert!(images.get(latest).is_none());
         assert_eq!(&**previously_read, &[latest as u8]);
-        assert_eq!(images.bytes, LOADED_SNAPSHOT_COUNT - 1);
+        assert_eq!(images.bytes, latest as usize - 1);
+        assert_eq!(images.order.len(), images.entries.len());
+    }
+
+    #[test]
+    fn retained_budget_needs_both_ram_and_commit_without_changing_staging() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(snapshot_budgets(None, None), (0, SNAPSHOT_MIN));
+        assert_eq!(snapshot_budgets(Some(8 * GIB), None), (256 << 20, SNAPSHOT_MIN));
+        assert_eq!(snapshot_budgets(None, Some(GIB)), (128 << 20, SNAPSHOT_MIN));
+        assert_eq!(snapshot_budgets(Some(12 * GIB), Some(GIB)), (128 << 20, SNAPSHOT_MIN));
+        assert_eq!(snapshot_budgets(Some(4 * GIB), Some(12 * GIB)), (256 << 20, 128 << 20));
+        assert_eq!(snapshot_budgets(Some(u64::MAX), Some(u64::MAX)), (256 << 20, SNAPSHOT_MAX));
+        let high = LoadedSnapshots { budget: SNAPSHOT_MAX, ..Default::default() };
+        assert_eq!((high.count_limit(), high.item_limit()), (2048, 16 << 20));
+    }
+
+    #[test]
+    fn budget_shrink_evicts_oldest_and_handles_do_not_alias_across_generations() {
+        // Use small byte limits to exercise the exact capacity and FIFO rules.
+        let mut images = LoadedSnapshots { budget: 128, ..Default::default() };
+        let mut retired = Vec::new();
+        for index in 0..8 {
+            images.insert(handle_of(index, 1), Arc::new(vec![index as u8; 16]), &mut retired);
+        }
+        let first = images.get(handle_of(0, 1)).unwrap();
+        images.resize(64, &mut retired);
+        assert_eq!(images.bytes, 64);
+        assert!(images.get(handle_of(3, 1)).is_none());
+        assert!(images.get(handle_of(4, 1)).is_some());
+        assert!(images.get(handle_of(4, 2)).is_none());
+        retired.clear();
+        assert_eq!(first.as_slice(), &[0u8; 16]);
+        images.insert(handle_of(4, 1), Arc::new(vec![5; 8]), &mut retired);
+        images.insert(handle_of(4, 2), Arc::new(vec![6; 8]), &mut retired);
+        images.insert(handle_of(9, 1), Arc::new(vec![7; 9]), &mut retired);
+        assert!(images.get(handle_of(9, 1)).is_none());
+        assert_eq!(images.bytes, 64);
+        images.remove(handle_of(4, 1));
+        assert_eq!(images.get(handle_of(4, 2)).unwrap().as_slice(), &[6u8; 8]);
+        assert_eq!(images.bytes, 56);
+        assert_eq!(images.order.len(), images.entries.len());
     }
 
     #[test]

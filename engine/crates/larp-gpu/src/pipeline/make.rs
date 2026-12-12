@@ -211,12 +211,15 @@ impl Pending {
                 made
             }
         };
-        // The managed receipt requires true driver creation. Standalone
-        // warming may defer an unrequested graphics pipeline to first use.
-        let warming = !crate::startup::active()
-            && !self.computes()
-            && !self.requested_for_use()
+        // A managed pass may only reuse a driver-confirmed, byte-identical
+        // blob for a job that would be immediately released. Do not use the
+        // standalone manifest shortcut for any part of managed startup.
+        let disposable = !self.computes() && !self.requested_for_use()
             && !self.anticipated.load(Ordering::Relaxed);
+        let managed = crate::startup::active();
+        let warming = !managed && disposable;
+        let check_approval = managed && disposable && !super::warm::active()
+            && !crate::startup::prepare_only();
         let expected = warming.then(|| super::manifest::expected(&self.key)).flatten();
         let decision = super::manifest::warm_decision(
             super::manifest::mode(),
@@ -229,7 +232,7 @@ impl Pending {
             skip,
             || {
                 forget_described();
-                let (made, passed) = super::blobs::unless_on_disk(warming, &host);
+                let (made, passed) = super::blobs::unless_on_disk(warming || check_approval, &host);
                 let name = super::blobs::take_last_name();
                 let own = super::samplers::take_run_own();
                 let checked = match (decision, expected.as_deref()) {
@@ -1475,6 +1478,11 @@ fn listed() {
             let quads = super::created::RecordedQuads { all: super::created::quads(), ..Default::default() };
             (super::created::list(), super::created::containers(), quads)
         };
+        let fades = if managed {
+            super::created::predict_fades(&list, &containers, &quads.all)
+        } else {
+            Vec::new()
+        };
         let with_variant = quads.all;
         let effects = if managed { super::created::resident_effect_keys(&list, &containers) } else { BTreeSet::new() };
         let weathering = if managed {
@@ -1564,7 +1572,10 @@ fn listed() {
             }
             println!("VI_PRESTART_BEGIN recipes={queued} variants={variants} unique={}", startup_counts().total);
             if !std::env::var_os("LARP_DISCOVERY_ONLY").is_some_and(|value| value == "1") {
-                fill_optional_startup(super::created::predict_srgb_d16(&list, &containers));
+                let mut candidates = super::created::predict_srgb_d16(&list, &containers);
+                tracing::info!(predicted_fades = fades.len(), "VI preparing optional mask variants");
+                candidates.extend(fades);
+                fill_optional_startup(candidates);
             }
         }
         LISTED_QUEUED.store(true, Ordering::Release);
@@ -1636,7 +1647,8 @@ fn fill_optional_startup(candidates: Vec<Pending>) {
                         let slot = optional_startup_slot();
                         let result = super::blobs::fill_optional_blob(|| {
                             super::blobs::label(format!("{:?}", pipeline.shaders));
-                            let _ = HostPipeline::new(&pipeline.shaders, pipeline.graphics.as_deref(), false, |_| {});
+                            let _ = HostPipeline::new(&pipeline.shaders, pipeline.graphics_state(),
+                                pipeline.base.is_some(), |_| {});
                         });
                         drop(slot);
                         let mut progress = OPTIONAL_STARTUP.lock().unwrap_or_else(|error| error.into_inner());
@@ -1719,7 +1731,7 @@ static FINISHED: AtomicU64 = AtomicU64::new(0);
 
 /// One left the queue made.
 fn finished() {
-    FINISHED.fetch_add(1, Ordering::Relaxed);
+    FINISHED.fetch_add(1, Ordering::Release);
     if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
         say_drained();
     }
@@ -1772,9 +1784,9 @@ fn startup_counts() -> StartupCounts {
             match pipeline.made.get() {
                 Some(Some(_)) => counts.ready += 1,
                 Some(None) => counts.failed += 1,
-                // Graphics PSOs can be released after a real creation; the cache flush
-                // separately verifies that their blobs were accepted or persisted.
-                None if !retain && pipeline.warmed.load(Ordering::Acquire) => counts.ready += 1,
+                // Nonresident graphics PSOs were either made here or matched an exact
+                // blob already accepted by this driver. A requested PSO must be live.
+                None if !asked && !retain && pipeline.warmed.load(Ordering::Acquire) => counts.ready += 1,
                 None => {}
             }
         }
@@ -1845,7 +1857,13 @@ fn finish_managed_startup(acknowledged: &mut bool) -> Result<bool, String> {
         return Ok(false);
     }
     crate::startup::release_window()?;
-    HOLD.store(false, Ordering::Release);
+    {
+        // Retire idle burst workers before a lone gameplay request can
+        // wake one of them instead of a steady worker.
+        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        HOLD.store(false, Ordering::Release);
+        AVAILABLE.notify_all();
+    }
     println!("VI_PRESTART_UI_ACKNOWLEDGED");
     std::io::stdout().flush().map_err(|error| error.to_string())?;
     Ok(true)
@@ -1854,6 +1872,7 @@ fn finish_managed_startup(acknowledged: &mut bool) -> Result<bool, String> {
 fn startup_progress() {
     let mut acknowledged = false;
     let mut quiet_since = None;
+    let mut quiet_generation = 0;
     let mut last_report = Instant::now();
     let mut last_change = last_report;
     let mut previous = StartupCounts { total: 0, ready: 0, failed: 0, observed: false };
@@ -1877,10 +1896,21 @@ fn startup_progress() {
             );
             last_report = Instant::now();
         }
-        if startup_idle() && LISTED_QUEUED.load(Ordering::Acquire) && crate::startup::has_presentation()
+        // Optional fills never enter the title queue. Count its idle time
+        // while they run, but never release before the last optional worker
+        // joins. Detect required jobs that start and finish between polls.
+        let listed = LISTED_QUEUED.load(Ordering::Acquire);
+        let all_required_queued = listed || optional_startup_progress().total > 0;
+        if all_required_queued && startup_idle() && crate::startup::has_presentation()
             && (!super::warm::active() || startup_counts().observed)
         {
-            if super::warm::active() || quiet_since.get_or_insert_with(Instant::now).elapsed() >= HOLD_EMPTY {
+            let generation = FINISHED.load(Ordering::Acquire);
+            if generation != quiet_generation {
+                quiet_generation = generation;
+                quiet_since = None;
+            }
+            let quiet = super::warm::active() || quiet_since.get_or_insert_with(Instant::now).elapsed() >= HOLD_EMPTY;
+            if listed && quiet {
                 match finish_managed_startup(&mut acknowledged) {
                     Ok(true) => return,
                     Ok(false) => quiet_since = None,
@@ -2060,6 +2090,9 @@ const FALLBACK_QUAD: u8 = ANTICIPATED;
 const REQUESTED: u8 = 3;
 const MAKING: u8 = 4;
 const MAX_ANTICIPATED: usize = 32;
+// A single city block can bind more than 32 states ahead of first use.
+// Keep completed objects longer without feeding any extra queued jobs.
+const MAX_COMPLETED_BINDS: usize = 192;
 
 /// Hold only a bounded number of native results from unused binds. While a
 /// result is here its queue state remains MAKING, so no worker can rebuild
@@ -2073,7 +2106,7 @@ impl<T> CompletedAnticipation<T> {
     }
 
     fn hold(&mut self, pending: &Arc<Pending>, result: T) -> Option<T> {
-        let release = if self.0.len() == MAX_ANTICIPATED {
+        let release = if self.0.len() == MAX_COMPLETED_BINDS {
             self.0.pop_front().map(|(old, result)| {
                 old.warmed.store(true, Ordering::Relaxed);
                 old.anticipated.store(false, Ordering::Relaxed);
@@ -2581,16 +2614,16 @@ mod queue_tests {
     fn completed_bind_is_reused_and_eviction_rearms_the_queue() {
         let mut queue = Queue::new();
         let mut completed = CompletedAnticipation::new();
-        let predictions: Vec<_> = (0..=MAX_ANTICIPATED)
+        let predictions: Vec<_> = (0..=MAX_COMPLETED_BINDS)
             .map(|_| Arc::new(Pending::new(Vec::new(), None)))
             .collect();
         for (index, pending) in predictions.iter().enumerate() {
             assert_eq!(queue.anticipate(pending), Some(true));
             assert!(Arc::ptr_eq(&queue.pop(true).unwrap(), pending));
-            assert_eq!(completed.hold(pending, index), (index == MAX_ANTICIPATED).then_some(0));
+            assert_eq!(completed.hold(pending, index), (index == MAX_COMPLETED_BINDS).then_some(0));
         }
 
-        assert_eq!(completed.0.len(), MAX_ANTICIPATED);
+        assert_eq!(completed.0.len(), MAX_COMPLETED_BINDS);
         assert_eq!(completed.take(&predictions[0]), None);
         assert!(predictions[0].warmed.load(Ordering::Relaxed));
         assert_eq!(queue.anticipate(&predictions[0]), Some(true));
@@ -2664,15 +2697,17 @@ fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     logical.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
 }
 
-/// How many workers make pipelines: returns `(steady, while_held)`.
-/// `LARP_PIPELINE_WORKERS` (or `LARP_PRELOAD_THREADS` / `LARP_PRELOAD_CPU`:
-/// `low`, `medium`, `high`, `max`, or a number) overrides both counts.
-fn worker_count(logical: usize) -> (usize, usize) {
-    let ram_gib = total_ram_gib();
-    let env_val = std::env::var("LARP_PIPELINE_WORKERS")
-        .or_else(|_| std::env::var("LARP_PRELOAD_THREADS"))
-        .or_else(|_| std::env::var("LARP_PRELOAD_CPU"))
-        .ok();
+/// Existing engine-wide overrides still set both counts. The VI launcher's
+/// startup preference only controls admission until the window is released.
+fn worker_counts_for(
+    logical: usize,
+    ram_gib: Option<u64>,
+    managed: bool,
+    get: impl Fn(&str) -> Option<String>,
+) -> (usize, usize, Option<usize>) {
+    let env_val = get("LARP_PIPELINE_WORKERS")
+        .or_else(|| get("LARP_PRELOAD_THREADS"))
+        .or_else(|| get("LARP_PRELOAD_CPU"));
     let asked = match env_val.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("low") => Some((logical / 4).max(1)),
         Some("medium" | "med") => Some((logical / 2).max(2)),
@@ -2681,12 +2716,28 @@ fn worker_count(logical: usize) -> (usize, usize) {
         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
         None => None,
     };
-    let (workers, while_held) = match asked {
-        Some(n) => (n, n),
-        None => (default_workers_for(logical, ram_gib), hold_workers_for(logical, ram_gib)),
-    };
+    if let Some(n) = asked {
+        return (n, n, None);
+    }
+    let steady = default_workers_for(logical, ram_gib);
+    if managed && let Some(n) = get("LARP_PIPELINE_THREADS").and_then(|s| s.trim().parse::<usize>().ok()) {
+        let limit = n.clamp(1, logical.max(1)).min(startup_memory::burst_cap(ram_gib));
+        return (steady, limit, Some(limit));
+    }
+    (steady, hold_workers_for(logical, ram_gib), None)
+}
+
+fn worker_count(logical: usize) -> (usize, usize) {
+    let ram_gib = total_ram_gib();
+    let (workers, while_held, startup_limit) = worker_counts_for(
+        logical, ram_gib, crate::startup::active(), |name| std::env::var(name).ok(),
+    );
+    if let Some(limit) = startup_limit {
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).startup_memory.request_threads(limit);
+    }
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
-    (workers, while_held)
+    // A small startup request must leave the steady pool intact for gameplay.
+    (workers, workers.max(while_held))
 }
 
 const COMMIT_LOW_BYTES: u64 = 2 << 30;
@@ -3099,6 +3150,22 @@ mod tests {
         assert_eq!(effective_compile_slots(1, Some(0)), 1);
         assert_eq!(effective_compile_slots(0, None), 1);
         assert_eq!(effective_compile_slots(0, Some(0)), 1);
+    }
+
+    #[test]
+    fn launcher_pipeline_threads_only_configure_managed_startup() {
+        let launcher = |name: &str| (name == "LARP_PIPELINE_THREADS").then(|| "20".to_owned());
+        assert_eq!(worker_counts_for(20, Some(32), true, launcher), (8, 16, Some(16)));
+        assert_eq!(worker_counts_for(20, Some(32), false, launcher), (8, 8, None));
+        assert_eq!(worker_counts_for(20, Some(32), true, |_| None), (8, 8, None));
+        assert_eq!(worker_counts_for(20, Some(24), true, launcher), (6, 6, Some(6)));
+        assert_eq!(worker_counts_for(12, Some(32), true, launcher), (8, 12, Some(12)));
+        let low = |name: &str| (name == "LARP_PIPELINE_THREADS").then(|| "4".to_owned());
+        assert_eq!(worker_counts_for(20, Some(32), true, low), (8, 4, Some(4)));
+        for key in ["LARP_PIPELINE_WORKERS", "LARP_PRELOAD_THREADS", "LARP_PRELOAD_CPU"] {
+            let both = |name: &str| if name == key { Some("medium".to_owned()) } else { launcher(name) };
+            assert_eq!(worker_counts_for(20, Some(32), true, both), (10, 10, None));
+        }
     }
 
     #[test]

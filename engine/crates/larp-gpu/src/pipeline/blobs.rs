@@ -497,7 +497,7 @@ pub(crate) fn passed_over() -> bool {
 /// Checks the cache during warming, before building the host description.
 pub(crate) fn pass_over_if_on_disk(name: &str) -> bool {
     LAST_NAME.with(|last| *last.borrow_mut() = Some(name.to_owned()));
-    if WARMING.get().0 && on_disk(name) {
+    if WARMING.get().0 && !crate::startup::active() && on_disk(name) {
         WARMING.set((true, true));
         return true;
     }
@@ -703,6 +703,15 @@ pub(crate) fn pipeline(
     let began = Instant::now();
     let (found, replace) = match read(name) {
         Found::Blob(blob) => {
+            let approval = if WARMING.get().0 && crate::startup::active() && kind != 0 {
+                accepted::lookup(name, &blob)
+            } else {
+                None
+            };
+            if let Some((_, true)) = approval {
+                WARMING.set((true, true));
+                return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
+            }
             let cpu_start = native_thread_cpu_us();
             let created = Instant::now();
             let made = {
@@ -713,6 +722,9 @@ pub(crate) fn pipeline(
             note_slow_stage(CacheStage::CachedCreate, name, elapsed, cpu_start, made.is_ok());
             match made {
                 Ok(pso) => {
+                    if let Some((id, false)) = approval {
+                        accepted::remember(id);
+                    }
                     COUNTS.with_blob[kind].add(elapsed);
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
                     LOADED.fetch_add(1, Relaxed);
@@ -844,6 +856,131 @@ fn extract(name: &str, pso: &ID3D12PipelineState) -> Option<Arc<[u8]>> {
                 tracing::warn!(error = %e, "pipeline blobs: the host gave none for a pipeline, it is compiled again by the next run");
             }
             None
+        }
+    }
+}
+
+
+// The full catalog is common to multiple profiles. A graphics PSO created
+// solely to validate a blob would otherwise be destroyed immediately.
+// Remember *successful cached driver calls*, not merely the existence of
+// files. A new host descriptor, payload, package or driver requires another
+// real call. The normal read path still verifies the complete blob first.
+mod accepted {
+    use super::{HashSet, Mutex, OnceLock, PathBuf, parse_hex};
+    use std::io::{self, Write};
+
+    const LIMIT: usize = 524_288;
+    type Key = [u8; 32];
+    static INDEX: OnceLock<Option<Index>> = OnceLock::new();
+
+    struct Index {
+        path: PathBuf,
+        scope: Key,
+        entries: Mutex<HashSet<Key>>,
+    }
+
+    fn key(name: &str, payload: &[u8]) -> Option<Key> {
+        let mut h = blake3::Hasher::new();
+        h.update(&parse_hex::<16>(name)?).update(payload);
+        Some(*h.finalize().as_bytes())
+    }
+
+    fn encode(scope: &Key, entries: &HashSet<Key>) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(entries.len() * 32 + 32);
+        for id in entries {
+            bytes.extend_from_slice(id);
+        }
+        bytes.extend_from_slice(blake3::keyed_hash(scope, &bytes).as_bytes());
+        bytes
+    }
+
+    fn decode(scope: &Key, bytes: &[u8]) -> Option<HashSet<Key>> {
+        let (body, tag) = bytes.split_at_checked(bytes.len().checked_sub(32)?)?;
+        let (keys, tail) = body.as_chunks::<32>();
+        if !tail.is_empty() || keys.len() > LIMIT || blake3::keyed_hash(scope, body).as_bytes() != tag {
+            return None;
+        }
+        Some(keys.iter().copied().collect())
+    }
+
+    fn load() -> Option<Index> {
+        if !super::super::warm::reuse_allowed() {
+            return None;
+        }
+        let package = blake3::Hash::from_hex(std::env::var("LARP_PREPARED_PACKAGE").ok()?).ok()?;
+        let driver = super::super::warm::driver()?;
+        let mut h = blake3::Hasher::new_derive_key("VI driver-approved cached PSOs v1");
+        h.update(package.as_bytes()).update(driver.as_bytes());
+        let scope = *h.finalize().as_bytes();
+        let path = super::dir()?.join("vi-accepted-v1.bin");
+        let entries = std::fs::symlink_metadata(&path).ok()
+            .filter(|m| m.is_file() && m.len() <= (LIMIT as u64 + 1) * 32)
+            .and_then(|_| std::fs::read(&path).ok())
+            .and_then(|bytes| decode(&scope, &bytes)).unwrap_or_default();
+        println!("VI_PRESTART_APPROVED entries={}", entries.len());
+        Some(Index { path, scope, entries: Mutex::new(entries) })
+    }
+
+    // Only used for nonresident managed jobs, before the window is released.
+    pub(super) fn lookup(name: &str, blob: &[u8]) -> Option<(Key, bool)> {
+        let index = INDEX.get_or_init(load).as_ref()?;
+        let id = key(name, blob)?;
+        let known = index.entries.lock().unwrap_or_else(|e| e.into_inner()).contains(&id);
+        Some((id, known))
+    }
+
+    pub(super) fn remember(id: Key) {
+        if let Some(Some(index)) = INDEX.get() {
+            let mut keys = index.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if keys.len() < LIMIT {
+                keys.insert(id);
+            }
+        }
+    }
+
+    pub(super) fn save() -> io::Result<()> {
+        let Some(Some(index)) = INDEX.get() else { return Ok(()) };
+        let bytes = encode(&index.scope, &index.entries.lock().unwrap_or_else(|e| e.into_inner()));
+        let tmp = index.path.with_extension(format!("{}.tmp", std::process::id()));
+        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let result = (|| {
+            out.write_all(&bytes)?;
+            out.sync_all()?;
+            drop(out);
+            std::fs::rename(&tmp, &index.path)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+        result
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn prior_acceptance_requires_same_host_descriptor_and_bytes() {
+            let name = "0123456789abcdef0123456789abcdef";
+            let accepted = key(name, b"valid cached PSO").unwrap();
+            assert_ne!(key(name, b"other cached PSO").unwrap(), accepted);
+            assert_ne!(key("0123456789abcdef0123456789abcdee", b"valid cached PSO").unwrap(), accepted);
+            assert!(key("invalid", b"valid cached PSO").is_none());
+        }
+
+        #[test]
+        fn different_package_or_driver_or_broken_record_forces_real_creation() {
+            let scope = [0x12; 32];
+            let keys = HashSet::from([[2; 32], [3; 32]]);
+            let mut bytes = encode(&scope, &keys);
+            assert_eq!(decode(&scope, &bytes).unwrap(), keys);
+            assert!(decode(&[0x13; 32], &bytes).is_none());
+            assert!(decode(&scope, &bytes[..31]).is_none());
+            assert!(decode(&scope, &bytes[1..]).is_none());
+            assert!(decode(&scope, &bytes[32..]).is_none());
+            bytes[4] ^= 0x80;
+            assert!(decode(&scope, &bytes).is_none());
         }
     }
 }
@@ -1296,6 +1433,9 @@ pub(crate) fn flush_startup_cache() -> Result<(), String> {
     );
     if pending != 0 || write_failed != 0 || no_blob != 0 {
         return Err("VI startup cache did not persist every usable pipeline".into());
+    }
+    if let Err(error) = accepted::save() {
+        tracing::warn!(%error, "VI could not persist cached PSO acceptance records");
     }
     flush_manifest();
     Ok(())

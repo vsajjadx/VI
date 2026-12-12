@@ -1,4 +1,5 @@
 //! Engine-owned reuse of a fully verified local startup cache.
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +11,15 @@ use super::created::PrefetchCatalog;
 const FILE: &str = "vi-prepared-v2.txt";
 const VERSION: &str = "VI_PREPARED_V2";
 const CATALOG: [&str; 3] = ["created-pipelines.bin", "created-shaders.bin", "quad-pipelines.txt"];
-static PROFILE: OnceLock<blake3::Hash> = OnceLock::new();
+// Keep the exact v2 proof (and its legacy hint key) separate from the
+// renderer-only proof. Only a completed full startup can issue either.
+#[derive(Clone, Copy)]
+struct Profile {
+    exact: blake3::Hash,
+    renderer: blake3::Hash,
+}
+
+static PROFILE: OnceLock<Profile> = OnceLock::new();
 static HINT_SCOPE: OnceLock<blake3::Hash> = OnceLock::new();
 struct Verified {
     receipt: Receipt,
@@ -44,10 +53,7 @@ pub(super) fn arm(title_hash: &str, console: &str, settings: &Path) {
     }
     let Some(profile) = profile(title_hash, console, settings) else { return };
     let _ = PROFILE.set(profile);
-    if crate::startup::prepare_only()
-        || std::env::var_os("LARP_DISCOVERY_ONLY").is_some_and(|v| v == "1")
-        || !std::env::var_os("LARP_REUSE_PREPARED").is_some_and(|v| v == "1")
-    {
+    if !reuse_allowed() {
         return;
     }
     let Ok(worker) = std::thread::Builder::new().name("vi-cache-proof".into()).spawn(move || {
@@ -58,6 +64,12 @@ pub(super) fn arm(title_hash: &str, console: &str, settings: &Path) {
         Ok(Verified { receipt, catalog })
     }) else { return };
     *CHECK.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
+}
+
+pub(super) fn reuse_allowed() -> bool {
+    PROFILE.get().is_some() && !crate::startup::prepare_only()
+        && !std::env::var_os("LARP_DISCOVERY_ONLY").is_some_and(|v| v == "1")
+        && std::env::var_os("LARP_REUSE_PREPARED").is_some_and(|v| v == "1")
 }
 
 pub(super) fn active() -> bool {
@@ -76,7 +88,7 @@ fn prefetch_paths_for_driver(driver: &str) -> Option<(PathBuf, Option<PathBuf>)>
     };
     // Hints only select exact recipes already in this title's catalog. The
     // separate receipt still binds the full renderer package and settings.
-    Some((filename(2, HINT_SCOPE.get()?), PROFILE.get().map(|profile| filename(1, profile))))
+    Some((filename(2, HINT_SCOPE.get()?), PROFILE.get().map(|profile| filename(1, &profile.exact))))
 }
 
 pub(super) fn take_prefetch_catalog() -> Option<PrefetchCatalog> {
@@ -89,6 +101,7 @@ pub(super) fn select(scores: &super::required::Scores) -> bool {
     let result = worker.join().unwrap_or_else(|_| Err("cache validation thread failed".into()));
     match result {
         Ok(Verified { catalog, .. }) if &catalog.exact != scores => {
+            println!("VI_PRESTART_WARM reused=0 reason=learned-scores-changed");
             tracing::info!("Vi warm startup uses full preparation because learned PSO scores changed during validation");
             false
         }
@@ -103,6 +116,7 @@ pub(super) fn select(scores: &super::required::Scores) -> bool {
             false
         }
         Err(error) => {
+            println!("VI_PRESTART_WARM reused=0 reason=validation-failed detail={error:?}");
             tracing::info!(%error, "Vi warm startup uses full preparation");
             false
         }
@@ -117,33 +131,70 @@ pub(super) fn record(ready: usize, stable: impl FnOnce() -> bool) -> Result<bool
     if !stable() {
         return Ok(false);
     }
-    let temp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
+    publish(dir, profile, &driver, snapshot, ready, bounds).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+fn profile_path(dir: &Path, profile: Profile) -> PathBuf {
+    dir.join(format!("vi-prepared-v2-{}.txt", profile.renderer))
+}
+
+fn publish(dir: &Path, profile: Profile, driver: &str, snapshot: blake3::Hash, ready: usize, bounds: Bounds) -> io::Result<()> {
+    let [recipes, shaders, quads] = bounds.prefix;
+    let fields = format!("{driver} {snapshot} {ready} {recipes} {shaders} {quads} {}", bounds.created_by);
+    // The original file is authoritative for exact matches. A failure to
+    // publish the optional profile copy must not undo a successful update.
+    write_receipt(&dir.join(FILE), profile.exact, &fields)?;
+    if let Err(error) = write_receipt(&profile_path(dir, profile), profile.renderer, &fields) {
+        tracing::warn!(%error, "Vi could not retain the per-profile startup receipt");
+    }
+    Ok(())
+}
+
+fn write_receipt(path: &Path, key: blake3::Hash, fields: &str) -> io::Result<()> {
+    let nonce = stamp(std::time::SystemTime::now())?;
+    let temp = path.with_extension(format!("{}-{nonce}.tmp", std::process::id()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
     let result = (|| -> io::Result<()> {
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
-        let [recipes, shaders, quads] = bounds.prefix;
-        writeln!(file, "{VERSION} {profile} {driver} {snapshot} {ready} {recipes} {shaders} {quads} {}", bounds.created_by)?;
+        writeln!(file, "{VERSION} {key} {fields}")?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&temp, dir.join(FILE))
+        std::fs::rename(&temp, path)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(temp);
     }
-    result.map(|()| true).map_err(|e| e.to_string())
+    result
 }
 
-fn verify(profile: blake3::Hash) -> Result<Receipt, String> {
-    let dir = super::blobs::dir().ok_or("no local pipeline store")?;
-    let path = dir.join(FILE);
-    let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+fn read_receipt(path: &Path, key: blake3::Hash) -> Result<Receipt, String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() > 384 {
         return Err("invalid prepared cache receipt file".into());
     }
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let receipt = parse(&text).ok_or("invalid prepared cache receipt")?;
-    if receipt.profile != profile {
+    if receipt.profile != key {
         return Err("package, title or renderer settings changed".into());
     }
+    Ok(receipt)
+}
+
+fn verify(profile: Profile) -> Result<Receipt, String> {
+    verify_in(super::blobs::dir().ok_or("no local pipeline store")?, profile)
+}
+
+fn verify_in(dir: &Path, profile: Profile) -> Result<Receipt, String> {
+    let receipt = read_receipt(&dir.join(FILE), profile.exact).or_else(|original| {
+        let path = profile_path(dir, profile);
+        if path.try_exists().unwrap_or(true) {
+            read_receipt(&path, profile.renderer)
+        } else {
+            Err(original)
+        }
+    })?;
+    // No second chance after a snapshot mismatch. Adapter/driver and
+    // current learned scores are checked at selection time as before.
     if snapshot(dir, receipt.bounds).map_err(|e| e.to_string())? != receipt.snapshot {
         return Err("prepared cache catalog or blob inventory changed".into());
     }
@@ -172,17 +223,51 @@ fn parse(text: &str) -> Option<Receipt> {
     })
 }
 
-fn profile(title_hash: &str, console: &str, settings: &Path) -> Option<blake3::Hash> {
+fn profile(title_hash: &str, console: &str, settings: &Path) -> Option<Profile> {
     if crate::host::on_wine() || crate::pix::capturing() {
         return None;
     }
     let package = std::env::var("LARP_PREPARED_PACKAGE").ok()?;
-    let mut hash = blake3::Hasher::new();
-    hash.update(blake3::Hash::from_hex(&package).ok()?.as_bytes());
-    hash.update(blake3::Hash::from_hex(title_hash).ok()?.as_bytes());
-    hash.update(console.as_bytes());
-    hash.update_reader(std::fs::File::open(settings).ok()?).ok()?;
-    let mut keys: Vec<_> = std::env::vars_os().filter(|(k, _)| {
+    Some(fingerprint(
+        blake3::Hash::from_hex(&package).ok()?,
+        blake3::Hash::from_hex(title_hash).ok()?,
+        console,
+        &std::fs::read_to_string(settings).ok()?,
+        std::env::vars_os(),
+    ))
+}
+
+// Match the title's settings/file.rs syntax. Only remove known presentation
+// controls. In particular retain every quality, reconstruction and RT field,
+// unknown lines and the exact spelling of all other assignments.
+fn assignment(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once('=')?;
+    Some((key.trim(), value.split([';', '#']).next()?.trim()))
+}
+
+fn presentation_only(line: &str, shared_fg: bool) -> bool {
+    match assignment(line) {
+        Some(("frame_rate", "0" | "20" | "30" | "40" | "60" | "75" | "90" | "120" | "144"
+            | "165" | "180" | "240" | "360" | "1000")) => true,
+        Some(("sync_interval", "1" | "2" | "3" | "4") | ("reflex", "off" | "on" | "boost")) => true,
+        Some(("frame_generator", "fsr" | "lemon") | ("frame_generation", "off" | "2x" | "3x" | "4x" | "6x")) => shared_fg,
+        _ => false,
+    }
+}
+
+fn fingerprint(
+    package: blake3::Hash,
+    title: blake3::Hash,
+    console: &str,
+    settings: &str,
+    env: impl Iterator<Item = (OsString, OsString)>,
+) -> Profile {
+    let mut exact = blake3::Hasher::new();
+    exact.update(package.as_bytes()).update(title.as_bytes()).update(console.as_bytes());
+    let mut renderer = blake3::Hasher::new_derive_key("VI prepared renderer profile v1");
+    renderer.update(exact.finalize().as_bytes());
+    exact.update(settings.as_bytes());
+    let mut keys: Vec<_> = env.filter(|(k, _)| {
         let key = k.to_string_lossy();
         (key.starts_with("LARP_") || key.starts_with("D3D12_"))
             && !matches!(key.as_ref(),
@@ -192,16 +277,40 @@ fn profile(title_hash: &str, console: &str, settings: &Path) -> Option<blake3::H
                 | "LARP_RESTART_PREVIOUS_RUNNER" | "LARP_LAUNCH_TIMING")
     }).collect();
     keys.sort_unstable();
+    // FSR and Lemon are live presentation paths. Never fold an implicit,
+    // overridden or ambiguous generator, or a backend such as XeSS that
+    // needs different initialization at process startup.
+    let mut generators = settings.lines().filter_map(assignment)
+        .filter_map(|(key, value)| (key == "frame_generator").then_some(value));
+    let shared_fg = matches!(generators.next(), Some("fsr" | "lemon"))
+        && generators.next().is_none()
+        && !keys.iter().any(|(key, _)| matches!(key.to_string_lossy().as_ref(),
+            "LARP_FRAME_GENERATOR" | "LARP_FRAME_GENERATION" | "LARP_XESS_FG"));
+    let mut retained = blake3::Hasher::new();
+    for line in settings.lines().filter(|line| !presentation_only(line, shared_fg)) {
+        retained.update(line.as_bytes()).update(b"\n");
+    }
+    // An explicit live generator must not collide with a missing/default one.
+    renderer.update(&[u8::from(shared_fg)]).update(retained.finalize().as_bytes());
     for (key, value) in keys {
+        let name = key.to_string_lossy();
+        let presentation = matches!(name.as_ref(), "LARP_VSYNC" | "LARP_PERF_OVERLAY")
+            || shared_fg && matches!(name.as_ref(), "LARP_FG_RESUME_MULTIPLIER" | "LARP_FG_HOTKEY");
         let key = key.as_encoded_bytes();
         let value = value.as_encoded_bytes();
-        hash.update(&(key.len() as u64).to_le_bytes()).update(key);
-        hash.update(&(value.len() as u64).to_le_bytes()).update(value);
+        let feed = |hash: &mut blake3::Hasher| {
+            hash.update(&(key.len() as u64).to_le_bytes()).update(key);
+            hash.update(&(value.len() as u64).to_le_bytes()).update(value);
+        };
+        feed(&mut exact);
+        if !presentation {
+            feed(&mut renderer);
+        }
     }
-    Some(hash.finalize())
+    Profile { exact: exact.finalize(), renderer: renderer.finalize() }
 }
 
-fn driver() -> Option<String> {
+pub(super) fn driver() -> Option<String> {
     use windows::Win32::Graphics::DXCore::{
         DXCoreCreateAdapterFactory, DXCoreHardwareID, DriverVersion, HardwareID, IDXCoreAdapter, IDXCoreAdapterFactory,
     };
@@ -319,4 +428,94 @@ fn snapshot(dir: &Path, bounds: Bounds) -> io::Result<blake3::Hash> {
 
 fn hex_name(path: &Path, len: usize) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.len() == len && n.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_profile(ini: &str, env: &[(&str, &str)]) -> Profile {
+        fingerprint(blake3::hash(b"package"), blake3::hash(b"title"), "series-x", ini,
+            env.iter().map(|&(key, value)| (key.into(), value.into())))
+    }
+
+    #[test]
+    fn live_presentation_changes_reuse_only_the_renderer_proof() {
+        let ini = "lighting_quality = high\r\nframe_generator = fsr\r\nframe_generation = off\r\nframe_rate = 60\r\n";
+        let old = test_profile(ini, &[("LARP_VSYNC", "1")]);
+        let mut legacy = blake3::Hasher::new();
+        legacy.update(blake3::hash(b"package").as_bytes()).update(blake3::hash(b"title").as_bytes())
+            .update(b"series-x").update(ini.as_bytes()).update(&10u64.to_le_bytes()).update(b"LARP_VSYNC")
+            .update(&1u64.to_le_bytes()).update(b"1");
+        assert_eq!(old.exact, legacy.finalize());
+        let new = test_profile(
+            "lighting_quality = high\nframe_generator = lemon ; live\nframe_generation=6x\nframe_rate=1000\nreflex=boost\nsync_interval=1\n",
+            &[("LARP_FG_RESUME_MULTIPLIER", "6"), ("LARP_PERF_OVERLAY", "mini"), ("LARP_FG_HOTKEY", "1")],
+        );
+        assert_ne!(old.exact, new.exact);
+        assert_eq!(old.renderer, new.renderer);
+        assert_ne!(old.renderer, test_profile("lighting_quality = high", &[]).renderer);
+    }
+
+    #[test]
+    fn graphics_unknown_fields_and_non_live_generators_stay_distinct() {
+        let base = test_profile("frame_generator=fsr", &[]).renderer;
+        for field in ["upscaler_mode=quality", "rt_directional_shadows=high", "future_key=1",
+            "frame_generation=unknown", "frame_generator=xess", "resolution=1920x1080"]
+        {
+            assert_ne!(base, test_profile(&format!("frame_generator=fsr\n{field}"), &[]).renderer, "{field}");
+        }
+        for key in ["LARP_NO_MODS", "LARP_SHADER_REPLACE", "LARP_UNRECOGNIZED", "D3D12_EXPERIMENT"] {
+            assert_ne!(base, test_profile("frame_generator=fsr", &[(key, "1")]).renderer, "{key}");
+        }
+        for generator in ["xess", "dlss", "default", "xess\nframe_generator=fsr"] {
+            let ini = format!("frame_generator={generator}\nframe_generation=");
+            assert_ne!(test_profile(&format!("{ini}off"), &[]).renderer, test_profile(&format!("{ini}2x"), &[]).renderer);
+        }
+        let env = &[("LARP_FRAME_GENERATOR", "xess")];
+        assert_ne!(test_profile("frame_generator=fsr\nframe_generation=off", env).renderer,
+            test_profile("frame_generator=fsr\nframe_generation=2x", env).renderer);
+    }
+
+    #[test]
+    fn switching_profiles_preserves_verified_receipts_and_rejects_stale_data() -> io::Result<()> {
+        let nonce = stamp(std::time::SystemTime::now())?;
+        let dir = std::env::temp_dir().join(format!("vi-receipt-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let bucket = dir.join("blobs").join("ab");
+        std::fs::create_dir_all(&bucket)?;
+        let blob = bucket.join("c".repeat(30));
+        std::fs::write(&blob, [0; super::super::blobs::HEADER + 1])?;
+        for name in &CATALOG[..2] {
+            std::fs::write(dir.join(name), b"catalog prefix")?;
+        }
+        let bounds = bounds(&dir)?;
+        let snapshot = snapshot(&dir, bounds)?;
+        let driver = "a".repeat(48);
+        let a = test_profile("frame_generator=fsr\nframe_generation=off", &[]);
+        let enabled = test_profile("frame_generator=fsr\nframe_generation=2x", &[]);
+        let b = test_profile("lighting_quality=ultra", &[]);
+        publish(&dir, a, &driver, snapshot, 10, bounds)?;
+        assert_eq!(verify_in(&dir, enabled).map(|r| r.ready), Ok(10));
+        publish(&dir, b, &driver, snapshot, 20, bounds)?;
+        std::fs::remove_file(profile_path(&dir, b))?;
+        assert_eq!(verify_in(&dir, b).map(|r| r.ready), Ok(20));
+        assert_eq!(verify_in(&dir, a).map(|r| r.ready), Ok(10));
+        std::fs::remove_file(dir.join(FILE))?;
+        assert!(verify_in(&dir, b).is_err());
+        assert_eq!(verify_in(&dir, a).map(|r| r.driver), Ok(driver));
+        std::fs::copy(profile_path(&dir, a), profile_path(&dir, b))?;
+        assert!(verify_in(&dir, b).is_err());
+        std::fs::write(dir.join(CATALOG[0]), b"short")?;
+        assert!(verify_in(&dir, a).is_err());
+        std::fs::write(dir.join(CATALOG[0]), b"catalog prefix")?;
+        std::fs::remove_file(&blob)?;
+        assert!(verify_in(&dir, a).is_err());
+        for file in [profile_path(&dir, a), profile_path(&dir, b), dir.join(CATALOG[0]), dir.join(CATALOG[1])] {
+            std::fs::remove_file(file)?;
+        }
+        std::fs::remove_dir(bucket)?;
+        std::fs::remove_dir(dir.join("blobs"))?;
+        std::fs::remove_dir(dir)
+    }
 }

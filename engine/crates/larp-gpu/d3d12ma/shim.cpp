@@ -49,7 +49,7 @@ static D3D12_HEAP_FLAGS holds(int target) {
 }
 
 // The allocator and its size-segregated pools of heaps.
-extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block, Heaps** heaps) {
+extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block, UINT64 stream_block, Heaps** heaps) {
     *heaps = nullptr;
     D3D12MA::ALLOCATOR_DESC desc = {};
     desc.pDevice = device;
@@ -58,8 +58,9 @@ extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
     desc.Flags = D3D12MA::ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED;
     Heaps made = {};
     made.block = block;
-    const UINT64 tiny_block = block >= (16ULL << 20) ? (block / 4) : block;
-    const UINT64 med_block  = block >= (16ULL << 20) ? (block / 2) : block;
+    // Only the <= 4 MiB non-target tiers use the streaming size.
+    const UINT64 tiny_block = stream_block >= (16ULL << 20) ? (stream_block / 4) : stream_block;
+    const UINT64 med_block  = stream_block >= (16ULL << 20) ? (stream_block / 2) : stream_block;
     const UINT64 block_sizes[5] = { med_block, block, tiny_block, med_block, block };
     HRESULT hr = D3D12MA::CreateAllocator(&desc, &made.allocator);
     for (int i = 0; SUCCEEDED(hr) && i < 5; ++i) {

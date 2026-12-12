@@ -165,6 +165,11 @@ pub(crate) fn place_of(heap: &D3D12_HEAP_PROPERTIES) -> Place {
 /// pieces of `crate::heaps`' heaps (not `crate::texheap`'s, read at
 /// [`now`]).
 static BYTES: [[AtomicU64; 2]; N] = [const { [const { AtomicU64::new(0) }; 2] }; N];
+
+/// No driver queries or allocator locks inside the card-placement decision.
+pub(crate) fn local_copy_bytes() -> u64 {
+    BYTES[Pool::Copies as usize][Place::Card as usize].load(Ordering::Relaxed)
+}
 /// `crate::heaps`' heaps by place, and the bytes of their pieces taken.
 static HEAPS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static IN_HEAPS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -390,7 +395,7 @@ static OVER: AtomicBool = AtomicBool::new(false);
 /// Once a second (the frame line's): writes the account's line every
 /// [`EVERY`], and at once when the card's use first passes its budget.
 pub(crate) fn second() {
-    let force_info = mem_log_enabled();
+    let force_info = mem_log_enabled() || (crate::dlssfg::generated_each() > 0 && crate::cardmem::tight_budget());
     if !force_info && !tracing::enabled!(tracing::Level::DEBUG) {
         return;
     }

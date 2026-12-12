@@ -377,8 +377,8 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     // produced bright red/blue/purple outlines along water edges and silhouettes over
     // water. Limit host overlap to each pair's common console bytes scaled to host size.
     let limit_overlap = alias_overlap_limit();
+    let mut on_page = PageUsers::new();
     let common: Vec<Vec<u64>> = if limit_overlap {
-        let mut on_page: HashMap<[usize; 2], Vec<(usize, usize, usize)>> = HashMap::new();
         for (i, one) in ones.iter().enumerate() {
             for &(page, lo, hi) in &one.spans {
                 on_page.entry(page).or_default().push((i, lo, hi));
@@ -404,6 +404,36 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         }
         allowed_overlap(common[i][j], ones[i].bytes, ones[i].size, ones[j].bytes, ones[j].size)
     };
+    // The byte count alone allows a shared tail to clobber an unrelated
+    // retained prefix. Check both projections, including holes in the mapping.
+    let protect: Vec<bool> = ones.iter().map(|one| water_surface(&one.desc)).collect();
+    let mut rejected = 0usize;
+    let mut compatible = |i: usize, j: usize, at: u64, from: u64, to: u64| {
+        if !shares[i][j] {
+            return false;
+        }
+        if !limit_overlap {
+            return true;
+        }
+        let start = at.max(from);
+        let len = to.min(at + ones[i].size) - start;
+        if len > allow(i, j) {
+            return false;
+        }
+        let covers = |index: usize, other: usize, offset: u64| {
+            if !protect[index] {
+                return true;
+            }
+            let resource = &ones[index];
+            let (lo, hi) = console_interval(resource.bytes, resource.size, start - offset, len);
+            range_shared(&pages, &on_page, other, resource.address + lo, resource.address + hi)
+        };
+        let ok = covers(i, j, at) && covers(j, i, from);
+        if !ok {
+            rejected += 1;
+        }
+        ok
+    };
     // Largest first, each at the lowest offset (0, or the end of one
     // placed) where everything placed that it would overlap shares a page
     // with it, by no more than the common-byte limit above.
@@ -423,7 +453,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
                 there.iter().all(|&(from, to, j)| {
                     to <= at
                         || from >= at + one.size
-                        || (shares[i][j] && to.min(at + one.size) - from.max(at) <= allow(i, j))
+                        || compatible(i, j, at, from, to)
                 })
             })
             .unwrap_or(0);
@@ -484,6 +514,8 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         heaps.push(heap);
     }
     let own: u64 = ones.iter().map(|o| o.size).sum();
+    tracing::info!(rejected, protected = protect.iter().filter(|&&b| b).count(), members = ones.len(), held_mib = held >> 20, own_mib = own >> 20,
+        "VI alias pool: verified retained ranges");
     COUNT[LAID_OUT].fetch_add(1, Relaxed);
     LAST[0].store(ones.len() as u64, Relaxed);
     LAST[1].store(own, Relaxed);
@@ -587,6 +619,48 @@ fn alias_overlap_limit() -> bool {
     })
 }
 
+// Water compositing reads the retained part of screen-space attachments,
+// intermediate masks, and volumetric slices. The final HDR surface alone
+// cannot protect samples already contaminated in a previous pass. Keep
+// buffers and square shadow maps on the existing byte-count rule.
+fn water_surface(desc: &D3D12_RESOURCE_DESC) -> bool {
+    use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_DIMENSION_TEXTURE3D};
+    desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D
+        || (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            && desc.DepthOrArraySize == 1
+            && desc.Width > u64::from(desc.Height))
+}
+
+type PageUsers = HashMap<[usize; 2], Vec<(usize, usize, usize)>>;
+
+// Round outwards: even a fractional byte beyond the shared part must be protected.
+fn console_interval(bytes: u64, size: u64, start: u64, len: u64) -> (usize, usize) {
+    let lo = (start as u128 * bytes as u128) / size as u128;
+    let hi = ((start + len) as u128 * bytes as u128).div_ceil(size as u128);
+    (lo as usize, hi as usize)
+}
+
+fn range_shared(pages: &[(usize, [usize; 2])], users: &PageUsers, other: usize, lo: usize, hi: usize) -> bool {
+    let mut pos = lo;
+    let first = pages.partition_point(|p| p.0 < (lo & !(PAGE - 1)));
+    for &(base, page) in &pages[first..] {
+        if pos >= hi {
+            return true;
+        }
+        if base > pos {
+            return false;
+        }
+        let end = hi.min(base + PAGE);
+        if !users.get(&page).is_some_and(|spans| {
+            spans.iter().any(|&(index, from, to)| index == other && from <= pos - base && to >= end - base)
+        }) {
+            return false;
+        }
+        pos = end;
+    }
+    pos >= hi
+}
+
 /// Maximum host byte overlap allowed between two alias-pool members that share `common`
 /// console bytes, scaled to the smaller of each member's host size fraction.
 fn allowed_overlap(common: u64, bytes_a: u64, size_a: u64, bytes_b: u64, size_b: u64) -> u64 {
@@ -598,7 +672,55 @@ fn allowed_overlap(common: u64, bytes_a: u64, size_a: u64, bytes_b: u64, size_b:
 
 #[cfg(test)]
 mod overlap_tests {
-    use super::allowed_overlap;
+    use super::{PAGE, PageUsers, allowed_overlap, console_interval, range_shared};
+
+    #[test]
+    fn protect_half_resolution_and_typeless_targets_but_not_shadow_arrays() {
+        use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G8X24_TYPELESS};
+        let mut d = super::D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            DepthOrArraySize: 1,
+            Width: 640,
+            Height: 360,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            ..Default::default()
+        };
+        assert!(super::water_surface(&d));
+        d.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
+        assert!(super::water_surface(&d));
+        d.Height = 640;
+        assert!(!super::water_surface(&d));
+        d.Height = 360;
+        d.DepthOrArraySize = 4;
+        assert!(!super::water_surface(&d));
+        d.Dimension = windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        assert!(super::water_surface(&d));
+        d.Dimension = super::D3D12_RESOURCE_DIMENSION_BUFFER;
+        assert!(!super::water_surface(&d));
+    }
+
+    #[test]
+    fn retained_prefix_and_missing_pages_are_never_shared() {
+        let p = PAGE;
+        let pages = [(p, [2, 1]), (2 * p, [2, 0]), (4 * p, [2, 3])];
+        let users = PageUsers::from([
+            ([2, 1], vec![(3, p / 2, p), (5, 0, p)]),
+            ([2, 0], vec![(3, 0, p), (5, 0, p)]),
+            ([2, 3], vec![(3, 0, p)]),
+        ]);
+        assert!(!range_shared(&pages, &users, 3, p, p + p / 2));
+        assert!(range_shared(&pages, &users, 3, p + p / 2, 3 * p));
+        assert!(!range_shared(&pages, &users, 3, 2 * p, 4 * p + 1));
+        assert!(!range_shared(&pages, &users, 5, 4 * p, 4 * p + 1));
+        assert!(!range_shared(&pages, &users, 3, 4 * p, 5 * p + 1));
+    }
+
+    #[test]
+    fn host_range_rounds_outwards_on_both_ends() {
+        assert_eq!(console_interval(15, 8, 1, 2), (1, 6));
+        assert_eq!(console_interval(1536, 1024, 512, 512), (768, 1536));
+    }
 
     #[test]
     fn allowed_overlap_scales_common_console_bytes_to_host_size() {

@@ -1091,7 +1091,21 @@ fn lemon_optional_result(result: windows::core::HRESULT) -> ShowOutcome {
 
 fn backlog_limit(generated: u32) -> u64 {
     // At most two batches of generation plus their scheduled shows.
-    2 * u64::from(generated + 2)
+    2 * (u64::from(generated) + 2)
+}
+
+fn generation_queue_full(sent: u64, finished: u64, generated: u32) -> bool {
+    sent.saturating_sub(finished) >= backlog_limit(generated)
+}
+
+#[test]
+fn generation_admission_preserves_two_batches_and_handles_reaped_work() {
+    for generated in 1..=5 {
+        let two = 2 * (u64::from(generated) + 2);
+        assert!(generation_queue_full(100 + two, 100, generated));
+        assert!(!generation_queue_full(100 + two, 101, generated));
+        assert!(!generation_queue_full(1, 2, generated));
+    }
 }
 
 const LEMON_LATE_LIMIT: Duration = Duration::from_millis(8);
@@ -1113,9 +1127,10 @@ fn bounded_pacing_step(step: Duration) -> Duration {
     step.clamp(Duration::from_millis(4), Duration::from_millis(160))
 }
 
-/// Whether Lemon can continue the current pair at this cadence. A single
-/// spike resets the image history without changing the presentation interval.
-fn update_lemon_interval(interval: &mut Duration, rejected: &mut Option<Duration>, step: Duration) -> bool {
+/// Keep a single slow title frame out of the next display deadlines.
+/// Lemon also uses the result to restart history. FSR still gets the
+/// actual frame delta and makes its own reset decision.
+fn update_pacing_interval(interval: &mut Duration, rejected: &mut Option<Duration>, step: Duration) -> bool {
     if cadence_stable(step, *interval) {
         *interval = (*interval + bounded_pacing_step(step)) / 2;
         *rejected = None;
@@ -1149,6 +1164,7 @@ struct Presenting {
     /// What a feature that could not be made was asked for: not asked again.
     refused: Option<(PictureKey, u32)>,
     native_fsr_refused: Option<PictureKey>,
+    native_setup: Option<FsrSetup<crate::fsrfg::Context>>,
     /// Things lists of ours name, each until our fence passes its value.
     retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
     /// The pictures still to show of the title's last frame, with their times.
@@ -1158,8 +1174,8 @@ struct Presenting {
     /// The title's last present, and the time between its presents.
     last: Option<Instant>,
     interval: Duration,
-    /// The last rejected Lemon interval, pending a second similar sample.
-    rejected_lemon_step: Option<Duration>,
+    /// The last rejected interval, pending a second similar sample.
+    rejected_step: Option<Duration>,
     /// The next evaluation starts anew: the frame before it was not given
     /// to the feature.
     anew: bool,
@@ -1194,13 +1210,14 @@ impl Presenting {
             feature: None,
             refused: None,
             native_fsr_refused: None,
+            native_setup: None,
             retiring: Vec::new(),
-            waiting: VecDeque::new(),
+            waiting: VecDeque::with_capacity(5),
             title_present: crate::frame::TitlePresent::default(),
             present_timing: crate::stall::PresentTiming::default(),
             last: None,
             interval: Duration::from_micros(33_333),
-            rejected_lemon_step: None,
+            rejected_step: None,
             anew: true,
             step: Duration::from_micros(33_333),
             failures: 0,
@@ -1400,8 +1417,9 @@ impl Presenting {
     /// The title's next frame is here: of what still waits, the generated
     /// pictures are let go and the title's own picture is shown now.
     fn catch_up(&mut self, host: &Host) {
-        let waiting = std::mem::take(&mut self.waiting);
-        for (due, shown) in waiting {
+        // Preserve the reserved slots across frames, even when the pacer
+        // already showed the last real image before the next submission.
+        while let Some((due, shown)) = self.waiting.pop_front() {
             match shown {
                 Shown::Generated(_) => {
                     DROPPED.fetch_add(1, Relaxed);
@@ -1429,12 +1447,15 @@ impl Presenting {
     /// generated ones, and our copies for the planes `over` it.
     fn pictures_for(&mut self, size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &[Over]) -> Option<Arc<Pictures>> {
         let key = (size[0], size[1], format.0);
-        let (over_descs, over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
-        if let Some(p) =
-            self.pictures.as_ref().filter(|p| p.made_for == key && p.generated.len() == count && p.over_for == over_for)
+        if let Some(p) = &self.pictures
+            && p.made_for == key
+            && p.generated.len() == count
+            && p.over_for.len() == over.len()
+            && p.over_for.iter().copied().eq(over.iter().map(|plane| describe(&plane.0.texture).1))
         {
             return Some(p.clone());
         }
+        let (over_descs, over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Width: u64::from(size[0]),
@@ -1467,8 +1488,93 @@ impl Presenting {
     }
 }
 
-fn make_native_fsr(picture: PictureKey, key: NativeFsrKey) -> Result<Feature, String> {
-    let context = crate::fsrfg::Context::make([picture.0, picture.1], DXGI_FORMAT(picture.2), key.render, key.flags)?;
+// Driver shader compilation inside FidelityFX creation can take seconds.
+// The worker owns an unpublished context. No frame, swap chain, texture,
+// command list or presentation mutex is passed across the channel.
+struct FsrSetup<T> {
+    for_frame: (PictureKey, NativeFsrKey),
+    ready: std::sync::mpsc::Receiver<Result<T, String>>,
+}
+
+impl<T> FsrSetup<T> {
+    fn poll(slot: &mut Option<Self>, request: (PictureKey, NativeFsrKey)) -> Option<Result<T, String>> {
+        let task = slot.as_ref()?;
+        let result = match task.ready.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("FSR setup worker stopped".to_owned()),
+        };
+        let matches = task.for_frame == request;
+        *slot = None;
+        matches.then_some(result)
+    }
+}
+
+fn prepare_native_fsr(
+    slot: &mut Option<FsrSetup<crate::fsrfg::Context>>, picture: PictureKey, key: NativeFsrKey,
+) -> Option<Result<Feature, String>> {
+    let request = (picture, key);
+    if slot.is_some() {
+        return FsrSetup::poll(slot, request)
+            .map(|result| result.map(|ctx| publish_native_fsr(picture, key, ctx)));
+    }
+    // A rapid disable/re-enable must not start overlapping driver jobs.
+    static MAKING: AtomicBool = AtomicBool::new(false);
+    struct Permit;
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            MAKING.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    if MAKING.swap(true, std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    let permit = Permit;
+    let (send, ready) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("vi-fsr-setup".into()).spawn(move || {
+        let _permit = permit;
+        let began = Instant::now();
+        let ctx = crate::fsrfg::Context::make([picture.0, picture.1], DXGI_FORMAT(picture.2), key.render, key.flags);
+        tracing::info!(ms = began.elapsed().as_millis() as u64, ok = ctx.is_ok(), "VI background FSR setup finished");
+        // Disabled, resized or switched in the meantime: this context has
+        // never been submitted and its owner can safely drop it.
+        let _ = send.send(ctx);
+    });
+    if let Err(error) = spawned {
+        return Some(Err(error.to_string()));
+    }
+    *slot = Some(FsrSetup { for_frame: request, ready });
+    None
+}
+
+#[cfg(test)]
+#[test]
+fn fsr_setup_only_delivers_ready_matching_context_once() {
+    let key = NativeFsrKey { render: [1280, 720], flags: 1 };
+    let request = ((1920, 1080, 28), key);
+    let (tx, ready) = std::sync::mpsc::channel();
+    let mut slot = Some(FsrSetup { for_frame: request, ready });
+    assert!(FsrSetup::poll(&mut slot, request).is_none());
+    assert!(slot.is_some());
+    tx.send(Ok(7)).unwrap();
+    assert_eq!(FsrSetup::poll(&mut slot, request), Some(Ok(7)));
+    assert!(slot.is_none());
+    for stale in [((1280, 720, 28), key), (request.0, NativeFsrKey { flags: 2, ..key }),
+        (request.0, NativeFsrKey { render: [960, 540], ..key })] {
+        let (tx, ready) = std::sync::mpsc::channel();
+        slot = Some(FsrSetup { for_frame: stale, ready });
+        tx.send(Ok(1)).unwrap();
+        assert!(FsrSetup::poll(&mut slot, request).is_none());
+        assert!(slot.is_none());
+    }
+    let (tx, ready) = std::sync::mpsc::channel();
+    slot = Some(FsrSetup { for_frame: request, ready });
+    drop(tx);
+    assert!(matches!(FsrSetup::poll(&mut slot, request), Some(Err(_))));
+    assert!(slot.is_none());
+}
+
+fn publish_native_fsr(picture: PictureKey, key: NativeFsrKey, context: crate::fsrfg::Context) -> Feature {
     FEATURES.fetch_add(1, Relaxed);
     *held(&FSR_RUNS) = Some(format!("{} (native FidelityFX)", context.provider));
     tracing::info!(
@@ -1478,7 +1584,7 @@ fn make_native_fsr(picture: PictureKey, key: NativeFsrKey) -> Result<Feature, St
         card_memory_mb = context.memory / (1 << 20),
         "native FSR frame generation context made"
     );
-    Ok(Feature { context: LocalContext::NativeFsr(key, context), generator: Generator::Fsr, made_for: picture })
+    Feature { context: LocalContext::NativeFsr(key, context), generator: Generator::Fsr, made_for: picture }
 }
 
 /// Makes a context for Lemon or the local FSR fallback.
@@ -1575,6 +1681,7 @@ fn switch(
     }
     if wanted == 0 {
         if let Some(p) = presenting.as_mut() {
+            p.native_setup = None;
             // Show the last frame's own picture before the caller presents this one.
             p.catch_up(host);
         }
@@ -1594,10 +1701,11 @@ fn switch(
                 }
                 p.refused = None;
                 p.native_fsr_refused = None;
+                p.native_setup = None;
             }
             p.generator = generator;
             p.anew = true;
-            p.rejected_lemon_step = None;
+            p.rejected_step = None;
             p.vi_fg_signature = None;
             p.failures = 0;
         }
@@ -1709,27 +1817,26 @@ pub(crate) fn present(
         p.vi_fg_signature = None;
         p.last = None;
         p.step = p.interval;
-        p.rejected_lemon_step = None;
+        p.rejected_step = None;
     }
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let mut interpolation_late = false;
     if let Some(last) = p.last.replace(arrived) {
         p.step = arrived.duration_since(last);
-        if target.0 == Generator::Lemon {
-            interpolation_late = lemon_interpolation_over_budget(p.step, p.interval);
-            if !update_lemon_interval(&mut p.interval, &mut p.rejected_lemon_step, p.step) {
-                p.anew = true;
-            }
-        } else {
-            // Half the last step and half the one before.
-            p.interval = (p.interval + bounded_pacing_step(p.step)) / 2;
+        let lemon = target.0 == Generator::Lemon;
+        interpolation_late = lemon && lemon_interpolation_over_budget(p.step, p.interval);
+        let stable = update_pacing_interval(&mut p.interval, &mut p.rejected_step, p.step);
+        if lemon && !stable {
+            p.anew = true;
         }
     }
     let supported = target.0 == Generator::Lemon || native_fsr_available() || crate::vi_fg::supported_format(format);
     // Allow two batches, each with a generation submission and 'each + 1'
     // shows. Fallback to real color when GPU completion is behind.
     let handled = if plain || !supported || interpolation_late
-        || (target.0 == Generator::Lemon && p.sent.saturating_sub(finished) >= backlog_limit(each))
+        // FSR shares this local queue with Lemon. Do not feed stale
+        // interpolation work ahead of the next complete title frame.
+        || generation_queue_full(p.sent, finished, each)
     {
         if interpolation_late {
             vi_present::late_interpolation_skipped();
@@ -2086,8 +2193,9 @@ pub(crate) fn before_resize() {
     DROPPED.fetch_add(p.waiting.len() as u64, Relaxed);
     p.waiting.clear();
     p.anew = true;
-    p.rejected_lemon_step = None;
+    p.rejected_step = None;
     p.native_fsr_refused = None;
+    p.native_setup = None;
     p.vi_fg_signature = None;
     p.wait();
 }
@@ -2187,7 +2295,7 @@ pub(crate) fn report(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::{Arc, COPY_SLOTS, CopySlot, copy_slot};
-    use super::{DXGI_ERROR_INVALID_CALL, DXGI_ERROR_WAS_STILL_DRAWING, DXGI_STATUS_OCCLUDED, ShowOutcome, cadence_stable, lemon_optional_result, update_lemon_interval};
+    use super::{DXGI_ERROR_INVALID_CALL, DXGI_ERROR_WAS_STILL_DRAWING, DXGI_STATUS_OCCLUDED, ShowOutcome, cadence_stable, lemon_optional_result, update_pacing_interval};
     use std::time::Duration;
 
     #[test]
@@ -2268,11 +2376,27 @@ mod tests {
         let normal = Duration::from_millis(34);
         let mut interval = normal;
         let mut rejected = None;
-        assert!(!update_lemon_interval(&mut interval, &mut rejected, Duration::from_millis(120)));
+        assert!(!update_pacing_interval(&mut interval, &mut rejected, Duration::from_millis(120)));
         assert_eq!(interval, normal);
-        assert!(update_lemon_interval(&mut interval, &mut rejected, normal));
+        assert!(update_pacing_interval(&mut interval, &mut rejected, normal));
         assert_eq!(interval, normal);
         assert_eq!(rejected, None);
+    }
+
+    #[test]
+    fn fsr_kept_slot_recovers_immediately_after_a_city_hitch() {
+        let normal = Duration::from_millis(34);
+        let mut interval = normal;
+        let mut rejected = None;
+        for ms in [171, 183] {
+            assert!(!update_pacing_interval(&mut interval, &mut rejected, Duration::from_millis(ms)));
+            assert_eq!(interval / 2, Duration::from_millis(17));
+            assert!(update_pacing_interval(&mut interval, &mut rejected, normal));
+            assert_eq!(interval, normal);
+        }
+        assert!(!update_pacing_interval(&mut interval, &mut rejected, Duration::from_millis(70)));
+        assert!(update_pacing_interval(&mut interval, &mut rejected, Duration::from_millis(72)));
+        assert_eq!(interval, Duration::from_millis(71));
     }
 
     #[test]
@@ -2280,13 +2404,13 @@ mod tests {
         let normal = Duration::from_millis(34);
         let mut interval = normal;
         let mut rejected = None;
-        assert!(!update_lemon_interval(&mut interval, &mut rejected, Duration::from_millis(120)));
-        assert!(!update_lemon_interval(&mut interval, &mut rejected, Duration::from_millis(14)));
+        assert!(!update_pacing_interval(&mut interval, &mut rejected, Duration::from_millis(120)));
+        assert!(!update_pacing_interval(&mut interval, &mut rejected, Duration::from_millis(14)));
         assert_eq!(interval, normal);
-        assert!(update_lemon_interval(&mut interval, &mut rejected, Duration::from_millis(15)));
+        assert!(update_pacing_interval(&mut interval, &mut rejected, Duration::from_millis(15)));
         assert_eq!(interval, Duration::from_micros(14_500));
         assert_eq!(rejected, None);
-        assert!(update_lemon_interval(&mut interval, &mut rejected, Duration::from_millis(15)));
+        assert!(update_pacing_interval(&mut interval, &mut rejected, Duration::from_millis(15)));
         assert_eq!(interval, Duration::from_micros(14_750));
     }
 

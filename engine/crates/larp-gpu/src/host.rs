@@ -670,6 +670,7 @@ fn sweep() {
     {
         return;
     }
+    let sweep_start = std::time::Instant::now();
     crate::pipeline::save_lists_soon();
     crate::drivercache::start();
     crate::shadow::let_go_idle();
@@ -677,6 +678,10 @@ fn sweep() {
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
+    let sweep_us = sweep_start.elapsed().as_micros() as u64;
+    if sweep_us > 8_000 {
+        tracing::info!(sweep_us, "VI slow submission maintenance");
+    }
 }
 
 /// The number of the last submission finished (waited for, or landed).

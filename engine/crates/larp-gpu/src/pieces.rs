@@ -36,10 +36,10 @@
 //!   the tail.
 //! - **A large buffer's memory** is where its pieces lie. The buffer is a
 //!   reserved one (`crate::sparse`, class `Geometry`), its memory mapped in
-//!   chunks of [`CHUNK`]: a piece holds the chunks it lies on from its
+//!   chunks of [`geometry_chunk`]: a piece holds the chunks it lies on from its
 //!   making until its space is free again, and a chunk no piece holds is
 //!   unmapped after the reserved buffers' idle time. So the card holds the
-//!   pieces' bytes on [`CHUNK`], not [`LARGE`] bytes a buffer: a drive as a
+//!   pieces' bytes on the chosen chunk size, not [`LARGE`] bytes a buffer: a drive as a
 //!   Series S had 611 MB of pieces in four large buffers, 1,024 MB. Pieces
 //!   are placed first fit, which keeps them low and the chunks few. Where
 //!   the host cannot do it (`crate::sparse` has from which tier and why)
@@ -134,6 +134,27 @@ const OWN: u64 = LARGE / 2;
 /// then waits for: `Host::copies_behind_tiles`), small against what a
 /// buffer holds.
 const CHUNK: u64 = 4 << 20;
+
+/// The on-card mapping granularity only. The virtual range, LODs, piece
+/// lengths and lifetime of every referenced tile are unchanged. During
+/// FSR on a constrained card, a small surviving piece would otherwise
+/// pin four MiB throughout streaming. Use eight whole D3D12 tiles.
+fn geometry_chunk(tight: bool, fsr: bool) -> u64 {
+    if tight && fsr { 512 << 10 } else { CHUNK }
+}
+
+#[test]
+fn fsr_sparse_chunks_preserve_whole_tiles_and_buffer_boundaries() {
+    for tight in [false, true] {
+        for fsr in [false, true] {
+            let bytes = geometry_chunk(tight, fsr);
+            assert!(bytes.is_multiple_of(64 << 10));
+            assert!(LARGE.is_multiple_of(bytes));
+            assert_eq!(bytes < CHUNK, tight && fsr);
+        }
+    }
+}
+
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
 const UPLOAD: u64 = 32 << 20;
@@ -397,7 +418,7 @@ impl State {
         let sparse = if large {
             let sparse = crate::sparse::Sparse::new(
                 size,
-                CHUNK,
+                geometry_chunk(crate::cardmem::tight_budget(), crate::dlssfg::running() == Some(crate::dlssfg::Generator::Fsr)),
                 windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
                 crate::sparse::Class::Geometry,
             );
