@@ -5864,6 +5864,41 @@ impl State {
     }
 
     fn observe_rr_dispatch(&self, p: &HostPipeline) {
+        // Local diagnostic: classify bound dispatches without a readback
+        // or a fence. Report each hash at most once per 300 presentations.
+        static LIGHTING_TRACE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            crate::cardmem::tuning_requested("VI_LIGHTING_TRACE")
+        });
+        if *LIGHTING_TRACE && let [stage] = p.stages.as_slice() {
+            let hash = stage.shader.hash.as_str();
+            let index = match hash {
+                "07c93bfb77fecebb" => 0,
+                "002e93a6cc2aa355" => 1,
+                "0e64f14fae060d04" => 2,
+                "96ccb14ef981fd85" => 3,
+                "dbdbf36298727135" => 4,
+                "4e816e1ef600ddcf" => 5,
+                "559d9f0184e15fe3" => 6,
+                "b1eb5db361c10621" => 7,
+                "c07823591d4c66c0" => 8,
+                "51ada146938b49a2" => 9,
+                "0873f80dd84a3c5c" => 10,
+                "eb9a057a81d18c42" => 11,
+                "e6ac855a4cddb16d" => 12,
+                "63381c3250b287fa" => 13,
+                "ff6fdf23ce0b9048" => 14,
+                _ => usize::MAX,
+            };
+            if index != usize::MAX {
+                use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+                static LAST: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];
+                let frame = crate::queue::presented();
+                let stamp = 1 + frame / 300;
+                if LAST[index].load(Relaxed) < stamp && LAST[index].swap(stamp, Relaxed) < stamp {
+                    tracing::info!(hash, frame, "VI_LIGHTING_BOUND");
+                }
+            }
+        }
         if !crate::rr::ready() {
             return;
         }

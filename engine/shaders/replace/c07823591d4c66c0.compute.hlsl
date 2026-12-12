@@ -415,7 +415,9 @@ void comp_main()
     uint _1055 = _926 ? (_329 + _78) : _179;
     uint _1058 = _926 ? uint(asfloat(_926 ? asuint(_944) : _929)) : _929;
     uint _1066 = _926 ? ((3u < _1058) ? 3u : _1058) : _929;
-    uint _1071 = ((_926 ? uint(asfloat(_926 ? asuint(mad(63.0f, asfloat(_926 ? asuint(sqrt(asfloat(_939))) : _930), 0.5f)) : _930)) : _930) << 2u) | _1066;
+    // Limit both stores to six visibility bits before packing. The large-radius
+    // path adds nine terms and can exceed one. Preserve the two class bits.
+    uint _1071 = ((_926 ? uint(asfloat(_926 ? asuint(mad(63.0f, asfloat(_926 ? asuint(sqrt(saturate(asfloat(_939)))) : _930), 0.5f)) : _930)) : _930) << 2u) | _1066;
     uint _1072 = _926 ? _1071 : _73;
     uint _1075 = _926 ? ((_78 + (_926 ? (_73 << 3u) : _483)) << 2u) : _930;
     uint _1077 = _926 ? (_328 | _83) : _483;
@@ -1471,7 +1473,10 @@ void comp_main()
     uint _4928 = (int(_4917) < int(0u)) ? _4917 : 0u;
     uint _4930 = (int(_4917) > int(0u)) ? _4917 : 0u;
     uint _4932 = (int(_4930) < int(7u)) ? _4930 : 7u;
-    uint _4935 = _4915 ? ((int(_4928) > int(_4932)) ? _4928 : _4932) : _4908;
+    // A group holds two independently compacted records. Keep the horizontal
+    // and diagonal taps inside this record's four columns, even at its edges.
+    uint viRecord = _73 & 4u;
+    uint _4935 = _4915 ? max(viRecord, (int(_4928) > int(_4932)) ? _4928 : _4932) : _4908;
     uint _4937 = _4915 ? ((_4915 ? ((int(_4919) > int(_4923)) ? _4919 : _4923) : _1077) << 3u) : _4780;
     uint _4939 = _4915 ? (_4937 + _4935) : _1077;
     // 0x220c-0x23e4: eight reads of v5 at a lane of the wave's 8 x 8
@@ -1490,7 +1495,7 @@ void comp_main()
     uint _4987 = (int(_4981) < int(0u)) ? _4981 : 0u;
     uint _4989 = (int(_4981) > int(0u)) ? _4981 : 0u;
     uint _4991 = (int(_4989) < int(7u)) ? _4989 : 7u;
-    uint _4994 = _4915 ? ((int(_4987) > int(_4991)) ? _4987 : _4991) : _1077;
+    uint _4994 = _4915 ? min(viRecord + 3u, (int(_4987) > int(_4991)) ? _4987 : _4991) : _1077;
     uint _4996 = _4915 ? (_4937 + _4994) : _4780;
     uint _5000 = _4943;
     if (_4915)
@@ -1559,7 +1564,7 @@ void comp_main()
     uint _5351 = _4915 ? asuint(_5349) : _4854;
     float _5357 = 0.5f + asfloat(_1103 ? (_4852 ? _1077 : (_1103 ? asuint((_4839 || (_4845 == 0.0f)) ? 0.0f : _4846) : _4805)) : _4805);
     uint _5371 = _1103 ? ((_926 ? false : (0.0f == asfloat(_4826))) ? 0u : (_1103 ? uint(asfloat(_1103 ? asuint(_5357) : _5351)) : _5351)) : _5351;
-    uint _5379 = ((_1103 ? uint(asfloat(_1103 ? asuint(mad(63.0f, asfloat(_1103 ? asuint(sqrt(asfloat(_5351))) : _5305), 0.5f)) : _5305)) : _5305) << 2u) | (_1103 ? ((3u < _5371) ? 3u : _5371) : _5351);
+    uint _5379 = ((_1103 ? uint(asfloat(_1103 ? asuint(mad(63.0f, asfloat(_1103 ? asuint(sqrt(saturate(asfloat(_5351)))) : _5305), 0.5f)) : _5305)) : _5305) << 2u) | (_1103 ? ((3u < _5371) ? 3u : _5371) : _5351);
     if (_1103)
     {
         heap_RWTexture2D_float4(min(tl_1_288, 999999u))[uint2(_1103 ? (_328 | _1079) : _328, _1103 ? (_1078 + _1080) : _5351)] = float4(asfloat(_1103 ? _5379 : _5305), asfloat(_1103 ? _5379 : _1080), asfloat(_1103 ? _5379 : _1079), asfloat(_1103 ? _5379 : _1078));

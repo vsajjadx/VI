@@ -241,7 +241,8 @@ float3 upper_halo(int2 p, float3 e, float3 sharp) {
                  col>1 && col+span+1<int(g_width) && fast_luma(e)>0.14) {
         int2 mid = int2(col+span/2,row+span/2);
         float pre = halo_luma(int2(mid.x,row-2));
-        float ctr = halo_luma(mid);
+        float3 center = to_work(g_src.Load(int3(mid,0)).rgb);
+        float ctr = fast_luma(center);
         [branch] if (pre<0.30 && ctr>pre+0.095 && ctr<0.66) {
             float l = halo_luma(int2(col-2,mid.y));
             float r = halo_luma(int2(col+span+1,mid.y));
@@ -250,6 +251,18 @@ float3 upper_halo(int2 p, float3 e, float3 sharp) {
             float m = halo_luma(int2(mid.x,row+4*span));
             [branch] if (max(l,r)<ctr-0.038 && min(l,r)<ctr-0.095 && u>pre+0.07 && v>pre+0.06 &&
                          v<ctr && ctr-v<0.125 && m>ctr+0.09) {
+                // A bright leaf or bark edge can pass the seven axial tests.
+                // Only reconstruct a coherent, low-chroma highlight. Fade out
+                // on local texture before a whole cell can darken at once.
+                float sat = (max3(center) - min(center.r,min(center.g,center.b))) / max(ctr,0.01);
+                float confidence = 1.0-smoothstep(0.20,0.34,sat);
+                [branch] if (confidence <= 0.0) return sharp;
+                int q = span/4;
+                float2 d0 = abs(float2(halo_luma(mid+int2(-q,-q)),halo_luma(mid+int2(q,-q)))-ctr);
+                float2 d1 = abs(float2(halo_luma(mid+int2(-q, q)),halo_luma(mid+int2(q, q)))-ctr);
+                float delta = max(max(d0.x,d0.y),max(d1.x,d1.y));
+                confidence *= 1.0-smoothstep(0.060,0.115,delta);
+                confidence *= 1.0-smoothstep(0.075,0.145,fast_luma(e)-ctr);
                 float before = halo_luma(int2(p.x,row-2));
                 float after = halo_luma(int2(p.x,row+span));
                 float f = float(p.y-row+1) / float(span+1);
@@ -258,7 +271,7 @@ float3 upper_halo(int2 p, float3 e, float3 sharp) {
                 // A real highlight keeps brightening below this tile.
                 // Only suppress a protrusion with a local peak.
                 float3 rolloff = e * clamp(fit/max(y,0.01),0.25,1.0);
-                return lerp(sharp,rolloff,smoothstep(0.0,0.04,ctr-v));
+                return lerp(sharp,rolloff,confidence*smoothstep(0.0,0.04,ctr-v));
             }
         }
     }
