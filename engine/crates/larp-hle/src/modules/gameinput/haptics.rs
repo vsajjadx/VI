@@ -1483,6 +1483,55 @@ fn speaker_lifecycle_without_device() {
     }
     assert_eq!(ids, vec![0x31, 0x39]);
     assert!(playing(BLUETOOTH));
+    // Exercise the real encoder, control ordering and right-hand Opus data
+    // after a long gap, at the user's maximum gain, without touching a pad.
+    set_live_speaker(true, 24, true);
+    let mut decoder = larp_opus::Decoder::new(48_000, 2).unwrap();
+    let mut selected = 0;
+    let mut report_count = 0;
+    let mut decoded_peaks = Vec::new();
+    let mut echo = [0; 4];
+    let mut pump = |radio: &mut Speaker, duration: Duration| {
+        let start = Instant::now();
+        while start.elapsed() < duration {
+            bt[45..49].copy_from_slice(&echo);
+            radio.service(&bt, |r| {
+                if r[0] == 0x31 {
+                    assert_eq!([r[8], r[10], r[40]], [100, 0x38, 2]);
+                    echo.copy_from_slice(&r[35..39]);
+                    assert_ne!(echo, [0; 4]);
+                    selected += 1;
+                } else {
+                    assert_eq!(r[0], 0x39);
+                    report_count += 1;
+                    let mut peak = 0f32;
+                    for packet in r[142..542].chunks_exact(200) {
+                        let mut out = [0f32; 960];
+                        assert_eq!(decoder.decode(packet, 480, &mut out), Ok(480));
+                        peak = out[1..].iter().step_by(2).fold(peak, |a, b| a.max(b.abs()));
+                    }
+                    decoded_peaks.push(peak);
+                }
+                true
+            });
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    pump(&mut radio, Duration::from_millis(450));
+    for _ in 0..2 {
+        let cue: [f32; FRAME] = std::array::from_fn(|j| {
+            0.05417 * (std::f32::consts::TAU * j as f32 / 48.0).sin()
+        });
+        lock_speaker().as_mut().unwrap().push(&cue, &[0.0; FRAME]);
+        pump(&mut radio, Duration::from_millis(680));
+        assert!(playing(BLUETOOTH));
+    }
+    drop(pump);
+    assert_eq!(selected, 3); // one gain refresh plus two idle wake-ups
+    assert_eq!(report_count, 32); // 2 * (prime, short sound, bounded silent tail)
+    for burst in decoded_peaks.chunks_exact(16) {
+        assert!(burst[0] < 0.001 && burst[1] > 0.4 && burst[15] < 0.001, "{burst:?}");
+    }
     set_live_speaker(true, -99, false);
     assert_eq!(volume(), speaker_scale(-30));
     assert!(playing(BLUETOOTH));

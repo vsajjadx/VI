@@ -181,7 +181,14 @@ impl Stream {
         self.history.copy_from_slice(&input[FRAMES..]);
         self.index = self.index.wrapping_add(1);
         // Keep a steady clock, without a burst of writes after a stall.
-        self.next = Some((self.next.unwrap_or(now) + PERIOD).max(now + PERIOD / 2));
+        // A fresh burst starts on a new clock, not a half-period catch-up
+        // from the last sound several minutes earlier.
+        self.next = Some(match self.next {
+            Some(due) if now.saturating_duration_since(due) < PERIOD * 4 => {
+                (due + PERIOD).max(now + PERIOD / 2)
+            }
+            _ => now + PERIOD,
+        });
         Ok(report)
     }
 }
@@ -406,6 +413,7 @@ mod tests {
         let late = start + Duration::from_secs(2);
         stream.encode(late, &[], 1.0).unwrap();
         assert!(!stream.ready(late + Duration::from_millis(10)));
-        assert!(stream.ready(late + PERIOD / 2));
+        assert!(!stream.ready(late + PERIOD / 2));
+        assert!(stream.ready(late + PERIOD));
     }
 }

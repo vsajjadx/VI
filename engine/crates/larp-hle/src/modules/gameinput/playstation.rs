@@ -1760,6 +1760,7 @@ mod host {
         };
         let mut sent_lightbar: Option<[u8; 3]> = None;
         let mut write_failed = false;
+        let mut effects_due = Instant::now();
         // Clear any leftover adaptive-trigger resistance from a previous
         // session before the title sets new effects (#1285).
         release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output);
@@ -1777,14 +1778,12 @@ mod host {
             let lightbar = lightbar();
             let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
             if (wanted != sent || wanted_triggers != sent_triggers || need_lightbar)
+                && Instant::now() >= effects_due
                 && reports.output > 0
                 && !wrote.is_null()
             {
                 let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
-                sent = wanted;
-                sent_triggers = wanted_triggers;
-                sent_lightbar = lightbar;
-                let report = rumble_report_with_lightbar(
+                let mut report = rumble_report_with_lightbar(
                     kind,
                     bluetooth,
                     reports.output,
@@ -1793,8 +1792,30 @@ mod host {
                     outgoing_triggers,
                     lightbar,
                 );
-                if !write(handle, wrote, &report) && !write_failed && !RELEASING.load(Ordering::Acquire)
-                {
+                let audio_active = speaker.as_ref().is_some_and(|link| link.owns_bluetooth());
+                if let Some(link) = &speaker {
+                    link.merge_effects(&mut report, sent != (0, 0));
+                }
+                let success = if audio_active {
+                    write_timed(handle, wrote, &report, 7).is_ok()
+                } else {
+                    write(handle, wrote, &report)
+                };
+                if success {
+                    if let Some(link) = &mut speaker {
+                        link.note_effects(&report);
+                    }
+                } else if audio_active {
+                    // Coalesce updates while the adapter is busy. Keep the
+                    // last confirmed state so a failed stop is retried.
+                    effects_due = Instant::now() + Duration::from_millis(15);
+                }
+                if success || !audio_active {
+                    sent = wanted;
+                    sent_triggers = wanted_triggers;
+                    sent_lightbar = lightbar;
+                }
+                if !success && !write_failed && !RELEASING.load(Ordering::Acquire) {
                     write_failed = true;
                     tracing::info!(
                         pad = kind.name(),
