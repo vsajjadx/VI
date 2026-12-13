@@ -1,8 +1,8 @@
 //! Controller speaker group and police scanner routing for the Series build.
 //! Adapted from a-elkaim/larp, PR larpcity/larp#3116, 8e3c7bac825559b7e24d18b5edcfd5cb52d112ae
-//! (GPL-3.0-or-later). VI redirects only after successful HID selection
-//! and a working USB or Bluetooth stream. No on-disk title changes.
-use super::{GROUP_COUNT, GROUP_SIZE, GROUPS, IMAGE, speaker_live};
+//! (GPL-3.0-or-later). VI reserves the Pad mix for a connected
+//! DualSense independently of playback readiness. No on-disk title changes.
+use super::{GROUP_COUNT, GROUP_SIZE, GROUPS, IMAGE, reserved};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
@@ -44,7 +44,7 @@ const ROUTE_HAPTICS_TARGET: usize = 0x4de_7344;
 /// unless the manager's `has pad speaker` (vtable +0x30) says yes, which on
 /// the Xbox build it never does: `mov edi, 2` at this offset, then a jump
 /// back to the lookup. We point it at a stub that loads the route from
-/// [`route_six_slot`]: 6 while the pad speaker plays, else 2 as before.
+/// [`route_six_slot`]: 6 while a DualSense is connected, else 2.
 const ROUTE_REWRITE: usize = 0x4de_69cf;
 const ROUTE_REWRITE_BYTES: [u8; 10] = [0xbf, 0x02, 0x00, 0x00, 0x00, 0xe9, 0xdf, 0xfd, 0xff, 0xff];
 /// Where the rewrite's jump goes on.
@@ -52,12 +52,11 @@ const ROUTE_REWRITE_NEXT: usize = 0x4de_67b8;
 /// After the lookup, the voice path sends route 6 to a branch of its own
 /// (`cmp ebp, 6; je 0x144de6fbc` here) that makes no send unless the voice
 /// has a flag (`+0x5cc` & 0x10), where the PS5 build sends it like any other
-/// route. Route 6 only gets this far while the pad speaker plays (otherwise
+/// route. Route 6 only gets this far while a DualSense is connected (otherwise
 /// the rewrite above has made it 2), so the `je` becomes a 6-byte `nop`.
 const ROUTE6_BRANCH: usize = 0x4de_6bc0;
 const ROUTE6_BRANCH_BYTES: [u8; 6] = [0x0f, 0x84, 0xf6, 0x03, 0x00, 0x00];
 const NOP6: [u8; 6] = [0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00];
-/// The PS5's haptics layers (`LARP_HAPTICS_PS5_LAYERS`, default on). Each
 /// The police radio on the pad speaker (`VI_DS_SPEAKER_RADIO`). On
 /// PS5 the police radio emitter (Xbox `0xb99f80`; owned by a ped or a
 /// vehicle, and heard by the player on foot or in the vehicle) makes its
@@ -65,7 +64,7 @@ const NOP6: [u8; 6] = [0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00];
 /// speaker is there and the option is on; the Xbox build makes the same
 /// sound with the default route. Where the Xbox stores that sound's mix group
 /// in its start parameters (`mov word [r12+0x382], ax`, the `ScannerFE` id),
-/// a stub of ours does the same and, while the pad speaker plays and the
+/// a stub of ours does the same and, while a DualSense is connected and the
 /// option is on, also puts 6 in their route byte (`+0x394`), as the PS5 does.
 /// Route 6 then goes to the `Pad` group, as the phone does. The positional
 /// sound (`ScannerPos`) stays in the world, as on PS5.
@@ -103,10 +102,10 @@ pub(super) static ROUTED: AtomicU32 = AtomicU32::new(0);
 /// The u32 in our page the route rewrite's stub loads (0: not hooked).
 static ROUTE_SLOT: AtomicUsize = AtomicUsize::new(0);
 /// Whether the police radio is asked for, and the u32 in our page the radio
-/// stub tests: 1 while it is and the pad speaker plays, else 0.
+/// stub tests: 1 while selected and reserved, else 0.
 static RADIO: AtomicBool = AtomicBool::new(true);
 static RADIO_SLOT: AtomicUsize = AtomicUsize::new(0);
-/// Bumped whenever [`radio_on`] changes; each emitter restarts its radio
+/// Bumped whenever the scanner destination changes; each emitter restarts its radio
 /// sound once per value (`RADIO_SEEN`: emitter -> the value it saw).
 static RADIO_GEN: AtomicU32 = AtomicU32::new(0);
 static RADIO_WAS_ON: AtomicBool = AtomicBool::new(false);
@@ -214,32 +213,40 @@ unsafe fn make_pad_group(base: usize, manager: usize) {
     }
 }
 
-/// The route the voice path keeps for route 6: 6 while the pad speaker
-/// plays, else 2, the Xbox build's own rewrite.
-fn route_six() -> u32 {
-    if speaker_live() { 6 } else { 2 }
+/// One snapshot for the voice rewrite and the optional frontend scanner.
+/// The positional scanner is environmental sound and stays in the world.
+fn destinations(connected: bool, scanner: bool) -> (u32, bool) {
+    (if connected { 6 } else { 2 }, connected && scanner)
 }
 
-/// Puts [`route_six`] where the rewrite's stub reads it. Called whenever
+#[cfg(test)]
+pub(super) fn current_destinations() -> (u32, bool) {
+    destinations(reserved(), RADIO.load(Ordering::Acquire))
+}
+
+/// Publish the destinations to the voice and scanner stubs whenever
 /// what it depends on may have changed.
 pub(super) fn refresh_route_six() {
-    // A transport loss and an audio manager replacement can race.
+    // A controller disconnect and an audio manager replacement can race.
     static ROUTE_CHANGE: Mutex<()> = Mutex::new(());
     let _guard = ROUTE_CHANGE.lock().unwrap_or_else(|e| e.into_inner());
+    let (route, on) = destinations(reserved(), RADIO.load(Ordering::Acquire));
     let slot = ROUTE_SLOT.load(Ordering::Acquire);
     if slot != 0 {
         // SAFETY: an aligned u32 in our own page, alive for the process; the
         // title's mixer only reads it.
-        unsafe { (*(slot as *const AtomicU32)).store(route_six(), Ordering::Relaxed) };
+        let before = unsafe { (*(slot as *const AtomicU32)).swap(route, Ordering::AcqRel) };
+        if before != route {
+            tracing::info!(route, scanner = on, "VI: controller mix destination changed");
+        }
     }
     let slot = RADIO_SLOT.load(Ordering::Acquire);
     if slot != 0 {
         // SAFETY: as above.
-        unsafe { (*(slot as *const AtomicU32)).store(u32::from(radio_on()), Ordering::Relaxed) };
+        unsafe { (*(slot as *const AtomicU32)).store(u32::from(on), Ordering::Relaxed) };
     }
-    let on = radio_on();
     if RADIO_WAS_ON.swap(on, Ordering::Relaxed) != on {
-        RADIO_GEN.fetch_add(1, Ordering::Relaxed);
+        RADIO_GEN.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -264,7 +271,7 @@ fn radio_needs_restart(seen: &mut Vec<(usize, u32)>, emitter: usize, generation:
 /// The emitter's update, ours: restarts its radio sound if the option (or
 /// the speaker) changed since it last ran, then runs the title's.
 extern "system" fn radio_update(emitter: usize, a: usize, b: usize, c: usize) -> usize {
-    let generation = RADIO_GEN.load(Ordering::Relaxed);
+    let generation = RADIO_GEN.load(Ordering::Acquire);
     let restart = emitter != 0
         && radio_needs_restart(
             &mut RADIO_SEEN.lock().unwrap_or_else(|e| e.into_inner()),
@@ -295,11 +302,6 @@ extern "system" fn radio_update(emitter: usize, a: usize, b: usize, c: usize) ->
     original(emitter, a, b, c)
 }
 
-/// Whether the police radio's sound is made on route 6 now.
-fn radio_on() -> bool {
-    RADIO.load(Ordering::Relaxed) && speaker_live()
-}
-
 /// The radio stub, at `at`: the store it replaces, then the route store if
 /// the u32 at `flag` is set, then a jump to `back`.
 fn radio_stub(at: usize, flag: usize, back: usize) -> Option<[u8; 44]> {
@@ -321,11 +323,11 @@ fn radio_stub(at: usize, flag: usize, back: usize) -> Option<[u8; 44]> {
 }
 
 /// Route 6 of the title's route switch, in place of its `return 0`: the
-/// `Pad` group while the controller plays it, else 0 as before. Reached by
+/// `Pad` group while reserved, else 0 as before. Reached by
 /// the switch's `jmp` with the caller's return address on the stack, so it
 /// returns to the caller as the switch would.
 extern "system" fn speaker_route(_engine: usize, _route: u32, _flag: u32) -> i32 {
-    if speaker_live() {
+    if reserved() {
         ROUTED.fetch_add(1, Ordering::Relaxed);
         PAD_ID.load(Ordering::Relaxed) as i32
     } else {
@@ -544,6 +546,14 @@ pub(super) unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_connected_dualsense_reserves_controller_effects() {
+        assert_eq!(destinations(true, true), (6, true));
+        assert_eq!(destinations(true, false), (6, false));
+        assert_eq!(destinations(false, true), (2, false));
+        assert_eq!(destinations(false, false), (2, false));
+    }
+
     #[test]
     fn route_table_entries_are_the_build_s() {
         // Route 6's entry is the fifth (the table starts at route 2), route

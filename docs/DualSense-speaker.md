@@ -8,11 +8,11 @@ In Current VI, open **Controls → Mouse & Controller → Controller**. Save cha
 | Speaker volume | `VI_DS_SPEAKER_GAIN_DB` | −6 dB, adjustable from −30 to 0 dB |
 | Police scanner on speaker | `VI_DS_SPEAKER_RADIO` | On (1) |
 
-The engine checks the Series 1.0.2.1 mixer at runtime. It redirects sounds assigned to the controller, such as phone effects, only after the output is ready. Turning off police scanner routing keeps the scanner in the normal mix. The title files on disk stay unchanged.
+The engine checks the Series 1.0.2.1 mixer at runtime. It redirects sounds assigned to the controller, such as phone effects, as soon as the game detects a connected DualSense. Turning off police scanner routing keeps the scanner in the normal mix. The title files on disk stay unchanged.
 
 - Pair the controller in Windows for Bluetooth. VI uses the controller's HID connection and encodes its audio on a separate thread. No Bluetooth playback device in Windows is required.
 - With USB, use a data cable and enable the controller's four-channel playback endpoint. The speaker and haptic actuators use separate channel pairs. Their volume controls are independent.
-- Disconnecting the pad, connecting a headset to its jack or losing the audio connection restores normal game routing. If another application owns the controller and blocks output, close it and reconnect the pad. To disable the feature, turn off **DualSense speaker** and restart.
+- While a DualSense is connected, controller effects stay out of Windows playback. Muting the pad speaker, inserting a headset or losing the audio link silences those effects until the speaker becomes available. Disconnecting the last DualSense restores them to the normal mix. The frontend police scanner follows this rule when selected. Environmental sounds remain on the main output.
 
 ## Verification
 
@@ -23,7 +23,7 @@ cargo test --locked -p larp-hle --lib speaker_lifecycle_without_device -- --igno
 cargo test --locked -p larp-hle --lib bluetooth_speaker_hardware_check -- --ignored --nocapture --test-threads=1
 ~~~
 
-In game, open the phone and move between icons. The log shows `controller speaker route changed` when the route changes. A `DualSense Bluetooth game audio sent` record indicates a successful write with a nonzero source signal. Its packet counter includes the initial probe and trailing silence. Confirm audible output separately.
+In game, open the phone and move between icons. The log shows `controller mix destination changed` when the route changes. A `DualSense Bluetooth game audio sent` record indicates a successful write with a nonzero source signal. Its packet counter includes the initial probe and trailing silence. Confirm audible output separately.
 
 ## Implementation references
 

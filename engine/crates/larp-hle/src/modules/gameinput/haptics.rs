@@ -221,8 +221,35 @@ fn interleave(
     }
 }
 
-// An HID connection owns the speaker until it disconnects or fails. The
-// existence of an audio endpoint alone is insufficient to divert any voice.
+// Reserve the Pad group for as long as a live HID DualSense exists, including
+// the interval before the first audio handshake. A paired but sleeping pad,
+// a DualShock 4 or an orphaned Windows audio endpoint must never reserve it.
+static DUALSENSES: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) struct DualSenseConnection(());
+impl DualSenseConnection {
+    pub(super) fn acquire() -> Self {
+        if DUALSENSES.fetch_add(1, Ordering::AcqRel) == 0 {
+            refresh_route_six();
+        }
+        Self(())
+    }
+}
+impl Drop for DualSenseConnection {
+    fn drop(&mut self) {
+        if DUALSENSES.fetch_sub(1, Ordering::AcqRel) == 1 {
+            refresh_route_six();
+            clear_speaker();
+        }
+    }
+}
+
+fn reserved() -> bool {
+    DUALSENSES.load(Ordering::Acquire) != 0 && PAD_GROUP.load(Ordering::Acquire) != 0
+}
+
+// Transport readiness only determines whether we deliver or discard Pad PCM.
+// It never redirects that PCM to the system speakers.
 pub(super) const USB: usize = 1;
 pub(super) const BLUETOOTH: usize = 2;
 static SPEAKER: AtomicBool = AtomicBool::new(false);
@@ -249,7 +276,7 @@ pub(super) fn can_select(transport: usize) -> bool {
     SPEAKER.load(Ordering::Acquire)
         && ACTIVE.load(Ordering::Acquire)
         && !STOPPING.load(Ordering::Acquire)
-        && PAD_GROUP.load(Ordering::Acquire) != 0
+        && reserved()
         && (transport == BLUETOOTH || (transport == USB && USB_READY.load(Ordering::Acquire)))
 }
 
@@ -271,11 +298,11 @@ pub(super) fn publish_transport(transport: usize) -> bool {
         return true;
     }
     clear_speaker();
-    refresh_route_six();
     tracing::info!(
         output = match transport {
             USB => "DualSense USB",
             BLUETOOTH => "DualSense Bluetooth",
+            _ if reserved() => "DualSense muted",
             _ => "main",
         },
         frames = SPEAKER_FRAMES.swap(0, Ordering::Relaxed),
@@ -316,9 +343,8 @@ impl Drop for UsbReady {
             .compare_exchange(USB, 0, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
-            refresh_route_six();
             clear_speaker();
-            tracing::info!("VI: USB stream lost, returning controller audio to main");
+            tracing::info!("VI: USB stream lost, waiting for the DualSense audio endpoint");
         }
     }
 }
@@ -623,15 +649,11 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
         MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualProtect,
     };
     let setting = parse_haptics_setting(std::env::var("LARP_DS_HAPTICS").ok().as_deref());
+    let detect = super::playstation::mode() != super::playstation::Mode::Off;
     let speaker = parse_haptics_setting(std::env::var("LARP_DS_SPEAKER").ok().as_deref())
-        != HapticsSetting::Off
-        && super::playstation::mode() != super::playstation::Mode::Off;
+        != HapticsSetting::Off;
     LIVE_DISABLED.store(setting == HapticsSetting::Off, Ordering::Release);
-    if !speaker
-        && (setting == HapticsSetting::Off
-            || (setting == HapticsSetting::Auto
-                && super::playstation::mode() == super::playstation::Mode::Off))
-    {
+    if !detect && setting != HapticsSetting::ForceOn {
         return;
     }
     SPK_GAIN.store(
@@ -705,17 +727,25 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
         std::ptr::copy_nonoverlapping(patch.as_ptr(), at as *mut u8, patch.len());
         VirtualProtect(at as *const _, patch.len(), old, &mut old);
     }
-    if speaker {
+    if detect {
+        // Install routing even with a muted speaker. The dedicated group has
+        // no output or sends, so unconsumed frames never reach the main mix.
         // SAFETY: only the verified build, before any title thread runs.
         if unsafe { pad_route::hook_pad_speaker(base, size) } {
-            SPEAKER.store(true, Ordering::Release);
-            tracing::info!("VI: controller speaker route available, waiting for a ready DualSense");
+            SPEAKER.store(speaker, Ordering::Release);
+            // Start the existing HID watcher before title audio setup, including
+            // when SDL already supplies input and the input fallback never runs.
+            super::playstation::pads_into(&mut Vec::new());
+            tracing::info!(speaker, "VI: exclusive DualSense speaker routing enabled");
         } else {
             tracing::warn!("VI: unsupported speaker routing, game audio stays on the main output");
         }
     }
     HOOKED.store(true, Ordering::Release);
-    if setting == HapticsSetting::ForceOn || super::playstation::present() {
+    if setting == HapticsSetting::ForceOn
+        || ((setting != HapticsSetting::Off || SPEAKER.load(Ordering::Acquire))
+            && (DUALSENSES.load(Ordering::Acquire) != 0 || super::playstation::present()))
+    {
         start_player();
     } else {
         tracing::info!(
@@ -1285,9 +1315,18 @@ fn speaker_lifecycle_without_device() {
     usb[0] = 1;
     let mut wired = Speaker::new(false, 48);
     let ready = UsbReady::start();
-    // Both user opt-out and a failed HID write must preserve main sound.
+    // With no pad, Windows gets the original route. Both a mute and a
+    // failed HID write must leave a connected controller's mix isolated.
+    let route = pad_route::current_destinations;
+    assert_eq!(route(), (2, false));
+    let first = DualSenseConnection::acquire();
+    assert_eq!(route(), (6, true));
+    let second = DualSenseConnection::acquire();
+    drop(first);
+    assert_eq!(route(), (6, true));
     wired.service(&usb, |_| panic!("speaker disabled"));
     assert!(!speaker_live());
+    assert_eq!(route(), (6, true));
     SPEAKER.store(true, Ordering::Release);
     {
         let mut extra = Speaker::new(false, 48);
@@ -1308,17 +1347,22 @@ fn speaker_lifecycle_without_device() {
     });
     assert!(!speaker_live());
     assert_eq!(lock_speaker().as_ref().unwrap().len, 0);
+    assert_eq!(route(), (6, true));
     usb[54] = 0;
     wired.service(&usb, |_| true);
     assert!(playing(USB));
     drop(ready);
     assert!(!speaker_live());
+    assert_eq!(route(), (6, true));
     wired.service(&usb, |_| true);
     let _ready = UsbReady::start();
     wired.service(&usb, |_| true);
     assert!(playing(USB));
     drop(wired);
     assert!(!speaker_live());
+    drop(second);
+    assert_eq!(route(), (2, false));
+    let wireless = DualSenseConnection::acquire();
 
     let mut bt = [0u8; 78];
     bt[0] = 0x31;
@@ -1326,6 +1370,7 @@ fn speaker_lifecycle_without_device() {
         let mut failed = Speaker::new(true, 547);
         failed.service(&bt, |_| false);
         assert!(!speaker_live());
+        assert_eq!(route(), (6, true));
     }
     let mut radio = Speaker::new(true, 547);
     let mut ids = Vec::new();
@@ -1352,6 +1397,9 @@ fn speaker_lifecycle_without_device() {
     }
     assert!(!speaker_live());
     drop(radio);
+    assert_eq!(route(), (6, true));
+    drop(wireless);
+    assert_eq!(route(), (2, false));
     SPEAKER.store(false, Ordering::Release);
     PAD_GROUP.store(0, Ordering::Release);
     reset_for_test();

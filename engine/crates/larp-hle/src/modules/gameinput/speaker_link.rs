@@ -1,6 +1,6 @@
 //! Single owner for the DualSense speaker. The HID reader is the only writer.
 //! Opus runs off the input, audio mixer and rendering threads. One queued packet
-//! bounds latency when the adapter is busy. A failed write relinquishes route 6.
+//! bounds latency when the adapter is busy. A failed write only pauses playback.
 use super::{haptics as mix, playstation::crc32, speaker_bt as bt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -215,7 +215,7 @@ impl Speaker {
             if !self.start(&mut write) {
                 tracing::warn!(
                     bluetooth = self.wireless,
-                    "VI: DualSense speaker handshake failed, keeping game audio on main"
+                    "VI: DualSense speaker handshake failed, controller effects remain muted"
                 );
                 self.close(write);
                 self.retry = Instant::now() + Duration::from_secs(3);
@@ -259,7 +259,7 @@ impl Speaker {
             }
             Err(mpsc::TryRecvError::Empty) => (),
             _ => {
-                tracing::warn!("VI: Bluetooth audio unavailable, restoring main sound");
+                tracing::warn!("VI: Bluetooth audio unavailable, controller effects remain muted");
                 self.close(write);
                 self.retry = Instant::now() + Duration::from_secs(3);
             }

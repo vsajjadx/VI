@@ -1635,6 +1635,10 @@ mod host {
                 unsafe { CloseHandle(handle) };
                 continue;
             };
+            // Only a responding, non-duplicate DualSense reserves controller audio.
+            // Move the guard into the reader so failed spawns also release it.
+            let exclusive = (pad == Sony::DualSense)
+                .then(super::super::haptics::DualSenseConnection::acquire);
             tracing::info!(path = %lower, pad = name, bluetooth, "PlayStation pad connected");
             let was_connected = CONNECTED_NOW.swap(true, Ordering::AcqRel);
             sync_active_hooks();
@@ -1646,7 +1650,10 @@ mod host {
             }
             if let Err(error) = std::thread::Builder::new()
                 .name("PlayStation pad reader".into())
-                .spawn(move || read(raw as HANDLE, id, link, reports))
+                .spawn(move || {
+                    let _connection = exclusive;
+                    read(raw as HANDLE, id, link, reports)
+                })
             {
                 on_pad_disconnected(id);
                 // SAFETY: just opened, and no reader has it.
