@@ -547,6 +547,26 @@ fn submit_cut(this: This, lists: &[This]) {
     let Some(host) = crate::host::host() else {
         return;
     };
+    if crate::submitahead::on() {
+        if can_submit_ahead(
+            translating(),
+            SKIPPED_BOUNDARY.load(Ordering::Acquire),
+            INCOMPLETE_DISPLAY.load(Ordering::Acquire),
+        ) {
+            let began = std::time::Instant::now();
+            let ahead = Ahead::take(this, lists);
+            crate::dlssfg::submitted(lists);
+            // A wait must be visible to a later producer before we return.
+            // A producer can release an older wait on another queue. Publish
+            // that dependency to the host before the caller can poll it.
+            // No GPU completion is required here.
+            let publish = must_publish(!ahead.tail.is_empty(), WAITING_LEN.load(Ordering::Acquire));
+            crate::submitahead::push_lists(ahead, began, publish);
+            return;
+        }
+        // Do not interleave detached work with an interrupted frame.
+        crate::submitahead::drain(crate::submitahead::Drain::Other);
+    }
     let held = lock(&queue(this).held);
     let first = if held.is_empty() {
         lists
@@ -628,6 +648,145 @@ fn submit_cut(this: This, lists: &[This]) {
     // What ran may be what another queue waits for, and what was just
     // given to the queue may be free to run already.
     release_held(false, Releaser::Queue);
+}
+
+// VI adaptation of VODKA 0.7.0 ad61e45734ef, LarpCity #5706, GPL-3.0-or-later.
+// Own a distinct reference, independent of the queue pin used by defer().
+// A helper retiring that pin must not destroy an offloaded queue.
+struct AheadQueue(usize);
+
+impl AheadQueue {
+    fn retain(this: This) -> Self {
+        debug_assert!(!this.is_null());
+        object::add_ref(this);
+        Self(this as usize)
+    }
+
+    fn as_this(&self) -> This {
+        self.0 as This
+    }
+}
+
+impl Drop for AheadQueue {
+    fn drop(&mut self) {
+        // Never drop this pin under WAITING, RELEASING, held, or the FIFO lock.
+        release(self.as_this());
+    }
+}
+
+fn must_publish(has_memory_wait: bool, waiting_queues: usize) -> bool {
+    has_memory_wait || waiting_queues != 0
+}
+
+fn can_submit_ahead(parked: bool, skipped: bool, incomplete: bool) -> bool {
+    !parked && !skipped && !incomplete
+}
+
+/// `LARP_SUBMIT_AHEAD` (`crate::submitahead`): detached title submission sent on the layer thread.
+/// Ported from LarpCity PR #5706 (GPL-3.0-or-later), adapted to VODKA's
+/// queue (`VecDeque<Held>` with the `WAITING_LEN` mirror).
+pub(crate) struct Ahead {
+    queue: AheadQueue,
+    to: usize,
+    head: Vec<(Vec<crate::list::Detached>, Vec<usize>)>,
+    tail: crate::list::Parts,
+    lists: usize,
+}
+
+// SAFETY: detach transfers exclusive ownership of the list, upload and draw
+// state, as for Held::Run. AheadQueue owns a live reference through run().
+unsafe impl Send for Ahead {}
+
+impl Ahead {
+    fn take(this: This, lists: &[This]) -> Ahead {
+        let cut = lists.iter().position(|&l| crate::list::cut_list(l)).unwrap_or(lists.len());
+        let head = if cut > 0 { vec![crate::list::detach(&lists[..cut])] } else { Vec::new() };
+        let tail = if cut < lists.len() { crate::list::detach_parts(&lists[cut..]) } else { Vec::new() };
+        Ahead {
+            queue: AheadQueue::retain(this),
+            to: crate::queues::for_kind(queue(this).kind),
+            head,
+            tail,
+            lists: lists.len(),
+        }
+    }
+
+    pub(crate) fn lists(&self) -> usize {
+        self.lists
+    }
+
+    pub(crate) fn run(self) {
+        let this = self.queue.as_this();
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        let (now, behind) = if lock(&queue(this).held).is_empty() {
+            (self.head, Vec::new())
+        } else {
+            (Vec::new(), self.head)
+        };
+        for (taken, order) in now {
+            host.execute_late(taken, order, self.to, [0; 2]);
+        }
+        let mut pushed = false;
+        {
+            let mut held = lock(&queue(this).held);
+            for (taken, order) in behind {
+                held.push_back(Held::Run(taken, order, [0; 2]));
+                pushed = true;
+            }
+            for (waits, taken, order) in self.tail {
+                held.extend(waits.into_iter().map(Held::Value));
+                held.push_back(Held::Run(taken, order, [0; 2]));
+                pushed = true;
+            }
+        }
+        if pushed {
+            mark_waiting(this);
+        }
+        release_held(false, Releaser::Queue);
+    }
+}
+
+/// Keep the fast path in `release_held` in sync with every source of waits,
+/// including a queue waiting on its first fence (vodka-rdna 66a9a94).
+fn mark_waiting(this: This) {
+    let mut waiting = lock(&WAITING);
+    if !waiting.contains(&(this as usize)) {
+        waiting.push(this as usize);
+        WAITING_LEN.store(waiting.len(), Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod ahead_tests {
+    use super::*;
+
+    #[test]
+    fn publish_both_sides_of_a_queue_dependency() {
+        assert!(!must_publish(false, 0));
+        assert!(must_publish(true, 0));
+        assert!(must_publish(false, 1));
+        assert!(must_publish(true, 2));
+    }
+
+    #[test]
+    fn inline_for_pending_translation_or_skipped_display() {
+        for mask in 0u8..8 {
+            assert_eq!(can_submit_ahead(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0), mask == 0);
+        }
+    }
+
+    #[test]
+    fn detached_submission_keeps_its_queue_after_title_release() {
+        let desc = QueueDesc { kind: 0, priority: 0, flags: 0, nodes: 0 };
+        let mut q: This = std::ptr::null();
+        assert_eq!(create(std::ptr::null(), &raw const desc, &QUEUE_IIDS[0], &mut q), S_OK);
+        let pin = AheadQueue::retain(q);
+        assert_eq!(release(q), 1);
+        assert_eq!(queue(pin.as_this()).kind, 0);
+        drop(pin);
+    }
 }
 
 /// Adds `what()` to what the queue holds, if it holds anything (it waits
@@ -1044,6 +1203,7 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
 /// neither.
 extern "system" fn release(this: This) -> u32 {
     let left = object::release_boxed_held::<Queue, _>(this, || {
+        crate::submitahead::drain(crate::submitahead::Drain::Release);
         let one = releasing(Releaser::Queue);
         let mut waiting = lock(&WAITING);
         waiting.retain(|&q| q != this as usize);
@@ -1073,7 +1233,12 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         let lists = if crate::list::thin_on() {
             made = match crate::list::thin_submitted(lists, !this.is_null()) {
                 Ok(made) => made,
-                Err(batch) => return defer(this, batch),
+                Err(batch) => {
+                    // The marker is inserted on the calling thread. All preceding
+                    // work must reach its queue before this Held::Translating.
+                    crate::submitahead::drain(crate::submitahead::Drain::Other);
+                    return defer(this, batch);
+                }
             };
             &made[..]
         } else {
@@ -1091,6 +1256,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             submit_cut(this, lists);
             return;
         }
+        crate::submitahead::drain(crate::submitahead::Drain::Other);
         let kept = hold(this, || {
             let (taken, order) = crate::list::detach(lists);
             Held::Run(taken, order, [0; 2])
@@ -1172,6 +1338,21 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Signal);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
     crate::framewaits::signalled(fence as usize, value);
+    if !this.is_null() && crate::submitahead::busy() {
+        let queue = AheadQueue::retain(this);
+        let fence = crate::fence::FenceRef::retain(fence);
+        crate::submitahead::push_call(move || {
+            let _ = signal_now(queue.as_this(), fence.as_this(), value);
+        });
+        return S_OK;
+    }
+    if this.is_null() {
+        crate::submitahead::drain(crate::submitahead::Drain::Other);
+    }
+    signal_now(this, fence, value)
+}
+
+fn signal_now(this: This, fence: This, value: u64) -> HRESULT {
     // A queue that waits signals after what it holds.
     if hold(this, || Held::Signal(crate::fence::FenceRef::retain(fence), value)) {
         return S_OK;
@@ -1197,6 +1378,18 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Wait);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
+    if !this.is_null() && crate::submitahead::busy() {
+        let queue = AheadQueue::retain(this);
+        let fence = crate::fence::FenceRef::retain(fence);
+        crate::submitahead::push_call(move || {
+            let _ = wait_now(queue.as_this(), fence.as_this(), value);
+        });
+        return S_OK;
+    }
+    wait_now(this, fence, value)
+}
+
+fn wait_now(this: This, fence: This, value: u64) -> HRESULT {
     if !this.is_null() {
         let now = crate::fence::value(fence);
         // Whether the title uses this at all (the first calls).
@@ -1368,6 +1561,9 @@ extern "system" fn present(
 ) -> HRESULT {
     larp_tracy::title_thread_name("title: presents");
     let mut timing = crate::stall::PresentTiming::queue_entered();
+    // Resolve every earlier Signal, Wait and host submission before the
+    // original skipped-frame, FG and display logic observes this frame.
+    crate::submitahead::drain(crate::submitahead::Drain::Present);
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
     #[cfg(feature = "diagnostics")]

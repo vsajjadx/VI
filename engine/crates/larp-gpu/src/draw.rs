@@ -2691,6 +2691,20 @@ fn set(roots: &mut Vec<Root>, slot: u32, root: Root) {
     roots[slot] = root;
 }
 
+// Binding comparison adapted from VODKA 0.7.0 (ad61e45734ef).
+// An unresolved handle compacts target_views. Do not treat a later complete
+// but shorter binding as unchanged just because its surviving views match.
+fn same_target_views<T: PartialEq>(
+    previous_handles: usize,
+    views: &[T],
+    handles: &[u64],
+    mut resolve: impl FnMut(u64) -> Option<T>,
+) -> bool {
+    previous_handles == views.len()
+        && handles.len() == views.len()
+        && handles.iter().zip(views).all(|(&handle, view)| resolve(handle).as_ref() == Some(view))
+}
+
 impl State {
     pub(crate) fn reset(&mut self, pipeline: This) {
         self.clear();
@@ -3194,25 +3208,11 @@ impl State {
             return;
         }
         let next_depth = crate::descriptor::dsv_record(depth);
-        let mut same = self.targets_set
+        let same = self.targets_set
             && next_depth == self.depth_view
             && self.targets.len() == self.target_views.len()
-            && (self.depth_view.is_none() || self.depth != 0);
-        if same {
-            let mut idx = 0usize;
-            for &h in handles {
-                match crate::descriptor::rtv_record(h) {
-                    Some(record) if self.target_views.get(idx) == Some(&record) => idx += 1,
-                    _ => {
-                        same = false;
-                        break;
-                    }
-                }
-            }
-            if idx != self.target_views.len() {
-                same = false;
-            }
-        }
+            && (self.depth_view.is_none() || self.depth != 0)
+            && same_target_views(self.target_handles.len(), &self.target_views, handles, crate::descriptor::rtv_record);
         self.target_handles.clear();
         self.target_handles.extend_from_slice(handles);
         self.depth_handle = depth;
@@ -6596,8 +6596,7 @@ impl State {
                 built.words.resize(count.max(1) as usize, host.title_null());
                 built.at.clear();
                 built.at.resize(built.words.len(), 0);
-                built.records.clear();
-                built.records.resize(built.entries.len(), [0; 4]);
+                built.prepare_snapshots(layout);
             }
             // What lasted until a count that moved is owed again by a
             // carried entry, as by a standing list's below.
@@ -6667,11 +6666,7 @@ impl State {
                     }
                     None => self.list_entry(list, title, host, heap_key, staged_here, handle(k), entry_kind(e), reads.has(k), kept, Some(decoded))?,
                 };
-                changed |= entry.word != built.words[k as usize];
-                built.words[k as usize] = entry.word;
-                built.at[k as usize] = i as u16 + 1;
-                built.records[i] = record;
-                built.entries[i] = walked(e, &entry);
+                changed |= built.write_entry(i, layout, record, &entry);
             }
             built.owe();
             if changed {
@@ -8319,6 +8314,32 @@ fn walked(entry: u32, found: &Entry) -> u32 {
 }
 
 impl Built {
+    // Snapshot storage and entry updates adapted from VODKA 0.7.0 (ad61e45734ef).
+    // Only a transient layout can carry entries. Still decode the live
+    // descriptor for both paths, but never retain persistent snapshots.
+    fn prepare_snapshots(&mut self, layout: u64) {
+        self.records.clear();
+        if layout != 0 {
+            self.records.resize(self.entries.len(), [0; 4]);
+        }
+    }
+
+    /// Save the binding and its pending work even when the word is unchanged.
+    /// Only a changed word requires a new copy of the list.
+    #[inline]
+    fn write_entry(&mut self, i: usize, layout: u64, record: [u64; 4], entry: &Entry) -> bool {
+        let e = self.entries[i];
+        let k = (e & crate::tablefill::INDEX) as usize;
+        let changed = entry.word != self.words[k];
+        self.words[k] = entry.word;
+        self.at[k] = i as u16 + 1;
+        if layout != 0 {
+            self.records[i] = record;
+        }
+        self.entries[i] = walked(e, entry);
+        changed
+    }
+
     /// Sets `owed`, `lasts_mask`, and `owing` by the entries that are [`OWED`].
     fn owe(&mut self) {
         self.owing.clear();
@@ -8803,6 +8824,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn complete_binding_after_a_missing_target_must_rebind() {
+        let resolve = |handle: u64| (handle != 0).then_some(handle);
+        let incomplete = [1, 2, 0, 3, 4, 5, 6];
+        let surviving: Vec<_> = incomplete.into_iter().filter_map(resolve).collect();
+        let complete = [1, 2, 3, 4, 5, 6];
+        assert!(!same_target_views(incomplete.len(), &surviving, &complete, resolve));
+        assert!(same_target_views(complete.len(), &surviving, &complete, resolve));
+        assert!(!same_target_views(complete.len(), &surviving, &[1, 2, 0, 4, 5, 6], resolve));
+        assert!(!same_target_views(complete.len(), &surviving, &[1, 2, 4, 3, 5, 6], resolve));
+    }
+
+    #[test]
+    fn matching_views_can_have_different_handles_but_not_different_counts() {
+        let resolve = |handle: u64| Some(handle & 0xff);
+        assert!(same_target_views(2, &[1, 2], &[0x101, 0x202], resolve));
+        assert!(!same_target_views(2, &[1, 2], &[0x101], resolve));
+        assert!(!same_target_views(2, &[1, 2], &[0x101, 0x202, 3], resolve));
+        assert!(same_target_views(0, &[], &[], resolve));
+        assert!(!same_target_views(1, &[], &[], resolve));
+    }
+
+    #[test]
     fn forgetting_a_heap_drops_only_that_heaps_picks() {
         let (gone, kept) = (usize::MAX - 1, usize::MAX - 2);
         {
@@ -9028,7 +9071,8 @@ mod picks_tests {
 #[cfg(test)]
 mod lasts_tests {
     use super::{
-        BUILT_KEEP_BYTES, BUILT_POOL_BUDGET_BYTES, BUILT_POOL_MOST, Built, BuiltPool, Counts, LASTS_SHIFT, Lasts, OWED,
+        BUILT_KEEP_BYTES, BUILT_POOL_BUDGET_BYTES, BUILT_POOL_MOST, Built, BuiltPool, Counts, Entry, LASTS_SHIFT,
+        Lasts, OWED, Own,
     };
 
     #[test]
@@ -9054,6 +9098,56 @@ mod lasts_tests {
         assert_eq!(built.lasts_mask & base.dirty_mask(tex_only), 0);
         assert_ne!(built.lasts_mask & base.dirty_mask(buf_changed), 0);
         assert_eq!(Lasts::of((Lasts::Textures as u32) << LASTS_SHIFT), Lasts::Textures);
+    }
+
+    #[test]
+    fn descriptor_rebuild_updates_the_binding_and_owed_work_with_or_without_snapshots() {
+        // Entry zero names slot 65, in the second word of the owed mask.
+        let mut built = Built::default();
+        built.entries.push(65);
+        built.words.resize(66, 0);
+        built.at.resize(66, 0);
+        built.prepare_snapshots(0);
+        let pending = Entry { word: 17, owed: true, lasts: Lasts::Textures, own: Own::None };
+        assert!(built.write_entry(0, 0, [1; 4], &pending));
+        built.owe();
+        assert_eq!((built.words[65], built.at[65]), (17, 1));
+        assert!(built.owes(65) && !built.owes(0));
+        assert_eq!(built.records.capacity(), 0);
+
+        // A transient fill can resolve to the same slot with different work.
+        built.prepare_snapshots(1);
+        let ready = Entry { word: 17, owed: false, lasts: Lasts::List, own: Own::Place };
+        assert!(!built.write_entry(0, 1, [2; 4], &ready));
+        built.owe();
+        assert!(!built.owes(65));
+        assert_eq!(Lasts::of(built.entries[0]), Lasts::List);
+        assert_eq!(built.records[0], [2; 4]);
+        assert!(Own::of(built.entries[0]) == Own::Place);
+
+        built.prepare_snapshots(0);
+        let replacement = Entry { word: 19, ..pending };
+        assert!(built.write_entry(0, 0, [3; 4], &replacement));
+        built.owe();
+        assert_eq!(built.words[65], 19);
+        assert!(built.owes(65));
+        assert!(Own::of(built.entries[0]) == Own::None);
+        assert!(built.records.is_empty());
+    }
+
+    #[test]
+    fn only_transient_tables_retain_snapshots() {
+        let mut built = Built::default();
+        built.entries.resize(128, 0);
+        built.prepare_snapshots(0);
+        assert_eq!(built.records.capacity(), 0);
+        built.prepare_snapshots(1);
+        assert_eq!(built.records.len(), 128);
+        built.records[0] = [42; 4];
+        built.prepare_snapshots(0);
+        assert!(built.records.is_empty());
+        built.prepare_snapshots(1);
+        assert_eq!(built.records[0], [0; 4]);
     }
 
     #[test]

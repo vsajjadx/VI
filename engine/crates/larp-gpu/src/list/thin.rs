@@ -396,13 +396,13 @@ impl Pool {
         Some(s)
     }
 
-    /// Keeps `s` if it fits; else it is freed.
-    fn keep(&mut self, mut s: Vec<u64>) {
+    /// Move a stream into the pool only if it fits.
+    fn keep(&mut self, s: &mut Vec<u64>) {
         let bytes = s.capacity() * 8;
         if self.streams.len() < 1024 && s.capacity() <= 16 * CHUNK && self.bytes + bytes <= POOL_BYTES {
             s.clear();
             self.bytes += bytes;
-            self.streams.push(s);
+            self.streams.push(std::mem::take(s));
         }
     }
 }
@@ -450,25 +450,31 @@ fn take_word_buf() -> Vec<u64> {
     first
 }
 
+// VODKA 0.7.0 (ad61e45734ef, GPL-3.0-or-later). Reuse the input
+// allocation for any spill. Drop rejected buffers outside the pool lock.
 fn give_back(streams: Vec<Vec<u64>>) {
+    give_back_to(streams, &WORDS);
+}
+
+fn give_back_to(streams: Vec<Vec<u64>>, pool: &Mutex<Pool>) {
     if streams.is_empty() {
         return;
     }
-    let mut spill = Vec::new();
+    let mut streams = streams.into_iter();
     let kept_local = TLS_WORDS.try_with(|c| {
         let mut local = c.borrow_mut();
-        for mut s in streams {
-            if s.capacity() <= 16 * CHUNK && local.len() < TLS_WORDS_MAX {
+        while local.len() < TLS_WORDS_MAX {
+            let Some(mut s) = streams.next() else { break };
+            if s.capacity() <= 16 * CHUNK {
                 s.clear();
                 local.push(s);
-            } else {
-                spill.push(s);
             }
         }
     });
-    if kept_local.is_err() || !spill.is_empty() {
-        let mut words = held(&WORDS);
-        for s in spill {
+    if kept_local.is_ok() && streams.len() != 0 {
+        let mut words = held(pool);
+        // Leave rejected buffers in the iterator to be freed after unlocking.
+        for s in streams.as_mut_slice() {
             words.keep(s);
         }
     }
@@ -539,8 +545,23 @@ struct Inner {
     scheduled: bool,
     /// The list of ours (0: none yet).
     back: usize,
+    /// External calls must see partial progress. The count is protected by inner.
+    progress_waiters: usize,
     /// That list was closed by the stream.
     closed: bool,
+}
+
+// Adapted from VODKA 0.7.0 ad61e45734ef. An ordinary submission is
+// interested in CLOSE only. VI also rechecks siblings if any may need
+// to park on a missing pipeline, preserving its original early exit.
+fn close_only_wait(owns_batch: bool, pending: usize) -> bool {
+    !owns_batch || pending <= 1
+}
+
+impl Inner {
+    fn needs_wake(&self, closed: bool, waiters: &std::sync::atomic::AtomicU32) -> bool {
+        self.progress_waiters != 0 || (closed && waiters.load(Acquire) != 0)
+    }
 }
 
 impl Recording {
@@ -616,13 +637,26 @@ impl Recording {
             if finished {
                 return;
             }
-            self.waiters.fetch_add(1, AcqRel);
-            // (Timed: a chunk handed after the check is told too, but a
-            // claim of ours races the thread that takes it.)
-            let res = self.moved.wait_timeout(inner, std::time::Duration::from_millis(2));
-            self.waiters.fetch_sub(1, Release);
-            drop(res);
+            self.wait_for_change(inner, whole, std::time::Duration::from_millis(2));
         }
+    }
+
+    fn wait_for_change(
+        &self,
+        mut inner: std::sync::MutexGuard<'_, Inner>,
+        whole: bool,
+        timeout: std::time::Duration,
+    ) -> bool {
+        if !whole {
+            inner.progress_waiters += 1;
+        }
+        self.waiters.fetch_add(1, AcqRel);
+        let (mut inner, result) = self.moved.wait_timeout(inner, timeout).unwrap_or_else(|e| e.into_inner());
+        self.waiters.fetch_sub(1, Release);
+        if !whole {
+            inner.progress_waiters -= 1;
+        }
+        !result.timed_out()
     }
 
     fn run_guarded(self: &Arc<Self>) {
@@ -643,7 +677,7 @@ impl Recording {
                 if let Some((done_chunk, closed)) = prev.take() {
                     inner.kept.push(done_chunk);
                     self.translated.fetch_add(1, Release);
-                    let wake = self.waiters.load(Acquire) != 0;
+                    let wake = inner.needs_wake(closed, &self.waiters);
                     if closed {
                         inner.closed = true;
                         let kept = std::mem::take(&mut inner.kept);
@@ -1068,10 +1102,11 @@ pub(crate) fn submitted(lists: &[This], can_defer: bool) -> Result<Vec<This>, De
             let target = &pending[0];
             let inner = held(&target.inner);
             if !target.done() && !(owned && target.paused.load(Acquire)) {
-                target.waiters.fetch_add(1, AcqRel);
-                let res = target.moved.wait_timeout(inner, std::time::Duration::from_millis(1));
-                target.waiters.fetch_sub(1, Release);
-                drop(res);
+                target.wait_for_change(
+                    inner,
+                    close_only_wait(owned, pending.len()),
+                    std::time::Duration::from_millis(1),
+                );
             }
         }
     }
@@ -2012,6 +2047,87 @@ const MINE: [(usize, *const ()); 56] = [
 ];
 
 #[cfg(test)]
+mod wake_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_close_wakes_a_single_submitter() {
+        let rec = Recording::new(0);
+        let mut inner = held(&rec.inner);
+        assert!(!inner.needs_wake(true, &rec.waiters));
+        rec.waiters.store(1, Release);
+        assert!(!inner.needs_wake(false, &rec.waiters));
+        assert!(inner.needs_wake(true, &rec.waiters));
+        inner.progress_waiters = 1;
+        assert!(inner.needs_wake(false, &rec.waiters));
+        assert!(inner.needs_wake(true, &rec.waiters));
+        rec.waiters.store(0, Release);
+        inner.progress_waiters = 0;
+    }
+
+    #[test]
+    fn watch_partial_progress_when_a_sibling_can_park() {
+        assert!(!close_only_wait(true, 2));
+        assert!(!close_only_wait(true, 100));
+        assert!(close_only_wait(true, 1));
+        assert!(close_only_wait(false, 2));
+    }
+
+    #[test]
+    fn suspension_always_wakes_a_close_waiter_without_timing_out() {
+        let rec = Recording::new(0);
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let r = &rec;
+            let waiter = scope.spawn(move || {
+                let mut inner = held(&r.inner);
+                tx.send(()).unwrap();
+                while !r.paused.load(Acquire) {
+                    assert!(r.wait_for_change(inner, true, std::time::Duration::from_secs(5)));
+                    inner = held(&r.inner);
+                }
+            });
+            rx.recv().unwrap();
+            let inner = held(&rec.inner);
+            assert_eq!(inner.progress_waiters, 0);
+            assert_eq!(rec.waiters.load(Acquire), 1);
+            // Same lock and unconditional wake as suspend::park.
+            rec.paused.store(true, Release);
+            drop(inner);
+            rec.moved.notify_all();
+            waiter.join().unwrap();
+            assert_eq!(rec.waiters.load(Acquire), 0);
+        });
+    }
+
+    #[test]
+    fn partial_waiter_is_notified_before_close_and_unregisters() {
+        let rec = Recording::new(0);
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let r = &rec;
+            let waiter = scope.spawn(move || {
+                let mut inner = held(&r.inner);
+                tx.send(()).unwrap();
+                while r.translated.load(Acquire) == 0 {
+                    assert!(r.wait_for_change(inner, false, std::time::Duration::from_secs(5)));
+                    inner = held(&r.inner);
+                }
+            });
+            rx.recv().unwrap();
+            let inner = held(&rec.inner);
+            assert!(inner.needs_wake(false, &rec.waiters));
+            rec.translated.store(1, Release);
+            drop(inner);
+            rec.moved.notify_all();
+            waiter.join().unwrap();
+            assert_eq!(rec.waiters.load(Acquire), 0);
+            assert_eq!(held(&rec.inner).progress_waiters, 0);
+        });
+    }
+}
+
+#[cfg(test)]
 mod pool_tests {
     use super::*;
 
@@ -2021,33 +2137,86 @@ mod pool_tests {
         // 1,024 streams grown to the most a stream may be kept at: 48 MiB
         // without the ceiling.
         for _ in 0..1024 {
-            pool.keep(Vec::with_capacity(16 * CHUNK));
+            pool.keep(&mut Vec::with_capacity(16 * CHUNK));
         }
         assert!(pool.bytes <= POOL_BYTES, "{} bytes kept", pool.bytes);
         assert_eq!(pool.bytes, pool.streams.iter().map(|s| s.capacity() * 8).sum::<usize>());
         // Bigger than a stream is kept at: freed.
         let before = pool.streams.len();
         let mut pool2 = Pool::new();
-        pool2.keep(Vec::with_capacity(16 * CHUNK + 1));
+        pool2.keep(&mut Vec::with_capacity(16 * CHUNK + 1));
         assert!(pool2.streams.is_empty() && pool2.bytes == 0);
         // Taking gives the bytes back, and room for another.
-        let s = pool.take().expect("a stream kept");
+        let mut s = pool.take().expect("a stream kept");
         assert!(s.is_empty());
         assert_eq!(pool.streams.len(), before - 1);
         assert_eq!(pool.bytes, pool.streams.iter().map(|s| s.capacity() * 8).sum::<usize>());
-        pool.keep(s);
+        pool.keep(&mut s);
         assert_eq!(pool.streams.len(), before);
         assert!(pool.bytes <= POOL_BYTES);
+    }
+
+    #[test]
+    fn only_accepted_streams_transfer_their_storage() {
+        let mut pool = Pool::new();
+        let mut oversized = vec![7; 16 * CHUNK + 1];
+        pool.keep(&mut oversized);
+        assert_eq!(oversized.len(), 16 * CHUNK + 1);
+
+        let mut reused = vec![9; CHUNK];
+        let storage = reused.as_ptr();
+        pool.keep(&mut reused);
+        assert_eq!(reused.capacity(), 0);
+        let buffer = pool.take().unwrap();
+        assert_eq!(buffer.as_ptr(), storage);
+        assert!(buffer.is_empty());
+        assert_eq!(pool.bytes, 0);
+    }
+
+    #[test]
+    fn streams_fill_local_slots_before_the_shared_pool_and_skip_oversized_buffers() {
+        std::thread::spawn(|| {
+            let mut streams = vec![vec![1; 16 * CHUNK + 1], vec![2; CHUNK]];
+            let first = streams[1].as_ptr();
+            streams.extend((1..TLS_WORDS_MAX).map(|_| vec![3; CHUNK]));
+            let shared = Mutex::new(Pool::new());
+            let a = vec![4; CHUNK];
+            let b = vec![5; 2 * CHUNK];
+            let storage = [a.as_ptr(), b.as_ptr()];
+            let bytes = (a.capacity() + b.capacity()) * 8;
+            streams.extend([a, vec![6; 16 * CHUNK + 1], b]);
+
+            give_back_to(streams, &shared);
+            TLS_WORDS.with_borrow(|local| {
+                assert_eq!(local.len(), TLS_WORDS_MAX);
+                assert_eq!(local[0].as_ptr(), first);
+                assert!(local.iter().all(Vec::is_empty));
+            });
+            let mut pool = shared.into_inner().unwrap();
+            assert_eq!(pool.streams.len(), 2);
+            assert_eq!(pool.bytes, bytes);
+            for ptr in storage.into_iter().rev() {
+                let stream = pool.take().unwrap();
+                assert!(stream.is_empty());
+                assert_eq!(stream.as_ptr(), ptr);
+            }
+            assert_eq!(pool.bytes, 0);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
     fn streams_of_the_usual_size_are_kept_as_before() {
         let mut pool = Pool::new();
         for _ in 0..2000 {
-            pool.keep(Vec::with_capacity(chunk() + 256));
+            pool.keep(&mut Vec::with_capacity(chunk() + 256));
         }
         // The count, not the bytes, is what stops them (5 MiB < 8 MiB).
         assert_eq!(pool.streams.len(), 1024);
+        let mut extra = vec![42; CHUNK];
+        pool.keep(&mut extra);
+        assert_eq!(extra.len(), CHUNK);
         assert!(pool.bytes <= POOL_BYTES);
         while pool.take().is_some() {}
         assert_eq!(pool.bytes, 0);

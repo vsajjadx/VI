@@ -5222,9 +5222,16 @@ thread_local! {
     /// list of their own right behind the send-up of host copies' changes
     /// and ahead of the submission's lists ([`Host::card_before`]).
     static CARD_COPIES: std::cell::RefCell<Vec<CardCopy>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The submitting thread's plan for the submission it prepares.
-    static PLANNED: std::cell::RefCell<std::collections::HashMap<usize, Planned>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    // Submission storage reuse adapted from LarpCity 90b83a4a9d75, host.rs.
+    // Both maps are keyed by internal object addresses. The execution order
+    // remains the list/step order and the order of Batch::refreshes.
+    static PLANNED: std::cell::RefCell<FastMap<usize, Planned>> = std::cell::RefCell::new(FastMap::default());
+    static SUBMIT_BATCH: std::cell::RefCell<Batch> = std::cell::RefCell::new(Batch::default());
+}
+
+fn clear_submit_plan() {
+    // Release prior resource references even if the new plan returns early.
+    PLANNED.with(|p| p.borrow_mut().reuse());
 }
 
 /// Whether the submission's plan takes `step` to the card.
@@ -5268,7 +5275,7 @@ fn clone_step_shadow(runs: &[&HostList], list: usize, step_idx: usize) -> Option
 fn plan_card_order(runs: &[&HostList]) {
     let _zone = larp_tracy::zone!("plan_card_order");
     use std::sync::Arc;
-    PLANNED.with(|p| p.borrow_mut().clear());
+    clear_submit_plan();
     CARD_COPIES.with(|c| c.borrow_mut().clear());
     if !(copy_late() || refresh_late() || fill_late()) {
         return;
@@ -5365,7 +5372,7 @@ fn plan_card_order(runs: &[&HostList]) {
         !c.writes_stay() && c.offset_in(from as u64).is_some() && c.left(from as u64) >= len as u64
     };
     let key = |c: &Arc<crate::shadow::Shadow>| Arc::as_ptr(c) as usize;
-    let mut plan: std::collections::HashMap<usize, Planned> = std::collections::HashMap::new();
+    let mut plan = PLANNED.take();
     // The buffers the card copies read and write: one list does them all,
     // and a buffer is not both (each stays in one state there).
     let mut reads: Vec<usize> = Vec::new();
@@ -5549,7 +5556,7 @@ fn plan_card_order(runs: &[&HostList]) {
             _ => {}
         }
     }
-    PLANNED.with(|p| *p.borrow_mut() = plan);
+    PLANNED.set(plan);
 }
 
 /// After the submission's write-watch asking: takes off the plan
@@ -10205,7 +10212,7 @@ impl Host {
         if late {
             plan_card_order(runs);
         } else {
-            PLANNED.with(|p| p.borrow_mut().clear());
+            clear_submit_plan();
         }
         crate::submitzones::to(crate::submitzones::Place::Blocked);
         if !late {
@@ -10316,7 +10323,7 @@ impl Host {
         // Where each run's lists start in `lists`.
         #[cfg(feature = "diagnostics")]
         let mut firsts = (!late && timing()).then(|| Vec::with_capacity(runs.len()));
-        let mut batch = Batch::default();
+        let mut batch = SUBMIT_BATCH.take();
         let mut prelude = SUBMIT_PRELUDE.take();
         prelude.clear();
         let mut title_tail: Option<&HostList> = None;
@@ -10533,6 +10540,7 @@ impl Host {
         }
         crate::submitzones::to(crate::submitzones::Place::Flush);
         batch.flush();
+        batch.recycle_after_flush();
         crate::submitzones::to(crate::submitzones::Place::Snapshots);
         crate::watch::ask_once_end();
         crate::vmcalls::set(crate::vmcalls::Phase::Snapshot);
@@ -13206,11 +13214,14 @@ static WIDE_REFRESH: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::ato
 #[derive(Default)]
 struct Batch {
     refreshes: Vec<Gathered>,
+    // VODKA 0.7.0 (ad61e45734ef). A completed batch publishes its own
+    // measurements once, even when Present runs during the refresh.
+    wide_bytes: Option<std::sync::Arc<AtomicU64>>,
     /// Where each copy (by address) is in `refreshes`: the list that makes
     /// the heap's buffers ready adds some 4,100 copies, and searching them
     /// for every refresh of a submission was tens of millions of
     /// comparisons a frame.
-    index: std::collections::HashMap<usize, usize>,
+    index: FastMap<usize, usize>,
 }
 
 /// What a batch has gathered for one copy.
@@ -13231,6 +13242,13 @@ struct Gathered {
 }
 
 impl Batch {
+    fn recycle_after_flush(mut self) {
+        debug_assert!(self.refreshes.is_empty() && self.index.is_empty());
+        self.refreshes.reuse();
+        self.index.reuse();
+        SUBMIT_BATCH.set(self);
+    }
+
     /// The copy's entry, made if it has none.
     fn entry(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> &mut Gathered {
         let key = std::sync::Arc::as_ptr(shadow) as usize;
@@ -13295,11 +13313,22 @@ impl Batch {
         if let Some(moved) = self.refreshes.get(at) {
             self.index.insert(std::sync::Arc::as_ptr(&moved.shadow) as usize, at);
         }
-        Self::update(gathered);
+        Self::update::<false>(gathered, &PREPARING[1]);
     }
 
     /// Brings what was gathered for a copy up to date, timed.
-    fn update(gathered: Gathered) {
+    fn update<const PARALLEL: bool>(gathered: Gathered, bytes: &AtomicU64) {
+        // Parallel batches publish elapsed time once at the join. A present
+        // may sample or drain the counters while the workers are running.
+        let timer = || (cfg!(feature = "diagnostics") || !PARALLEL).then(std::time::Instant::now);
+        let record = |started: Option<std::time::Instant>, copied: usize| {
+            let us = started.map_or(0, |at| at.elapsed().as_micros() as u64);
+            if !PARALLEL {
+                PREPARING[0].fetch_add(us, Ordering::Relaxed);
+            }
+            bytes.fetch_add(copied as u64, Ordering::Relaxed);
+            us
+        };
         let Gathered { shadow, from, to, .. } = &gathered;
         // (Plain refreshes there were: `from` is their lowest address.)
         if from <= to {
@@ -13310,24 +13339,22 @@ impl Batch {
             if why {
                 crate::askwhy::begin();
             }
-            let started = std::time::Instant::now();
+            let started = timer();
             let copied = shadow.update(*from, to - from);
-            let us = started.elapsed().as_micros() as u64;
+            let _us = record(started, copied);
             #[cfg(feature = "diagnostics")]
             if why {
                 crate::askwhy::end(shadow, *from, *to, &gathered.members, crate::askwhy::Unit::Update);
             }
             #[cfg(feature = "diagnostics")]
-            crate::copystat::range(*from, to - from, us, 0);
-            PREPARING[0].fetch_add(us, Ordering::Relaxed);
-            PREPARING[1].fetch_add(copied as u64, Ordering::Relaxed);
+            crate::copystat::range(*from, to - from, _us, 0);
         }
         if !gathered.exact.is_empty() {
-            let started = std::time::Instant::now();
+            let started = timer();
             let (ranges, copied, busy) = shadow.take_exact(&gathered.exact);
-            let us = started.elapsed().as_micros() as u64;
+            let _us = record(started, copied);
             #[cfg(feature = "diagnostics")]
-            crate::rootsize::taken_exact(ranges, copied as u64, busy as u64, us);
+            crate::rootsize::taken_exact(ranges, copied as u64, busy as u64, _us);
             #[cfg(not(feature = "diagnostics"))]
             let _ = (ranges, busy);
             #[cfg(feature = "diagnostics")]
@@ -13336,8 +13363,6 @@ impl Batch {
                 let high = gathered.exact.iter().map(|r| r.1).max().unwrap_or(0);
                 crate::askwhy::end(shadow, low, high, &gathered.exact_members, crate::askwhy::Unit::Exact);
             }
-            PREPARING[0].fetch_add(us, Ordering::Relaxed);
-            PREPARING[1].fetch_add(copied as u64, Ordering::Relaxed);
         }
     }
 
@@ -13372,9 +13397,12 @@ impl Batch {
         if self.refreshes.len() >= WIDE_FROM {
             // Each copy on its own, several at a time: a copy's refresh
             // writes that copy and reads title memory, nothing of another's.
-            // The time counted is the time it took, not the threads' sum.
+            // Publish time and bytes together at the join. A present during
+            // the batch must not attribute worker bytes to an earlier frame.
+            let bytes = self.wide_bytes.get_or_insert_with(Default::default);
+            let worker_bytes = bytes.clone();
+            let copy = move |gathered| Self::update::<true>(gathered, &worker_bytes);
             let started = std::time::Instant::now();
-            let before = PREPARING[0].load(Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             {
                 // Diagnostics ([`WIDE_REFRESH`]): each job's time, the longest,
@@ -13386,7 +13414,7 @@ impl Batch {
                 let times_work = times.clone();
                 crate::shadow::wide_for_each(items, move |gathered| {
                     let at = std::time::Instant::now();
-                    Self::update(gathered);
+                    copy(gathered);
                     let us = at.elapsed().as_micros() as u64;
                     times_work[0].fetch_add(us, Ordering::Relaxed);
                     times_work[1].fetch_max(us, Ordering::Relaxed);
@@ -13405,13 +13433,14 @@ impl Batch {
             #[cfg(not(feature = "diagnostics"))]
             {
                 let items: Vec<_> = self.refreshes.drain(..).collect();
-                crate::shadow::wide_for_each(items, Self::update);
+                crate::shadow::wide_for_each(items, copy);
             }
-            let summed = PREPARING[0].load(Ordering::Relaxed).saturating_sub(before);
-            PREPARING[0].fetch_sub(summed.saturating_sub(started.elapsed().as_micros() as u64), Ordering::Relaxed);
+            let copied = bytes.swap(0, Ordering::Relaxed);
+            PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+            PREPARING[1].fetch_add(copied, Ordering::Relaxed);
         } else {
             for gathered in self.refreshes.drain(..) {
-                Self::update(gathered);
+                Self::update::<false>(gathered, &PREPARING[1]);
             }
         }
         if ahead {
@@ -14547,6 +14576,7 @@ impl Meter {
                  {dropped:.0} without a host pipeline ({making} being made), {indirect:.0} indirect executions",
                 making = crate::pipeline::making(),
             );
+            crate::submitahead::line(frames);
             crate::cardzones::report();
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
@@ -16888,6 +16918,57 @@ mod target_views_and_card_before_tests {
         let large_dirty: Vec<usize> = (1..=32).collect();
         assert!(shadow_sets_disjoint(&large_dirty, &[(100, 200), (300, 400)]));
         assert!(!shadow_sets_disjoint(&large_dirty, &[(100, 200), (17, 400)]));
+    }
+}
+
+#[cfg(test)]
+mod submit_storage_tests {
+    use super::*;
+
+    #[test]
+    fn recycling_a_batch_keeps_only_empty_bounded_allocations() {
+        let saved = SUBMIT_BATCH.take();
+        let mut batch = Batch::default();
+        batch.refreshes.reserve(16);
+        batch.index.reserve(16);
+        let caps = (batch.refreshes.capacity(), batch.index.capacity());
+        batch.recycle_after_flush();
+        let mut batch = SUBMIT_BATCH.take();
+        assert!(batch.refreshes.is_empty() && batch.index.is_empty());
+        assert_eq!((batch.refreshes.capacity(), batch.index.capacity()), caps);
+        let nested = SUBMIT_BATCH.take();
+        assert_eq!((nested.refreshes.capacity(), nested.index.capacity()), (0, 0));
+        batch.refreshes.reserve(KEEP_BYTES / std::mem::size_of::<Gathered>() + 1);
+        batch.index.reserve(KEEP_BYTES / std::mem::size_of::<(usize, usize)>() + 1);
+        batch.recycle_after_flush();
+        let large = SUBMIT_BATCH.take();
+        assert_eq!((large.refreshes.capacity(), large.index.capacity()), (0, 0));
+        SUBMIT_BATCH.set(saved);
+    }
+
+    #[test]
+    fn new_submit_plans_cannot_inherit_old_waits() {
+        let saved = PLANNED.take();
+        let mut plan = FastMap::default();
+        for i in 0..64 {
+            plan.insert(0x1000 + i * 64, Planned::Wait(i, 2 * i, 2 * i + 1));
+        }
+        let capacity = plan.capacity();
+        PLANNED.set(plan);
+        clear_submit_plan();
+        let mut next = PLANNED.take();
+        assert!(next.is_empty());
+        assert_eq!(next.capacity(), capacity);
+        next.insert(0x1000, Planned::Wait(7, 10, 11));
+        PLANNED.set(next);
+        PLANNED.with(|p| {
+            let p = p.borrow();
+            assert!(matches!(p.get(&0x1000), Some(Planned::Wait(7, 10, 11))));
+            assert!(!p.contains_key(&0x1040));
+        });
+        clear_submit_plan();
+        PLANNED.with(|p| assert!(p.borrow().is_empty()));
+        PLANNED.set(saved);
     }
 }
 

@@ -4985,7 +4985,18 @@ bool BlockMetadata_TLSF::CreateAllocationRequest(
     }
 
     // Worst case, full search has to be done
-    while (++nextListIndex < m_ListsCount)
+    // VI: narrowed TLSF fallback from VODKA 0.7.0 (ad61e45734ef).
+    // Classes before the request contain only smaller blocks. If the
+    // bitmap has no entry from the next class onwards, that suffix is
+    // empty. The surviving lists retain their original order and checks.
+    UINT32 searchEnd = m_ListsCount;
+    const UINT32 lowest = GetListIndex(allocSize);
+    if (nextListIndex + 1 < lowest)
+        nextListIndex = lowest - 1;
+    UINT32 upperIndex = 0;
+    if (FindFreeBlock(sizeForNextList, upperIndex) == NULL)
+        searchEnd = D3D12MA_MIN(m_ListsCount, GetListIndex(sizeForNextList));
+    while (++nextListIndex < searchEnd)
     {
         nextListBlock = m_FreeList[nextListIndex];
         while (nextListBlock)

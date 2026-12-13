@@ -2972,9 +2972,42 @@ fn compactable_after_build(flags: u32, updating: bool, prev_compactable: bool) -
     flags & ALLOW_COMPACTION != 0 || (updating && prev_compactable)
 }
 
+// Adapted from Tequila v0.2.0 (vaststudios, VODKA #669). A refit never
+// writes a compacted size. Share one allocation attempt among full builds.
+fn compact_size_buffer<T>(
+    storage: &std::cell::OnceCell<Option<T>>,
+    flags: u32,
+    allocate: impl FnOnce() -> Option<T>,
+) -> Option<&T> {
+    if flags & ALLOW_COMPACTION == 0 {
+        return None;
+    }
+    storage.get_or_init(allocate).as_ref()
+}
+
 #[cfg(test)]
 mod compaction_tests {
-    use super::{ALLOW_COMPACTION, compactable_after_build};
+    use super::{ALLOW_COMPACTION, compact_size_buffer, compactable_after_build};
+
+    #[test]
+    fn only_full_compactable_builds_allocate_and_share_storage() {
+        let storage = std::cell::OnceCell::new();
+        let requested = ALLOW_COMPACTION | 0x20;
+        // A valid update has the compaction flag cleared.
+        assert_eq!(compact_size_buffer(&storage, requested & !ALLOW_COMPACTION, || panic!()), None);
+        assert!(storage.get().is_none());
+        // An incompatible update instead has PERFORM_UPDATE cleared.
+        assert_eq!(compact_size_buffer(&storage, requested & !0x20, || Some(7)), Some(&7));
+        assert_eq!(compact_size_buffer(&storage, 0, || panic!()), None);
+        assert_eq!(compact_size_buffer(&storage, ALLOW_COMPACTION, || panic!()), Some(&7));
+    }
+
+    #[test]
+    fn compaction_storage_failure_is_cached_for_one_batch() {
+        let storage = std::cell::OnceCell::<Option<u32>>::new();
+        assert_eq!(compact_size_buffer(&storage, ALLOW_COMPACTION, || None), None);
+        assert_eq!(compact_size_buffer(&storage, ALLOW_COMPACTION, || panic!()), None);
+    }
 
     #[test]
     fn in_place_update_preserves_prior_compactability() {
@@ -3571,12 +3604,10 @@ fn record_jobs(
     let mut scratch_len = 0u64;
     // The bottom levels' copies to write (job, range).
     let mut writes: Vec<(usize, Arc<Range>)> = Vec::new();
-    // A qword of the call's post-build buffer for each structure built with ALLOW_COMPACTION
-    // (one taken by a structure skipped below stays unused).
-    let post = {
-        let compactable = jobs.iter().filter(|j| j.flags & ALLOW_COMPACTION != 0).count() as u64;
-        (compactable > 0).then(|| post_build(compactable)).flatten()
-    };
+    // Incompatible refits can become full builds. Reserve capacity based on
+    // the requested flags, but allocate only after resolving the actual flags.
+    let max_slots = jobs.iter().filter(|j| j.flags & ALLOW_COMPACTION != 0).count() as u64;
+    let post = std::cell::OnceCell::new();
     let mut slots = 0u32;
     // The top levels built (dest, buffer, address, span, holds): the heap slots that show them
     // ([`shown_built`]), once the builds are recorded.
@@ -3632,7 +3663,8 @@ fn record_jobs(
             let instance_descs = instances.map_or(0, |t| t.0);
             let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
             let info = job.info;
-            let compactable = flags & ALLOW_COMPACTION != 0;
+            // Make the driver call before taking the structure map write lock.
+            let post_for_job = compact_size_buffer(&post, flags, || post_build(max_slots));
             // (buffer, address, the structure's range of a slab) it is built into. One the
             // title allocated: at its destination, in its block ([`placed`]), the console's
             // structure the same bytes; an update is in place there. A rehydrate's (a prebuilt
@@ -3772,7 +3804,7 @@ fn record_jobs(
                 range
             };
             // Its compacted size's qword.
-            let slot = post.as_ref().filter(|_| compactable).map(|p| {
+            let slot = post_for_job.map(|p| {
                 slots += 1;
                 (p.clone(), slots - 1)
             });
@@ -3878,6 +3910,8 @@ fn record_jobs(
         }
         return passes;
     }
+    // No emitted size means no buffer transitions or readback are needed.
+    let post = post.into_inner().flatten().filter(|_| slots != 0);
     // The layer's scratch, for a rehydrate call's builds.
     SCRATCH_MOST.fetch_max(scratch_len, Ordering::Relaxed);
     let scratch = if scratch_len == 0 {
