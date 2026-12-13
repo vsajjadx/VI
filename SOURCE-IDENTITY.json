@@ -1,7 +1,7 @@
 {
-  "distribution_version": "1.2.7.8",
-  "distribution_tag": "v1.2.7.8",
-  "baseline_release_commit": "51d232bb9b8ed53746e5f844df3ab9586a2a724c",
+  "distribution_version": "1.2.7.9",
+  "distribution_tag": "v1.2.7.9",
+  "baseline_release_commit": "55be57dbde5f7c0f90cc8ef3e9dbae1d2a2ab246",
   "renderer_origin": {
     "version": "v0.5.5",
     "commit": "8c65543e1b02bdb7c3c84e28a6f285f5685c7121",
@@ -9,26 +9,26 @@
     "imported_compatibility_snapshot": "062d175fe7a443caa399ef2930b065d1d3969767"
   },
   "engine_family": "vi-native-v2",
-  "engine_source_tree": "a99464d33b69460247d03adc095a4b56f7101166",
+  "engine_source_tree": "30720263f6670b0bdd95161b79b8aaa30c3ba03d",
   "engine_target": "x86_64-pc-windows-msvc",
   "engine_target_cpu": "x86-64-v3",
-  "engine_sha256": "552168f2d30fbfedd7ca1c6c8846df534e4e5f987b5aaae97fb05aabb0ffaa18",
-  "engine_bytes": 29106176,
+  "engine_sha256": "9c28c1032f4bdafc25318fc738d3bb15ea70df4fd7809c0ddfd18e6d1720cfe7",
+  "engine_bytes": 29426688,
   "engine_component_version": "0.1.0",
-  "launcher_source_tree": "a1afb9bbec79bc97278639d067d4fb02d288c252",
-  "launcher_component_version": "1.2.7.8",
+  "launcher_source_tree": "d68918aceaf03e2631fb875c716f82a945e3b2a8",
+  "launcher_component_version": "1.2.7.9",
   "launcher_binaries": {
     "GTA-VI.exe": {
-      "bytes": 2638848,
-      "sha256": "cc9a53466f6f2ec1a8b3921dec12e87153a62b10dd24ea984f1cf9ee36c8b7b4"
+      "bytes": 2643968,
+      "sha256": "fe39ad04a0efc5f68f123c2dcbc81dc6dac1ec6da74a53ba38c7947fadb5d8be"
     },
     "VI-Settings.exe": {
-      "bytes": 2638848,
-      "sha256": "58e9b9411228782cd763a63aa90b67b344571ad0d469bba6fd1a360b167e206f"
+      "bytes": 2643968,
+      "sha256": "08f79b4cb508de8d78cce6f5cfad0577f6a2b28f4b95033b7d1809c24a6c41cf"
     },
     "bin/VI-Runner.exe": {
       "bytes": 116224,
-      "sha256": "d1442233fa8524bd52ca394d41e11606be902fc9c7ff59d3457772b0e62107d5"
+      "sha256": "79dea932f83671859087ccb546e942d91a5ce1c8d267e3b81949d465d812932a"
     }
   },
   "legacy_runtime": {
@@ -44,13 +44,13 @@
     "runner_sha256": "5f23cf0f339a9d6a21afe12c96a9f34061846735a8683299d0d17e7e33ba66c1",
     "manifest_sha256": "34af28ea4afc161a12def415cd886a7ec6cacca821ab0a1a15dd20d7178fc083"
   },
-  "engine_build_id": "1.2.7.7-perf.5",
+  "engine_build_id": "1.2.7.8-speaker.7",
   "lemon_source": {
     "repository": "https://github.com/vsajjadx/shadPS4",
     "revision": "8fbe7b23d164bbcbe967a1613ee962963bc93c70",
     "license": "GPL-3.0-or-later"
   },
-  "launcher_build_source_tree": "a1afb9bbec79bc97278639d067d4fb02d288c252",
+  "launcher_build_source_tree": "d68918aceaf03e2631fb875c716f82a945e3b2a8",
   "optional_trainer": {
     "name": "Menyoo DX12",
     "version": "4.1.0",
@@ -58,7 +58,11 @@
     "source": "https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0",
     "release_archive_sha256": "c9b9ace451625317c0c6f562290246f4b72b9cb0573e951f7cec2da9895d0c1f",
     "trainer_sha256": "fde476720c90c421ac1342ecb3a1ab72dc751954452ebad1df3f71e6ed6e2086",
-    "included_in_runtime_archive": false
+    "included_in_runtime_archive": false,
+    "default_controller_shortcut": "R1 + D-pad Down",
+    "keyboard_shortcut": "F7",
+    "dualsense_navigation": "Windows Raw Input",
+    "scope": "Current VI, single-player"
   },
   "additional_sources": {
     "reflection_history": {
@@ -81,13 +85,13 @@
     }
   },
   "distribution_channel": "release",
-  "launcher_change": "Updated release version and documentation. Launcher controls and trainer behavior are unchanged from v1.2.7.7.",
-  "base_revision": "51d232bb9b8ed53746e5f844df3ab9586a2a724c",
-  "base_release_tag": "v1.2.7.7",
-  "source_archive": "Vi-Source-1.2.7.8.zip",
-  "release_tag": "v1.2.7.8",
-  "engine_change": "VI perf.5 with ordered background submission, dependency publication on cross-queue waits, bounded batch and command storage reuse, D3D12 texture query caching, TLSF lookup narrowing, RT refit and descriptor fixes. Set VI_SUBMIT_AHEAD=0 to use inline submission.",
-  "engine_built_from_snapshot": "58e7a788d60fc7eee6caecc71cae7ea4c0ef49c5",
+  "launcher_change": "Add speaker controls and live preference persistence. Coordinate the default trainer shortcut with the engine and preserve custom bindings.",
+  "base_revision": "55be57dbde5f7c0f90cc8ef3e9dbae1d2a2ab246",
+  "base_release_tag": "v1.2.7.8",
+  "source_archive": "Vi-Source-1.2.7.9.zip",
+  "release_tag": "v1.2.7.9",
+  "engine_change": "Play dedicated DualSense sounds over Bluetooth and USB. Apply live F1 gain with peak limiting, speaker feedback and recovery after silence. Route DualSense input to VI Trainer and isolate menu navigation from gameplay.",
+  "engine_built_from_snapshot": "7432d4491be87053f625fb5645ad26b7507493b1",
   "graphics_change_sources": {
     "idle_numbered_copies": {
       "project": "JAXE",
@@ -116,5 +120,62 @@
         ]
       }
     }
+  },
+  "dualsense_speaker": {
+    "controls": "Graphics > Frame generation > DualSense speaker",
+    "speaker": true,
+    "volume_db": 0,
+    "volume_range_db": {
+      "minimum": -30,
+      "maximum": 24,
+      "step": 1
+    },
+    "police_scanner": true,
+    "limiter": {
+      "linked_stereo": true,
+      "scope": "controller speaker only",
+      "transports": [
+        "USB",
+        "Bluetooth"
+      ]
+    },
+    "bluetooth_write_retry": "One retry for fresh audio on a transient zero-byte write during playback. Never replay a partial write.",
+    "bluetooth_route_refresh": [
+      "audio resumes after silence",
+      "rumble"
+    ],
+    "live_volume": {
+      "hardware": true,
+      "controller_mix": true,
+      "restart_required": false,
+      "quiet_preview_ms": 95
+    },
+    "launcher_controls": [
+      "Speaker output",
+      "Speaker volume",
+      "Police scanner on speaker"
+    ],
+    "live_menu": "F1 below Frame Generation",
+    "live_keys": [
+      "VI_DS_SPEAKER",
+      "VI_DS_SPEAKER_GAIN_DB",
+      "VI_DS_SPEAKER_RADIO"
+    ],
+    "persists_to_launcher": true,
+    "transports": [
+      "USB WASAPI",
+      "Bluetooth HID Opus"
+    ],
+    "fallback": "Controller effects return to the normal mix when the last DualSense disconnects.",
+    "routing": "Controller effects and the selected scanner stay exclusive to the connected DualSense, even with its speaker off, a headset plugged in or its audio link unavailable. Disabling scanner routing puts the scanner in the main mix.",
+    "route_source": "https://github.com/larpcity/larp/pull/3116",
+    "author": "a-elkaim",
+    "route_revision": "8e3c7bac825559b7e24d18b5edcfd5cb52d112ae",
+    "license": "GPL-3.0-or-later",
+    "transport_references": [
+      "vsajjadx/shadPS4 64178007",
+      "vsajjadx/KytyPS5 ca572792",
+      "awalol/DS5Dongle"
+    ]
   }
 }
