@@ -1,20 +1,24 @@
-# VI v1.2.7.7 — VI Trainer
+# VI v1.2.7.8 — Frame pacing and GPU queues
 
-[Download the full Windows x64 NVIDIA package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.7/VI-v1.2.7.7-Windows-NVIDIA-OFFLINE-FULL.zip)
+[Download the full Windows x64 NVIDIA package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.8/VI-v1.2.7.8-Windows-NVIDIA-OFFLINE-FULL.zip)
 
 ## Changes
 
-- The launcher now has a **VI Trainer** tab. On first setup, VI saves a backup of the trainer configuration, applies the launcher colors and disables the startup notification. The English menu uses the VI Trainer title. Other selected languages and custom bindings are preserved.
-- After setup, you can change the trainer preferences again. To restore the original settings, close VI and copy **bin/menyooStuff/vi-trainer-original-v1.ini.bak** over **menyooConfig.ini** in the same folder. Keep the backup in place.
-- Both engines and the lighting shaders are unchanged from 1.2.7.6. Current VI retains build ID **1.2.7.5-light.1**. The GTX option still uses VI 1.2.3.1.
+- Current VI submits graphics commands on a separate thread. When two queues depend on each other, the engine waits for the relevant command to reach the host queue before returning. Set **VI_SUBMIT_AHEAD=0** before launch to use the previous submission path.
+- VI reuses command buffers, caches texture allocation queries and retires unused GPU copies under memory pressure. It also checks the number of render targets before reusing a binding.
+- This update includes changes to streaming, startup pipeline preparation, lighting and Lemon motion history. The GTX compatibility engine remains VI 1.2.3.1. The optional VI Trainer retains its controls and settings.
 
-## Performance
+## Measured performance
 
-Two 40-second city walks with the retained engine averaged 30.12 raw FPS on an RTX 3080 with Series X, Ultra (VI), 1080p output, DLSS Quality and frame generation off. These samples used a separate test launcher. Scene density varied. This update makes no FPS gain claim. Occasional long frames and transient dark tiles remain possible.
+Three runs per build on the same night street route averaged **33.47 FPS** with frame generation off, up from **29.65 FPS** on the internal stream.4 build. The mean 1% low rose from **21.55 to 26.74 FPS**. The baseline was a development build between public releases. We did not measure the change directly against v1.2.7.7.
+
+The test used an RTX 3080, Core i7-12700K, Series X profile, High settings, full textures and DLSS Quality at 1080p output. We ran the engine directly, with mods off. Each run included a stationary view, camera rotation and movement. Traffic varied. A separate Lemon 2× run averaged 56.72 presented FPS including generated frames.
+
+The longest frame interval in the three measured runs was 49.53 ms. Loading is excluded. We still saw waits around 0.5–0.6 seconds during world entry. Busy areas may run slower, and some scenes may show transient dark tiles. These tests do not establish sustained 40–50 FPS across the city.
 
 ## Installation
 
-Close VI and back up your saves and settings. Extract the full ZIP into a fresh folder and follow INSTALL.md or INSTALL-fa.md. Supply your own compatible game files. Check SHA256SUMS.txt against your downloads. Both source archives, file hashes and verification reports are attached to this release. See COPYING-NOTICES.txt for credits and license terms.
+Close VI and back up your saves and settings. Extract the full ZIP into a fresh folder and follow INSTALL.md or INSTALL-fa.md. Supply your own compatible game files. First launch after updating may prepare pipelines again. Use SHA256SUMS.txt to check your download. This release includes both source archives, file hashes and verification reports. See COPYING-NOTICES.txt for credits and license terms.
 
 ## VI Trainer
 
@@ -27,11 +31,15 @@ Open **VI-Settings.exe → VI Trainer** in Current VI. To use the optional singl
 
 ## فارسی
 
-در اولین راه‌اندازی، VI از تنظیمات ترینر نسخهٔ پشتیبان می‌گیرد، رنگ‌های منو را با لانچر هماهنگ می‌کند و اعلان شروع را غیرفعال می‌کند. عنوان منوی انگلیسی VI Trainer است و زبان‌های دیگر و کلیدهای شخصی شما حفظ می‌شوند.
+[دانلود بستهٔ کامل ویندوز برای NVIDIA](https://github.com/vsajjadx/VI/releases/download/v1.2.7.8/VI-v1.2.7.8-Windows-NVIDIA-OFFLINE-FULL.zip)
 
-موتور و شیدرهای نورپردازی همان نسخهٔ ۱٫۲٫۷٫۶ هستند. در دو دور حرکت در شهر روی RTX 3080 با خروجی 1080p و فریم‌جنریشن خاموش، میانگین ۳۰٫۱۲ فریم خام ثبت شد. افزایش نرخ فریم نسبت به نسخهٔ قبل تأیید نشده است.
+در این نسخه ارسال فرمان‌های گرافیکی، هماهنگی صف‌های GPU، مدیریت حافظهٔ بافت و آماده‌سازی پایپ‌لاین‌ها بهبود یافته است. تغییرات نورپردازی و پردازش حرکت در Lemon هم در این نسخه قرار دارند. موتور سازگار با GTX همان نسخهٔ ۱٫۲٫۳٫۱ است.
 
-قبل از به‌روزرسانی از ذخیره‌ها و تنظیمات خود پشتیبان بگیرید. بستهٔ کامل را در پوشهٔ تازه استخراج کنید و راهنمای INSTALL-fa.md را بخوانید. فایل‌های بازی و خود ترینر در بسته قرار ندارند.
+در سه دور آزمایش روی یک مسیر شبانه با RTX 3080، پروفایل Series X، تنظیمات High، خروجی 1080p و DLSS Quality، میانگین فریم خام از ۲۹٫۶۵ در بیلد آزمایشی stream.4 به ۳۳٫۴۷ رسید. میانگین کندترین یک درصد فریم‌ها از ۲۱٫۵۵ به ۲۶٫۷۴ رسید. مقایسهٔ مستقیم با نسخهٔ عمومی قبلی انجام نشد. در یک اجرای جدا با Lemon دوبرابر، با احتساب فریم‌های تولیدشده میانگین خروجی ۵۶٫۷۲ بود.
+
+زمان بارگذاری در این اعداد محاسبه نشده است. هنگام ورود به محیط بازی هنوز گاهی حدود نیم‌ثانیه انتظار دیده شد. نتیجه بسته به صحنه و سیستم متفاوت است.
+
+پیش از به‌روزرسانی، بازی و لانچر را ببندید و از ذخیره‌ها و تنظیمات پشتیبان بگیرید. بستهٔ کامل را در پوشهٔ تازه استخراج کنید و راهنمای INSTALL-fa.md را بخوانید. اولین اجرا ممکن است به آماده‌سازی دوباره نیاز داشته باشد. فایل‌های بازی و خود ترینر در بسته نیستند.
 
 ## VI Trainer
 

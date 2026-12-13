@@ -1,7 +1,7 @@
 {
-  "distribution_version": "1.2.7.7",
-  "distribution_tag": "v1.2.7.7",
-  "baseline_release_commit": "0a5a6c793e974b1b68c96d8477fbc667cefe7af2",
+  "distribution_version": "1.2.7.8",
+  "distribution_tag": "v1.2.7.8",
+  "baseline_release_commit": "51d232bb9b8ed53746e5f844df3ab9586a2a724c",
   "renderer_origin": {
     "version": "v0.5.5",
     "commit": "8c65543e1b02bdb7c3c84e28a6f285f5685c7121",
@@ -9,26 +9,26 @@
     "imported_compatibility_snapshot": "062d175fe7a443caa399ef2930b065d1d3969767"
   },
   "engine_family": "vi-native-v2",
-  "engine_source_tree": "404d6c7939a582f6fff81352607cb494dd7146b8",
+  "engine_source_tree": "a99464d33b69460247d03adc095a4b56f7101166",
   "engine_target": "x86_64-pc-windows-msvc",
   "engine_target_cpu": "x86-64-v3",
-  "engine_sha256": "131b6635c88f707bd253dc94f99c47dafbaffc9d4a17c1cec732397562ff6cac",
-  "engine_bytes": 28997632,
+  "engine_sha256": "552168f2d30fbfedd7ca1c6c8846df534e4e5f987b5aaae97fb05aabb0ffaa18",
+  "engine_bytes": 29106176,
   "engine_component_version": "0.1.0",
-  "launcher_source_tree": "1bfe32bbab30ac649995249987287c32c2b7e28c",
-  "launcher_component_version": "1.2.7.7",
+  "launcher_source_tree": "a1afb9bbec79bc97278639d067d4fb02d288c252",
+  "launcher_component_version": "1.2.7.8",
   "launcher_binaries": {
     "GTA-VI.exe": {
       "bytes": 2638848,
-      "sha256": "c1ac4f4037692cb1cb3e4039c4ef239747f512c5f46c90c0989a6cef85a24156"
+      "sha256": "cc9a53466f6f2ec1a8b3921dec12e87153a62b10dd24ea984f1cf9ee36c8b7b4"
     },
     "VI-Settings.exe": {
       "bytes": 2638848,
-      "sha256": "20dea5b3a5a4083b8d776a956cc5638eb1648d8a34a088f74cc35af5b2ec49b9"
+      "sha256": "58e9b9411228782cd763a63aa90b67b344571ad0d469bba6fd1a360b167e206f"
     },
     "bin/VI-Runner.exe": {
       "bytes": 116224,
-      "sha256": "7d4b24da7865c0b1b2276fc41454ef2cc535ef9b02351c88ce8438e4a6874f56"
+      "sha256": "d1442233fa8524bd52ca394d41e11606be902fc9c7ff59d3457772b0e62107d5"
     }
   },
   "legacy_runtime": {
@@ -44,13 +44,13 @@
     "runner_sha256": "5f23cf0f339a9d6a21afe12c96a9f34061846735a8683299d0d17e7e33ba66c1",
     "manifest_sha256": "34af28ea4afc161a12def415cd886a7ec6cacca821ab0a1a15dd20d7178fc083"
   },
-  "engine_build_id": "1.2.7.5-light.1",
+  "engine_build_id": "1.2.7.7-perf.5",
   "lemon_source": {
     "repository": "https://github.com/vsajjadx/shadPS4",
     "revision": "8fbe7b23d164bbcbe967a1613ee962963bc93c70",
     "license": "GPL-3.0-or-later"
   },
-  "launcher_build_source_tree": "1bfe32bbab30ac649995249987287c32c2b7e28c",
+  "launcher_build_source_tree": "a1afb9bbec79bc97278639d067d4fb02d288c252",
   "optional_trainer": {
     "name": "Menyoo DX12",
     "version": "4.1.0",
@@ -81,5 +81,40 @@
     }
   },
   "distribution_channel": "release",
-  "launcher_change": "VI Trainer uses the launcher palette, adds an English menu title and disables the startup notification on first setup. Requires the original optional single-player trainer."
+  "launcher_change": "Updated release version and documentation. Launcher controls and trainer behavior are unchanged from v1.2.7.7.",
+  "base_revision": "51d232bb9b8ed53746e5f844df3ab9586a2a724c",
+  "base_release_tag": "v1.2.7.7",
+  "source_archive": "Vi-Source-1.2.7.8.zip",
+  "release_tag": "v1.2.7.8",
+  "engine_change": "VI perf.5 with ordered background submission, dependency publication on cross-queue waits, bounded batch and command storage reuse, D3D12 texture query caching, TLSF lookup narrowing, RT refit and descriptor fixes. Set VI_SUBMIT_AHEAD=0 to use inline submission.",
+  "engine_built_from_snapshot": "58e7a788d60fc7eee6caecc71cae7ea4c0ef49c5",
+  "graphics_change_sources": {
+    "idle_numbered_copies": {
+      "project": "JAXE",
+      "source": "https://git.gtahub.st/MrEikka/jaxe/src/commit/1161b2695def9332d8b141db9ee11b902ce187ab/crates/jaxe-gpu/src/memory.rs",
+      "scope": "Reference for reclaiming idle, unreferenced directory entries. VI uses bounded pressure-based retirement."
+    },
+    "perf5": {
+      "vodka": {
+        "version": "0.7.0",
+        "revision": "ad61e45734ef790fe2de3f16e425eb566e48fc2d",
+        "source": "https://github.com/skuza-oss/vodka/releases/tag/v0.7.0",
+        "parts": [
+          "Reuse thin command stream buffers and wake waiters at completion",
+          "TLSF selection in D3D12MA and cached texture allocation information with VI field comparison and device separation",
+          "Defer compacted-size allocation on ray tracing refits (Tequila 0.2.0, vaststudios, VODKA #669)",
+          "Ordered submission on an independent thread based on LarpCity #5706, enabled by default with VI_SUBMIT_AHEAD=0 rollback. VI retains the owner and guards outstanding pipeline work, skipped frame boundaries, GPU timers and failed thread startup.",
+          "D3D12 render target count checks and storage of descriptor snapshots only for reusable transient layouts",
+          "Aggregate texture refresh timing and byte counts at the parallel join"
+        ]
+      },
+      "larpcity": {
+        "revision": "90b83a4a9d7538e76e91b191e9f4df3864e931cb",
+        "source": "https://github.com/larpcity/larp/commit/90b83a4a9d7538e76e91b191e9f4df3864e931cb",
+        "parts": [
+          "Bounded reuse of per-submission Batch and planning maps"
+        ]
+      }
+    }
+  }
 }

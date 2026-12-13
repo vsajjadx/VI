@@ -1,4 +1,4 @@
-# VI 1.2.7.7
+# VI 1.2.7.8
 
 ## Start and configure
 

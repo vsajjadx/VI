@@ -1,4 +1,4 @@
-# VI 1.2.7.7
+# VI 1.2.7.8
 
 VI incorporates the [Larp-derived engine](https://github.com/gamingwithhomie/larp). Original copyright, license and provenance notices remain in [engine/COPYING-NOTICES.txt](engine/COPYING-NOTICES.txt) and [launcher/COPYING-NOTICES.txt](launcher/COPYING-NOTICES.txt).
 
@@ -6,13 +6,17 @@ This build integrates the VODKA 0.5.5 engine into the existing VI launcher. The 
 
 The runtime package uses your own game files and keeps the existing personal data directory.
 
+## GPU queues and frame pacing
+
+VI sends ordinary graphics commands on a dedicated thread. Commands with a cross-queue memory dependency wait for the corresponding host submission. Set **VI_SUBMIT_AHEAD=0** to restore inline submission. This release incorporates changes from [VODKA 0.7.0](https://github.com/skuza-oss/vodka/releases/tag/v0.7.0) and [LarpCity](https://github.com/larpcity/larp/commit/90b83a4a9d7538e76e91b191e9f4df3864e931cb). See [release notes](RELEASE-NOTES.md) for the test route and limitations.
+
 ## Local light and shadow stability
 
 This version combines both wave results for shadow tiles, bounds filter writes and protects bright texture detail. A small number of transient dark blocks remain visible in some scenes. See [measurements and limitations](RELEASE-NOTES.md).
 
 ## Series X quality preset
 
-Open **VI-Settings → Quality → Quality preset → Ultra (VI)**. The preset uses Ultra settings except for local shadows (High) and the lens flare resolution shift (1). Volumetric lighting stays at Ultra. Resolution, frame generation, upscaling and console profile are separate controls. For the measured configuration choose Series X, 1080p output, DLSS Quality and frame generation Off.
+Open **VI-Settings → Quality → Quality preset → Ultra (VI)**. The preset uses Ultra settings except for local shadows (High) and the lens flare resolution shift (1). Volumetric lighting stays at Ultra. Resolution, frame generation, upscaling and console profile are separate controls. The frame pacing test used High settings, full textures, Series X, 1080p output, DLSS Quality and frame generation Off.
 
 The first run can require full pipeline preparation. For repeat launches on Series X, VI can fill unused slots with hints recorded on Series S for the same title and driver. The engine selects only matching recipes from the validated catalog. Local entries and reserved groups have priority. No shared history is required.
 
@@ -31,7 +35,7 @@ Open **VI-Settings.exe → VI Trainer** in Current VI. To use the optional singl
 
 - **engine/** contains the native source. **launcher/** contains Settings, Play and Runner sources. The corresponding source for the bundled v1.2.3.1 engine is a separate release asset.
 - **SOURCE-IDENTITY.json** identifies the engine snapshots, launcher source tree and binary checksums.
-- Distribution **1.2.7.7** ships launcher **1.2.7.7** and the tested engine build **1.2.7.5-light.1**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
+- Distribution **1.2.7.8** ships launcher **1.2.7.8** and the tested engine build **1.2.7.7-perf.5**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
 - **.gitattributes** preserves source bytes. Do not normalize line endings when reproducing cache identities.
 
 See [RELEASE-NOTES.md](RELEASE-NOTES.md) for the selection rules, installation and the verification scope.
@@ -42,14 +46,14 @@ Use Windows x64, Rust **1.98.1**, the **x86_64-pc-windows-msvc** target, Visual 
 
 From PowerShell in this repository:
 
-    $env:VI_BUILD_ID = '1.2.7.5-light.1'
+    $env:VI_BUILD_ID = '1.2.7.7-perf.5'
     .\Build-VI-Portable.ps1 -TargetDirectory C:\ViBuild\engine -TargetCpu x86-64-v3 -Offline
 
 The Offline switch requires the Rust toolchain and locked Cargo dependencies to be cached already. Omit it only when fetching missing build dependencies is intended. VisualStudioPath can select an existing Visual Studio installation.
 
 The equivalent engine command from an x64 Visual Studio developer command prompt is:
 
-    set VI_BUILD_ID=1.2.7.5-light.1
+    set VI_BUILD_ID=1.2.7.7-perf.5
     set RUSTFLAGS=-C target-cpu=x86-64-v3
     set DXC=C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe
     cd engine
