@@ -295,6 +295,28 @@ impl Front {
         }
     }
 
+    // An RT batch is about to prepare its descriptions on the title thread.
+    // Append the pending tail only to a recording a translator already owns.
+    // No new worker, inline translation, or wait on a contended recording.
+    fn try_rt_tail(&mut self, count: u32, deferred: bool, rewriting: bool) {
+        if count < 8 || !deferred || rewriting || self.closed || self.words.len() < CHUNK / 3 {
+            return;
+        }
+        let Some(rec) = &self.recording else { return };
+        let Ok(mut inner) = rec.inner.try_lock() else { return };
+        if !inner.scheduled || rec.paused.load(Acquire) {
+            return;
+        }
+        // Same word and reference ownership as hand_over_mode. The worker
+        // observes them together when it next takes inner. for_external
+        // still waits for the full handed count before touching the back.
+        inner.chunks.push_back(std::mem::take(&mut self.words));
+        inner.refs.append(&mut self.refs);
+        rec.handed.fetch_add(1, Release);
+        drop(inner);
+        self.words = take_word_buf();
+    }
+
     fn hand_over(&mut self) {
         self.hand_over_mode(false);
     }
@@ -829,6 +851,70 @@ pub(crate) fn is_front(this: This) -> bool {
     // SAFETY: an object whose first field is its function table.
     let table = unsafe { this.cast::<*const ()>().read() };
     table == super::THIN_FUNCTIONS.0.as_ptr().cast() || table == super::NEWER_THIN_FUNCTIONS.0.as_ptr().cast()
+}
+
+/// Start work on an already recorded prefix while the caller prepares
+/// a batch. As for for_external, the current title thread owns the front.
+pub(crate) fn prepare_rt_batch(this: This, count: u32) {
+    if count >= 8 && crate::startup::handed_off() && is_front(this) {
+        front(this).try_rt_tail(count, deferring(), REWRITING.get());
+    }
+}
+
+#[cfg(test)]
+mod rt_overlap_tests {
+    use super::*;
+
+    #[test]
+    fn rt_batch_hands_off_an_active_tail_once_and_in_order() {
+        let rec = Arc::new(Recording::new(0));
+        let mut f = Front::default();
+        f.recording = Some(rec.clone());
+        f.words = vec![2; 192];
+        let mut inner = held(&rec.inner);
+        inner.scheduled = true;
+        inner.chunks.push_back(vec![1; 384]);
+        rec.handed.store(1, Release);
+        drop(inner);
+        f.try_rt_tail(24, true, false);
+        assert!(f.words.is_empty(), "a prepared tail should join the pending batch before RT work");
+        f.try_rt_tail(24, true, false);
+        assert_eq!(rec.handed.load(Acquire), 2);
+        let inner = held(&rec.inner);
+        assert_eq!(inner.chunks.len(), 2);
+        assert_eq!(inner.chunks[0], vec![1; 384]);
+        assert_eq!(inner.chunks[1], vec![2; 192]);
+        assert!(inner.scheduled);
+        assert_eq!(rec.translated.load(Acquire), 0);
+    }
+
+    #[test]
+    fn rt_overlap_leaves_small_busy_or_unsafe_calls_alone() {
+        let rec = Arc::new(Recording::new(0));
+        let mut f = Front::default();
+        f.recording = Some(rec.clone());
+        f.words = vec![7; 192];
+        f.try_rt_tail(24, true, false); // idle: no worker should be scheduled
+        held(&rec.inner).scheduled = true;
+        let guard = held(&rec.inner);
+        f.try_rt_tail(24, true, false); // never wait for an occupied lock
+        drop(guard);
+        f.try_rt_tail(1, true, false);
+        f.try_rt_tail(24, false, false);
+        f.try_rt_tail(24, true, true);
+        f.closed = true;
+        f.try_rt_tail(24, true, false);
+        f.closed = false;
+        rec.paused.store(true, Release);
+        f.try_rt_tail(24, true, false);
+        rec.paused.store(false, Release);
+        assert_eq!(f.words, vec![7; 192]);
+        f.words.truncate(3);
+        f.try_rt_tail(24, true, false);
+        assert_eq!(f.words, vec![7; 3]);
+        assert_eq!(rec.handed.load(Acquire), 0);
+        assert!(held(&rec.inner).chunks.is_empty());
+    }
 }
 
 /// The list of ours to use for `this` now, for a call made outside the

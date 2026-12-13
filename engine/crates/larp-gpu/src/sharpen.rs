@@ -165,8 +165,9 @@ float4 load_clamped(int2 p) {
     return g_src.Load(int3(q, 0));
 }
 
-float3 to_work(float3 c) {
-    c = sanitize(c);
+// The sharpening taps already passed through sanitize for the linear
+// radiance bound. Raw halo taps still use to_work below.
+float3 to_work_sanitized(float3 c) {
 #if SHARPEN_HDR
     // Hue-preserving perceptual Reinhard: maps linear [0, +inf) -> [0, 1)
     // with ~gamma-2 perceptual spacing in shadows/midtones and smooth roll-off
@@ -177,6 +178,10 @@ float3 to_work(float3 c) {
 #else
     return saturate(c);
 #endif
+}
+
+float3 to_work(float3 c) {
+    return to_work_sanitized(sanitize(c));
 }
 
 float3 from_work(float3 t, float max_linear) {
@@ -237,6 +242,7 @@ float3 upper_halo(int2 p, float3 e, float3 sharp) {
     int row = offset < 0 ? seam-span : seam;
     // Width and height have the same scale on this path.
     int col = (p.x/span)*span;
+    float fringeWeight = 1.0;
     [branch] if (abs(float(span)-pitch)<0.001 && row>1 && row+4*span<int(g_height) &&
                  col>1 && col+span+1<int(g_width) && fast_luma(e)>0.14) {
         int2 mid = int2(col+span/2,row+span/2);
@@ -271,7 +277,20 @@ float3 upper_halo(int2 p, float3 e, float3 sharp) {
                 // A real highlight keeps brightening below this tile.
                 // Only suppress a protrusion with a local peak.
                 float3 rolloff = e * clamp(fit/max(y,0.01),0.25,1.0);
-                return lerp(sharp,rolloff,confidence*smoothstep(0.0,0.04,ctr-v));
+                // The probes above are shared by every pixel in the cell.
+                // One noisy sample (even four rows away) must not toggle
+                // the entire reconstruction. Fade in from the regular fringe
+                // treatment at the nearest decision boundary, using the
+                // existing taps only. Strong candidates retain full weight.
+                float margin = min(y-0.14, 0.30-pre);
+                margin = min(margin, min(ctr-pre-0.095, 0.66-ctr));
+                margin = min(margin, min(ctr-max(l,r)-0.038, ctr-min(l,r)-0.095));
+                margin = min(margin, min(u-pre-0.07, v-pre-0.06));
+                margin = min(margin, min(0.125-(ctr-v), m-ctr-0.09));
+                float weight = smoothstep(0.0,0.024,margin);
+                sharp = lerp(sharp,rolloff,weight*confidence*smoothstep(0.0,0.04,ctr-v));
+                if (weight >= 1.0) return sharp;
+                fringeWeight = 1.0-weight;
             }
         }
     }
@@ -322,7 +341,7 @@ float3 upper_halo(int2 p, float3 e, float3 sharp) {
     float delta = 0.5*(1.0-t)*(rise-slope);
     float gain = 1.0 + side * delta / max(0.012,y);
     float3 corrected = e * clamp(gain,0.6,3.0);
-    return lerp(sharp,corrected,confidence * trust * saturate((rise-0.020)*80.0));
+    return lerp(sharp,corrected,fringeWeight * confidence * trust * saturate((rise-0.020)*80.0));
 }
 
 [numthreads(8, 8, 1)]
@@ -338,11 +357,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 f_lin = sanitize(load_clamped(pos + int2( 1,  0)).rgb);
     float3 h_lin = sanitize(load_clamped(pos + int2( 0,  1)).rgb);
 
-    float3 b = to_work(b_lin);
-    float3 d = to_work(d_lin);
-    float3 e = to_work(e_lin);
-    float3 f = to_work(f_lin);
-    float3 h = to_work(h_lin);
+    float3 b = to_work_sanitized(b_lin);
+    float3 d = to_work_sanitized(d_lin);
+    float3 e = to_work_sanitized(e_lin);
+    float3 f = to_work_sanitized(f_lin);
+    float3 h = to_work_sanitized(h_lin);
 
     float max_lin = max(max(max(max3(b_lin), max3(d_lin)), max(max3(f_lin), max3(h_lin))), max3(e_lin));
     float s = saturate(g_strength);
@@ -353,10 +372,10 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 c_lin = sanitize(load_clamped(pos + int2( 1, -1)).rgb);
     float3 g_lin = sanitize(load_clamped(pos + int2(-1,  1)).rgb);
     float3 i_lin = sanitize(load_clamped(pos + int2( 1,  1)).rgb);
-    float3 a = to_work(a_lin);
-    float3 c = to_work(c_lin);
-    float3 g = to_work(g_lin);
-    float3 i = to_work(i_lin);
+    float3 a = to_work_sanitized(a_lin);
+    float3 c = to_work_sanitized(c_lin);
+    float3 g = to_work_sanitized(g_lin);
+    float3 i = to_work_sanitized(i_lin);
     max_lin = max(max_lin, max(max(max3(a_lin), max3(c_lin)), max(max3(g_lin), max3(i_lin))));
 
     float3 mnRGB = min(min(min(d, e), min(f, b)), h);

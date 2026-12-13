@@ -651,8 +651,8 @@ fn copy_slot<T>(pool: &[Arc<T>], fits: impl Fn(&T) -> bool) -> Option<CopySlot> 
     idle.map(CopySlot::Replace).or_else(|| (pool.len() < COPY_SLOTS).then_some(CopySlot::New))
 }
 
-/// Inputs by title list until submission, or `None` for a dispatch whose
-/// inputs could not be copied.
+/// Inputs by title list until submission. A missing input marks a broken
+/// pair, either a failed copy or an explicit reset for local interpolation.
 static PENDING: Mutex<Vec<(usize, Option<Inputs>)>> = Mutex::new(Vec::new());
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
@@ -787,12 +787,19 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    let needs_inputs = match running() {
+    let generator = running();
+    let needs_inputs = match generator {
         Some(Generator::Dlss) => true,
         Some(Generator::Fsr) => native_fsr_available(),
         _ => crate::xefg::presents() && !crate::startup::active(),
     };
     if !needs_inputs {
+        // Local interpolation uses the composed picture alone. Record a
+        // reset on its own list, so recording ahead cannot break an earlier
+        // pair. Do not copy depth or motion vectors just to signal a cut.
+        if d.reset && matches!(generator, Some(Generator::Lemon | Generator::Fsr)) {
+            pending_input(title_list, None);
+        }
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -868,16 +875,24 @@ pub(crate) fn submitted(lists: &[This]) {
     let mut pending = held(&PENDING);
     for &list in lists {
         if let Some(i) = pending.iter().position(|(k, _)| *k == list as usize) {
-            let (_, mut inputs) = pending.remove(i);
-            let mut submitted = held(&SUBMITTED);
-            // A dispatch no present took: its reset still counts.
-            if let Some(inputs) = &mut inputs {
-                inputs.reset |= submitted.input.as_ref().is_some_and(|earlier| earlier.reset);
-            }
-            submitted.input = inputs;
+            let (_, inputs) = pending.remove(i);
+            held(&SUBMITTED).accept(inputs);
         }
     }
     PENDING_ANY.store(!pending.is_empty(), Relaxed);
+}
+
+impl Submitted<Inputs> {
+    fn accept(&mut self, inputs: Option<Inputs>) {
+        let Some(mut inputs) = inputs else {
+            // Resume consumes this once at the next complete presentation.
+            self.skip();
+            return;
+        };
+        // A dispatch no present took: its reset still counts.
+        inputs.reset |= self.input.as_ref().is_some_and(|earlier| earlier.reset);
+        self.input = Some(inputs);
+    }
 }
 
 /// What XeSS frame generation ([`crate::xefg`]) takes of the frame the title presents next.
@@ -2318,6 +2333,17 @@ mod tests {
         submitted.skip();
         assert!(submitted.resume());
         assert!(!submitted.resume());
+    }
+
+    #[test]
+    fn reset_markers_without_vector_copies_restart_only_one_local_pair() {
+        let mut submitted = super::Submitted { input: None, interrupted: false };
+        assert!(!submitted.resume());
+        submitted.accept(None);
+        submitted.accept(None);
+        assert!(submitted.resume());
+        assert!(!submitted.resume());
+        assert!(submitted.take().is_none());
     }
 
     #[test]

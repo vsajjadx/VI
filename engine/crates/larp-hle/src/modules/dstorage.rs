@@ -587,6 +587,8 @@ fn work(scheduler: &'static Scheduler) {
             windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL,
         );
     }
+    // Owned by this worker, borrowed only for the duration of a request.
+    let mut read_scratch = Vec::new();
     let mut lanes = scheduler.lock();
     loop {
         let Some(mut job) = lanes.start() else {
@@ -595,7 +597,7 @@ fn work(scheduler: &'static Scheduler) {
         };
         drop(lanes);
         stats::started(job.queued);
-        let result = execute(&job.request, job.into.as_ref());
+        let result = execute(&job.request, job.into.as_ref(), &mut read_scratch);
         // Release source staging budget before synchronous mip landing so another
         // queued read can enter staging without waiting on GPU upload scheduling.
         if matches!(job.into, Some(Destination::Buffer(_))) && job.staging > 0 {
@@ -1159,7 +1161,11 @@ fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
 
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
-fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRESULT> {
+fn execute(
+    request: &Request,
+    into: Option<&Destination>,
+    read_scratch: &mut Vec<u8>,
+) -> Result<Served, HRESULT> {
     let _zone = larp_tracy::zone!("dstorage: request", "{} B", request.destination_size);
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| fail(request, hr, why);
@@ -1203,8 +1209,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
                 if !bounce {
                     return read_into(request, out).map(|()| size);
                 }
-                let mut data = vec![0; size];
-                read_into(request, &mut data)?;
+                let data = read_buffered(read_scratch, size, |buf| read_into(request, buf))?;
                 out.copy_from_slice(&data);
                 Ok(size)
             })
@@ -1221,7 +1226,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         let bytes = stored.bytes();
         if store::check() {
             let mut decoded = vec![0; size];
-            let n = unpacked_source(request, bc)
+            let n = unpacked_source(request, bc, read_scratch)
                 .and_then(|source| unpack(request, bc, tables, &source, &mut decoded))
                 .ok();
             wanted.checked(request, bytes, n.map(|n| &decoded[..n]));
@@ -1235,7 +1240,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         })?;
         return Ok(Served::Stored);
     }
-    let source = unpacked_source(request, bc)?;
+    let source = unpacked_source(request, bc, read_scratch)?;
     let mut kept = None;
     stats::timed(Phase::Write, || {
         into_destination(request, into, size, |out| {
@@ -1273,8 +1278,12 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
 
 /// A compressed request's source as the last stage takes it: read, and
 /// with zlib before BCPack (the console's order) inflated.
-fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
-    let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
+fn unpacked_source<'a>(
+    request: &'a Request,
+    bc: u8,
+    read_scratch: &'a mut Vec<u8>,
+) -> Result<Cow<'a, [u8]>, HRESULT> {
+    let source = read_source(request, read_scratch).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
         let mut packed = vec![0; request.intermediate_size as usize];
         let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
@@ -1417,7 +1426,7 @@ fn load_bcpack_tables() -> Result<Tables, String> {
 
 /// A compressed request's source: borrowed from memory, or read from the
 /// file.
-fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn read_source<'a>(request: &'a Request, read_scratch: &'a mut Vec<u8>) -> Result<Cow<'a, [u8]>, HRESULT> {
     let _zone = larp_tracy::zone!("dstorage: read the source");
     let size = request.source_size as usize;
     if request.options & MEMORY_SOURCE != 0 {
@@ -1425,9 +1434,29 @@ fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
         return Ok(Cow::Borrowed(bytes));
     }
-    let mut bytes = vec![0; size];
-    read_into(request, &mut bytes)?;
-    Ok(Cow::Owned(bytes))
+    read_buffered(read_scratch, size, |buf| read_into(request, buf))
+}
+
+/// Reuse initialized file staging space without retaining large outliers.
+/// The reader must fill the entire slice or fail, as read_from does. A
+/// partial or failed read must never reach the decoder or the title.
+fn read_buffered<E>(
+    scratch: &mut Vec<u8>,
+    size: usize,
+    read: impl FnOnce(&mut [u8]) -> Result<(), E>,
+) -> Result<Cow<'_, [u8]>, E> {
+    const LIMIT: usize = 256 << 10;
+    if size > LIMIT {
+        let mut bytes = vec![0; size];
+        read(&mut bytes)?;
+        return Ok(Cow::Owned(bytes));
+    }
+    if scratch.len() < size {
+        scratch.resize(size.next_power_of_two(), 0);
+    }
+    let bytes = &mut scratch[..size];
+    read(bytes)?;
+    Ok(Cow::Borrowed(bytes))
 }
 
 /// Fills `out` (the source size) from the request's file or memory.
@@ -1528,6 +1557,42 @@ pub(crate) fn module() -> HleModule {
         name: "dstorage",
         dlls: &["xcrdapi.dll"],
         exports: vec![hle_export!(DStorageGetFactory)],
+    }
+}
+
+#[cfg(test)]
+mod read_scratch_tests {
+    use super::*;
+    use std::io::{ErrorKind, Read};
+
+    #[test]
+    fn small_reads_reuse_the_worker_buffer_and_expose_only_the_requested_range() {
+        let mut scratch = Vec::new();
+        let data = [0x6b; 16384];
+        let first = read_buffered(&mut scratch, data.len(), |out| (&data[..]).read_exact(out)).unwrap();
+        assert_eq!(&*first, &data);
+        assert!(matches!(first, Cow::Borrowed(_)), "small file reads should borrow the worker buffer");
+        let ptr = first.as_ptr();
+        for n in [7, 8192, 0, 16384, 5] {
+            let bytes = read_buffered(&mut scratch, n, |out| (&data[..n]).read_exact(out)).unwrap();
+            assert_eq!(bytes.as_ptr(), ptr);
+            assert_eq!(&*bytes, &data[..n]);
+        }
+    }
+
+    #[test]
+    fn short_reads_do_not_expose_stale_data_or_pin_outliers() {
+        let mut scratch = Vec::new();
+        let warm = read_buffered(&mut scratch, 6, |out| (&b"abcdef"[..]).read_exact(out)).unwrap();
+        let ptr = warm.as_ptr();
+        let short = read_buffered(&mut scratch, 6, |out| (&b"xyz"[..]).read_exact(out)).unwrap_err();
+        assert_eq!(short.kind(), ErrorKind::UnexpectedEof);
+        let big = read_buffered(&mut scratch, 300_000, |out| std::io::repeat(0xa7).read_exact(out)).unwrap();
+        assert!(matches!(big, Cow::Owned(_)));
+        assert!(big.iter().all(|&b| b == 0xa7));
+        let next = read_buffered(&mut scratch, 6, |out| (&b"123456"[..]).read_exact(out)).unwrap();
+        assert_eq!(next.as_ptr(), ptr);
+        assert_eq!(&*next, b"123456");
     }
 }
 

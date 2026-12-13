@@ -402,8 +402,16 @@ struct History {
 }
 
 impl History {
-    fn record(&mut self, reset: bool) -> (usize, bool, bool) {
-        let pair = self.has_picture && !reset;
+    fn record(&mut self, reset: bool, frame: Option<u64>) -> (usize, bool, bool) {
+        // Some flips contain no usable image. Do not warp across such a
+        // gap, even if the elapsed time still looks like a normal interval.
+        let adjacent = match (self.title_frame, frame) {
+            (Some(old), Some(new)) => old.checked_add(1) == Some(new),
+            (None, None) => true,
+            _ => false,
+        };
+        self.title_frame = frame;
+        let pair = self.has_picture && !reset && adjacent;
         let temporal = pair && self.has_flow;
         let slot = self.slot;
         self.slot ^= 1;
@@ -521,8 +529,8 @@ impl Context {
             self.history = History::default();
             return Err("Lemon FG received incompatible presentation textures".into());
         }
-        let (slot, pair, temporal) = self.history.record(reset || !crate::vi_fg::interval_valid(frame_ms));
-        let previous_title_frame = std::mem::replace(&mut self.history.title_frame, title_frame);
+        let previous_title_frame = self.history.title_frame;
+        let (slot, pair, temporal) = self.history.record(reset || !crate::vi_fg::interval_valid(frame_ms), title_frame);
         let captured = &self.textures[self.frames[slot].0].resource;
         let plan = &self.plans[slot];
         let (search_tables, interpolation_tables) = self.tables[slot].split_at(plan.capture_and_search.len());
@@ -543,9 +551,9 @@ impl Context {
                     Kernel::Project => constants[2] = time.to_bits(),
                     Kernel::Generate => {
                         constants[8] = time.to_bits();
-                        // Keep the original midpoint reconstruction at 2x.
-                        // Multi-frame modes suppress repeated crossfades.
-                        constants[9] = u32::from(outputs.len() > 1);
+                        // Reject conflicting warps even for a single midpoint. At 2x
+                        // an unresolved 50/50 blend makes both edges visible.
+                        constants[9] = if outputs.len() == 1 { 2 } else { 1 };
                     }
                     _ => {}
                 }
@@ -666,12 +674,27 @@ mod tests {
     #[test]
     fn reset_keeps_only_the_fresh_picture() {
         let mut history = History::default();
-        assert_eq!(history.record(false), (0, false, false));
-        assert_eq!(history.record(false), (1, true, false));
-        assert_eq!(history.record(false), (0, true, true));
-        assert_eq!(history.record(true), (1, false, false));
-        assert_eq!(history.record(false), (0, true, false));
-        assert_eq!(history.record(false), (1, true, true));
+        assert_eq!(history.record(false, None), (0, false, false));
+        assert_eq!(history.record(false, None), (1, true, false));
+        assert_eq!(history.record(false, None), (0, true, true));
+        assert_eq!(history.record(true, None), (1, false, false));
+        assert_eq!(history.record(false, None), (0, true, false));
+        assert_eq!(history.record(false, None), (1, true, true));
+    }
+
+
+    #[test]
+    fn history_never_pairs_across_a_missing_or_repeated_present() {
+        let mut h = History::default();
+        assert_eq!(h.record(false, Some(41)), (0, false, false));
+        assert_eq!(h.record(false, Some(42)), (1, true, false));
+        assert_eq!(h.record(false, Some(44)), (0, false, false));
+        assert_eq!(h.record(false, Some(45)), (1, true, false));
+        assert_eq!(h.record(false, Some(46)), (0, true, true));
+        assert_eq!(h.record(false, Some(46)), (1, false, false));
+        assert_eq!(h.record(false, Some(17)), (0, false, false));
+        assert_eq!(h.record(false, Some(18)), (1, true, false));
+        assert_eq!(h.record(true, Some(19)), (0, false, false));
     }
 
     #[test]

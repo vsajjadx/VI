@@ -526,6 +526,27 @@ float StationarySupport(float2 position, int2 size) {
     return input3.SampleLevel(linear_clamp, position / (2.0 * float2(size)), 0).b;
 }
 
+// A flat region can produce zero block motion on a moving silhouette.
+// Look for the same contrast edge in both frames, in opposite directions.
+// Only move to the newer sample when its boundary is closer. A color
+// change without a spatial match keeps the stable older endpoint.
+bool CloserEdge(int2 p, int2 stepDir, float y0, float y1) {
+    const float3 weights = float3(0.25, 0.5, 0.25);
+    const float signY = y1 > y0 ? 1.0 : -1.0;
+    const float pivot = 0.5 * (y0 + y1);
+    const float margin = abs(y1 - y0) * 0.14;
+    // First bracket a shared edge. Narrow the search only if both
+    // endpoints agree that the same edge crosses this pixel.
+    [loop]
+    for (int r = 8; r >= 1; r /= 2) {
+        const float u = dot(input0.Load(int3(p + stepDir * r, 0)).rgb, weights);
+        const float v = dot(input1.Load(int3(p - stepDir * r, 0)).rgb, weights);
+        if ((u - pivot) * signY <= margin) return false;
+        if ((pivot - v) * signY <= margin) return r < 8 && (v - pivot) * signY > margin;
+    }
+    return false;
+}
+
 [numthreads(16, 8, 1)]
 void Generate(uint3 id : SV_DispatchThreadID) {
     const int2 output_size = int2(words0.xy);
@@ -615,6 +636,16 @@ void Generate(uint3 id : SV_DispatchThreadID) {
                               smoothstep(0.07, 0.19, warped_disagreement);
         const float stable_t = t * (1.0 - smoothstep(0.13, 0.29, delta));
         color = lerp(color, lerp(real_a, real_c, stable_t), max(stay, support));
+    }
+    [branch] if (words2.y == 2 && large_warp < 1.0 && warped_disagreement > 0.20 &&
+                 all(texel >= 8) && all(texel + 8 < output_size)) {
+        const float3 lum = float3(0.25, 0.5, 0.25);
+        float y0 = dot(real_a, lum), y1 = dot(real_c, lum);
+        [branch] if (abs(y1-y0) > 0.13) {
+            if (CloserEdge(texel, int2(1,0), y0, y1) || CloserEdge(texel, int2(-1,0), y0, y1) ||
+                CloserEdge(texel, int2(0,1), y0, y1) || CloserEdge(texel, int2(0,-1), y0, y1))
+                color = real_c;
+        }
     }
     output_image[texel] = float4(color, 1.0);
 }

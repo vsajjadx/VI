@@ -289,7 +289,6 @@ fn real_d3d12_interpolates_and_rejects_an_abrupt_cut() {
 #[ignore = "requires a Direct3D 12 GPU; run explicitly without the title"]
 fn real_d3d12_limits_ghosts_at_crossing_motion_edges() {
     let host = crate::host::host().expect("DX12 host required for the synthetic GPU test");
-    let mut gpu = Synthetic::new(host, SIZE, 5);
     let picture = |red, blue| -> Vec<u8> {
         (0..WIDTH * HEIGHT).flat_map(|i| {
             let (x, y) = (i % WIDTH, i / WIDTH);
@@ -304,16 +303,20 @@ fn real_d3d12_limits_ghosts_at_crossing_motion_edges() {
     };
     let first = picture(17, 86);
     let second = picture(64, 39);
-    assert!(gpu.send_many(&first, 33.3, true).is_none());
-    let middle = gpu.send_many(&second, 33.3, false).unwrap();
-    assert_eq!(middle.len(), 5);
-    let blended: Vec<_> = middle.iter().map(|pixels| {
-        pixels.chunks_exact(4).filter(|pixel| {
-            [pixel[0], pixel[2]].into_iter().any(|value| (82..185).contains(&value))
-        }).count()
-    }).collect();
-    assert!(blended.iter().all(|count| *count < 180),
-        "opposing high-contrast objects leave translucent silhouettes: {blended:?}");
+    for count in [1, 2, 3, 5] {
+        let mut gpu = Synthetic::new(host, SIZE, count);
+        assert!(gpu.send_many(&first, 33.3, true).is_none());
+        let middle = gpu.send_many(&second, 33.3, false).unwrap();
+        assert_eq!(middle.len(), count);
+        let blended: Vec<_> = middle.iter().map(|pixels| {
+            pixels.chunks_exact(4).filter(|pixel| {
+                [pixel[0], pixel[2]].into_iter().any(|value| (82..185).contains(&value))
+            }).count()
+        }).collect();
+        eprintln!("{}x intermediate edge pixels: {blended:?}", count+1);
+        assert!(blended.iter().all(|count| *count < 180),
+            "opposing high-contrast objects leave translucent silhouettes: {blended:?}");
+    }
 }
 
 #[test]
@@ -336,7 +339,7 @@ fn real_d3d12_disagreement_does_not_flip_at_the_midpoint() {
     let second = with_patch(picture(36), NEWER);
     let sample = (81 * WIDTH + 105) * 4;
     let host = crate::host::host().expect("DX12 host required for the synthetic GPU test");
-    for count in [2, 3, 5] {
+    for count in [1, 2, 3, 5] {
         let mut gpu = Synthetic::new(host, SIZE, count);
         assert!(gpu.send_many(&first, 33.3, true).is_none());
         let frames = gpu.send_many(&second, 33.3, false).unwrap();
@@ -366,6 +369,31 @@ fn real_d3d12_lemon_distinguishes_coherent_panning_from_a_cut() {
     };
     let first = picture(0);
     let host = crate::host::host().expect("DX12 host required for the synthetic GPU test");
+    // Reject a frozen endpoint as well as a cut during ordinary pans.
+    // Ignore disocclusion at the two outside borders.
+    {
+        let mut gpu = Synthetic::new(host, SIZE, 1);
+        for shift in [16, 24] {
+            let next = picture(shift);
+            let expected = picture(shift / 2);
+            assert!(gpu.send_many(&first, 33.3, true).is_none());
+            let generated = gpu.send_many(&next, 33.3, false).expect("2x coherent pan");
+            assert_eq!(generated.len(), 1);
+            let width = SIZE[0] as usize;
+            let error = |target: &[u8]| -> f64 {
+                let mut sum = 0u64;
+                for (a, b) in generated[0].chunks_exact(width * 4).zip(target.chunks_exact(width * 4)) {
+                    for x in 32..width - 32 {
+                        sum += u64::from(a[4 * x].abs_diff(b[4 * x]));
+                    }
+                }
+                sum as f64 / ((width - 64) * SIZE[1] as usize) as f64
+            };
+            let (left, mid, right) = (error(&first), error(&expected), error(&next));
+            eprintln!("2x pan {shift}px MAE: {left:.3} / {mid:.3} / {right:.3}");
+            assert!(mid < left.min(right), "2x motion did not follow the expected midpoint");
+        }
+    }
     let mut gpu = Synthetic::new(host, SIZE, 5);
     for shift in [16, 24] {
         assert!(gpu.send_many(&first, 33.3, true).is_none());
