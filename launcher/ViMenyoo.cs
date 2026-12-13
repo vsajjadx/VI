@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Drawing;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -200,10 +201,87 @@ internal static partial class ViRuntime
     }
 
 
-    private static void ConfigureMenyooForPlay(ProcessStartInfo start, string bin, bool enabled, Action<string> report)
+    // Let VI's native pad reader handle the stock R1/RB + Down chord. The
+    // trainer still handles F7 and all navigation. Its own toggle must not
+    // fire a second time on devices also visible through XInput or WinMM.
+    private sealed class TrainerChord
+    {
+        internal Group Toggle;
+        internal bool Enabled, Supported, Stock;
+
+        private static bool Number(string value, out uint number)
+        {
+            bool hex=value.StartsWith("0x",StringComparison.OrdinalIgnoreCase);
+            return UInt32.TryParse(hex?value.Substring(2):value, hex?NumberStyles.AllowHexSpecifier:NumberStyles.None,
+                CultureInfo.InvariantCulture,out number);
+        }
+
+        internal static TrainerChord Read(string text)
+        {
+            var keys=new[]{"settings/open_key","controls/controller_support","controls/pad_open_combo_enabled",
+                "controls/pad_open_combo_mask","controls/pad_open_combo_trigger"};
+            var fields=new Dictionary<string,Group>(StringComparer.OrdinalIgnoreCase);
+            string section="";
+            foreach(Match row in Regex.Matches(text,@"(?m)^[ \t\uFEFF]*(?:\[([^\]\r\n]+)\]|([^\s=;#]+)[ \t]*=[ \t]*([^#;\r\n]*?))[ \t]*(?:[;#][^\r\n]*)?\r?$")){
+                if(row.Groups[1].Success){section=row.Groups[1].Value.Trim();continue;}
+                string key=section+"/"+row.Groups[2].Value;
+                if(!keys.Contains(key,StringComparer.OrdinalIgnoreCase))continue;
+                if(fields.ContainsKey(key))return null;
+                fields.Add(key,row.Groups[3]);
+            }
+            if(fields.Count!=keys.Length)return null;
+            var chord=new TrainerChord{Toggle=fields[keys[2]]};
+            uint vk,mask,trigger;
+            if(!Number(fields[keys[0]].Value,out vk) || !Boolean.TryParse(fields[keys[1]].Value,out chord.Supported)
+                || !Boolean.TryParse(chord.Toggle.Value,out chord.Enabled) || !Number(fields[keys[3]].Value,out mask)
+                || !Number(fields[keys[4]].Value,out trigger))return null;
+            chord.Stock=vk==118 && mask==0x0880 && (trigger==0 || trigger==0x80);
+            return chord;
+        }
+    }
+
+    internal static bool DelegateTrainerChord(string bin)
+    {
+        string data=LocalPath(Path.Combine(bin,"menyooStuff"));
+        string config=LocalPath(Path.Combine(data,"menyooConfig.ini"));
+        string backup=LocalPath(Path.Combine(data,"vi-trainer-toggle-v1.ini.bak"));
+        var utf8=new UTF8Encoding(false,true);
+        var original=File.ReadAllBytes(config);
+        string text=utf8.GetString(original);
+        var chord=TrainerChord.Read(text);
+        if(chord==null || !chord.Supported)return false;
+        // The atomic backup doubles as ownership proof. A user-disabled
+        // combo without that proof stays disabled.
+        bool owned=File.Exists(backup);
+        if(owned){
+            var old=TrainerChord.Read(utf8.GetString(File.ReadAllBytes(backup)));
+            if(old==null || !old.Supported || !old.Stock || !old.Enabled)return false;
+        }else if(!chord.Stock || !chord.Enabled)return false;
+
+        string id=Guid.NewGuid().ToString("N");
+        bool nativeEnabled=!chord.Stock;
+        if(chord.Enabled!=nativeEnabled){
+            // Return the native switch on a rebind. Only the boolean itself
+            // changes, including in files with comments, mixed EOL or BOM.
+            string next=text.Remove(chord.Toggle.Index,chord.Toggle.Length)
+                .Insert(chord.Toggle.Index,nativeEnabled?"true":"false");
+            string tmp=config+"."+id+".tmp";
+            try{
+                File.WriteAllText(tmp,next,utf8);
+                if(!original.SequenceEqual(File.ReadAllBytes(config)) || File.Exists(backup)!=owned)
+                    throw new IOException("Trainer controls changed during setup.");
+                File.Replace(tmp,config,owned?null:backup);
+            }finally{if(File.Exists(tmp))File.Delete(tmp);}
+        }
+        if(!chord.Stock)File.Move(backup,backup+"."+id+".retired");
+        return chord.Stock;
+    }
+
+    internal static void ConfigureMenyooForPlay(ProcessStartInfo start, string bin, bool enabled, Action<string> report)
     {
         var env=start.EnvironmentVariables;
         env["VI_NO_MODS"]="1";
+        env.Remove("VI_TRAINER_TOGGLE");
         env.Remove("VI_MODS_DIR");
         env.Remove("LARP_MODS_DIR");
         env.Remove("LARP_NO_MODS");
@@ -214,6 +292,10 @@ internal static partial class ViRuntime
             try { ApplyTrainerTheme(bin); }
             catch(IOException) { problem="VI Trainer enabled. Could not apply the theme."; }
             catch(UnauthorizedAccessException) { problem="VI Trainer enabled. Trainer settings are read-only."; }
+            catch(DecoderFallbackException) { problem="VI Trainer enabled. Original settings encoding preserved."; }
+            try { if(DelegateTrainerChord(bin))env["VI_TRAINER_TOGGLE"]="1"; }
+            catch(IOException) { problem="VI Trainer enabled. Could not configure the controller shortcut."; }
+            catch(UnauthorizedAccessException) { problem="VI Trainer enabled. Trainer controls are read-only."; }
             catch(DecoderFallbackException) { problem="VI Trainer enabled. Original settings encoding preserved."; }
         }
         if (report!=null) report(problem ?? "VI Trainer enabled for Play.");

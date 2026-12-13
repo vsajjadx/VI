@@ -27,6 +27,8 @@ internal static class NativeV2Harness
         File.WriteAllText(Path.Combine(root,"vi-launcher.json"),"{}");
         string data = Path.Combine(root, "data");
         string cache = ViRuntime.NativeV2CacheDirectory(Path.Combine(root, "my-cache"));
+        if(Array.IndexOf(args,"--frame-rate-only")<0 && Array.IndexOf(args,"--speaker-range-only")<0)TestTrainerShortcut(root);
+        if(Array.IndexOf(args,"--trainer-only")>=0)return;
         if(Array.IndexOf(args,"--frame-rate-only")<0)TestSpeakerRange();
         if(Array.IndexOf(args,"--speaker-range-only")>=0)return;
         TestFrameRate(root,cache,Path.Combine(data,"vi-bindings.ini"));
@@ -157,6 +159,67 @@ internal static class NativeV2Harness
         TestVodkaOptions(root,game,cache,bindings);
         TestDualSenseSpeaker(cache,bindings);
         Console.WriteLine("NATIVE_V2_TESTS_OK");
+    }
+
+    private static void TestTrainerShortcut(string root)
+    {
+        const string input="\uFEFF[settings]\r\nopen_key = 118\n[controls]\r\ncontroller_support = true\r\n"+
+            "pad_open_combo_enabled = true  ; preserve this\npad_open_combo_mask = 0x0880\n"+
+            "pad_open_combo_trigger = 0x0000\r\n[other]\r\npad_open_combo_enabled = true\nnote = \u0633\u0644\u0627\u0645";
+        string migrated=input.Replace("true  ;","false  ;");
+        string bin=Path.Combine(root,"trainer-fixture","bin");
+        string data=Path.Combine(bin,"menyooStuff");
+        Directory.CreateDirectory(data);
+        string config=Path.Combine(data,"menyooConfig.ini");
+        string backup=Path.Combine(data,"vi-trainer-toggle-v1.ini.bak");
+        var utf8=new System.Text.UTF8Encoding(false,true);
+        Action<string> save=text=>File.WriteAllBytes(config,utf8.GetBytes(text));
+        Func<string,string> read=file=>utf8.GetString(File.ReadAllBytes(file));
+        var start=new ProcessStartInfo();
+        start.EnvironmentVariables["VI_TRAINER_TOGGLE"]="1";
+        save(input);
+        ViRuntime.ConfigureMenyooForPlay(start,bin,false,null);
+        Check(start.EnvironmentVariables["VI_TRAINER_TOGGLE"]==null && start.EnvironmentVariables["VI_NO_MODS"]=="1"
+            && read(config)==input && !File.Exists(backup),"disabled trainer drops inherited shortcut");
+        Directory.CreateDirectory(Path.Combine(bin,"mods"));
+        File.WriteAllText(Path.Combine(bin,"mods","MenyooDX12.dll"),"invalid fixture");
+        start.EnvironmentVariables["VI_TRAINER_TOGGLE"]="1";
+        ViRuntime.ConfigureMenyooForPlay(start,bin,true,null);
+        Check(start.EnvironmentVariables["VI_TRAINER_TOGGLE"]==null && start.EnvironmentVariables["VI_NO_MODS"]=="1"
+            && read(config)==input && !File.Exists(backup),"unverified trainer never claims the shortcut");
+        var skipped=new Dictionary<string,string>{
+            {"disabled shortcut",migrated},
+            {"disabled controller",input.Replace("support = true","support = false")},
+            {"custom key",input.Replace("118","119")},
+            {"custom mask",input.Replace("0880","0480")},
+            {"custom trigger",input.Replace("0000","0800")},
+            {"invalid mask",input.Replace("0x0880","invalid")},
+            {"duplicate",input.Replace("open_key = 118","open_key = 118\nopen_key = 119")},
+            {"missing key",input.Replace("open_key = 118","; open_key = 118")}
+        };
+        foreach(var pair in skipped){
+            save(pair.Value);
+            Check(!ViRuntime.DelegateTrainerChord(bin) && read(config)==pair.Value && !File.Exists(backup),
+                "trainer preserves "+pair.Key);
+        }
+        save(input);
+        Check(ViRuntime.DelegateTrainerChord(bin) && read(config)==migrated && read(backup)==input,
+            "delegate only stock combo switch, preserve BOM, comments, other sections and original bytes");
+        save(migrated+"\nuser=123");
+        Check(ViRuntime.DelegateTrainerChord(bin) && read(config)==migrated+"\nuser=123" && read(backup)==input,
+            "repeated Play respects ownership and unrelated edits");
+        save(input.Replace("0000","0080"));
+        Check(ViRuntime.DelegateTrainerChord(bin) && read(config)==migrated.Replace("0000","0080") && read(backup)==input,
+            "stock Down trigger can be re-enabled without replacing the backup");
+        save(migrated.Replace("0880","0480"));
+        Check(!ViRuntime.DelegateTrainerChord(bin) && read(config)==input.Replace("0880","0480") && !File.Exists(backup)
+            && read(Directory.GetFiles(data,"*.retired")[0])==input,"return native switch and keep old backup on rebind");
+        save(migrated);
+        Check(!ViRuntime.DelegateTrainerChord(bin) && read(config)==migrated,"disabled stock combo stays off after rebind");
+        File.WriteAllText(backup,"unknown backup");
+        save(input);
+        Check(!ViRuntime.DelegateTrainerChord(bin) && read(config)==input && read(backup)=="unknown backup",
+            "never overwrite an unrelated shortcut backup");
     }
 
     private static void TestSpeakerRange()

@@ -296,7 +296,7 @@ fn fingerprint(
                 | "LARP_DATA_DIR" | "LARP_CACHE_DIR" | "LARP_LIVE_FILE" | "LARP_MNK_BINDINGS"
                 | "LARP_PIPELINE_WAIT_MS" | "LARP_RESTART_THROUGH_LAUNCHER" | "LARP_RESTART_LAUNCHER_SHA256"
                 | "LARP_RESTART_PREVIOUS_RUNNER" | "LARP_LAUNCH_TIMING"
-                | "LARP_DS_SPEAKER" | "LARP_DS_SPEAKER_GAIN_DB" | "LARP_DS_SPEAKER_RADIO")
+                | "LARP_DS_SPEAKER" | "LARP_DS_SPEAKER_GAIN_DB" | "LARP_DS_SPEAKER_RADIO" | "LARP_TRAINER_TOGGLE")
     }).collect();
     keys.sort_unstable();
     // FSR and Lemon are live presentation paths. Never fold an implicit,
@@ -481,7 +481,7 @@ mod tests {
         let base = test_profile(ini, &[]);
         for mode in ["1", "0"] {
             let sound = test_profile(ini, &[("LARP_DS_SPEAKER", mode),
-                ("LARP_DS_SPEAKER_GAIN_DB", "-6"), ("LARP_DS_SPEAKER_RADIO", mode)]);
+                ("LARP_DS_SPEAKER_GAIN_DB", "-6"), ("LARP_DS_SPEAKER_RADIO", mode), ("LARP_TRAINER_TOGGLE", mode)]);
             assert_eq!(base.exact, sound.exact);
             assert_eq!(base.renderer, sound.renderer);
         }

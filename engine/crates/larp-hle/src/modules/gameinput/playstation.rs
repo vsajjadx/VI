@@ -1499,20 +1499,52 @@ mod host {
             .flatten()
     }
 
-    /// Writes one output report, waiting at most [`WRITE_MS`] for it;
-    /// `false` when it did not go out (the reader then notices a pad that
-    /// went away on its own).
+    use super::super::speaker_link::WriteError;
+    use windows_sys::Win32::Foundation::{ERROR_BUSY, ERROR_OPERATION_ABORTED, ERROR_RETRY};
+
     fn write(handle: HANDLE, event: HANDLE, report: &[u8]) -> bool {
-        write_timed(handle, event, report, WRITE_MS)
+        write_timed(handle, event, report, WRITE_MS).is_ok()
     }
 
-    fn write_timed(handle: HANDLE, event: HANDLE, report: &[u8], timeout: u32) -> bool {
+    /// The completion status, not CancelIoEx's return value, determines
+    /// delivery. Never retry a short or possibly completed report.
+    fn completion(
+        size: usize,
+        put: u32,
+        result: Result<(), u32>,
+        timed_out: bool,
+    ) -> Result<(), WriteError> {
+        match result {
+            Ok(()) if put as usize == size => Ok(()),
+            Ok(()) => Err(WriteError::Short(put)),
+            Err(code) if put == 0 && (matches!(code, ERROR_BUSY | ERROR_RETRY)
+                || (timed_out && code == ERROR_OPERATION_ABORTED)) =>
+            {
+                Err(WriteError::Transient(code))
+            }
+            Err(code) => Err(WriteError::Failed(code)),
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn cancelled_write_accepts_only_confirmed_full_completion() {
+        assert_eq!(completion(547, 547, Ok(()), true), Ok(()));
+        assert_eq!(completion(547, 546, Ok(()), true), Err(WriteError::Short(546)));
+        let aborted = Err(ERROR_OPERATION_ABORTED);
+        assert_eq!(completion(547, 0, aborted, true), Err(WriteError::Transient(ERROR_OPERATION_ABORTED)));
+        assert_eq!(completion(547, 23, aborted, true), Err(WriteError::Failed(ERROR_OPERATION_ABORTED)));
+        assert_eq!(completion(547, 0, aborted, false), Err(WriteError::Failed(ERROR_OPERATION_ABORTED)));
+        assert_eq!(completion(547, 0, Err(ERROR_BUSY), false), Err(WriteError::Transient(ERROR_BUSY)));
+        assert_eq!(completion(547, 0, Err(1167), true), Err(WriteError::Failed(1167)));
+    }
+
+    fn write_timed(handle: HANDLE, event: HANDLE, report: &[u8], timeout: u32) -> Result<(), WriteError> {
         // SAFETY: plain data; only the event is set.
         let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
         overlapped.hEvent = event;
         let mut put = 0;
-        // SAFETY: the report and `overlapped` outlive the write: every way
-        // out below waits for it to end first.
+        // SAFETY: the report and overlapped live until completion below.
         let started = unsafe {
             WriteFile(
                 handle,
@@ -1522,21 +1554,28 @@ mod host {
                 &mut overlapped,
             )
         };
-        // SAFETY: plain query.
-        if started == 0 && unsafe { GetLastError() } != ERROR_IO_PENDING {
-            return false;
+        if started == 0 {
+            let code = unsafe { GetLastError() };
+            if code != ERROR_IO_PENDING {
+                return completion(report.len(), 0, Err(code), false);
+            }
         }
         // SAFETY: the write started above.
         if unsafe { GetOverlappedResultEx(handle, &overlapped, &mut put, timeout, 0) } != 0 {
-            return put as usize == report.len();
+            return completion(report.len(), put, Ok(()), false);
         }
-        // SAFETY: cancel the write and wait for it to end, so nothing reads
-        // the report once we return.
-        unsafe {
+        let timed_out = unsafe { GetLastError() } == WAIT_TIMEOUT;
+        // SAFETY: cancellation may race a successful write. Drain the same
+        // operation before the stack buffer and OVERLAPPED go out of scope.
+        let result = unsafe {
             CancelIoEx(handle, &overlapped);
-            GetOverlappedResult(handle, &overlapped, &mut put, 1);
-        }
-        false
+            if GetOverlappedResult(handle, &overlapped, &mut put, 1) != 0 {
+                Ok(())
+            } else {
+                Err(GetLastError())
+            }
+        };
+        completion(report.len(), put, result, timed_out && !RELEASING.load(Ordering::Acquire))
     }
 
     /// Opens the pads not open yet, each with a reader thread.
@@ -1881,7 +1920,7 @@ mod host {
                 wanted = asked;
             }
             if let Some(speaker) = &mut speaker {
-                speaker.service(report, send_audio);
+                speaker.service_io(report, send_audio);
             }
         };
         if let Some(speaker) = &mut speaker {

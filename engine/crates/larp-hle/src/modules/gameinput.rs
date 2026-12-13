@@ -43,6 +43,7 @@ mod speaker_bt;
 mod speaker_link;
 mod ps5_trigger;
 mod touchpad;
+mod trainer;
 pub(crate) use mnk::aim_settings;
 
 /// The F1 settings menu has the input.
@@ -424,6 +425,7 @@ enum SharePress {
 
 #[derive(Default)]
 struct PadShortcuts {
+    trainer: trainer::TrainerChord,
     share: SharePress,
     suppress_l1: bool,
     suppress_l2: bool,
@@ -1044,11 +1046,14 @@ impl Hub {
             (PadState::default(), Vec::new())
         } else {
             let (mut pad_actions, mut fps) = (0, false);
+            let mut toggle_trainer = false;
+            let trainer_active = trainer::enabled() && !f10_open() && !larp_gpu::pipeline::holding_input();
             {
                 let sampled = Instant::now();
                 let mut shortcuts = lock(&self.pad_shortcuts);
                 for (pad, shortcut) in pads.iter_mut().chain([&mut hid_ps_pad]).zip(shortcuts.iter_mut()) {
                     if let Some(pad) = pad {
+                        toggle_trainer |= shortcut.trainer.poll(pad, sampled, trainer_active);
                         match shortcut.poll(pad, sampled) {
                             Some(PadShortcut::Settings) => pad_actions |= crate::settings::TOGGLE,
                             Some(PadShortcut::Fps) => fps = true,
@@ -1059,6 +1064,9 @@ impl Hub {
                         *shortcut = PadShortcuts::default();
                     }
                 }
+            }
+            if toggle_trainer && pad_actions == 0 && !fps && !keys.iter().any(|k| k.virtual_key == 0x70 || k.virtual_key == 0x76) {
+                trainer::toggle();
             }
             if fps {
                 larp_gpu::overlay::perf::toggle_visibility();

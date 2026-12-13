@@ -16,6 +16,12 @@ The engine checks the Series 1.0.2.1 mixer at runtime. It redirects sounds assig
 - With USB, use a data cable and enable the controller's four-channel playback endpoint. The speaker and haptic actuators use separate channel pairs. Their volume controls are independent.
 - While a DualSense is connected, controller effects stay out of Windows playback. Muting the pad speaker, inserting a headset or losing the audio link silences those effects until the speaker becomes available. Disconnecting the last DualSense restores them to the normal mix. The frontend police scanner follows this rule when selected. Environmental sounds remain on the main output.
 
+When F1 volume changes settle, VI reselects the Bluetooth speaker without closing the audio stream. A transient failure with no bytes sent can retry once on the next input poll. A late successful completion counts as delivered. Mute, loss of a connection and headset insertion cancel queued audio.
+
+## VI Trainer
+
+Use **R1 + D-pad Down** or **F7**. The launcher checks the installed trainer and its default binding. VI then handles the chord on each pad and sends the menu toggle to its own foreground window. To prevent a second toggle, the launcher turns off the trainer's duplicate shortcut and saves its earlier settings in `vi-trainer-toggle-v1.ini.bak`. Custom bindings and the trainer's menu navigation remain with the trainer. The F1 menu retains its own controls.
+
 ## Verification
 
 Run the following separately from the engine directory on Windows. The first test simulates connection changes and failed writes. The second requires a paired Bluetooth DualSense and **plays two short tones**. Close the game before running it.

@@ -151,6 +151,25 @@ impl Drop for Encoder {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteError {
+    Transient(u32),
+    Failed(u32),
+    Short(u32),
+    Encoder,
+    Unsupported,
+}
+
+type Delivery = Result<(), WriteError>;
+
+fn due(last: &mut Option<Instant>, now: Instant) -> bool {
+    if last.is_some_and(|t| now.duration_since(t) < Duration::from_secs(5)) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
 pub(super) struct Speaker {
     wireless: bool,
     len: usize,
@@ -158,7 +177,14 @@ pub(super) struct Speaker {
     encoder: Option<Encoder>,
     retry: Instant,
     packets: u64,
-    announced: Instant,
+    started: Instant,
+    pending: Option<Packet>,
+    retried: bool,
+    restore: bool,
+    gain: u32,
+    refresh_at: Option<Instant>,
+    success_log: Option<Instant>,
+    failure_log: Option<Instant>,
 }
 
 impl Speaker {
@@ -173,7 +199,14 @@ impl Speaker {
             encoder: None,
             retry: Instant::now(),
             packets: 0,
-            announced: Instant::now(),
+            started: Instant::now(),
+            pending: None,
+            retried: false,
+            restore: false,
+            gain: 0,
+            refresh_at: None,
+            success_log: None,
+            failure_log: None,
         }
     }
 
@@ -185,28 +218,33 @@ impl Speaker {
         }
     }
 
-    fn start(&mut self, write: &mut impl FnMut(&[u8]) -> bool) -> bool {
-        let Some(msg) = control(self.wireless, self.len, true) else {
-            return false;
-        };
-        if !write(&msg) {
-            return false;
-        }
+    fn start(&mut self, write: &mut impl FnMut(&[u8]) -> Delivery) -> Delivery {
         self.packets = 0;
+        self.gain = mix::volume().to_bits();
+        self.refresh_at = None;
+        self.retried = false;
+        let msg = control(self.wireless, self.len, true).ok_or(WriteError::Unsupported)?;
+        write(&msg)?;
         if self.wireless {
-            let Ok(encoder) = Encoder::start() else {
-                return false;
-            };
-            self.encoder = Some(encoder);
+            self.encoder = Some(Encoder::start().map_err(|_| WriteError::Encoder)?);
             // Defer route selection until the first full audio report succeeds.
-            self.announced = Instant::now();
-            return true;
+            self.started = Instant::now();
+        } else if !mix::publish_transport(mix::USB) {
+            return Err(WriteError::Unsupported);
         }
-        mix::publish_transport(mix::USB)
+        Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn service(&mut self, report: &[u8], mut write: impl FnMut(&[u8]) -> bool) {
-        if !mix::can_select(self.transport())
+        self.service_io(report, |msg| {
+            write(msg).then_some(()).ok_or(WriteError::Failed(0))
+        });
+    }
+
+    pub(super) fn service_io(&mut self, report: &[u8], mut write: impl FnMut(&[u8]) -> Delivery) {
+        if self.restore
+            || !mix::can_select(self.transport())
             || (!self.wireless && WIRED.load(Ordering::Acquire) != 1)
             || headphones(report, self.wireless) == Some(true)
         {
@@ -221,79 +259,143 @@ impl Speaker {
                 return;
             }
             self.owns = true;
-            if !self.start(&mut write) {
-                tracing::warn!(
-                    bluetooth = self.wireless,
-                    "VI: DualSense speaker handshake failed, controller effects remain muted"
-                );
-                self.close(write);
-                self.retry = Instant::now() + Duration::from_secs(3);
+            if let Err(error) = self.start(&mut write) {
+                self.suspend(error);
             }
             return;
         }
         let waiting = self.wireless && self.packets == 0;
         if (!waiting && !mix::playing(self.transport()))
-            || (waiting && self.announced.elapsed() >= Duration::from_secs(1))
+            || (waiting && self.started.elapsed() >= Duration::from_secs(1))
         {
             self.close(write);
+            return;
+        }
+        if self.wireless
+            && !waiting
+            && self.pending.is_none()
+            && self.refresh_gain(mix::volume(), Instant::now(), &mut write)
+        {
             return;
         }
         self.write_pending(waiting, &mut write);
     }
 
-    fn write_pending(&mut self, waiting: bool, write: &mut impl FnMut(&[u8]) -> bool) {
+    /// Reassert the speaker path after an F1 volume adjustment. Keep the
+    /// existing encoder, counters and mixer route intact. Holding an arrow
+    /// coalesces changes and never writes an enable report on every step.
+    fn refresh_gain(
+        &mut self,
+        gain: f32,
+        now: Instant,
+        write: &mut impl FnMut(&[u8]) -> Delivery,
+    ) -> bool {
+        if self.gain != gain.to_bits() {
+            self.gain = gain.to_bits();
+            self.refresh_at = Some(now + Duration::from_millis(220));
+        }
+        if !self.refresh_at.is_some_and(|at| now >= at) {
+            return false;
+        }
+        self.refresh_at = None;
+        let Some(msg) = control(true, self.len, true) else {
+            return false;
+        };
+        match write(&msg) {
+            Ok(()) => eprintln!(
+                "VI: DualSense Bluetooth volume applied gain_db={}",
+                (20.0 * gain.log10()).round() as i32
+            ),
+            Err(error) => self.log_error(error, "speaker selection refresh failed"),
+        }
+        true
+    }
+
+    fn log_error(&mut self, error: WriteError, action: &str) {
+        if due(&mut self.failure_log, Instant::now()) {
+            let code = match error {
+                WriteError::Transient(code) | WriteError::Failed(code) => code,
+                _ => 0,
+            };
+            eprintln!(
+                "VI: DualSense audio {action} wireless={} packets={} win32={code} error={error:?}",
+                self.wireless, self.packets
+            );
+        }
+    }
+
+    fn suspend(&mut self, error: WriteError) {
+        self.log_error(error, "paused");
+        let quick = self.packets != 0 || matches!(error, WriteError::Transient(_));
+        self.retry = Instant::now()
+            + if quick {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_secs(3)
+            };
+        self.pending = None;
+        self.encoder = None;
+        if self.owns {
+            // Keep exclusive routing. Restore the jack on the next poll,
+            // never a second timed write on the failed poll.
+            mix::publish_transport(0);
+            self.restore = true;
+        }
+    }
+
+    fn write_pending(&mut self, waiting: bool, write: &mut impl FnMut(&[u8]) -> Delivery) {
         let Some(worker) = &self.encoder else {
             return;
         };
-        match worker.packets.try_recv() {
-            // The input loop may briefly pause while a scene loads. Stale
-            // PCM isn't a failed HID write. Let the next fresh packet play.
-            Ok(packet) if !waiting && packet.created.elapsed() >= Duration::from_millis(100) => {
-                tracing::debug!("VI: discarded stale controller audio");
+        let packet = match self.pending.take() {
+            // Retry the identical report and sequence before the next packet.
+            // If it is already a full slot old, prefer the next fresh packet.
+            Some(p) if p.created.elapsed() < bt::PERIOD => p,
+            _ => match worker.packets.try_recv() {
+                Ok(p) => p,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => return self.suspend(WriteError::Encoder),
+            },
+        };
+        // A delayed input poll is not a failed write.
+        if !waiting && packet.created.elapsed() >= Duration::from_millis(100) {
+            return;
+        }
+        if let Err(error) = write(&packet.bytes) {
+            if !waiting && !self.retried && matches!(error, WriteError::Transient(_)) {
+                self.log_error(error, "transient write");
+                self.retried = true;
+                if packet.created.elapsed() < bt::PERIOD {
+                    self.pending = Some(packet);
+                }
+                return;
             }
-            Ok(packet) if write(&packet.bytes) => {
-                if waiting && !mix::publish_transport(mix::BLUETOOTH) {
-                    self.close(write);
-                    return;
-                }
-                self.packets += 1;
-                #[cfg(test)]
-                if packet.output_peak > 0.000001 {
-                    AUDIO_SENT.fetch_add(1, Ordering::Release);
-                }
-                if packet.output_peak > 0.000001
-                    && (self.packets == 2 || self.announced.elapsed() >= Duration::from_secs(5))
-                {
-                    tracing::info!(
-                        packets = self.packets,
-                        peak = packet.peak,
-                        output_peak = packet.output_peak,
-                        gain_db = (20.0 * packet.gain.log10()).round() as i32,
-                        "VI: DualSense Bluetooth game audio sent"
-                    );
-                    self.announced = Instant::now();
-                }
-            }
-            Err(mpsc::TryRecvError::Empty) => (),
-            _ => {
-                // Retry a transient write quickly once. A repeated handshake
-                // failure must not spin or monopolize the input reader.
-                let retry = if self.packets > 1 {
-                    Duration::from_millis(250)
-                } else {
-                    Duration::from_secs(3)
-                };
-                tracing::warn!(
-                    retry_ms = retry.as_millis() as u64,
-                    "VI: Bluetooth audio unavailable, controller effects remain muted"
+            self.suspend(error);
+            return;
+        }
+        if waiting && !mix::publish_transport(mix::BLUETOOTH) {
+            self.suspend(WriteError::Unsupported);
+            return;
+        }
+        self.retried = false;
+        self.packets += 1;
+        if packet.output_peak > 0.000001 {
+            #[cfg(test)]
+            AUDIO_SENT.fetch_add(1, Ordering::Release);
+            if due(&mut self.success_log, Instant::now()) {
+                let db = (20.0 * packet.gain.log10()).round() as i32;
+                eprintln!(
+                    "VI: DualSense Bluetooth game audio sent packets={} peak={:.5} output_peak={:.5} gain_db={db}",
+                    self.packets, packet.peak, packet.output_peak,
                 );
-                self.close(write);
-                self.retry = Instant::now() + retry;
             }
         }
     }
 
-    pub(super) fn close(&mut self, mut write: impl FnMut(&[u8]) -> bool) {
+    pub(super) fn close(&mut self, mut write: impl FnMut(&[u8]) -> Delivery) {
+        self.pending = None;
+        self.restore = false;
+        self.retried = false;
         if self.owns {
             mix::publish_transport(0);
             self.encoder = None;
@@ -308,7 +410,7 @@ impl Speaker {
 
 impl Drop for Speaker {
     fn drop(&mut self) {
-        self.close(|_| false);
+        self.close(|_| Ok(()));
         if !self.wireless {
             WIRED.fetch_sub(1, Ordering::AcqRel);
         }
@@ -333,8 +435,7 @@ mod tests {
         b[0] = 1;
         assert_eq!(headphones(&b, true), None);
     }
-    #[test]
-    fn expired_audio_is_discarded_without_a_disconnect_or_a_write() {
+    fn mock_stream() -> (Speaker, mpsc::SyncSender<Packet>) {
         let (send, packets) = mpsc::sync_channel(2);
         let mut speaker = Speaker::new(true, bt::REPORT_BYTES);
         speaker.packets = 10;
@@ -342,6 +443,146 @@ mod tests {
             packets,
             stop: Arc::new(AtomicBool::new(false)),
         });
+        (speaker, send)
+    }
+
+    fn packet(id: u8) -> Packet {
+        let mut bytes = [0; bt::REPORT_BYTES];
+        bytes[..2].copy_from_slice(&[0x39, id]);
+        Packet {
+            // Keep this synthetic packet fresh even if the test is preempted.
+            created: Instant::now() + Duration::from_secs(10),
+            bytes,
+            peak: 0.1,
+            output_peak: 0.0,
+            gain: 1.0,
+        }
+    }
+
+    #[test]
+    fn raising_to_max_reasserts_route_once_and_preserves_live_audio() {
+        let (mut link, send) = mock_stream();
+        send.send(packet(0x20)).unwrap();
+        let now = Instant::now();
+        for db in 16..=24 {
+            let at = now + Duration::from_millis((db - 16) * 70);
+            assert!(
+                !link.refresh_gain(10.0_f32.powf(db as f32 / 20.0), at, &mut |_| panic!(
+                    "unexpected write"
+                ))
+            );
+        }
+        let max = 10.0_f32.powf(24.0 / 20.0);
+        let later = now + Duration::from_secs(1);
+        assert!(link.refresh_gain(max, later, &mut |buf| {
+            assert_eq!(buf[0], 0x31);
+            assert_eq!(buf[8], 100);
+            assert_eq!(buf[10] & 0x30, 0x30);
+            Ok(())
+        }));
+        assert!(!link.refresh_gain(max, later, &mut |_| panic!("duplicate refresh")));
+        link.write_pending(false, &mut |buf| {
+            assert_eq!(&buf[..2], &[0x39, 0x20]);
+            Ok(())
+        });
+        assert_eq!(link.packets, 11);
+        assert!(link.encoder.is_some());
+    }
+
+    #[test]
+    fn one_aborted_packet_retries_before_the_next_sequence() {
+        let (mut link, send) = mock_stream();
+        send.send(packet(0x20)).unwrap();
+        send.send(packet(0x30)).unwrap();
+        let mut seen = Vec::new();
+        link.write_pending(false, &mut |buf| {
+            seen.push(buf[1]);
+            Err(WriteError::Transient(995))
+        });
+        assert_eq!(seen, [0x20]);
+        assert_eq!(link.packets, 10);
+        assert!(link.encoder.is_some());
+        for _ in 0..2 {
+            link.write_pending(false, &mut |buf| {
+                seen.push(buf[1]);
+                Ok(())
+            });
+        }
+        assert_eq!(seen, [0x20, 0x20, 0x30]);
+        assert_eq!(link.packets, 12);
+        assert!(!link.retried);
+        assert!(link.pending.is_none());
+    }
+
+    #[test]
+    fn expired_retry_is_skipped_without_a_write_burst() {
+        let (mut link, send) = mock_stream();
+        link.pending = Some(Packet {
+            created: Instant::now() - bt::PERIOD,
+            ..packet(0x10)
+        });
+        link.retried = true;
+        send.send(packet(0x20)).unwrap();
+        let mut writes = 0;
+        link.write_pending(false, &mut |data| {
+            writes += 1;
+            assert_eq!(data[1], 0x20);
+            Ok(())
+        });
+        assert_eq!(writes, 1);
+        assert_eq!(link.packets, 11);
+        assert!(link.pending.is_none());
+        assert!(!link.retried);
+    }
+
+    #[test]
+    fn repeated_abort_stops_retries_and_uses_short_reconnect() {
+        let (mut link, send) = mock_stream();
+        send.send(packet(0x10)).unwrap();
+        let mut writes = 0;
+        for _ in 0..2 {
+            link.write_pending(false, &mut |_| {
+                writes += 1;
+                Err(WriteError::Transient(995))
+            });
+        }
+        assert_eq!(writes, 2);
+        assert!(link.encoder.is_none());
+        assert!(link.pending.is_none());
+        assert!(link.retry <= Instant::now() + Duration::from_millis(250));
+    }
+
+    #[test]
+    fn no_replay_for_short_writes_device_removal_or_handshake() {
+        for (error, waiting) in [
+            (WriteError::Short(155), false),
+            (WriteError::Failed(1167), false),
+            (WriteError::Transient(995), true),
+        ] {
+            let (mut link, send) = mock_stream();
+            if waiting {
+                link.packets = 0;
+            }
+            send.send(packet(0x10)).unwrap();
+            link.write_pending(waiting, &mut |_| Err(error));
+            assert!(link.encoder.is_none());
+            assert!(link.pending.is_none());
+            assert!(link.retry <= Instant::now() + Duration::from_millis(250));
+        }
+    }
+
+    #[test]
+    fn diagnostic_interval_survives_multiple_failures() {
+        let now = Instant::now();
+        let mut last = None;
+        assert!(due(&mut last, now));
+        assert!(!due(&mut last, now + Duration::from_millis(4999)));
+        assert!(due(&mut last, now + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn expired_audio_is_discarded_without_a_disconnect_or_a_write() {
+        let (mut speaker, send) = mock_stream();
         for age in [120, 0] {
             send.send(Packet {
                 created: Instant::now() - Duration::from_millis(age),
@@ -355,7 +596,7 @@ mod tests {
         speaker.write_pending(false, &mut |_| panic!("sent stale audio"));
         assert_eq!(speaker.packets, 10);
         assert!(speaker.encoder.is_some());
-        speaker.write_pending(false, &mut |_| true);
+        speaker.write_pending(false, &mut |_| Ok(()));
         assert_eq!(speaker.packets, 11);
         speaker.write_pending(false, &mut |_| panic!("wrote from empty queue"));
         assert_eq!(speaker.packets, 11);
