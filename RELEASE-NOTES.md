@@ -1,6 +1,12 @@
-# VI v1.2.7.9 — DualSense speaker and VI Trainer controls
+# VI v1.2.7.9 — DualSense speaker, VI Trainer and game compatibility
 
 [Download the full Windows x64 NVIDIA package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.9/VI-v1.2.7.9-Windows-NVIDIA-OFFLINE-FULL.zip)
+
+## Game compatibility
+
+Both Current VI and GTX can now recognize compatible **Xbox Series 1.0.2.1** files with different BLAKE3 hashes. Choose your usual `game_scarlett_master.exe` in VI Settings. No manual hash entry or file modification is needed. The engines check the image layout and the required functions before selecting their tables. The actual file identity still separates caches. A new copy may need fresh pipeline preparation.
+
+A genuinely different layout or missing required code remains unsupported. A damaged VI runtime or trainer still fails its own integrity check. The GTX engine continues to use Series S and strict pipeline preparation. Optional features such as keyboard driving and camera auto-centering still require a separately verified game build.
 
 ## DualSense speaker
 
@@ -27,13 +33,21 @@ Close VI and back up your saves and settings. Check the ZIP against `SHA256SUMS.
 
 ## Verification and limits
 
-In-game testing confirmed audible Bluetooth volume changes with F1 open and DualSense navigation in VI Trainer. The automated suite passed 1,011 tests and marked 38 as ignored. Three of those tests passed separately, covering F1 persistence, connection changes and live Bluetooth volume with decoded audio. USB playback was checked in software. A listening test on a physical USB controller is still pending.
+The native engine reached the Player screen with a different file hash in an isolated test. We used a copy of the same executable with trailing metadata, so this test does not establish compatibility with every distribution. Tests also checked changes to the PE header, separate cache identities, and rejection of incompatible code. The native suite passed 1,013 tests, with 39 marked as ignored. Four of those passed separately, including live gain, persistence, reconnection and title layout tests. Three GTX compatibility tests passed separately.
 
-This release retains the GTX 1.2.3.1 compatibility engine. The [v1.2.7.8 frame pacing results](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.8) describe the previous build. We did not repeat that benchmark for v1.2.7.9. World entry can still pause, and transient dark tiles remain visible in some scenes.
+Bluetooth volume changes and DualSense trainer navigation were confirmed in game before the layout change. The final build passed the speaker and trainer regression tests. USB audio was checked in software. A listening test on a physical USB controller is still pending.
+
+The [v1.2.7.8 frame pacing results](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.8) describe the previous build. We did not repeat that benchmark for v1.2.7.9. World entry can still pause, and transient dark tiles remain visible in some scenes.
 
 ## فارسی
 
 [دریافت بستهٔ کامل VI نسخهٔ ۱.۲.۷.۹ برای ویندوز ۶۴ بیتی و کارت‌های NVIDIA](https://github.com/vsajjadx/VI/releases/download/v1.2.7.9/VI-v1.2.7.9-Windows-NVIDIA-OFFLINE-FULL.zip)
+
+### سازگاری فایل بازی
+
+موتور اصلی و موتور **GTX** اکنون فایل‌های سازگار **Xbox Series 1.0.2.1** را حتی با هش متفاوت می‌شناسند. فایل `game_scarlett_master.exe` را مثل قبل در تنظیمات انتخاب کنید. لازم نیست هش را وارد کنید یا فایل را تغییر دهید. موتور ساختار فایل و توابع ضروری را بررسی می‌کند. هر فایل کش جداگانه دارد و اولین اجرا ممکن است به آماده‌سازی مجدد پایپ‌لاین‌ها نیاز داشته باشد.
+
+این تغییر نسخه‌هایی با چیدمان ناسازگار یا توابع ضروری ناقص را پوشش نمی‌دهد. بررسی سلامت فایل‌های VI و ترینر همچنان فعال است. موتور **GTX** با پروفایل Series S و آماده‌سازی کامل پایپ‌لاین‌ها اجرا می‌شود. برخی امکانات اختیاری مثل رانندگی با کیبورد و بازگشت خودکار دوربین به مرکز فقط برای فایل‌هایی فعال می‌شوند که جداگانه برای این امکانات تأیید شده‌اند.
 
 ### صدای دوال‌سنس
 
@@ -52,6 +66,6 @@ This release retains the GTX 1.2.3.1 compatibility engine. The [v1.2.7.8 frame p
 
 ### نصب و نتیجهٔ آزمایش
 
-پیش از به‌روزرسانی، بازی و لانچر را ببندید و از ذخیره‌ها و تنظیمات خود پشتیبان بگیرید. بسته را در پوشه‌ای تازه استخراج کنید و راهنمای **INSTALL-fa.md** را بخوانید. فایل‌های بازی و خود Menyoo جداگانه تهیه می‌شوند. موتور سازگار با GTX تغییری نکرده است.
+پیش از به‌روزرسانی، بازی و لانچر را ببندید و از ذخیره‌ها و تنظیمات خود پشتیبان بگیرید. بسته را در پوشه‌ای تازه استخراج کنید و راهنمای **INSTALL-fa.md** را بخوانید. فایل‌های بازی و خود Menyoo جداگانه تهیه می‌شوند.
 
-تغییر آنی صدا روی دوال‌سنس بلوتوثی و کنترل منوی ترینر در بازی تأیید شد. مسیر USB در آزمون نرم‌افزاری بررسی شد و تست شنیداری با کابل انجام نشده است.
+در آزمایش جداگانه، موتور اصلی با یک کپی از همان فایل بازی که اطلاعات انتهای آن و در نتیجه هش تغییر کرده بود، به صفحهٔ Player رسید. تغییر لحظه‌ای صدا روی بلوتوث و کنترل منوی ترینر پیش از اصلاح سازگاری در بازی تأیید شد و آزمون‌های نرم‌افزاری در بیلد نهایی هم گذشتند. مسیر USB در آزمون نرم‌افزاری بررسی شد و تست شنیداری با کابل انجام نشده است.

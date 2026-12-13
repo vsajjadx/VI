@@ -6,6 +6,12 @@ Open GTA-VI.exe to prepare and start the game. Open VI-Settings.exe to change st
 
 Keep the preparation window open until it finishes. The launcher checks both pipeline completion and completed disk writes before handing control to the game. Wait for the game window to open.
 
+## Compatible game files
+
+Both Current VI and GTX can now recognize compatible **Xbox Series 1.0.2.1** files with different BLAKE3 hashes. Choose your usual `game_scarlett_master.exe` in VI Settings. No manual hash entry or file modification is needed. The engines check the image layout and the required functions before selecting their tables. The actual file identity still separates caches. A new copy may need fresh pipeline preparation.
+
+A genuinely different layout or missing required code remains unsupported. A damaged VI runtime or trainer still fails its own integrity check. The GTX engine continues to use Series S and strict pipeline preparation. Optional features such as keyboard driving and camera auto-centering still require a separately verified game build.
+
 ## In-game controls
 
 | Action | Keyboard | DualSense |
@@ -87,12 +93,14 @@ chosen for Play. Manual runtime overrides remain available in System.
 VI Settings and the preparation window show the GPU model and dedicated video memory.
 
 The older engine uses Series S with separate settings, save data and shader cache.
-It is bundled under `bin/runtimes/vi-1.2.3.1`. The launcher checks its original
+It is bundled under `bin/runtimes/vi-1.2.3.1`. The launcher checks the supplied compatibility
 manifest before use and waits for its strict preparation receipt. Ability to
 complete preparation and render on a given driver still depends on the shaders
 used by that run.
 
-[Official VI v1.2.3.1 release, archive, and source](https://github.com/vsajjadx/VI/releases/tag/v1.2.3.1)
+The GTX source for this release is in `Vi-Legacy-Source-1.2.3.1-VI-compat.zip`.
+
+[Original VI v1.2.3.1 baseline](https://github.com/vsajjadx/VI/releases/tag/v1.2.3.1)
 
 ## VI Trainer
 

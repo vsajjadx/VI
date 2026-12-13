@@ -497,6 +497,7 @@ internal static partial class ViRuntime {
     private const string LemonResumeKey = "VI_FG_RESUME_MULTIPLIER";
     private const string LegacyManifestSha256 = "411F1AEBD95D97178C5F21FA92D8885324D61992FBFF24C96A9C7DFFB7E341B6";
     private const string LegacyViManifestSha256 = "34AF28EA4AFC161A12DEF415CD886A7EC6CACCA821AB0A1A15DD20D7178FC083";
+    private const string LegacyCompatManifestSha256 = "C008A9B186F854A2B051C1262047DB0EFA29F49B583E93AA021ACEE8C140F2AA";
     private const string TitleExe="game_scarlett_master.exe";
     private static readonly string Root=AppDomain.CurrentDomain.BaseDirectory;
     private static readonly Lazy<NativePackageInfo> NativePackage = new Lazy<NativePackageInfo>(() =>
@@ -1244,7 +1245,8 @@ internal static partial class ViRuntime {
             throw new FileNotFoundException("Install the official VI 1.2.3.1 Full NVIDIA runtime in bin/runtimes/vi-1.2.3.1.", manifest);
         string digest = Hash(manifest);
         if (!String.Equals(digest, LegacyManifestSha256, StringComparison.OrdinalIgnoreCase) &&
-            !String.Equals(digest, LegacyViManifestSha256, StringComparison.OrdinalIgnoreCase))
+            !String.Equals(digest, LegacyViManifestSha256, StringComparison.OrdinalIgnoreCase) &&
+            !String.Equals(digest, LegacyCompatManifestSha256, StringComparison.OrdinalIgnoreCase))
             throw new IOException("The VI 1.2.3.1 runtime manifest does not match an approved Full NVIDIA build.");
         var entries = new JavaScriptSerializer().Deserialize<Entry[]>(File.ReadAllText(manifest));
         var verified = VerifyManifestFiles(package, entries.Where(e => e.path.StartsWith("bin/", StringComparison.Ordinal) || e.path == "LICENSE.txt"));

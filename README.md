@@ -6,6 +6,12 @@ VI incorporates the [Larp-derived engine](https://github.com/gamingwithhomie/lar
 
 The launcher includes the VODKA 0.5.5 integration, automatic engine selection and the GTX compatibility engine. Current VI checks recorded startup pipelines and waits for cache writes before opening the game. The runtime package uses your own game files and keeps the existing personal data directory.
 
+## Compatible game files
+
+Both Current VI and GTX can now recognize compatible **Xbox Series 1.0.2.1** files with different BLAKE3 hashes. Choose your usual `game_scarlett_master.exe` in VI Settings. No manual hash entry or file modification is needed. The engines check the image layout and the required functions before selecting their tables. The actual file identity still separates caches. A new copy may need fresh pipeline preparation.
+
+A genuinely different layout or missing required code remains unsupported. A damaged VI runtime or trainer still fails its own integrity check. The GTX engine continues to use Series S and strict pipeline preparation. Optional features such as keyboard driving and camera auto-centering still require a separately verified game build.
+
 ## DualSense speaker
 
 In **Current VI**, open **VI-Settings.exe → Graphics → Frame generation → DualSense speaker**. Choose **Speaker output**, **Speaker volume** and **Police scanner on speaker**, then select **Save** or **Play**. Speaker controls work with frame generation off.
@@ -56,9 +62,9 @@ The optional single-player trainer is [distributed separately by joeplenty](http
 
 ## Source and release identity
 
-- **engine/** contains the native source. **launcher/** contains Settings, Play and Runner sources. The corresponding source for the bundled v1.2.3.1 engine is a separate release asset.
+- **engine/** contains the native source. **launcher/** contains Settings, Play and Runner sources. The corresponding source for the GTX compatibility build is supplied in `Vi-Legacy-Source-1.2.3.1-VI-compat.zip`.
 - **SOURCE-IDENTITY.json** identifies the engine snapshots, launcher source tree and binary checksums.
-- Distribution **1.2.7.9** ships launcher **1.2.7.9** and the tested engine build **1.2.7.8-speaker.7**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
+- Distribution **1.2.7.9** ships launcher **1.2.7.9** and native engine build **1.2.7.9**. The native engine component is **0.1.0** and the legacy engine is **1.2.3.1**.
 - **.gitattributes** preserves source bytes. Do not normalize line endings when reproducing cache identities.
 
 See [RELEASE-NOTES.md](RELEASE-NOTES.md) for installation and the verification scope.
@@ -69,14 +75,14 @@ Use Windows x64, Rust **1.98.1**, the **x86_64-pc-windows-msvc** target, Visual 
 
 Run this from PowerShell in the repository root.
 
-    $env:VI_BUILD_ID = '1.2.7.8-speaker.7'
+    $env:VI_BUILD_ID = '1.2.7.9'
     .\Build-VI-Portable.ps1 -TargetDirectory C:\ViBuild\engine -TargetCpu x86-64-v3 -Offline
 
 The Offline switch requires the Rust toolchain and locked Cargo dependencies to be cached already. Omit it only when fetching missing build dependencies is intended. VisualStudioPath can select an existing Visual Studio installation.
 
 You can also build from an x64 Visual Studio developer command prompt.
 
-    set VI_BUILD_ID=1.2.7.8-speaker.7
+    set VI_BUILD_ID=1.2.7.9
     set RUSTFLAGS=-C target-cpu=x86-64-v3
     set DXC=C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe
     cd engine
