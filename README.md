@@ -6,6 +6,12 @@ VI incorporates the [Larp-derived engine](https://github.com/gamingwithhomie/lar
 
 The launcher includes the VODKA 0.5.5 integration, automatic engine selection and the GTX compatibility engine. Current VI checks recorded startup pipelines and waits for cache writes before opening the game. The runtime package uses your own game files and keeps the existing personal data directory.
 
+## Watch on YouTube
+
+| [DualSense speaker · 2:19](https://youtu.be/7Vrq1cBQBgM) | [VI Trainer gameplay · 3:56](https://youtu.be/zIYL73CO0TQ) |
+| :---: | :---: |
+| [![Watch the DualSense speaker demo on YouTube](docs/videos/VI-DualSense-Speaker.jpg)](https://youtu.be/7Vrq1cBQBgM) | [![Watch VI Trainer gameplay on an RTX 3080 on YouTube](docs/videos/VI-Trainer-Gameplay.jpg)](https://youtu.be/zIYL73CO0TQ) |
+
 ## Compatible game files
 
 Both Current VI and GTX can now recognize compatible **Xbox Series 1.0.2.1** files with different BLAKE3 hashes. Choose your usual `game_scarlett_master.exe` in VI Settings. No manual hash entry or file modification is needed. The engines check the image layout and the required functions before selecting their tables. The actual file identity still separates caches. A new copy may need fresh pipeline preparation.
