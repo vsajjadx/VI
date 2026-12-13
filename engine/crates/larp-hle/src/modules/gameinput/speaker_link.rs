@@ -53,6 +53,8 @@ struct Packet {
     created: Instant,
     bytes: [u8; bt::REPORT_BYTES],
     peak: f32,
+    output_peak: f32,
+    gain: f32,
 }
 
 struct Encoder {
@@ -80,12 +82,15 @@ impl Encoder {
                         bytes,
                         created: now,
                         peak: 0.0,
+                        output_peak: 0.0,
+                        gain: 0.0,
                     })
                     .is_err()
                 {
                     return;
                 }
                 let mut audio = [[0f32; 2]; bt::FRAMES];
+                let mut level = mix::SpeakerLevel::default();
                 let mut filled = 0;
                 let mut flush = false;
                 let mut since = Instant::now();
@@ -105,18 +110,20 @@ impl Encoder {
                         std::thread::sleep(Duration::from_millis(2));
                         continue;
                     }
-                    let frames = &audio[..filled];
+                    let frames = &mut audio[..filled];
                     let peak = frames
                         .iter()
                         .flatten()
                         .filter(|v| v.is_finite())
                         .fold(0.0f32, |p, v| p.max(v.abs()));
                     filled = 0;
-                    let audible = peak > 0.000001;
+                    let gain = mix::volume();
+                    let output_peak = level.apply(frames, gain);
+                    let audible = output_peak > 0.000001;
                     if !audible && !flush {
                         continue;
                     }
-                    let Ok(bytes) = stream.encode(now, frames, mix::volume()) else {
+                    let Ok(bytes) = stream.encode(now, frames, 1.0) else {
                         tracing::warn!("VI: DualSense Opus encoding failed");
                         break;
                     };
@@ -125,6 +132,8 @@ impl Encoder {
                             created: now,
                             bytes,
                             peak,
+                            output_peak,
+                            gain,
                         })
                         .is_err()
                     {
@@ -229,29 +238,37 @@ impl Speaker {
             self.close(write);
             return;
         }
+        self.write_pending(waiting, &mut write);
+    }
+
+    fn write_pending(&mut self, waiting: bool, write: &mut impl FnMut(&[u8]) -> bool) {
         let Some(worker) = &self.encoder else {
             return;
         };
         match worker.packets.try_recv() {
-            Ok(packet)
-                if packet.created.elapsed() < Duration::from_millis(100)
-                    && write(&packet.bytes) =>
-            {
+            // The input loop may briefly pause while a scene loads. Stale
+            // PCM isn't a failed HID write. Let the next fresh packet play.
+            Ok(packet) if !waiting && packet.created.elapsed() >= Duration::from_millis(100) => {
+                tracing::debug!("VI: discarded stale controller audio");
+            }
+            Ok(packet) if write(&packet.bytes) => {
                 if waiting && !mix::publish_transport(mix::BLUETOOTH) {
                     self.close(write);
                     return;
                 }
                 self.packets += 1;
                 #[cfg(test)]
-                if packet.peak > 0.000001 {
+                if packet.output_peak > 0.000001 {
                     AUDIO_SENT.fetch_add(1, Ordering::Release);
                 }
-                if packet.peak > 0.000001
+                if packet.output_peak > 0.000001
                     && (self.packets == 2 || self.announced.elapsed() >= Duration::from_secs(5))
                 {
                     tracing::info!(
                         packets = self.packets,
                         peak = packet.peak,
+                        output_peak = packet.output_peak,
+                        gain_db = (20.0 * packet.gain.log10()).round() as i32,
                         "VI: DualSense Bluetooth game audio sent"
                     );
                     self.announced = Instant::now();
@@ -259,9 +276,19 @@ impl Speaker {
             }
             Err(mpsc::TryRecvError::Empty) => (),
             _ => {
-                tracing::warn!("VI: Bluetooth audio unavailable, controller effects remain muted");
+                // Retry a transient write quickly once. A repeated handshake
+                // failure must not spin or monopolize the input reader.
+                let retry = if self.packets > 1 {
+                    Duration::from_millis(250)
+                } else {
+                    Duration::from_secs(3)
+                };
+                tracing::warn!(
+                    retry_ms = retry.as_millis() as u64,
+                    "VI: Bluetooth audio unavailable, controller effects remain muted"
+                );
                 self.close(write);
-                self.retry = Instant::now() + Duration::from_secs(3);
+                self.retry = Instant::now() + retry;
             }
         }
     }
@@ -306,6 +333,34 @@ mod tests {
         b[0] = 1;
         assert_eq!(headphones(&b, true), None);
     }
+    #[test]
+    fn expired_audio_is_discarded_without_a_disconnect_or_a_write() {
+        let (send, packets) = mpsc::sync_channel(2);
+        let mut speaker = Speaker::new(true, bt::REPORT_BYTES);
+        speaker.packets = 10;
+        speaker.encoder = Some(Encoder {
+            packets,
+            stop: Arc::new(AtomicBool::new(false)),
+        });
+        for age in [120, 0] {
+            send.send(Packet {
+                created: Instant::now() - Duration::from_millis(age),
+                bytes: [0; bt::REPORT_BYTES],
+                peak: 0.1,
+                output_peak: 0.0,
+                gain: 0.0,
+            })
+            .unwrap();
+        }
+        speaker.write_pending(false, &mut |_| panic!("sent stale audio"));
+        assert_eq!(speaker.packets, 10);
+        assert!(speaker.encoder.is_some());
+        speaker.write_pending(false, &mut |_| true);
+        assert_eq!(speaker.packets, 11);
+        speaker.write_pending(false, &mut |_| panic!("wrote from empty queue"));
+        assert_eq!(speaker.packets, 11);
+    }
+
     #[test]
     fn output_path_is_audio_only_and_crc_precedes_hid_padding() {
         for enable in [false, true] {

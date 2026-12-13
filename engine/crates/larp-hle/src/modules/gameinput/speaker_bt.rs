@@ -280,6 +280,45 @@ mod tests {
     }
 
     #[test]
+    fn boosted_phone_audio_survives_opus_with_limited_loud_peaks() {
+        use super::super::haptics::SpeakerLevel;
+        let measure = |amplitude: f32, db: f32| {
+            let mut level = SpeakerLevel::default();
+            let mut stream = Stream::new().unwrap();
+            let mut decoder = Decoder::new(48_000, 2).unwrap();
+            let start = Instant::now();
+            let mut rms = 0.0;
+            let mut peak = 0.0f32;
+            for i in 0..5 {
+                let mut audio: [Frame; FRAMES] = std::array::from_fn(|j| {
+                    let v =
+                        amplitude * (std::f32::consts::TAU * 20.0 * j as f32 / FRAMES as f32).sin();
+                    [v, 0.0] // the speaker listens to the opposite channel
+                });
+                level.apply(&mut audio, 10f32.powf(db / 20.0));
+                let packet = stream.encode(start + PERIOD * i, &audio, 1.0).unwrap();
+                assert!(packet[12..140].iter().all(|v| *v == 0));
+                let pcm = decode(&mut decoder, &packet);
+                if i > 0 {
+                    for &sample in pcm[1..].iter().step_by(2) {
+                        peak = peak.max(sample.abs());
+                        rms += sample * sample;
+                    }
+                }
+            }
+            ((rms / 3840.0).sqrt(), peak)
+        };
+        let quiet = measure(0.057, 6.0);
+        let boosted = measure(0.057, 16.0);
+        let loud = measure(0.2511, 24.0);
+        eprintln!(
+            "Decoded right-channel (RMS, peak) +6 {quiet:?} +16 {boosted:?} loud +24 {loud:?}"
+        );
+        assert!((2.9..3.4).contains(&(boosted.0 / quiet.0)));
+        assert!((0.5..0.65).contains(&loud.0) && loud.1 < 1.0);
+    }
+
+    #[test]
     fn invalid_or_missing_samples_produce_silence_and_no_haptic_leakage() {
         let mut stream = Stream::new().unwrap();
         let mut decoder = Decoder::new(48_000, 2).unwrap();

@@ -210,8 +210,8 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_DS_HAPTICS","DualSense USB haptics","Controller","auto","auto","Native USB haptics; hook must be installed before live toggling.","auto","Auto","1","On","0","Off"),
         new ViOptionSpec("VI_HAPTICS_GAIN_DB","Haptics gain (dB)","Controller","8","8","USB actuator gain; adjustable in F1.","0","0 dB","4","+4 dB","6","+6 dB","8","+8 dB","10","+10 dB","12","+12 dB","14","+14 dB"),
         Toggle("VI_DS_SPEAKER","Speaker output","Controller",true,true,"While a DualSense is connected by USB or Bluetooth, controller sounds stay off PC speakers even if muted. Change this live in F1."),
-        new ViOptionSpec("VI_DS_SPEAKER_GAIN_DB","Speaker volume","Controller","0","0","Adjust the DualSense speaker from -30 to +6 dB. Default 0 dB. Also adjustable live in F1.",
-            Enumerable.Range(-30,37).SelectMany(db=>{
+        new ViOptionSpec("VI_DS_SPEAKER_GAIN_DB","Speaker volume","Controller","0","0","Adjust the DualSense speaker from -30 to +24 dB in 1 dB steps. Default 0 dB. A limiter protects loud peaks. Adjust live in F1.",
+            Enumerable.Range(-30,55).SelectMany(db=>{
                 string value=db.ToString(CultureInfo.InvariantCulture);
                 return new[]{value,(db>0?"+":"")+value+" dB"};
             }).ToArray()),

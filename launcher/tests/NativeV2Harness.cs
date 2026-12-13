@@ -27,6 +27,8 @@ internal static class NativeV2Harness
         File.WriteAllText(Path.Combine(root,"vi-launcher.json"),"{}");
         string data = Path.Combine(root, "data");
         string cache = ViRuntime.NativeV2CacheDirectory(Path.Combine(root, "my-cache"));
+        if(Array.IndexOf(args,"--frame-rate-only")<0)TestSpeakerRange();
+        if(Array.IndexOf(args,"--speaker-range-only")>=0)return;
         TestFrameRate(root,cache,Path.Combine(data,"vi-bindings.ini"));
         if(Array.IndexOf(args,"--frame-rate-only")>=0)return;
         {
@@ -157,6 +159,30 @@ internal static class NativeV2Harness
         Console.WriteLine("NATIVE_V2_TESTS_OK");
     }
 
+    private static void TestSpeakerRange()
+    {
+        const string gain="VI_DS_SPEAKER_GAIN_DB";
+        var spec=Array.Find(ViOptionSpec.SpeakerOptions,x=>x.Key==gain);
+        Check(spec!=null && spec.Default=="0" && spec.Values.Length==55 &&
+            spec.Labels[0]=="-30 dB" && spec.Labels[30]=="0 dB" && spec.Labels[54]=="+24 dB",
+            "speaker scale has 55 integer levels, signed display labels and a 0 dB default");
+        var settings=ViRuntime.Load();
+        int checkedLevels=0;
+        for(int db=-30;db<=24;db++){
+            string value=db.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            settings.AdvancedOptions[gain]=value;
+            if(spec.Values[db+30]!=value || ViRuntime.NormalizeAdvanced(settings.AdvancedOptions)[gain]!=value ||
+               ViRuntime.NativeAdvancedEnvironment(settings)[gain]!=value)
+                throw new Exception("Invalid speaker level "+value);
+            checkedLevels++;
+        }
+        Check(checkedLevels==spec.Values.Length,"all speaker gains pass to the engine as bare integers, including legacy levels");
+        foreach(string bad in new[]{"-31","25","+6","6.0","NaN"}){
+            settings.AdvancedOptions[gain]=bad;
+            Check(ViRuntime.NormalizeAdvanced(settings.AdvancedOptions)[gain]=="0","reject invalid speaker value "+bad);
+        }
+    }
+
     private static void TestDualSenseSpeaker(string cache,string bindings)
     {
         const string speaker="VI_DS_SPEAKER", gain="VI_DS_SPEAKER_GAIN_DB", radio="VI_DS_SPEAKER_RADIO";
@@ -165,18 +191,10 @@ internal static class NativeV2Harness
         Check(ViRuntime.NativeOptionSupported(speaker) && ViRuntime.NativeOptionSupported(gain) &&
             ViRuntime.NativeOptionSupported(radio) && a[speaker]=="1" && a[gain]=="0" && a[radio]=="1",
             "DualSense speaker defaults to 0 dB and scanner on");
-        var test=new Dictionary<string,string>{{speaker,"bad"},{gain,"12"},{radio,""}};
+        var test=new Dictionary<string,string>{{speaker,"bad"},{gain,"25"},{radio,""}};
         var defaults=ViRuntime.NormalizeAdvanced(test);
         Check(defaults[speaker]=="1" && defaults[gain]=="0" && defaults[radio]=="1",
             "invalid speaker options restore safe defaults");
-        for(int db=-30;db<=6;db++){
-            test[gain]=db.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            if(ViRuntime.NormalizeAdvanced(test)[gain]!=test[gain])throw new Exception("Invalid speaker level "+test[gain]);
-        }
-        foreach(string bad in new[]{"-31","7","+6","6.0","NaN"}){
-            test[gain]=bad;
-            Check(ViRuntime.NormalizeAdvanced(test)[gain]=="0","reject invalid speaker value "+bad);
-        }
         var start=new ProcessStartInfo(ViRuntime.EnginePath){UseShellExecute=false};
         var env=start.EnvironmentVariables;
         env["LARP_DS_SPEAKER"]="0";
@@ -249,6 +267,15 @@ internal static class NativeV2Harness
         var restored=ViRuntime.Load(true).AdvancedOptions;
         Check(restored[gain]=="-6" && restored[speaker]=="1" && restored[radio]=="1",
             "invalid live values cannot override valid speaker preferences");
+        foreach(string level in new[]{"6","16","24"}){
+            s.AdvancedOptions[gain]=level;
+            ViRuntime.Save(s);
+            var reloaded=ViRuntime.Load(true);
+            ViRuntime.ConfigureNativeEnvironment(start,reloaded,cache,bindings);
+            Check(reloaded.AdvancedOptions[gain]==level && env[gain]==level &&
+                File.ReadAllText(panel).Contains(gain+" = "+level),
+                "saved and live DualSense gain stays at +"+level+" dB");
+        }
     }
 
     private static void TestForegroundHandoff(string root)

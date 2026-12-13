@@ -1362,12 +1362,20 @@ mod tests {
         assert_eq!(s.opts[list[3]].written(), Some(-1.0));
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("VI_DS_SPEAKER_GAIN_DB=-1\n"));
-        for key in [RIGHT, RIGHT, CONFIRM, DOWN, CONFIRM, LEFT] {
+        for _ in 0..27 {
+            act_on(&mut s, RIGHT);
+        }
+        assert_eq!(s.opts[list[3]].written(), Some(24.0));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("VI_DS_SPEAKER_GAIN_DB=24\n"));
+        for _ in 0..8 {
+            act_on(&mut s, LEFT);
+        }
+        for key in [CONFIRM, DOWN, CONFIRM, LEFT] {
             act_on(&mut s, key);
         }
         assert_eq!(s.opts[list[4]].written(), Some(0.0));
         let saved = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(saved, "VI_FRAMEGEN=4\nVI_DS_SPEAKER=1\nVI_DS_SPEAKER_GAIN_DB=1\nVI_DS_SPEAKER_RADIO=0\n");
+        assert_eq!(saved, "VI_FRAMEGEN=4\nVI_DS_SPEAKER=1\nVI_DS_SPEAKER_GAIN_DB=16\nVI_DS_SPEAKER_RADIO=0\n");
         assert!(s.file.text().trim().is_empty());
     }
 

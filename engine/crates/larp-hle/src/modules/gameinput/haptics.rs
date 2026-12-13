@@ -57,6 +57,8 @@ const GROUP_OUTPUT: usize = 0x7b0;
 const GROUP_SENDS: usize = 0x7cc;
 
 mod pad_route;
+mod speaker_level;
+pub(super) use speaker_level::SpeakerLevel;
 use pad_route::{PAD_GROUP, refresh_route_six};
 
 /// Samples per channel in a mixer frame.
@@ -262,7 +264,7 @@ static SPK_GAIN: AtomicU32 = AtomicU32::new(0);
 static SPEAKER_FRAMES: AtomicUsize = AtomicUsize::new(0);
 
 const SPEAKER_MIN_DB: i32 = -30;
-const SPEAKER_MAX_DB: i32 = 6;
+const SPEAKER_MAX_DB: i32 = 24;
 
 fn speaker_scale(db: i32) -> f32 {
     10.0_f32.powf(db.clamp(SPEAKER_MIN_DB, SPEAKER_MAX_DB) as f32 / 20.0)
@@ -378,12 +380,12 @@ fn speaker_gain_is_bounded_even_for_invalid_profiles() {
         assert_eq!(speaker_gain_db(invalid), 0);
     }
     assert_eq!(speaker_gain_db(Some(" +6 ")), 6);
-    assert_eq!(speaker_gain_db(Some("40")), 6);
+    assert_eq!(speaker_gain_db(Some("40")), 24);
     assert_eq!(speaker_gain_db(Some("-42")), -30);
     assert_eq!(speaker_scale(0), 1.0);
     assert!((speaker_scale(-6) - 0.501_187).abs() < 1e-5);
     assert!((speaker_scale(6) - 1.995_262).abs() < 1e-5);
-    assert_eq!(speaker_scale(i32::MAX), speaker_scale(6));
+    assert_eq!(speaker_scale(i32::MAX), speaker_scale(24));
     assert_eq!(speaker_scale(i32::MIN), speaker_scale(-30));
 }
 
@@ -1020,6 +1022,7 @@ mod player {
             client.Start()?;
             let _transport = super::UsbReady::start();
             let mut voice = vec![[0.0f32; 2]; size as usize];
+            let mut speaker = super::SpeakerLevel::default();
             tracing::info!(
                 name,
                 channels,
@@ -1061,6 +1064,7 @@ mod player {
                 // A phone tone can be the only active sound on the controller.
                 let haptic_frames = got;
                 let voice_frames = super::pop_speaker(super::USB, &mut voice[..want]);
+                speaker.apply(&mut voice[..voice_frames], super::volume());
                 let got = haptic_frames.max(voice_frames);
                 if got > 0 {
                     let data = render.GetBuffer(got as u32)?;
@@ -1070,7 +1074,7 @@ mod player {
                         &frames[..haptic_frames],
                         &voice[..voice_frames],
                         gain,
-                        super::volume(),
+                        1.0,
                         channels,
                         out,
                     );
@@ -1412,7 +1416,7 @@ fn speaker_lifecycle_without_device() {
     assert_eq!(volume(), 1.0);
     set_live_speaker(true, 99, true);
     assert_eq!(route(), (6, true));
-    assert_eq!(volume(), speaker_scale(6));
+    assert_eq!(volume(), speaker_scale(24));
     wired.service(&usb, |_| {
         panic!("gain and scanner changes must not reopen USB")
     });

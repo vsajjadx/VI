@@ -5,10 +5,10 @@ In Current VI, open **Graphics → Frame generation → DualSense speaker**. Dur
 | Control | Launcher variable | Default |
 | --- | --- | --- |
 | DualSense speaker | `VI_DS_SPEAKER` | On (1) |
-| Speaker volume | `VI_DS_SPEAKER_GAIN_DB` | 0 dB, adjustable from −30 to +6 dB |
+| Speaker volume | `VI_DS_SPEAKER_GAIN_DB` | 0 dB, adjustable from −30 to +24 dB |
 | Police scanner on speaker | `VI_DS_SPEAKER_RADIO` | On (1) |
 
-The new default raises the old −6 dB level by about 2× in signal amplitude. Positive gain may clip loud peaks.
+0 dB gives about twice the signal amplitude of the original −6 dB setting. For quiet effects, try +16 dB. The USB and Bluetooth workers fold both Pad channels into the built-in mono speaker, apply gain once and limit loud peaks to 0.84 before playback or encoding. Gain recovers gradually after loud sounds. The vibration channels and Windows audio mix keep their own levels.
 
 The engine checks the Series 1.0.2.1 mixer at runtime. It redirects sounds assigned to the controller, such as phone effects, as soon as the game detects a connected DualSense. Turning off police scanner routing keeps the scanner in the normal mix. The title files on disk stay unchanged.
 
@@ -25,7 +25,7 @@ cargo test --locked -p larp-hle --lib speaker_lifecycle_without_device -- --igno
 cargo test --locked -p larp-hle --lib bluetooth_speaker_hardware_check -- --ignored --nocapture --test-threads=1
 ~~~
 
-In game, open the phone and move between icons. The log shows `controller mix destination changed` when the route changes. A `DualSense Bluetooth game audio sent` record indicates a successful write with a nonzero source signal. Its packet counter includes the initial probe and trailing silence. Confirm audible output separately.
+In game, open the phone and move between icons. The log shows `controller mix destination changed` when the route changes. A `DualSense Bluetooth game audio sent` record indicates a successful write with a nonzero source signal. Compare the input peak (peak) with the limited output (output_peak) and requested level (gain_db). Its packet counter includes the initial probe and trailing silence. Confirm audible output separately.
 
 ## Implementation references
 
