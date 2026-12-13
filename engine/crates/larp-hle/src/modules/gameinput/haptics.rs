@@ -57,8 +57,12 @@ const GROUP_OUTPUT: usize = 0x7b0;
 const GROUP_SENDS: usize = 0x7cc;
 
 mod pad_route;
+mod preview;
 mod speaker_level;
-pub(super) use speaker_level::SpeakerLevel;
+#[cfg(all(windows, test))]
+mod live_volume_test;
+pub(super) use preview::Preview;
+pub(super) use speaker_level::{hardware_volume, SpeakerLevel};
 use pad_route::{PAD_GROUP, refresh_route_six};
 
 /// Samples per channel in a mixer frame.
@@ -260,12 +264,14 @@ static SPEAKER_ROUTING: AtomicBool = AtomicBool::new(false);
 static TRANSPORT: AtomicUsize = AtomicUsize::new(0);
 static USB_READY: AtomicBool = AtomicBool::new(false);
 static PAD_DESCRIBED: AtomicBool = AtomicBool::new(false);
-static SPK_GAIN: AtomicU32 = AtomicU32::new(0);
+static SPK_DB: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static PREVIEW: AtomicBool = AtomicBool::new(false);
 static SPEAKER_FRAMES: AtomicUsize = AtomicUsize::new(0);
 
 const SPEAKER_MIN_DB: i32 = -30;
 const SPEAKER_MAX_DB: i32 = 24;
 
+#[cfg(test)]
 fn speaker_scale(db: i32) -> f32 {
     10.0_f32.powf(db.clamp(SPEAKER_MIN_DB, SPEAKER_MAX_DB) as f32 / 20.0)
 }
@@ -288,9 +294,33 @@ pub(super) fn speaker_launch_values() -> (bool, i32, bool) {
     )
 }
 
+pub(super) fn speaker_db() -> i32 {
+    SPK_DB.load(Ordering::Acquire)
+}
+
+// Only an explicit F1 gain edit can arm feedback. Never route a preview
+// through the title, Windows main mix, or the haptics channels.
+#[cfg(windows)]
+pub(super) fn set_menu_speaker(enabled: bool, gain_db: i32, radio: bool) {
+    let before = speaker_db();
+    set_live_speaker(enabled, gain_db, radio);
+    if enabled && before != speaker_db() && speaker_live() {
+        PREVIEW.store(true, Ordering::Release);
+    }
+}
+
+pub(super) fn poll_preview(transport: usize, preview: &mut Preview) {
+    if !playing(transport) {
+        *preview = Preview::default();
+    } else if PREVIEW.load(Ordering::Acquire) && PREVIEW.swap(false, Ordering::AcqRel) {
+        preview.trigger();
+    }
+}
+
+#[cfg(test)]
 pub(super) fn volume() -> f32 {
     if SPEAKER.load(Ordering::Acquire) {
-        f32::from_bits(SPK_GAIN.load(Ordering::Relaxed))
+        speaker_scale(speaker_db())
     } else {
         0.0
     }
@@ -321,6 +351,7 @@ pub(super) fn publish_transport(transport: usize) -> bool {
     if TRANSPORT.swap(transport, Ordering::AcqRel) == transport {
         return true;
     }
+    PREVIEW.store(false, Ordering::Release);
     clear_speaker();
     tracing::info!(
         output = match transport {
@@ -594,7 +625,7 @@ pub(super) fn set_live_speaker(enabled: bool, gain_db: i32, radio: bool) {
     if !SPEAKER_ROUTING.load(Ordering::Acquire) || STOPPING.load(Ordering::Acquire) {
         return;
     }
-    SPK_GAIN.store(speaker_scale(gain_db).to_bits(), Ordering::Release);
+    SPK_DB.store(gain_db.clamp(SPEAKER_MIN_DB, SPEAKER_MAX_DB), Ordering::Release);
     let changed = SPEAKER.swap(enabled, Ordering::AcqRel) != enabled;
     pad_route::set_live_radio(radio);
     if !enabled {
@@ -719,7 +750,7 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
     if !detect && setting != HapticsSetting::ForceOn {
         return;
     }
-    SPK_GAIN.store(speaker_scale(gain_db).to_bits(), Ordering::Release);
+    SPK_DB.store(gain_db.clamp(SPEAKER_MIN_DB, SPEAKER_MAX_DB), Ordering::Release);
     LOG.store(
         super::playstation::env_flag("LARP_HAPTICS_LOG"),
         Ordering::Relaxed,
@@ -1023,6 +1054,7 @@ mod player {
             let _transport = super::UsbReady::start();
             let mut voice = vec![[0.0f32; 2]; size as usize];
             let mut speaker = super::SpeakerLevel::default();
+            let mut preview = super::Preview::default();
             tracing::info!(
                 name,
                 channels,
@@ -1064,7 +1096,11 @@ mod player {
                 // A phone tone can be the only active sound on the controller.
                 let haptic_frames = got;
                 let voice_frames = super::pop_speaker(super::USB, &mut voice[..want]);
-                speaker.apply(&mut voice[..voice_frames], super::volume());
+                super::poll_preview(super::USB, &mut preview);
+                let voice_frames = preview.render(&mut voice[..want], voice_frames);
+                if voice_frames > 0 {
+                    speaker.apply_live(&mut voice[..voice_frames], super::speaker_db());
+                }
                 let got = haptic_frames.max(voice_frames);
                 if got > 0 {
                     let data = render.GetBuffer(got as u32)?;
@@ -1324,7 +1360,7 @@ fn bluetooth_speaker_hardware_check() {
     // hook isn't installed in this standalone test and no pointer is read.
     PAD_GROUP.store(1, Ordering::Release);
     *lock_speaker() = Some(Ring::new(RING));
-    SPK_GAIN.store(speaker_scale(-6).to_bits(), Ordering::Release);
+    SPK_DB.store(-6, Ordering::Release);
     SPEAKER.store(true, Ordering::Release);
     ACTIVE.store(true, Ordering::Release);
     let mut pads = vec![];
@@ -1417,9 +1453,14 @@ fn speaker_lifecycle_without_device() {
     set_live_speaker(true, 99, true);
     assert_eq!(route(), (6, true));
     assert_eq!(volume(), speaker_scale(24));
-    wired.service(&usb, |_| {
-        panic!("gain and scanner changes must not reopen USB")
+    let mut updated = false;
+    wired.service(&usb, |data| {
+        assert_eq!(&data[..9], &[2, 0x20, 0, 0, 0, 0, 100, 0, 0]);
+        updated = true;
+        true
     });
+    assert!(updated && playing(USB));
+    wired.service(&usb, |_| panic!("duplicate USB control"));
     lock_speaker()
         .as_mut()
         .unwrap()
@@ -1497,9 +1538,14 @@ fn speaker_lifecycle_without_device() {
             bt[45..49].copy_from_slice(&echo);
             radio.service(&bt, |r| {
                 if r[0] == 0x31 {
-                    assert_eq!([r[8], r[10], r[40]], [100, 0x38, 2]);
-                    echo.copy_from_slice(&r[35..39]);
-                    assert_ne!(echo, [0; 4]);
+                    assert_eq!(r[8], 100);
+                    if selected == 0 {
+                        assert_eq!([r[3], r[4], r[10], r[40]], [0x20, 0, 0, 0]);
+                    } else {
+                        assert_eq!([r[10], r[40]], [0x38, 2]);
+                        echo.copy_from_slice(&r[35..39]);
+                        assert_ne!(echo, [0; 4]);
+                    }
                     selected += 1;
                 } else {
                     assert_eq!(r[0], 0x39);

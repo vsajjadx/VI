@@ -27,9 +27,31 @@ fn clean(x: f32) -> f32 {
     }
 }
 
+// The controller accepts whole speaker steps up to 100. Put half of the
+// attenuation on the pad and leave the fractional step after the limiter.
+// This keeps full scale at +24 and lets even a limited cue change on each
+// click. Hardware dB is a nominal mapping, not a sound-pressure calibration.
+pub(crate) fn hardware_volume(db: i32) -> u8 {
+    let relative = db.clamp(super::SPEAKER_MIN_DB, super::SPEAKER_MAX_DB) - super::SPEAKER_MAX_DB;
+    (100 + relative / 2) as u8
+}
+
 impl SpeakerLevel {
-    /// Returns the actual pre-codec peak for the diagnostic log.
+    pub(crate) fn apply_live(&mut self, pcm: &mut [[f32; 2]], db: i32) -> f32 {
+        let db = db.clamp(super::SPEAKER_MIN_DB, super::SPEAKER_MAX_DB);
+        let half = (db - super::SPEAKER_MAX_DB) as f32 * 0.5;
+        let pre = 10.0_f32.powf((super::SPEAKER_MAX_DB as f32 + half) / 20.0);
+        let post = 10.0_f32.powf(half.fract() / 20.0);
+        self.process(pcm, pre, post)
+    }
+
+    #[cfg(test)]
     pub(crate) fn apply(&mut self, pcm: &mut [[f32; 2]], gain: f32) -> f32 {
+        self.process(pcm, gain, 1.0)
+    }
+
+    /// Returns the actual pre-codec peak for the diagnostic log.
+    fn process(&mut self, pcm: &mut [[f32; 2]], gain: f32, post: f32) -> f32 {
         if !(gain.is_finite() && gain > 0.0) {
             pcm.fill([0.0; 2]);
             *self = Self::default();
@@ -71,7 +93,7 @@ impl SpeakerLevel {
             self.attenuation = self.attenuation.min(ceiling);
             for frame in block {
                 self.attenuation += (ceiling - self.attenuation) * RECOVER;
-                let sample = (frame[0] * l + frame[1] * r) * (gain * self.attenuation);
+                let sample = (frame[0] * l + frame[1] * r) * (gain * self.attenuation) * post;
                 *frame = [sample; 2];
                 output_peak = output_peak.max(sample.abs());
             }
@@ -84,6 +106,29 @@ impl SpeakerLevel {
 mod tests {
     use super::super::speaker_scale;
     use super::*;
+
+    #[test]
+    fn live_steps_are_monotonic_even_through_the_limiter_without_double_attenuation() {
+        for input in [0.02, 0.05417, 0.2511, 0.95] {
+            let mut last = 0.0;
+            let mut level = SpeakerLevel::default();
+            for db in -30..=24 {
+                let hw = hardware_volume(db);
+                assert!((73..=100).contains(&hw));
+                let peak = level.apply_live(&mut [[input; 2]; 256], db);
+                let combined = peak * speaker_scale(hw as i32 - 100);
+                assert!(peak <= LIMIT + 1e-5 && combined > last, "{input} at {db}");
+                if input == 0.02 {
+                    assert!((combined - input * speaker_scale(db)).abs() < 1e-5);
+                }
+                if db == 24 {
+                    assert_eq!(hw, 100);
+                    assert!((peak - (input * speaker_scale(db)).min(LIMIT)).abs() < 1e-5);
+                }
+                last = combined;
+            }
+        }
+    }
 
     #[test]
     fn quiet_effects_get_the_requested_boost_on_both_transports() {

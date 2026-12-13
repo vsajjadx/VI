@@ -21,7 +21,7 @@ const TAPS: usize = 32;
 /// Merge the speaker selection into the common DualSense output fields, before
 /// the caller computes its HID CRC. Off restores the jack. Preserve independent
 /// vibration, trigger, microphone and LED flags in the same report.
-pub(super) fn route_speaker(common: &mut [u8], enabled: bool) -> bool {
+pub(super) fn route_speaker(common: &mut [u8], enabled: bool, volume: u8) -> bool {
     if common.len() < 38 {
         return false;
     }
@@ -30,7 +30,7 @@ pub(super) fn route_speaker(common: &mut [u8], enabled: bool) -> bool {
     if enabled {
         common[0] |= 0x20; // Speaker volume valid
         common[1] |= 0x80; // Second audio control valid
-        common[5] = 100;
+        common[5] = volume.min(100);
         common[7] |= 0x30; // Right channel to speaker
         common[37] = (common[37] & !7) | 2;
     } else {
@@ -224,14 +224,14 @@ mod tests {
         control[11] = 64;
         control[44] = 233;
         let original = control;
-        assert!(!route_speaker(&mut control[..37], true));
+        assert!(!route_speaker(&mut control[..37], true, 93));
         assert_eq!(control, original);
-        assert!(route_speaker(&mut control, true));
+        assert!(route_speaker(&mut control, true, 93));
         assert_eq!(
             [control[0], control[1], control[5], control[7], control[37]],
-            [0xaf, 0x84, 100, 0x30, 2]
+            [0xaf, 0x84, 93, 0x30, 2]
         );
-        assert!(route_speaker(&mut control, false));
+        assert!(route_speaker(&mut control, false, 93));
         let mut restore = original;
         restore[0] |= 0x80; // The pad must apply the restored output path.
         assert_eq!(control, restore);

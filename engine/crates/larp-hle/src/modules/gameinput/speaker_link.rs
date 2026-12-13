@@ -21,9 +21,14 @@ fn headphones(report: &[u8], bluetooth: bool) -> Option<bool> {
     report.get(index).map(|status| status & 1 != 0)
 }
 
+enum AudioControl {
+    Route(Option<u8>),
+    Volume(u8),
+}
+
 /// The audio-only control report leaves motors, LEDs and adaptive triggers
 /// untouched. The CRC covers the 78-byte control report, before HID padding.
-fn control(bluetooth: bool, len: usize, enable: bool) -> Option<Vec<u8>> {
+fn control(bluetooth: bool, len: usize, command: AudioControl) -> Option<Vec<u8>> {
     let mut msg = vec![0; len];
     let start = if bluetooth {
         if len != bt::REPORT_BYTES {
@@ -39,11 +44,21 @@ fn control(bluetooth: bool, len: usize, enable: bool) -> Option<Vec<u8>> {
         msg[0] = 0x02;
         1
     };
-    if !bt::route_speaker(&mut msg[start..], enable) {
-        return None;
+    match command {
+        AudioControl::Route(volume) => {
+            if !bt::route_speaker(&mut msg[start..], volume.is_some(), volume.unwrap_or(0)) {
+                return None;
+            }
+        }
+        AudioControl::Volume(volume) => {
+            // Only the speaker-volume validity bit. Do not select the jack,
+            // reset the DSP, mute the mic or touch adaptive triggers.
+            msg[start] = 0x20;
+            msg[start + 5] = volume.min(100);
+        }
     }
     if bluetooth {
-        if enable {
+        if matches!(command, AudioControl::Route(Some(_))) {
             enable_bt(&mut msg, 0);
         } else {
             seal_control(&mut msg);
@@ -78,7 +93,8 @@ struct Packet {
     bytes: [u8; bt::REPORT_BYTES],
     peak: f32,
     output_peak: f32,
-    gain: f32,
+    db: i32,
+    preview: bool,
 }
 
 struct Encoder {
@@ -108,7 +124,8 @@ impl Encoder {
                         created: now,
                         peak: 0.0,
                         output_peak: 0.0,
-                        gain: 0.0,
+                        db: 0,
+                        preview: false,
                     })
                     .is_err()
                 {
@@ -116,6 +133,7 @@ impl Encoder {
                 }
                 let mut audio = [[0f32; 2]; bt::FRAMES];
                 let mut level = mix::SpeakerLevel::default();
+                let mut preview = mix::Preview::default();
                 let mut filled = 0;
                 let mut tail = 0;
                 let mut last_packet = now;
@@ -132,19 +150,24 @@ impl Encoder {
                     // Do not truncate short intermittent events (phone keys etc.).
                     let due = filled == bt::FRAMES
                         || (filled > 0 && now.duration_since(since) >= bt::PERIOD);
-                    if (!due && !(filled == 0 && tail > 0)) || !stream.ready(now) {
+                    mix::poll_preview(mix::BLUETOOTH, &mut preview);
+                    if (!due && !(filled == 0 && (tail > 0 || preview.active())))
+                        || !stream.ready(now)
+                    {
                         std::thread::sleep(Duration::from_millis(2));
                         continue;
                     }
-                    let frames = &mut audio[..filled];
+                    let is_preview = preview.can_render(&audio[..filled]);
+                    let count = preview.render(&mut audio, filled);
+                    let frames = &mut audio[..count];
                     let peak = frames
                         .iter()
                         .flatten()
                         .filter(|v| v.is_finite())
                         .fold(0.0f32, |p, v| p.max(v.abs()));
                     filled = 0;
-                    let gain = mix::volume();
-                    let output_peak = level.apply(frames, gain);
+                    let db = mix::speaker_db();
+                    let output_peak = level.apply_live(frames, db);
                     let audible = output_peak > 0.000001;
                     if !audible && tail == 0 {
                         continue;
@@ -163,7 +186,8 @@ impl Encoder {
                                 bytes,
                                 peak: 0.0,
                                 output_peak: 0.0,
-                                gain,
+                                db,
+                                preview: false,
                             })
                             .is_err()
                         {
@@ -188,7 +212,8 @@ impl Encoder {
                             bytes,
                             peak,
                             output_peak,
-                            gain,
+                            db,
+                            preview: is_preview,
                         })
                         .is_err()
                     {
@@ -243,13 +268,14 @@ pub(super) struct Speaker {
     wake_retry: bool,
     motors: [u8; 2],
     restore: bool,
-    gain: u32,
+    db: i32,
     refresh_at: Option<Instant>,
     route_pending: Option<(u32, Instant)>,
     route_counter: u32,
     route_confirmed: bool,
     route_log: Option<Instant>,
     success_log: Option<Instant>,
+    preview_log: Option<Instant>,
     failure_log: Option<Instant>,
 }
 
@@ -271,13 +297,14 @@ impl Speaker {
             wake_retry: false,
             motors: [0; 2],
             restore: false,
-            gain: 0,
+            db: 0,
             refresh_at: None,
             route_pending: None,
             route_counter: 0,
             route_confirmed: false,
             route_log: None,
             success_log: None,
+            preview_log: None,
             failure_log: None,
         }
     }
@@ -294,11 +321,16 @@ impl Speaker {
         self.packets = 0;
         self.route_pending = None;
         self.route_confirmed = false;
-        self.gain = mix::volume().to_bits();
+        self.db = mix::speaker_db();
         self.refresh_at = None;
         self.retried = false;
         self.wake_retry = false;
-        let mut msg = control(self.wireless, self.len, true).ok_or(WriteError::Unsupported)?;
+        let mut msg = control(
+            self.wireless,
+            self.len,
+            AudioControl::Route(Some(mix::hardware_volume(self.db))),
+        )
+        .ok_or(WriteError::Unsupported)?;
         self.keep_rumble(&mut msg);
         write(&msg)?;
         if self.wireless {
@@ -350,10 +382,9 @@ impl Speaker {
         if self.route_pending.is_some() && self.wait_echo(report, Instant::now()) {
             return;
         }
-        if self.wireless
-            && !waiting
+        if !waiting
             && self.pending.is_none()
-            && self.refresh_gain(mix::volume(), Instant::now(), &mut write)
+            && self.refresh_gain(mix::speaker_db(), Instant::now(), &mut write)
         {
             return;
         }
@@ -373,7 +404,7 @@ impl Speaker {
         if !stopping && msg[5] == 0 && msg[6] == 0 {
             msg[3] &= !3;
         }
-        bt::route_speaker(&mut msg[3..], true);
+        bt::route_speaker(&mut msg[3..], true, mix::hardware_volume(self.db));
         enable_bt(msg, self.route_pending.map_or(0, |(tag, _)| tag));
     }
 
@@ -394,7 +425,12 @@ impl Speaker {
     }
 
     fn select_route(&mut self, write: &mut impl FnMut(&[u8]) -> Delivery) -> Delivery {
-        let mut msg = control(true, self.len, true).ok_or(WriteError::Unsupported)?;
+        let mut msg = control(
+            true,
+            self.len,
+            AudioControl::Route(Some(mix::hardware_volume(self.db))),
+        )
+        .ok_or(WriteError::Unsupported)?;
         // HostTimestamp (output common offset 32) is mirrored by the pad in
         // input common offset 43. Ignore any echo from a previous selection.
         self.route_counter = self.route_counter.wrapping_add(1);
@@ -433,29 +469,45 @@ impl Speaker {
         false
     }
 
-    /// Reassert the speaker path after an F1 volume adjustment. Keep the
-    /// existing encoder, counters and mixer route intact. Holding an arrow
-    /// coalesces changes and never writes an enable report on every step.
+    /// One writer for both USB and Bluetooth. Throttle successful writes, not
+    /// incoming edits. A held key updates continuously, including its last step.
+    /// No new encoder, route handshake or flush of already queued game audio.
     fn refresh_gain(
         &mut self,
-        gain: f32,
+        db: i32,
         now: Instant,
         write: &mut impl FnMut(&[u8]) -> Delivery,
     ) -> bool {
-        if self.gain != gain.to_bits() {
-            self.gain = gain.to_bits();
-            self.refresh_at = Some(now + Duration::from_millis(220));
-        }
-        if !self.refresh_at.is_some_and(|at| now >= at) {
+        if db == self.db {
             return false;
         }
-        self.refresh_at = None;
-        match self.select_route(write) {
-            Ok(()) => eprintln!(
-                "VI: DualSense Bluetooth volume applied gain_db={}",
-                (20.0 * gain.log10()).round() as i32
-            ),
-            Err(error) => self.log_error(error, "speaker selection refresh failed"),
+        let volume = mix::hardware_volume(db);
+        // The intermediate half-step is applied by the PCM worker alone.
+        if volume == mix::hardware_volume(self.db) {
+            self.db = db;
+            return false;
+        }
+        if self.refresh_at.is_some_and(|at| now < at) {
+            return false;
+        }
+        let Some(mut msg) = control(self.wireless, self.len, AudioControl::Volume(volume)) else {
+            return false;
+        };
+        self.keep_rumble(&mut msg);
+        match write(&msg) {
+            Ok(()) => {
+                self.db = db;
+                self.refresh_at = Some(now + Duration::from_millis(24));
+                let transport = if self.wireless { "Bluetooth" } else { "USB" };
+                let pcm_db = db + 100 - i32::from(volume);
+                eprintln!(
+                    "VI: DualSense {transport} volume sent gain_db={db} hw={volume} pcm_db={pcm_db}"
+                );
+            }
+            Err(error) => {
+                self.refresh_at = Some(now + Duration::from_millis(48));
+                self.log_error(error, "speaker volume write failed, retrying");
+            }
         }
         true
     }
@@ -546,11 +598,20 @@ impl Speaker {
         if packet.output_peak > 0.000001 {
             #[cfg(test)]
             AUDIO_SENT.fetch_add(1, Ordering::Release);
-            if due(&mut self.success_log, Instant::now()) {
-                let db = (20.0 * packet.gain.log10()).round() as i32;
+            let (source, last) = if packet.preview {
+                ("volume preview", &mut self.preview_log)
+            } else {
+                ("game audio", &mut self.success_log)
+            };
+            if due(last, Instant::now()) {
                 eprintln!(
-                    "VI: DualSense Bluetooth game audio sent packets={} peak={:.5} output_peak={:.5} gain_db={db} route_echo={}",
-                    self.packets, packet.peak, packet.output_peak, self.route_confirmed,
+                    "VI: DualSense Bluetooth {source} sent packets={} peak={:.5} output_peak={:.5} gain_db={} hw={} route_echo={}",
+                    self.packets,
+                    packet.peak,
+                    packet.output_peak,
+                    packet.db,
+                    mix::hardware_volume(self.db),
+                    self.route_confirmed,
                 );
             }
         }
@@ -564,7 +625,7 @@ impl Speaker {
         if self.owns {
             mix::publish_transport(0);
             self.encoder = None;
-            if let Some(mut msg) = control(self.wireless, self.len, false) {
+            if let Some(mut msg) = control(self.wireless, self.len, AudioControl::Route(None)) {
                 self.keep_rumble(&mut msg);
                 let _ = write(&msg);
             }
@@ -605,6 +666,7 @@ mod tests {
         let (send, packets) = mpsc::sync_channel(2);
         let mut speaker = Speaker::new(true, bt::REPORT_BYTES);
         speaker.packets = 10;
+        speaker.db = 9;
         speaker.encoder = Some(Encoder {
             packets,
             stop: Arc::new(AtomicBool::new(false)),
@@ -622,7 +684,8 @@ mod tests {
             bytes,
             peak: 0.1,
             output_peak: 0.0,
-            gain: 1.0,
+            db: 0,
+            preview: false,
         }
     }
 
@@ -641,7 +704,7 @@ mod tests {
         });
         assert_eq!(data.len(), 1);
         let control = &data[0];
-        assert_eq!([control[0], control[8], control[10]], [0x31, 100, 0x38]);
+        assert_eq!([control[0], control[8], control[10]], [0x31, 93, 0x38]);
         let tag = &control[35..39];
         assert_ne!(tag, &[0; 4]);
         assert_eq!(
@@ -729,7 +792,7 @@ mod tests {
         link.owns = true;
         link.merge_effects(&mut effects, false);
         assert_eq!(&effects[3..7], &[0xaf, 0x84, 57, 79]);
-        assert_eq!([effects[8], effects[10], effects[40]], [100, 56, 2]);
+        assert_eq!([effects[8], effects[10], effects[40]], [93, 56, 2]);
         assert_eq!(&effects[13..35], &orig[13..35]);
         assert_eq!(&effects[47..50], &orig[47..50]);
         assert_eq!(
@@ -739,6 +802,7 @@ mod tests {
         link.note_effects(&effects);
         link.select_route(&mut |m| {
             assert_eq!(m[3] & 3, 3);
+            assert_eq!(m[8], 93);
             assert_eq!(&m[5..7], &[57, 79]);
             assert_eq!(&m[74..78], &crc32(&[&[0xa2], &m[..74]]).to_le_bytes());
             Ok(())
@@ -764,33 +828,62 @@ mod tests {
     }
 
     #[test]
-    fn raising_to_max_reasserts_route_once_and_preserves_live_audio() {
+    fn holding_an_arrow_updates_the_pad_during_playback_without_reselecting_audio() {
         let (mut link, send) = mock_stream();
         send.send(packet(0x20)).unwrap();
         let now = Instant::now();
-        for db in 16..=24 {
-            let at = now + Duration::from_millis((db - 16) * 70);
-            assert!(
-                !link.refresh_gain(10.0_f32.powf(db as f32 / 20.0), at, &mut |_| panic!(
-                    "unexpected write"
-                ))
-            );
+        link.motors = [48, 72];
+        let mut writes = vec![];
+        for db in 10..=24 {
+            let at = now + Duration::from_millis((db - 10) as u64 * 32);
+            link.refresh_gain(db, at, &mut |buf| {
+                assert_eq!(&buf[..7], &[0x31, 0, 0x10, 0x23, 0, 48, 72]);
+                assert_eq!([buf[9], buf[10], buf[40]], [0; 3]);
+                assert_eq!(&buf[74..78], &crc32(&[&[0xa2], &buf[..74]]).to_le_bytes());
+                assert_eq!(buf[8], mix::hardware_volume(db));
+                writes.push(buf[8]);
+                Ok(())
+            });
+            assert_eq!(link.db, db);
         }
-        let max = 10.0_f32.powf(24.0 / 20.0);
-        let later = now + Duration::from_secs(1);
-        assert!(link.refresh_gain(max, later, &mut |buf| {
-            assert_eq!(buf[0], 0x31);
-            assert_eq!(buf[8], 100);
-            assert_eq!(buf[10] & 0x30, 0x30);
-            Ok(())
-        }));
-        assert!(!link.refresh_gain(max, later, &mut |_| panic!("duplicate refresh")));
+        assert_eq!(writes, [94, 95, 96, 97, 98, 99, 100]);
+        assert!(link.route_pending.is_none());
+        assert!(
+            !link.refresh_gain(24, now + Duration::from_secs(1), &mut |_| panic!(
+                "duplicate refresh"
+            ))
+        );
         link.write_pending(false, &mut |buf| {
             assert_eq!(&buf[..2], &[0x39, 0x20]);
             Ok(())
         });
         assert_eq!(link.packets, 11);
         assert!(link.encoder.is_some());
+    }
+
+    #[test]
+    fn failed_and_rapid_volume_edits_retry_the_latest_level_without_stopping_the_stream() {
+        let (mut link, _send) = mock_stream();
+        let at = Instant::now();
+        assert!(link.refresh_gain(24, at, &mut |_| Err(WriteError::Transient(995))));
+        assert_eq!(link.db, 9);
+        assert!(!link.refresh_gain(-20, at + Duration::from_millis(5), &mut |_| panic!()));
+        assert!(
+            link.refresh_gain(15, at + Duration::from_millis(49), &mut |m| {
+                assert_eq!([m[3], m[4], m[8]], [0x20, 0, 96]);
+                Ok(())
+            })
+        );
+        assert!(!link.refresh_gain(22, at + Duration::from_millis(55), &mut |_| panic!()));
+        assert!(
+            link.refresh_gain(-30, at + Duration::from_millis(74), &mut |m| {
+                assert_eq!(m[8], 73);
+                Ok(())
+            })
+        );
+        assert_eq!(link.db, -30);
+        assert!(link.encoder.is_some());
+        assert!(link.route_pending.is_none());
     }
 
     #[test]
@@ -894,7 +987,8 @@ mod tests {
                 bytes: [0; bt::REPORT_BYTES],
                 peak: 0.1,
                 output_peak: 0.0,
-                gain: 0.0,
+                db: 0,
+                preview: false,
             })
             .unwrap();
         }
@@ -910,8 +1004,8 @@ mod tests {
     #[test]
     fn output_path_is_audio_only_and_crc_precedes_hid_padding() {
         for enable in [false, true] {
-            let usb = control(false, 48, enable).unwrap();
-            let b = control(true, 547, enable).unwrap();
+            let usb = control(false, 48, AudioControl::Route(enable.then_some(87))).unwrap();
+            let b = control(true, 547, AudioControl::Route(enable.then_some(87))).unwrap();
             assert_eq!(usb[0], 2);
             assert_eq!(&b[..3], &[0x31, 0, 0x10]);
             let mut expected_bt = usb[1..].to_vec();
@@ -925,7 +1019,7 @@ mod tests {
             assert_eq!(&b[74..78], &crc32(&[&[0xa2], &b[..74]]).to_le_bytes());
             assert!(b[78..].iter().all(|v| *v == 0));
         }
-        assert!(control(true, 78, true).is_none());
-        assert!(control(false, 32, true).is_none());
+        assert!(control(true, 78, AudioControl::Volume(83)).is_none());
+        assert!(control(false, 32, AudioControl::Volume(83)).is_none());
     }
 }

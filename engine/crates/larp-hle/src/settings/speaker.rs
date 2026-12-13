@@ -35,7 +35,7 @@ const CONTROLS: &[Setting] = &[
         key: "VI_DS_SPEAKER_GAIN_DB",
         page: Page::Picture,
         label: "Speaker volume",
-        about: "Adjust the DualSense speaker from -30 to +24 dB. Default 0 dB. A limiter protects loud peaks.",
+        about: "Adjust live from -30 to +24 dB. A short tone previews the level when the speaker is quiet.",
         target: Target::Speaker(Gain),
         choices: levels![
             -30, -29, -28, -27, -26, -25, -24, -23, -22, -21, -20, -19, -18, -17, -16, -15, -14,
