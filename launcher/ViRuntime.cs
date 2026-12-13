@@ -209,18 +209,19 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_DS_TRIGGER_STRENGTH","Adaptive trigger strength","Controller","strong","strong","Adjustable in F1.","strong","Strong","medium","Medium","weak","Weak","off","Off"),
         new ViOptionSpec("VI_DS_HAPTICS","DualSense USB haptics","Controller","auto","auto","Native USB haptics; hook must be installed before live toggling.","auto","Auto","1","On","0","Off"),
         new ViOptionSpec("VI_HAPTICS_GAIN_DB","Haptics gain (dB)","Controller","8","8","USB actuator gain; adjustable in F1.","0","0 dB","4","+4 dB","6","+6 dB","8","+8 dB","10","+10 dB","12","+12 dB","14","+14 dB"),
-        Toggle("VI_DS_SPEAKER","DualSense speaker","Controller",true,true,"While a DualSense is connected by USB or Bluetooth, controller sounds stay off PC speakers even if the controller speaker is muted. Applies at launch."),
-        new ViOptionSpec("VI_DS_SPEAKER_GAIN_DB","Speaker volume","Controller","-6","-6","Adjust only the DualSense speaker. The default is -6 dB.",
-            Enumerable.Range(-30,31).SelectMany(db=>{
+        Toggle("VI_DS_SPEAKER","Speaker output","Controller",true,true,"While a DualSense is connected by USB or Bluetooth, controller sounds stay off PC speakers even if muted. Change this live in F1."),
+        new ViOptionSpec("VI_DS_SPEAKER_GAIN_DB","Speaker volume","Controller","0","0","Adjust the DualSense speaker from -30 to +6 dB. Default 0 dB. Also adjustable live in F1.",
+            Enumerable.Range(-30,37).SelectMany(db=>{
                 string value=db.ToString(CultureInfo.InvariantCulture);
-                return new[]{value,value+" dB"};
+                return new[]{value,(db>0?"+":"")+value+" dB"};
             }).ToArray()),
-        Toggle("VI_DS_SPEAKER_RADIO","Police scanner on speaker","Controller",true,true,"Turn on to treat police scanner audio as a controller sound. Turn off to keep it in the main game mix."),
+        Toggle("VI_DS_SPEAKER_RADIO","Police scanner on speaker","Controller",true,true,"On treats the scanner as a controller sound, even when muted. Off keeps it in the main game mix. Change this live in F1."),
         new ViOptionSpec("VI_DS_TOUCHPAD","Controller touchpad","Controller","auto","auto","Native HID gesture mapping; applies at launch.","auto","Map and swipes","map","Map only","split","Map, swipes and split click","0","Off"),
         new ViOptionSpec("VI_PROMPTS","Button prompts","Controller","playstation","playstation","PlayStation symbols by default, independent of input device.","auto","Auto","playstation","PlayStation","xbox","Xbox","keyboard","Keyboard"),
         Toggle("VI_MOUSE_INVERT_Y","Invert mouse Y","Compatibility",false,false,"Native mouse inversion."),
         Toggle("VI_WHEEL_SCROLL_INVERT","Invert mouse wheel","Compatibility",false,false,"Native wheel inversion.")
     };
+    internal static readonly ViOptionSpec[] SpeakerOptions=Array.FindAll(All,s=>IsSpeakerOption(s.Key));
 }
 
 
@@ -437,6 +438,7 @@ internal sealed class ViSettings
     public string[] PreviousCacheDirectories { get; set; }
     public int Framegen { get; set; }
     public int LemonResumeMultiplier { get; set; }
+    public int SpeakerSettingsVersion { get; set; }
     public bool FramegenReady { get; set; }
     public bool MenyooEnabled { get; set; }
     public bool MouseKeyboard { get; set; }
@@ -860,6 +862,7 @@ internal static partial class ViRuntime {
         if(s.AdvancedOptions==null)s.AdvancedOptions=new Dictionary<string,string>();
         if(!s.AdvancedOptions.ContainsKey("VI_PERF_SIZE"))s.AdvancedOptions["VI_PERF_SIZE"]=s.FpsHud?"1":"0";
         s.AdvancedOptions=NormalizeAdvanced(s.AdvancedOptions);
+        if(NativeV2 && s.SpeakerSettingsVersion<1)s.SpeakerSettingsVersion=1;
         // Full offline release exposes the native NGX route, not external
         // Streamline plugins or a mod DLL that the package cannot supply.
         s.AdvancedOptions["VI_FG_BACKEND"]="ngx";
@@ -883,7 +886,12 @@ internal static partial class ViRuntime {
         }
         if(String.IsNullOrWhiteSpace(s.GamePath)&&File.Exists(Path.Combine(Root,"game-dir.txt")))s.GamePath=File.ReadAllText(Path.Combine(Root,"game-dir.txt")).Trim();
         if(String.IsNullOrWhiteSpace(s.GamePath)&&File.Exists(Path.Combine(Root,TitleExe)))s.GamePath=Path.Combine(Root,TitleExe);
+        // Old launchers serialized the previous default without a version. Only
+        // upgrade saved profiles here so a new choice of -6 dB survives Save.
+        bool upgradeSpeaker=NativeV2 && s.SpeakerSettingsVersion<1;
         Normalize(s);
+        if(upgradeSpeaker && s.AdvancedOptions["VI_DS_SPEAKER_GAIN_DB"]=="-6")
+            s.AdvancedOptions["VI_DS_SPEAKER_GAIN_DB"]="0";
         // Native restart keys are owned by settings.ini. Import existing
         // values when upgrading, including values selected before this UI.
         var native=ReadIni(LiveIni);
@@ -897,6 +905,17 @@ internal static partial class ViRuntime {
                 s.AdvancedOptions[spec.Key]=spec.Normalize(current,false);
         }
         DateTime stamp=existing?File.GetLastWriteTimeUtc(Config):DateTime.MaxValue;
+        var panel=ReadIni(PanelFile);
+        bool readPanel=nativeAuthoritative || File.GetLastWriteTimeUtc(PanelFile)>stamp;
+        // A pre-upgrade launcher never wrote these keys. Valid F1 choices
+        // therefore take priority during migration even if the profile is newer.
+        if(NativeV2 && (readPanel || upgradeSpeaker)){
+            foreach(var spec in ViOptionSpec.SpeakerOptions){
+                string choice;
+                if(panel.TryGetValue(spec.Key,out choice) && spec.Values.Contains(choice))
+                    s.AdvancedOptions[spec.Key]=choice;
+            }
+        }
         string x;int n;double z;
         if(File.Exists(LiveIni)&&(nativeAuthoritative||File.GetLastWriteTimeUtc(LiveIni)>stamp)){
             var ini=ReadIni(LiveIni);
@@ -911,7 +930,7 @@ internal static partial class ViRuntime {
                 }else if(Int32.TryParse(x.TrimEnd('x'),out n))s.Framegen=n;
             }
             if(ini.TryGetValue("frame_rate",out x)&&Int32.TryParse(x,out n)){
-                string schema;bool unified=ReadIni(PanelFile).TryGetValue("VI_MENU_SCHEMA",out schema)&&schema=="2";
+                string schema;bool unified=panel.TryGetValue("VI_MENU_SCHEMA",out schema)&&schema=="2";
                 if(unified||new[]{30,40,60}.Contains(s.Fps)||n!=60)s.Fps=n;
             }
             if(ini.TryGetValue("resolution",out x))s.Resolution=ResolutionKey(x);
@@ -938,8 +957,8 @@ internal static partial class ViRuntime {
             if(c.TryGetValue("invert_y",out x))s.AdvancedOptions["VI_MOUSE_INVERT_Y"]=x;
             if(c.TryGetValue("wheel_invert",out x))s.AdvancedOptions["VI_WHEEL_SCROLL_INVERT"]=x;
         }
-        if(File.Exists(PanelFile)&&(nativeAuthoritative||File.GetLastWriteTimeUtc(PanelFile)>stamp)){
-            var c=ReadIni(PanelFile);
+        if(readPanel){
+            var c=panel;
             if(NativeV2&&c.TryGetValue(LemonResumeKey,out x)&&Int32.TryParse(x,NumberStyles.None,CultureInfo.InvariantCulture,out n)&&ValidLemonResume(n))
                 s.LemonResumeMultiplier=n;
             if(c.TryGetValue("VI_FPS_HUD",out x))s.AdvancedOptions["VI_PERF_SIZE"]=x=="1"?"1":"0";
@@ -1057,8 +1076,13 @@ internal static partial class ViRuntime {
         WriteIni(Path.Combine(TitleData,"menu_style.ini"),menu);
         int liveFg=NativeV2&&s.FramegenType=="lemon"&&HdrEnabled(s)?0:s.Framegen;
         var livePanel=new Dictionary<string,string>{{"VI_MOUSE_PERCENT",s.MouseSensitivity.Value.ToString()},{"VI_AIM_PERCENT",s.MouseAimSensitivity.Value.ToString()},{"VI_FRAMEGEN",liveFg.ToString()},{"VI_FPS_HUD",s.FpsHud?"1":"0"},{"VI_PERF_SIZE",a["VI_PERF_SIZE"]},{"VI_MENU_SCHEMA","2"},{"VI_FULLSCREEN",a["VI_FULLSCREEN"]},{"VI_BINDINGS",EncodeMouseBindings(s.MouseBindings)}};
-        if(NativeV2)livePanel[LemonResumeKey]=LemonResume(s).ToString(CultureInfo.InvariantCulture);
-        WriteIni(PanelFile,livePanel);
+        if(NativeV2){
+            livePanel[LemonResumeKey]=LemonResume(s).ToString(CultureInfo.InvariantCulture);
+            foreach(var spec in ViOptionSpec.SpeakerOptions)livePanel[spec.Key]=a[spec.Key];
+        }
+        // Drop stale case variants of the speaker keys so the launcher and
+        // F1 always read the same value after either one rewrites the panel.
+        WriteIni(PanelFile,livePanel,NativeV2?ViOptionSpec.SpeakerOptions.Select(spec=>spec.Key):null);
         if(!String.IsNullOrWhiteSpace(s.GamePath))WriteAtomic(Path.Combine(Root,"game-dir.txt"),Path.GetDirectoryName(Game(s))+"\r\n");
         WriteIni(Path.Combine(Root,"options.ini"),new Dictionary<string,string>{{"frame_rate",s.Fps.ToString()},{"stream_budget",a["VI_STREAM_BUDGET_MB"]=="default"?"2500":a["VI_STREAM_BUDGET_MB"]}});
     }
@@ -1404,7 +1428,7 @@ internal static partial class ViRuntime {
             string v=a[key];if(v!="default"&&v!="auto")d[key]=v;
         }
         if(NativeV2){
-            foreach(var spec in ViOptionSpec.All.Where(x=>ViOptionSpec.IsSpeakerOption(x.Key))){
+            foreach(var spec in ViOptionSpec.SpeakerOptions){
                 string setting;
                 a.TryGetValue(spec.Key,out setting);
                 d[spec.Key]=spec.Normalize(setting,false);

@@ -781,7 +781,7 @@ pub enum MenuHit {
 }
 
 /// Updates Vi's launcher-facing live preferences without disturbing other settings.
-pub fn persist_live_values(values: &[(&str, u32)]) {
+pub fn persist_live_values(values: &[(&str, impl std::fmt::Display)]) {
     static FILE: Mutex<()> = Mutex::new(());
     let Some(path) = std::env::var_os("VI_LIVE_FILE").or_else(|| std::env::var_os("LARP_LIVE_FILE")) else { return };
     let path = std::path::PathBuf::from(path);
@@ -792,16 +792,33 @@ pub fn persist_live_values(values: &[(&str, u32)]) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(error),
         };
-        let mut lines: Vec<String> = prior.lines()
-            .filter(|line| line.split_once('=').is_none_or(|(key, _)| !values.iter().any(|&(name, _)| key.trim().eq_ignore_ascii_case(name))))
-            .map(str::to_owned)
-            .collect();
-        lines.extend(values.iter().map(|(key, value)| format!("{key}={value}")));
-        std::fs::write(path, lines.join("\n") + "\n")
+        std::fs::write(path, updated_live_values(&prior, values))
     })();
     if let Err(error) = result {
         tracing::warn!(%error, "VI: cannot persist live preferences");
     }
+}
+
+fn updated_live_values(prior: &str, values: &[(&str, impl std::fmt::Display)]) -> String {
+    let mut lines: Vec<String> = prior.trim_start_matches('\u{feff}').lines()
+        .filter(|line| line.split_once('=').is_none_or(|(key, _)| {
+            !values.iter().any(|(name, _)| key.trim().eq_ignore_ascii_case(name))
+        }))
+        .map(str::to_owned)
+        .collect();
+    lines.extend(values.iter().map(|(key, value)| format!("{key}={value}")));
+    lines.join("\n") + "\n"
+}
+
+#[test]
+fn signed_live_preferences_preserve_other_launcher_values() {
+    let old = "\u{feff}VI_DS_SPEAKER_GAIN_DB = 0\r\nVI_FRAMEGEN=4\r\nvi_ds_speaker_gain_db=-6\r\n";
+    let key = "VI_DS_SPEAKER_GAIN_DB";
+    let quiet = updated_live_values(old, &[(key, -17i32)]);
+    assert_eq!(quiet, "VI_FRAMEGEN=4\nVI_DS_SPEAKER_GAIN_DB=-17\n");
+    let louder = updated_live_values(&quiet, &[(key, 6i32)]);
+    assert_eq!(updated_live_values(&louder, &[("VI_FRAMEGEN", 2u32)]),
+        "VI_DS_SPEAKER_GAIN_DB=6\nVI_FRAMEGEN=2\n");
 }
 
 /// Maps a window coordinate back to the original Vi menu's drawing area.

@@ -1,12 +1,14 @@
 # DualSense speaker on Windows
 
-In Current VI, open **Controls → Mouse & Controller → Controller**. Save changes and restart the game. Keep your normal audio output selected in Windows.
+In Current VI, open **Graphics → Frame generation → DualSense speaker**. During gameplay open **F1** or press **L2 + Share**. The three speaker rows follow Frame generation method and multiplier. Select a row with Enter or Cross, then press Left or Right to apply changes immediately. VI saves the same values for the next launch. Keep your normal audio output selected in Windows.
 
 | Control | Launcher variable | Default |
 | --- | --- | --- |
 | DualSense speaker | `VI_DS_SPEAKER` | On (1) |
-| Speaker volume | `VI_DS_SPEAKER_GAIN_DB` | −6 dB, adjustable from −30 to 0 dB |
+| Speaker volume | `VI_DS_SPEAKER_GAIN_DB` | 0 dB, adjustable from −30 to +6 dB |
 | Police scanner on speaker | `VI_DS_SPEAKER_RADIO` | On (1) |
+
+The new default raises the old −6 dB level by about 2× in signal amplitude. Positive gain may clip loud peaks.
 
 The engine checks the Series 1.0.2.1 mixer at runtime. It redirects sounds assigned to the controller, such as phone effects, as soon as the game detects a connected DualSense. Turning off police scanner routing keeps the scanner in the normal mix. The title files on disk stay unchanged.
 

@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use larp_game::settings::{Page, Target, When};
+use larp_game::settings::{Page, SpeakerControl, Target, When};
 use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
 use crate::modules::gameinput::mnk;
@@ -159,6 +159,10 @@ fn frame_control(target: Target) -> bool {
     matches!(target, Target::FrameGenerator | Target::FrameGeneration)
 }
 
+fn live_control(target: Target) -> bool {
+    frame_control(target) || matches!(target, Target::Speaker(_))
+}
+
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let mut list: Vec<_> = (0..s.opts.len())
         .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch())
@@ -166,7 +170,10 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
     list.sort_by_key(|&i| match s.opts[i].def.target {
         Target::FrameGenerator => 0,
         Target::FrameGeneration => 1,
-        _ => 2,
+        Target::Speaker(SpeakerControl::Output) => 2,
+        Target::Speaker(SpeakerControl::Gain) => 3,
+        Target::Speaker(SpeakerControl::Scanner) => 4,
+        _ => 5,
     });
     list
 }
@@ -249,6 +256,7 @@ fn displayed_pick(opt: &super::Opt, fg_cap: u32) -> Pick {
 /// selected backend, and Off already represents the factor's default.
 fn hidden(def: &larp_game::settings::Setting, at: usize, fg_cap: u32) -> bool {
     match def.target {
+        Target::Speaker(_) => at == 0,
         Target::FrameGeneration => pick(at).is_none_or(|i| def.choices[i].value > f64::from(fg_cap)),
         Target::UpscalerScale => {
             pick(at).is_some_and(|i| def.choices[i].value >= 0.98)
@@ -288,6 +296,10 @@ fn option_text(opt: &super::Opt, selection: Pick) -> String {
 /// The next choice from `from` by `step` (1 or `n - 1`) of `n`, past those
 /// the menu leaves out.
 fn step_choice(def: &larp_game::settings::Setting, from: usize, step: usize, n: usize, fg_cap: u32) -> usize {
+    // A held arrow should never jump from the quietest level to maximum.
+    if def.target == Target::Speaker(SpeakerControl::Gain) {
+        return if step == 1 { (from + 1).min(n - 1) } else { from.saturating_sub(1).max(1) };
+    }
     let mut at = from;
     for _ in 0..n {
         at = (at + step) % n;
@@ -769,7 +781,7 @@ fn act_on(s: &mut State, act: u32) {
     if let Some(e) = s.menu.edit {
         let opt = &s.opts[o];
         let def = opt.def;
-        let live = frame_control(def.target);
+        let live = live_control(def.target);
         let fg_cap = if def.target == Target::FrameGeneration { frame_generation_cap(s) } else { 0 };
         let n = def.choices.len() + 1;
         let from = if live { index(displayed_pick(opt, fg_cap)) } else { e };
@@ -859,6 +871,12 @@ fn change(s: &mut State, o: usize, to: Pick) {
     let (was, def) = (opt.text(opt.wanted), opt.def);
     let from = opt.wanted;
     opt.wanted = to;
+    if matches!(def.target, Target::Speaker(_)) {
+        opt.running = to;
+        super::speaker::apply(&s.opts);
+        println!("settings       menu: {} {} -> {} (live)", def.key, was, s.opts[o].text(to));
+        return;
+    }
     if def.target == Target::FrameGeneration {
         let count = |pick: Pick| pick.map_or(0, |index| def.choices[index].value as u32);
         let asked = count(to);
@@ -1187,7 +1205,7 @@ fn show(s: &State) {
                 spans.push(span(WHEN_AT, "environment", Tone::Fixed));
             }
             (None, Some(e)) => {
-                let choice = if frame_control(opt.def.target) { displayed_pick(opt, fg_cap) } else { pick(e) };
+                let choice = if live_control(opt.def.target) { displayed_pick(opt, fg_cap) } else { pick(e) };
                 spans.push(span(
                     VALUE_AT,
                     format!("< {} >", option_text(opt, choice)),
@@ -1264,7 +1282,7 @@ fn show(s: &State) {
     rows.push(rule());
     let hints = if s.menu.edit.is_none() {
         "Up/Down move   Left/Right page   A/Enter change   B/Esc close"
-    } else if selected.is_some_and(|o| frame_control(o.def.target)) {
+    } else if selected.is_some_and(|o| live_control(o.def.target)) {
         "Left/Right apply live   A/Enter or Esc done   B close"
     } else {
         "Left/Right choose   A/Enter set   Esc cancel   B close"
@@ -1279,6 +1297,79 @@ fn show(s: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn speaker_menu() -> State {
+        let mut opts = larp_game::settings::SETTINGS.iter().map(|def| super::super::Opt {
+            def, wanted: None, running: None, queued: None, title: None, env: None,
+        }).collect::<Vec<_>>();
+        super::super::speaker::append(&mut opts, (true, 0, true));
+        State {
+            path: std::path::PathBuf::new(),
+            file: file::File::parse(""),
+            opts,
+            menu: Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        }
+    }
+
+    #[test]
+    fn speaker_menu_follows_frame_generation_and_volume_never_wraps() {
+        let s = speaker_menu();
+        let list = on_page(&s, 0);
+        let head = list.iter().take(5).map(|&i| s.opts[i].def.target).collect::<Vec<_>>();
+        assert_eq!(head, [
+            Target::FrameGenerator, Target::FrameGeneration,
+            Target::Speaker(SpeakerControl::Output), Target::Speaker(SpeakerControl::Gain),
+            Target::Speaker(SpeakerControl::Scanner),
+        ]);
+        assert_eq!(pinned_rows(&s, &list), 2);
+        for &i in &list[2..5] {
+            let o = &s.opts[i];
+            assert_eq!(control_when(&s, o), When::Now);
+            assert!(live_control(o.def.target));
+            assert!(hidden(o.def, 0, 0));
+            assert!(o.def.label.len() < usize::from(VALUE_AT - LABEL_AT));
+            assert!(wrap(o.def.about, (COLUMNS - 2) as usize).len() <= ABOUT_ROWS);
+        }
+        let gain = s.opts[list[3]].def;
+        let n = gain.choices.len() + 1;
+        assert_eq!(step_choice(gain, 1, n - 1, n, 0), 1);
+        assert_eq!(step_choice(gain, n - 1, 1, n, 0), n - 1);
+        assert_eq!(step_choice(gain, 31, 1, n, 0), 32);
+        assert_eq!(step_choice(gain, 31, n - 1, n, 0), 30);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated VI_LIVE_FILE inside a VI-speaker-test-* directory"]
+    fn speaker_menu_changes_apply_before_confirm_and_save_to_launcher() {
+        let path = std::path::PathBuf::from(std::env::var_os("VI_LIVE_FILE").unwrap());
+        assert_eq!(path.file_name().unwrap(), "vi-live-settings.txt");
+        assert!(path.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("VI-speaker-test-"));
+        assert!(!path.exists());
+        std::fs::write(&path, "VI_FRAMEGEN=4\n").unwrap();
+        let mut s = speaker_menu();
+        let list = on_page(&s, 0);
+        for key in [DOWN, DOWN, CONFIRM, LEFT] {
+            act_on(&mut s, key);
+        }
+        assert_eq!(s.opts[list[2]].written(), Some(0.0));
+        assert!(s.menu.edit.is_some());
+        for key in [RIGHT, CONFIRM, DOWN, CONFIRM, LEFT] {
+            act_on(&mut s, key);
+        }
+        assert_eq!(s.opts[list[3]].written(), Some(-1.0));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("VI_DS_SPEAKER_GAIN_DB=-1\n"));
+        for key in [RIGHT, RIGHT, CONFIRM, DOWN, CONFIRM, LEFT] {
+            act_on(&mut s, key);
+        }
+        assert_eq!(s.opts[list[4]].written(), Some(0.0));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(saved, "VI_FRAMEGEN=4\nVI_DS_SPEAKER=1\nVI_DS_SPEAKER_GAIN_DB=1\nVI_DS_SPEAKER_RADIO=0\n");
+        assert!(s.file.text().trim().is_empty());
+    }
 
     #[test]
     fn frame_controls_stay_visible_while_ordinary_rows_scroll() {

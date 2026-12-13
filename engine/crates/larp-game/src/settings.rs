@@ -22,6 +22,14 @@ pub enum Kind {
     F32,
 }
 
+/// Live DualSense controls backed by the launcher's shared preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeakerControl {
+    Output,
+    Gain,
+    Scanner,
+}
+
 /// What an option sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -51,6 +59,7 @@ pub enum Target {
     FrameGeneration,
     /// What generates them (`larp_gpu::dlssfg`): 1 DLSS, 2 FSR.
     FrameGenerator,
+    Speaker(SpeakerControl),
     /// The levels below the title's choice every streamed texture is asked
     /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
@@ -93,6 +102,8 @@ impl Target {
             Target::Reflex => Some("on"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
+            Target::Speaker(SpeakerControl::Gain) => Some("0 dB"),
+            Target::Speaker(_) => Some("on"),
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
             Target::ScreenEffect(_) => Some("on"),
@@ -116,6 +127,7 @@ impl Target {
             | Target::RayReconstruction
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::Speaker(_)
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::ScreenEffect(_)

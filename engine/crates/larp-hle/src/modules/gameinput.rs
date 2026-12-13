@@ -205,6 +205,15 @@ pub fn install_dualsense_triggers() {
     }
 }
 
+pub(crate) fn speaker_launch_values() -> (bool, i32, bool) {
+    haptics::speaker_launch_values()
+}
+
+#[cfg(windows)]
+pub(crate) fn set_live_speaker(enabled: bool, gain_db: i32, radio: bool) {
+    haptics::set_live_speaker(enabled, gain_db, radio);
+}
+
 /// Stops rumble and releases DualSense adaptive triggers on all open
 /// PlayStation pads (larpcity/larp#875); `true` when a pad was told to.
 pub fn stop_playstation_rumble() -> bool {

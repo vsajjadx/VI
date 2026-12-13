@@ -491,6 +491,8 @@ internal sealed partial class ViLauncher : Form
         framegenHotkeyPanel.Controls.Add(framegenReady);gen.Controls.Add(framegenHotkeyPanel,0,2);
         fgUnavailable=Caption("");fgUnavailable.Visible=false;gen.Controls.Add(fgUnavailable,0,3);
         outer.Controls.Add(gen,0,0);
+        if(ViRuntime.NativeV2)
+            AddGroup(outer,1,"DualSense speaker","VI_DS_SPEAKER","VI_DS_SPEAKER_GAIN_DB","VI_DS_SPEAKER_RADIO");
     }
     private enum LauncherPage{System,Graphics,Mouse,Saves,Trainer}
     private void SelectPage(LauncherPage page){
@@ -1362,7 +1364,7 @@ internal sealed partial class ViLauncher : Form
         outer.Controls.Add(mouse,0,0);
         AddGroup(outer,1,"CAMERA & DRIVING","VI_NATIVE_first_person","VI_NATIVE_CONTROL_vehicle_auto_center","VI_NATIVE_CONTROL_keyboard_driving");
         AddGroup(outer,2,"CONTROLLER","VI_PROMPTS","VI_DS_TRIGGERS","VI_DS_TRIGGER_STRENGTH","VI_DS_LIGHTBAR",
-            "VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_DS_TOUCHPAD","VI_DS_SPEAKER","VI_DS_SPEAKER_GAIN_DB","VI_DS_SPEAKER_RADIO");
+            "VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_DS_TOUCHPAD");
         BuildNativeBindingsPage();
         mousePage.Controls.Add(inputPage);mousePage.Controls.Add(mappingPage);mousePage.Controls.Add(nativeBindingsPage);mousePage.Controls.Add(top);
         select(SelectedOption("VI_CONTROL_LAYOUT")=="native"?2:0);
@@ -1704,9 +1706,8 @@ internal sealed partial class ViLauncher : Form
         ShowOption("VI_PANEL_SMALL_DETAIL",perf=="1");
         ShowOption("VI_DS_TRIGGER_STRENGTH",SelectedOption("VI_DS_TRIGGERS")!="0");
         ShowOption("VI_HAPTICS_GAIN_DB",SelectedOption("VI_DS_HAPTICS")!="0");
-        bool speaker=SelectedOption("VI_DS_SPEAKER")=="1";
-        ShowOption("VI_DS_SPEAKER_GAIN_DB",speaker);
-        ShowOption("VI_DS_SPEAKER_RADIO",speaker);
+        // Keep the scanner choice accessible while muted so its audio can return to the main mix.
+        ShowOption("VI_DS_SPEAKER_GAIN_DB",SelectedOption("VI_DS_SPEAKER")=="1");
     }
 
     private ViSettings ReadSettings()

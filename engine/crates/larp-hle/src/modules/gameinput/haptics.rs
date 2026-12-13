@@ -253,23 +253,45 @@ fn reserved() -> bool {
 pub(super) const USB: usize = 1;
 pub(super) const BLUETOOTH: usize = 2;
 static SPEAKER: AtomicBool = AtomicBool::new(false);
+// The haptics hook alone does not mean that this build supports the Pad group.
+static SPEAKER_ROUTING: AtomicBool = AtomicBool::new(false);
 static TRANSPORT: AtomicUsize = AtomicUsize::new(0);
 static USB_READY: AtomicBool = AtomicBool::new(false);
 static PAD_DESCRIBED: AtomicBool = AtomicBool::new(false);
 static SPK_GAIN: AtomicU32 = AtomicU32::new(0);
 static SPEAKER_FRAMES: AtomicUsize = AtomicUsize::new(0);
 
-fn speaker_gain(raw: Option<&str>) -> f32 {
-    let db = raw
-        .and_then(|s| s.trim().parse::<f32>().ok())
+const SPEAKER_MIN_DB: i32 = -30;
+const SPEAKER_MAX_DB: i32 = 6;
+
+fn speaker_scale(db: i32) -> f32 {
+    10.0_f32.powf(db.clamp(SPEAKER_MIN_DB, SPEAKER_MAX_DB) as f32 / 20.0)
+}
+
+fn speaker_gain_db(raw: Option<&str>) -> i32 {
+    raw.and_then(|s| s.trim().parse::<f32>().ok())
         .filter(|db| db.is_finite())
-        .unwrap_or(-6.0)
-        .clamp(-30.0, 0.0);
-    10.0_f32.powf(db / 20.0)
+        .map_or(0, |db| db.round() as i32)
+        .clamp(SPEAKER_MIN_DB, SPEAKER_MAX_DB)
+}
+
+/// Read the same launch values for the F1 controls and the title mixer.
+pub(super) fn speaker_launch_values() -> (bool, i32, bool) {
+    let enabled =
+        |key| parse_haptics_setting(std::env::var(key).ok().as_deref()) != HapticsSetting::Off;
+    (
+        enabled("LARP_DS_SPEAKER"),
+        speaker_gain_db(std::env::var("LARP_DS_SPEAKER_GAIN_DB").ok().as_deref()),
+        enabled("LARP_DS_SPEAKER_RADIO"),
+    )
 }
 
 pub(super) fn volume() -> f32 {
-    f32::from_bits(SPK_GAIN.load(Ordering::Relaxed))
+    if SPEAKER.load(Ordering::Acquire) {
+        f32::from_bits(SPK_GAIN.load(Ordering::Relaxed))
+    } else {
+        0.0
+    }
 }
 
 pub(super) fn can_select(transport: usize) -> bool {
@@ -353,10 +375,16 @@ impl Drop for UsbReady {
 #[test]
 fn speaker_gain_is_bounded_even_for_invalid_profiles() {
     for invalid in [None, Some("NaN"), Some("inf"), Some("bad")] {
-        assert_eq!(speaker_gain(invalid), speaker_gain(Some("-6")));
+        assert_eq!(speaker_gain_db(invalid), 0);
     }
-    assert_eq!(speaker_gain(Some("40")), 1.0);
-    assert_eq!(speaker_gain(Some("-42")), speaker_gain(Some("-30")));
+    assert_eq!(speaker_gain_db(Some(" +6 ")), 6);
+    assert_eq!(speaker_gain_db(Some("40")), 6);
+    assert_eq!(speaker_gain_db(Some("-42")), -30);
+    assert_eq!(speaker_scale(0), 1.0);
+    assert!((speaker_scale(-6) - 0.501_187).abs() < 1e-5);
+    assert!((speaker_scale(6) - 1.995_262).abs() < 1e-5);
+    assert_eq!(speaker_scale(i32::MAX), speaker_scale(6));
+    assert_eq!(speaker_scale(i32::MIN), speaker_scale(-30));
 }
 
 /// The actuator gain's range in dB, for the variable and the F10 row alike.
@@ -480,7 +508,12 @@ unsafe fn take(group: usize, ring: &Mutex<Option<Ring>>, described: &AtomicBool,
 /// PlayStation pad connects after launch).
 #[cfg(windows)]
 fn start_player() {
-    if STOPPING.load(Ordering::Acquire) || PLAYER_STARTED.swap(true, Ordering::AcqRel) {
+    if STOPPING.load(Ordering::Acquire) {
+        return;
+    }
+    if PLAYER_STARTED.swap(true, Ordering::AcqRel) {
+        // Both outputs may have been muted while the worker was still alive.
+        ACTIVE.store(true, Ordering::Release);
         return;
     }
     *lock() = Some(Ring::new(RING));
@@ -547,6 +580,35 @@ pub(super) fn on_playstation_connected() {
         && !STOPPING.load(Ordering::Acquire)
         && (!LIVE_DISABLED.load(Ordering::Acquire) || SPEAKER.load(Ordering::Acquire))
     {
+        start_player();
+        wake_player();
+    }
+}
+
+/// F1 controls delivery independently of USB vibration. The title still sends
+/// dedicated effects to Pad while muted, including during a new HID handshake.
+#[cfg(windows)]
+pub(super) fn set_live_speaker(enabled: bool, gain_db: i32, radio: bool) {
+    if !SPEAKER_ROUTING.load(Ordering::Acquire) || STOPPING.load(Ordering::Acquire) {
+        return;
+    }
+    SPK_GAIN.store(speaker_scale(gain_db).to_bits(), Ordering::Release);
+    let changed = SPEAKER.swap(enabled, Ordering::AcqRel) != enabled;
+    pad_route::set_live_radio(radio);
+    if !enabled {
+        if changed {
+            // Invalidate queued packets even if the user unmutes before the
+            // next HID poll. The owner will close and start a fresh stream.
+            publish_transport(0);
+            clear_speaker();
+            if LIVE_DISABLED.load(Ordering::Acquire) {
+                ACTIVE.store(false, Ordering::Release);
+            }
+        }
+    } else if DUALSENSES.load(Ordering::Acquire) != 0
+        && (changed || !ACTIVE.load(Ordering::Acquire))
+    {
+        // If still disconnected, the next HID connection starts it instead.
         start_player();
         wake_player();
     }
@@ -650,16 +712,12 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
     };
     let setting = parse_haptics_setting(std::env::var("LARP_DS_HAPTICS").ok().as_deref());
     let detect = super::playstation::mode() != super::playstation::Mode::Off;
-    let speaker = parse_haptics_setting(std::env::var("LARP_DS_SPEAKER").ok().as_deref())
-        != HapticsSetting::Off;
+    let (speaker, gain_db, radio) = speaker_launch_values();
     LIVE_DISABLED.store(setting == HapticsSetting::Off, Ordering::Release);
     if !detect && setting != HapticsSetting::ForceOn {
         return;
     }
-    SPK_GAIN.store(
-        speaker_gain(std::env::var("LARP_DS_SPEAKER_GAIN_DB").ok().as_deref()).to_bits(),
-        Ordering::Release,
-    );
+    SPK_GAIN.store(speaker_scale(gain_db).to_bits(), Ordering::Release);
     LOG.store(
         super::playstation::env_flag("LARP_HAPTICS_LOG"),
         Ordering::Relaxed,
@@ -732,7 +790,9 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
         // no output or sends, so unconsumed frames never reach the main mix.
         // SAFETY: only the verified build, before any title thread runs.
         if unsafe { pad_route::hook_pad_speaker(base, size) } {
+            pad_route::set_live_radio(radio);
             SPEAKER.store(speaker, Ordering::Release);
+            SPEAKER_ROUTING.store(true, Ordering::Release);
             // Start the existing HID watcher before title audio setup, including
             // when SDL already supplies input and the input fallback never runs.
             super::playstation::pads_into(&mut Vec::new());
@@ -1260,7 +1320,7 @@ fn bluetooth_speaker_hardware_check() {
     // hook isn't installed in this standalone test and no pointer is read.
     PAD_GROUP.store(1, Ordering::Release);
     *lock_speaker() = Some(Ring::new(RING));
-    SPK_GAIN.store(speaker_gain(None).to_bits(), Ordering::Release);
+    SPK_GAIN.store(speaker_scale(-6).to_bits(), Ordering::Release);
     SPEAKER.store(true, Ordering::Release);
     ACTIVE.store(true, Ordering::Release);
     let mut pads = vec![];
@@ -1309,7 +1369,8 @@ fn speaker_lifecycle_without_device() {
     use std::time::{Duration, Instant};
     PAD_GROUP.store(1, Ordering::Release);
     *lock_speaker() = Some(Ring::new(RING));
-    ACTIVE.store(true, Ordering::Release);
+    HOOKED.store(true, Ordering::Release);
+    SPEAKER_ROUTING.store(true, Ordering::Release);
     LIVE_DISABLED.store(true, Ordering::Release);
     let mut usb = [0u8; 64];
     usb[0] = 1;
@@ -1319,7 +1380,14 @@ fn speaker_lifecycle_without_device() {
     // failed HID write must leave a connected controller's mix isolated.
     let route = pad_route::current_destinations;
     assert_eq!(route(), (2, false));
+    // Applying a profile before connection must not enumerate or open hardware.
+    set_live_speaker(true, 0, true);
+    assert_eq!(volume(), 1.0);
+    assert!(!player_started_for_test());
+    set_live_speaker(false, -6, true);
     let first = DualSenseConnection::acquire();
+    on_playstation_connected();
+    assert!(!player_started_for_test());
     assert_eq!(route(), (6, true));
     let second = DualSenseConnection::acquire();
     drop(first);
@@ -1327,13 +1395,40 @@ fn speaker_lifecycle_without_device() {
     wired.service(&usb, |_| panic!("speaker disabled"));
     assert!(!speaker_live());
     assert_eq!(route(), (6, true));
-    SPEAKER.store(true, Ordering::Release);
+    // Simulate the resident worker without opening a physical audio endpoint.
+    PLAYER_STARTED.store(true, Ordering::Release);
+    set_live_speaker(true, -6, true);
+    assert_eq!(volume(), speaker_scale(-6));
     {
         let mut extra = Speaker::new(false, 48);
         extra.service(&usb, |_| panic!("ambiguous USB controllers"));
         wired.service(&usb, |_| panic!("ambiguous USB controllers"));
     }
     wired.service(&usb, |_| true);
+    assert!(playing(USB));
+    assert!(LIVE_DISABLED.load(Ordering::Acquire));
+    set_live_speaker(true, 0, false);
+    assert_eq!(route(), (6, false));
+    assert_eq!(volume(), 1.0);
+    set_live_speaker(true, 99, true);
+    assert_eq!(route(), (6, true));
+    assert_eq!(volume(), speaker_scale(6));
+    wired.service(&usb, |_| {
+        panic!("gain and scanner changes must not reopen USB")
+    });
+    lock_speaker()
+        .as_mut()
+        .unwrap()
+        .push(&[0.3; FRAME], &[0.3; FRAME]);
+    set_live_speaker(false, 0, true);
+    assert_eq!(volume(), 0.0);
+    assert_eq!(route(), (6, true));
+    assert!(!speaker_live());
+    assert_eq!(lock_speaker().as_ref().unwrap().len, 0);
+    // Even a rapid mute/unmute discards the old audio and reselects the pad.
+    set_live_speaker(true, 0, true);
+    wired.service(&usb, |data| data[8] == 0);
+    wired.service(&usb, |data| data[8] == 0x30);
     assert!(playing(USB));
     assert!(LIVE_DISABLED.load(Ordering::Acquire));
     lock_speaker()
@@ -1384,6 +1479,11 @@ fn speaker_lifecycle_without_device() {
     }
     assert_eq!(ids, vec![0x31, 0x39]);
     assert!(playing(BLUETOOTH));
+    set_live_speaker(true, -99, false);
+    assert_eq!(volume(), speaker_scale(-30));
+    assert!(playing(BLUETOOTH));
+    assert_eq!(route(), (6, false));
+    set_live_speaker(true, 0, true);
     let mut out = [[0f32; 2]; FRAME];
     assert_eq!(pop_speaker(USB, &mut out), 0);
     lock_speaker()
@@ -1401,6 +1501,9 @@ fn speaker_lifecycle_without_device() {
     drop(wireless);
     assert_eq!(route(), (2, false));
     SPEAKER.store(false, Ordering::Release);
+    SPEAKER_ROUTING.store(false, Ordering::Release);
+    PLAYER_STARTED.store(false, Ordering::Release);
+    HOOKED.store(false, Ordering::Release);
     PAD_GROUP.store(0, Ordering::Release);
     reset_for_test();
 }

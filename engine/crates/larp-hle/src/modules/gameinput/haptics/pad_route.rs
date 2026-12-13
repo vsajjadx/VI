@@ -219,6 +219,15 @@ fn destinations(connected: bool, scanner: bool) -> (u32, bool) {
     (if connected { 6 } else { 2 }, connected && scanner)
 }
 
+/// Only change the optional frontend scanner. Muting or adjusting the
+/// controller volume must never restart an emitter or release route 6.
+#[cfg(windows)]
+pub(super) fn set_live_radio(enabled: bool) {
+    if RADIO.swap(enabled, Ordering::AcqRel) != enabled {
+        refresh_route_six();
+    }
+}
+
 #[cfg(test)]
 pub(super) fn current_destinations() -> (u32, bool) {
     destinations(reserved(), RADIO.load(Ordering::Acquire))
@@ -237,7 +246,11 @@ pub(super) fn refresh_route_six() {
         // title's mixer only reads it.
         let before = unsafe { (*(slot as *const AtomicU32)).swap(route, Ordering::AcqRel) };
         if before != route {
-            tracing::info!(route, scanner = on, "VI: controller mix destination changed");
+            tracing::info!(
+                route,
+                scanner = on,
+                "VI: controller mix destination changed"
+            );
         }
     }
     let slot = RADIO_SLOT.load(Ordering::Acquire);
@@ -519,11 +532,6 @@ pub(super) unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
     RADIO_BASE.store(base, Ordering::Release);
     let mut update_jump = [0xe9, 0, 0, 0, 0];
     update_jump[1..].copy_from_slice(&update_rel.to_le_bytes());
-    RADIO.store(
-        super::parse_haptics_setting(std::env::var("LARP_DS_SPEAKER_RADIO").ok().as_deref())
-            != super::HapticsSetting::Off,
-        Ordering::Relaxed,
-    );
     // `jmp stub` and a 4-byte `nop` over the 9-byte store.
     let mut radio_jump = [0xe9, 0, 0, 0, 0, 0x0f, 0x1f, 0x40, 0x00];
     radio_jump[1..5].copy_from_slice(&radio_rel.to_le_bytes());

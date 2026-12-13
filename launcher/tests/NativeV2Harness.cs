@@ -163,15 +163,19 @@ internal static class NativeV2Harness
         var s=ViRuntime.Load();
         var a=s.AdvancedOptions;
         Check(ViRuntime.NativeOptionSupported(speaker) && ViRuntime.NativeOptionSupported(gain) &&
-            ViRuntime.NativeOptionSupported(radio) && a[speaker]=="1" && a[gain]=="-6" && a[radio]=="1",
-            "DualSense speaker starts at -6 dB with scanner enabled for existing profiles");
+            ViRuntime.NativeOptionSupported(radio) && a[speaker]=="1" && a[gain]=="0" && a[radio]=="1",
+            "DualSense speaker defaults to 0 dB and scanner on");
         var test=new Dictionary<string,string>{{speaker,"bad"},{gain,"12"},{radio,""}};
         var defaults=ViRuntime.NormalizeAdvanced(test);
-        Check(defaults[speaker]=="1" && defaults[gain]=="-6" && defaults[radio]=="1",
+        Check(defaults[speaker]=="1" && defaults[gain]=="0" && defaults[radio]=="1",
             "invalid speaker options restore safe defaults");
-        for(int db=-30;db<=0;db++){
+        for(int db=-30;db<=6;db++){
             test[gain]=db.ToString(System.Globalization.CultureInfo.InvariantCulture);
             if(ViRuntime.NormalizeAdvanced(test)[gain]!=test[gain])throw new Exception("Invalid speaker level "+test[gain]);
+        }
+        foreach(string bad in new[]{"-31","7","+6","6.0","NaN"}){
+            test[gain]=bad;
+            Check(ViRuntime.NormalizeAdvanced(test)[gain]=="0","reject invalid speaker value "+bad);
         }
         var start=new ProcessStartInfo(ViRuntime.EnginePath){UseShellExecute=false};
         var env=start.EnvironmentVariables;
@@ -193,6 +197,58 @@ internal static class NativeV2Harness
         ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
         Check(env[speaker]=="0" && env[gain]=="-17" && env[radio]=="0" && env["VI_DS_HAPTICS"]=="1",
             "speaker off survives reload without changing haptics or volume preferences");
+
+        string root=AppDomain.CurrentDomain.BaseDirectory;
+        string config=Path.Combine(root,"vi-launcher.json");
+        string panel=Path.Combine(root,"data","vi-live-settings.txt");
+        string written=File.ReadAllText(panel);
+        Check(written.Contains(speaker+" = 0") && written.Contains(gain+" = -17") && written.Contains(radio+" = 0"),
+            "launcher writes all speaker choices for F1, including disabled settings");
+        var serializer=new JavaScriptSerializer();
+        var legacy=serializer.Deserialize<Dictionary<string,object>>(File.ReadAllText(config));
+        legacy.Remove("SpeakerSettingsVersion");
+        var oldOptions=(Dictionary<string,object>)legacy["AdvancedOptions"];
+        oldOptions[gain]="-6";
+        File.WriteAllText(panel,"CUSTOM_KEEP=7\n");
+        File.WriteAllText(config,serializer.Serialize(legacy));
+        s=ViRuntime.Load();
+        Check(s.AdvancedOptions[gain]=="0" && s.AdvancedOptions[speaker]=="0" && s.AdvancedOptions[radio]=="0" &&
+            s.AdvancedOptions["VI_DS_HAPTICS"]=="1","only the old -6 dB default migrates, switches and haptics survive");
+        oldOptions[gain]="-14";
+        File.WriteAllText(config,serializer.Serialize(legacy));
+        Check(ViRuntime.Load().AdvancedOptions[gain]=="-14","older custom gain is respected");
+        oldOptions[gain]="-6";
+        File.WriteAllText(panel,speaker+"=1\n"+gain+"=6\n"+radio+"=1\nCUSTOM_KEEP=7\n");
+        File.SetLastWriteTimeUtc(panel,DateTime.UtcNow.AddMinutes(-3));
+        File.WriteAllText(config,serializer.Serialize(legacy));
+        s=ViRuntime.Load();
+        Check(s.AdvancedOptions[gain]=="6" && s.AdvancedOptions[speaker]=="1" && s.AdvancedOptions[radio]=="1",
+            "explicit F1 settings override a pre-upgrade launcher profile");
+        File.AppendAllText(panel,"vi_ds_speaker_gain_db=-20\n");
+        ViRuntime.Save(s);
+        written=File.ReadAllText(panel);
+        Check(written.Contains(gain+" = 6") && !written.Contains("+6") && written.Contains("CUSTOM_KEEP=7"),
+            "positive gain is written without a plus and unrelated keys are kept");
+        Check(!written.Contains("vi_ds_speaker_gain_db") && ViRuntime.Load(true).AdvancedOptions[gain]=="6",
+            "launcher removes stale mixed-case duplicate volume entries");
+        s.AdvancedOptions[gain]="-6";
+        ViRuntime.Save(s);
+        File.SetLastWriteTimeUtc(panel,DateTime.UtcNow.AddMinutes(-3));
+        Check(ViRuntime.Load().AdvancedOptions[gain]=="-6","explicit -6 dB after migration remains saved");
+        File.WriteAllText(panel,speaker+"=0\n"+gain+"=-22\n"+radio+"=0\n");
+        File.SetLastWriteTimeUtc(config,DateTime.UtcNow.AddMinutes(-3));
+        var fromGame=ViRuntime.Load();
+        ViRuntime.ConfigureNativeEnvironment(start,fromGame,cache,bindings);
+        Check(env[speaker]=="0" && env[gain]=="-22" && env[radio]=="0","new F1 changes reach the next engine process");
+        var edited=ViRuntime.CopySettings(s);
+        edited.AdvancedOptions[gain]="4";
+        var combined=ViRuntime.MergeLiveSettings(s,edited,fromGame).AdvancedOptions;
+        Check(combined[gain]=="4" && combined[speaker]=="0" && combined[radio]=="0",
+            "merge keeps edited gain and newer scanner and speaker toggles");
+        File.WriteAllText(panel,speaker+"=bad\n"+gain+"=99\n"+radio+"=-1\n");
+        var restored=ViRuntime.Load(true).AdvancedOptions;
+        Check(restored[gain]=="-6" && restored[speaker]=="1" && restored[radio]=="1",
+            "invalid live values cannot override valid speaker preferences");
     }
 
     private static void TestForegroundHandoff(string root)

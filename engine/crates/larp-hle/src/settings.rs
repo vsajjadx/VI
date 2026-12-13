@@ -24,6 +24,7 @@
 
 mod file;
 mod menu;
+mod speaker;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -246,6 +247,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
             _ => None,
         },
+        Target::Speaker(_) => None, // A launcher seed, never a fixed override.
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
     };
@@ -297,6 +299,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
+        Target::Speaker(_) => {} // Applied together by speaker::apply.
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
@@ -318,6 +321,7 @@ fn ours_status(target: Target) -> String {
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::FirstPerson
+        | Target::Speaker(_)
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::Field { .. }
@@ -456,6 +460,9 @@ pub fn load(path: PathBuf) {
         };
         println!("resolution     the title's output size this run: {given}");
     }
+    // Speaker settings are independent of settings.ini and the rendering cache.
+    #[cfg(windows)]
+    speaker::append(&mut opts, crate::modules::gameinput::speaker_launch_values());
     *state() = Some(State {
         path,
         file,
@@ -643,6 +650,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::RayReconstruction
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::Speaker(_)
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::ScreenEffect(_)
@@ -679,6 +687,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::RayReconstruction
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::Speaker(_)
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::ScreenEffect(_)
