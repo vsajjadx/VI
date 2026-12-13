@@ -295,7 +295,8 @@ fn fingerprint(
                 "LARP_START_ACK" | "LARP_DISCOVERY_ONLY" | "LARP_PREPARE_ONLY" | "LARP_REUSE_PREPARED"
                 | "LARP_DATA_DIR" | "LARP_CACHE_DIR" | "LARP_LIVE_FILE" | "LARP_MNK_BINDINGS"
                 | "LARP_PIPELINE_WAIT_MS" | "LARP_RESTART_THROUGH_LAUNCHER" | "LARP_RESTART_LAUNCHER_SHA256"
-                | "LARP_RESTART_PREVIOUS_RUNNER" | "LARP_LAUNCH_TIMING")
+                | "LARP_RESTART_PREVIOUS_RUNNER" | "LARP_LAUNCH_TIMING"
+                | "LARP_DS_SPEAKER" | "LARP_DS_SPEAKER_GAIN_DB" | "LARP_DS_SPEAKER_RADIO")
     }).collect();
     keys.sort_unstable();
     // FSR and Lemon are live presentation paths. Never fold an implicit,
@@ -472,6 +473,20 @@ mod tests {
     fn test_profile(ini: &str, env: &[(&str, &str)]) -> Profile {
         fingerprint(blake3::hash(b"package"), blake3::hash(b"title"), "series-x", ini,
             env.iter().map(|&(key, value)| (key.into(), value.into())))
+    }
+
+    #[test]
+    fn speaker_controls_are_independent_of_pipeline_preparation() {
+        let ini = "lighting_quality = high\r\n";
+        let base = test_profile(ini, &[]);
+        for mode in ["1", "0"] {
+            let sound = test_profile(ini, &[("LARP_DS_SPEAKER", mode),
+                ("LARP_DS_SPEAKER_GAIN_DB", "-6"), ("LARP_DS_SPEAKER_RADIO", mode)]);
+            assert_eq!(base.exact, sound.exact);
+            assert_eq!(base.renderer, sound.renderer);
+        }
+        let other = test_profile(ini, &[("LARP_DS_SPEAKER_UNKNOWN", "1")]);
+        assert_ne!(base.renderer, other.renderer);
     }
 
     #[test]

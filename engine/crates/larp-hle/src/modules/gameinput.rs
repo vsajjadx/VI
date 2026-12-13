@@ -37,6 +37,10 @@ mod weapon_wheel;
 pub mod mnk;
 pub mod playstation;
 mod haptics;
+#[cfg(windows)]
+mod speaker_bt;
+#[cfg(windows)]
+mod speaker_link;
 mod ps5_trigger;
 mod touchpad;
 pub(crate) use mnk::aim_settings;

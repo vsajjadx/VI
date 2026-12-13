@@ -153,7 +153,46 @@ internal static class NativeV2Harness
         TestRestart(root);
         TestRetainedMipCache(game,live,cache,bindings);
         TestVodkaOptions(root,game,cache,bindings);
+        TestDualSenseSpeaker(cache,bindings);
         Console.WriteLine("NATIVE_V2_TESTS_OK");
+    }
+
+    private static void TestDualSenseSpeaker(string cache,string bindings)
+    {
+        const string speaker="VI_DS_SPEAKER", gain="VI_DS_SPEAKER_GAIN_DB", radio="VI_DS_SPEAKER_RADIO";
+        var s=ViRuntime.Load();
+        var a=s.AdvancedOptions;
+        Check(ViRuntime.NativeOptionSupported(speaker) && ViRuntime.NativeOptionSupported(gain) &&
+            ViRuntime.NativeOptionSupported(radio) && a[speaker]=="1" && a[gain]=="-6" && a[radio]=="1",
+            "DualSense speaker starts at -6 dB with scanner enabled for existing profiles");
+        var test=new Dictionary<string,string>{{speaker,"bad"},{gain,"12"},{radio,""}};
+        var defaults=ViRuntime.NormalizeAdvanced(test);
+        Check(defaults[speaker]=="1" && defaults[gain]=="-6" && defaults[radio]=="1",
+            "invalid speaker options restore safe defaults");
+        for(int db=-30;db<=0;db++){
+            test[gain]=db.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if(ViRuntime.NormalizeAdvanced(test)[gain]!=test[gain])throw new Exception("Invalid speaker level "+test[gain]);
+        }
+        var start=new ProcessStartInfo(ViRuntime.EnginePath){UseShellExecute=false};
+        var env=start.EnvironmentVariables;
+        env["LARP_DS_SPEAKER"]="0";
+        env[gain]="15";
+        a["VI_DS_HAPTICS"]="0";
+        a[gain]="-17";
+        a[radio]="0";
+        ViRuntime.Save(s);
+        s=ViRuntime.Load(true);
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        Check(env[speaker]=="1" && env[gain]=="-17" && env[radio]=="0" &&
+            env["VI_DS_HAPTICS"]=="0" && env["LARP_DS_SPEAKER"]==null,
+            "DualSense speaker preferences survive reload independently of USB haptics");
+        s.AdvancedOptions[speaker]="0";
+        s.AdvancedOptions["VI_DS_HAPTICS"]="1";
+        ViRuntime.Save(s);
+        s=ViRuntime.Load(true);
+        ViRuntime.ConfigureNativeEnvironment(start,s,cache,bindings);
+        Check(env[speaker]=="0" && env[gain]=="-17" && env[radio]=="0" && env["VI_DS_HAPTICS"]=="1",
+            "speaker off survives reload without changing haptics or volume preferences");
     }
 
     private static void TestForegroundHandoff(string root)

@@ -887,7 +887,7 @@ fn dongle_empty(report: &[u8]) -> bool {
 }
 
 /// CRC-32 (IEEE) as Sony's Bluetooth output reports carry it.
-fn crc32(parts: &[&[u8]]) -> u32 {
+pub(super) fn crc32(parts: &[&[u8]]) -> u32 {
     let mut crc = !0u32;
     for byte in parts.iter().flat_map(|p| p.iter()) {
         crc ^= u32::from(*byte);
@@ -1503,6 +1503,10 @@ mod host {
     /// `false` when it did not go out (the reader then notices a pad that
     /// went away on its own).
     fn write(handle: HANDLE, event: HANDLE, report: &[u8]) -> bool {
+        write_timed(handle, event, report, WRITE_MS)
+    }
+
+    fn write_timed(handle: HANDLE, event: HANDLE, report: &[u8], timeout: u32) -> bool {
         // SAFETY: plain data; only the event is set.
         let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
         overlapped.hEvent = event;
@@ -1523,8 +1527,8 @@ mod host {
             return false;
         }
         // SAFETY: the write started above.
-        if unsafe { GetOverlappedResultEx(handle, &overlapped, &mut put, WRITE_MS, 0) } != 0 {
-            return true;
+        if unsafe { GetOverlappedResultEx(handle, &overlapped, &mut put, timeout, 0) } != 0 {
+            return put as usize == report.len();
         }
         // SAFETY: cancel the write and wait for it to end, so nothing reads
         // the report once we return.
@@ -1713,6 +1717,9 @@ mod host {
         // Clear any leftover adaptive-trigger resistance from a previous
         // session before the title sets new effects (#1285).
         release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output);
+        let mut speaker = (kind == Sony::DualSense && !wrote.is_null() && reports.output > 0)
+            .then(|| super::super::speaker_link::Speaker::new(bluetooth, reports.output));
+        let send_audio = |report: &[u8]| write_timed(handle, wrote, report, 7);
         let why = 'pad: loop {
             if RELEASING.load(Ordering::Acquire) {
                 break 'pad "exiting";
@@ -1802,6 +1809,9 @@ mod host {
                     }
                     break 'pad "exiting";
                 }
+                if let Some(speaker) = &mut speaker {
+                    speaker.close(send_audio);
+                }
                 // Silent: whatever was held is not held any more, and the
                 // pad may be gone without the read failing.
                 touchpad.reset();
@@ -1863,7 +1873,13 @@ mod host {
             {
                 wanted = asked;
             }
+            if let Some(speaker) = &mut speaker {
+                speaker.service(report, send_audio);
+            }
         };
+        if let Some(speaker) = &mut speaker {
+            speaker.close(send_audio);
+        }
         if RELEASING.load(Ordering::Acquire) {
             if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
                 pad.releasing = true;

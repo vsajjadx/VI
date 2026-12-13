@@ -293,7 +293,7 @@ internal sealed partial class ViLauncher : Form
         fps.SelectedIndexChanged+=(o,e)=>UpdateAdvancedDependencies();
         ComboBox hdrChoice;
         if(advancedChoices.TryGetValue("VI_HDR",out hdrChoice))hdrChoice.SelectedIndexChanged+=(o,e)=>UpdateFramegenChoices();
-        foreach(string key in new[]{"VI_PERF_SIZE","VI_DS_TRIGGERS","VI_DS_HAPTICS"}){
+        foreach(string key in new[]{"VI_PERF_SIZE","VI_DS_TRIGGERS","VI_DS_HAPTICS","VI_DS_SPEAKER"}){
             ComboBox b;if(advancedChoices.TryGetValue(key,out b))b.SelectedIndexChanged+=(o,e)=>UpdateAdvancedDependencies();
         }
         framegenReady.CheckedChanged += (sender,args) => UpdateAdvancedDependencies();
@@ -378,6 +378,7 @@ internal sealed partial class ViLauncher : Form
         box.Leave+=(o,e)=>{title.BackColor=Color.Transparent;title.ForeColor=Foreground;};
     }
     private bool ListExtra(TableLayoutPanel grid,int row,string key){
+        if(!ViRuntime.NativeV2&&ViOptionSpec.IsSpeakerOption(key))return false;
         if(ViRuntime.NativeMode&&!ViRuntime.NativeOptionSupported(key))return false;
         ViOptionSpec spec=Array.Find(ViOptionSpec.All,v=>v.Key==key);
         if(spec==null)throw new InvalidOperationException("Unknown option "+key);
@@ -387,6 +388,8 @@ internal sealed partial class ViLauncher : Form
         string help=spec.Help;
         if(ViRuntime.NativeMode&&key=="VI_NATIVE_rt_directional_shadows")help+=" Native VI uses the game default for Low to prevent blocky tiles.";
         if(ViRuntime.NativeMode&&!ViRuntime.NativeV2&&key=="VI_DS_LIGHTBAR")help="Native static colors; dynamic and amber use native default.";
+        // The owner-drawn controller choices are taller than ComboBox.PreferredHeight.
+        if(spec.Group=="Controller"){box.Font=Font;box.MinimumSize=new Size(0,box.Height);}
         ListRow(grid,row,spec.Label,box,help);
         if(Array.Exists(ViQuality.Rows,r=>r.Key==key))box.SelectedIndexChanged+=(o,e)=>UpdateQualityPreset();
         return true;
@@ -1358,7 +1361,8 @@ internal sealed partial class ViLauncher : Form
         mouse.Controls.Add(SensitivityControl("Aim sensitivity",aimSlider),0,4);
         outer.Controls.Add(mouse,0,0);
         AddGroup(outer,1,"CAMERA & DRIVING","VI_NATIVE_first_person","VI_NATIVE_CONTROL_vehicle_auto_center","VI_NATIVE_CONTROL_keyboard_driving");
-        AddGroup(outer,2,"CONTROLLER","VI_PROMPTS","VI_DS_TRIGGERS","VI_DS_TRIGGER_STRENGTH","VI_DS_LIGHTBAR","VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_DS_TOUCHPAD");
+        AddGroup(outer,2,"CONTROLLER","VI_PROMPTS","VI_DS_TRIGGERS","VI_DS_TRIGGER_STRENGTH","VI_DS_LIGHTBAR",
+            "VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_DS_TOUCHPAD","VI_DS_SPEAKER","VI_DS_SPEAKER_GAIN_DB","VI_DS_SPEAKER_RADIO");
         BuildNativeBindingsPage();
         mousePage.Controls.Add(inputPage);mousePage.Controls.Add(mappingPage);mousePage.Controls.Add(nativeBindingsPage);mousePage.Controls.Add(top);
         select(SelectedOption("VI_CONTROL_LAYOUT")=="native"?2:0);
@@ -1700,6 +1704,9 @@ internal sealed partial class ViLauncher : Form
         ShowOption("VI_PANEL_SMALL_DETAIL",perf=="1");
         ShowOption("VI_DS_TRIGGER_STRENGTH",SelectedOption("VI_DS_TRIGGERS")!="0");
         ShowOption("VI_HAPTICS_GAIN_DB",SelectedOption("VI_DS_HAPTICS")!="0");
+        bool speaker=SelectedOption("VI_DS_SPEAKER")=="1";
+        ShowOption("VI_DS_SPEAKER_GAIN_DB",speaker);
+        ShowOption("VI_DS_SPEAKER_RADIO",speaker);
     }
 
     private ViSettings ReadSettings()

@@ -38,6 +38,9 @@ internal sealed class ViOptionSpec
         return new ViOptionSpec(key, label, group, initial ? "1" : "0", empty ? "1" : "0", help,
             "1", "On", "0", "Off");
     }
+    internal static bool IsSpeakerOption(string key){
+        return key=="VI_DS_SPEAKER"||key=="VI_DS_SPEAKER_GAIN_DB"||key=="VI_DS_SPEAKER_RADIO";
+    }
     private static ViOptionSpec Stage(string key, string label, string help)
     {
         return new ViOptionSpec(key, label, "Performance", "2", "0", help,
@@ -206,6 +209,13 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_DS_TRIGGER_STRENGTH","Adaptive trigger strength","Controller","strong","strong","Adjustable in F1.","strong","Strong","medium","Medium","weak","Weak","off","Off"),
         new ViOptionSpec("VI_DS_HAPTICS","DualSense USB haptics","Controller","auto","auto","Native USB haptics; hook must be installed before live toggling.","auto","Auto","1","On","0","Off"),
         new ViOptionSpec("VI_HAPTICS_GAIN_DB","Haptics gain (dB)","Controller","8","8","USB actuator gain; adjustable in F1.","0","0 dB","4","+4 dB","6","+6 dB","8","+8 dB","10","+10 dB","12","+12 dB","14","+14 dB"),
+        Toggle("VI_DS_SPEAKER","DualSense speaker","Controller",true,true,"Play supported sounds on a connected DualSense over USB or Bluetooth. Independent of USB haptics. Applies at launch."),
+        new ViOptionSpec("VI_DS_SPEAKER_GAIN_DB","Speaker volume","Controller","-6","-6","Adjust only the DualSense speaker. The default is -6 dB.",
+            Enumerable.Range(-30,31).SelectMany(db=>{
+                string value=db.ToString(CultureInfo.InvariantCulture);
+                return new[]{value,value+" dB"};
+            }).ToArray()),
+        Toggle("VI_DS_SPEAKER_RADIO","Police scanner on speaker","Controller",true,true,"Include police radio on the DualSense speaker when available."),
         new ViOptionSpec("VI_DS_TOUCHPAD","Controller touchpad","Controller","auto","auto","Native HID gesture mapping; applies at launch.","auto","Map and swipes","map","Map only","split","Map, swipes and split click","0","Off"),
         new ViOptionSpec("VI_PROMPTS","Button prompts","Controller","playstation","playstation","PlayStation symbols by default, independent of input device.","auto","Auto","playstation","PlayStation","xbox","Xbox","keyboard","Keyboard"),
         Toggle("VI_MOUSE_INVERT_Y","Invert mouse Y","Compatibility",false,false,"Native mouse inversion."),
@@ -1157,6 +1167,7 @@ internal static partial class ViRuntime {
         if(!new[]{30,40,60}.Contains(s.Fps))env["VI_FRAME_RATE"]=s.Fps.ToString(CultureInfo.InvariantCulture);
         if(s.AdvancedOptions["VI_DLSS_PRESET"]!="default")env["VI_DLSS_PRESET"]=s.AdvancedOptions["VI_DLSS_PRESET"];
         foreach(var kv in s.AdvancedOptions){
+            if(ViOptionSpec.IsSpeakerOption(kv.Key))continue;
             if(!kv.Key.StartsWith("VI_")||kv.Key=="VI_FPS_HUD"||kv.Key=="VI_EXPOSURE"||kv.Key=="VI_TEXTURE_DETAIL"||kv.Key=="VI_REFLEX"||kv.Key=="VI_MOUSE_INVERT_Y"||kv.Key=="VI_WHEEL_SCROLL_INVERT"||kv.Value=="default")continue;
             env[kv.Key]=kv.Value;
         }
@@ -1364,7 +1375,7 @@ internal static partial class ViRuntime {
     internal static bool NativeOptionSupported(string key){
         if(!NativeV2)return NativeAdapterKeys.Contains(key)||(key.StartsWith("VI_NATIVE_",StringComparison.Ordinal)&&NativeSettingsKeys.Contains(key.Substring(10)));
         if(key=="VI_COMPUTE_QUEUE"||key=="VI_COMPUTE_WAITS")return false;
-        return NativeAdapterKeys.Contains(key)||key=="VI_VSYNC"||key=="VI_GAME_LANGUAGE"||key=="VI_DLSS_RR"||key=="VI_NATIVE_CONTROL_keyboard_driving"||key=="VI_DS_TRIGGER_STRENGTH"||key=="VI_DS_TOUCHPAD"||
+        return NativeAdapterKeys.Contains(key)||ViOptionSpec.IsSpeakerOption(key)||key=="VI_VSYNC"||key=="VI_GAME_LANGUAGE"||key=="VI_DLSS_RR"||key=="VI_NATIVE_CONTROL_keyboard_driving"||key=="VI_DS_TRIGGER_STRENGTH"||key=="VI_DS_TOUCHPAD"||
             key.StartsWith("VI_NATIVE_",StringComparison.Ordinal)&&NativeV2SettingsKeys.Contains(NativeV2SettingsKey(key.Substring(10)));
     }
     internal static Dictionary<string,string> NativeAdvancedIni(ViSettings s){
@@ -1393,6 +1404,11 @@ internal static partial class ViRuntime {
             string v=a[key];if(v!="default"&&v!="auto")d[key]=v;
         }
         if(NativeV2){
+            foreach(var spec in ViOptionSpec.All.Where(x=>ViOptionSpec.IsSpeakerOption(x.Key))){
+                string setting;
+                a.TryGetValue(spec.Key,out setting);
+                d[spec.Key]=spec.Normalize(setting,false);
+            }
             var option=ViOptionSpec.KeptMips;
             string value;
             a.TryGetValue(option.Key,out value);

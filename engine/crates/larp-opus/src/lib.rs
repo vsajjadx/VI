@@ -1,6 +1,8 @@
-//! The reference Opus decoder (libopus 1.5.2, Xiph.Org, BSD-3-Clause), built from its source folder by `build.rs`,
-//! behind a small safe type with the calls `larp_hle`'s audio decoder makes: made for a rate and a channel count,
-//! a packet decoded into interleaved 32-bit floats, its state reset.
+//! Safe wrappers for the bundled libopus decoder and fixed-size stereo encoder.
+//! libopus 1.5.2, Xiph.Org, BSD-3-Clause. See build.rs for the build configuration.
+
+mod encoder;
+pub use encoder::StereoEncoder;
 
 use std::ffi::{c_int, c_uchar, c_void};
 
