@@ -227,13 +227,13 @@ extern "system" fn wc_heap_free(allocator: u64, at: u64) -> u64 {
 /// of pages, so the table moves to memory of ours near the image and the
 /// four instructions that address it are aimed there; without that the
 /// pool keeps the console's size. Call before the title runs.
-pub fn capacities(actual: &str, base: usize) {
-    let Some(c) = larp_game::hooks::hooks(larp_game::layout_hash(actual)).and_then(|h| h.capacities.as_ref()) else {
+pub fn capacities(layout: &str, budgets: crate::title_layout::Budgets, base: usize) {
+    let Some(c) = larp_game::hooks::hooks(layout).and_then(|h| h.capacities.as_ref()) else {
         tracing::warn!("hook: none for this build (capacities): the write-combined heap and the alias pool are the console's");
         return;
     };
     larp_hle::title_wc_heap(base + c.wc_heap_allocator);
-    backbuffer_budget(c.backbuffer_budget_sites(actual), base);
+    backbuffer_budget(budgets, base);
     // The heap committed as it is used: both entries hooked, or the heap
     // stays the title's own commit (at the size patched below).
     let entries = [

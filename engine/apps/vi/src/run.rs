@@ -25,15 +25,13 @@ pub fn run(
     let prepared = larp_loader::prepare(&original)?;
     let actual_hash = prepared.original_hash.to_hex();
     let actual = actual_hash.as_str();
-    let layout = larp_game::layout_hash(actual);
-    if layout != actual {
-        println!("build          Xbox Series local audited 1.0.2.1 ({actual})");
-        tracing::info!(actual, layout, "using audited local build layout");
-    } else {
-        match larp_game::identify(actual) {
-            Some(build) => println!("build          {} ({actual})", build.label),
-            None => println!("build          unknown ({actual})"),
-        }
+    // Resolve the tables before loading or writing any title code. An unknown
+    // file digest is fine if the title still uses the supported layout.
+    let profile = crate::title_layout::resolve(actual, &prepared.info, &original);
+    match &profile {
+        Ok(p) => println!("build          {} ({actual})", p.label),
+        Err(reason) if execute => anyhow::bail!("Incompatible game layout: {reason}. Expected Xbox Series 1.0.2.1 ({actual})"),
+        Err(reason) => println!("build          unknown ({actual}), {reason}"),
     }
 
     let images = cfg.cache_subdir("images")?;
@@ -126,6 +124,10 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
+    let profile = profile.map_err(anyhow::Error::msg)?;
+    // Keep the true digest for caches and for optional features which
+    // have only been verified on one exact build.
+    let layout = profile.tables;
     // Issue #121 / #96: prevent Windows display sleep and screensavers while playing
     // (especially on gamepad / cutscenes where no mouse/keyboard events arrive).
     struct SleepInhibitGuard;
@@ -263,7 +265,7 @@ pub fn run(
     bvh_builder(&image, layout)?;
     crate::hooks::constant_uploads(layout, image.base());
     crate::hooks::fence_wait(layout, image.base());
-    crate::hooks::capacities(actual, image.base());
+    crate::hooks::capacities(layout, profile.budgets, image.base());
     crate::pieces::install(layout, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(layout, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
     crate::mips::install(layout, image.base()).map_err(anyhow::Error::msg)?;

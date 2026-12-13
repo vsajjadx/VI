@@ -33,7 +33,7 @@ pub struct KnownBuild {
     pub denoiser_histories: &'static [CodePatch],
 }
 
-const STOCK_1_0_2_1: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+pub const STOCK_1_0_2_1: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 const AUDITED_LOCAL_1_0_2_1: &str = "a874ba1441252ae17a8e799b38debc129a8c45f31d539793e8fa59a2edc949a6";
 
 /// Lookup identity for the required title layout tables. This local file was
@@ -108,7 +108,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_audited_executable_uses_stock_layout() {
+    fn hash_only_lookup_never_guesses_an_unknown_layout() {
         let layout = layout_hash(AUDITED_LOCAL_1_0_2_1);
         assert!(hooks::hooks(layout).and_then(|h| h.pieces).is_some());
         assert!(mips::mips(layout).is_some());

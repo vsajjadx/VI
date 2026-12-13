@@ -6,6 +6,8 @@
 mod agility;
 mod environment;
 mod census;
+mod compatible;
+mod title_layout;
 mod copyback;
 mod heap_events;
 mod hooks;

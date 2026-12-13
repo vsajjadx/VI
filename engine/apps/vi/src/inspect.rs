@@ -10,7 +10,14 @@ pub fn run(file: &Path, list_imports: bool, list_exports: bool) -> Result<()> {
     let info = ImageInfo::parse(&data).with_context(|| format!("parsing {}", file.display()))?;
 
     println!("file           {}", file.display());
-    println!("blake3         {}", blake3::hash(&data).to_hex());
+    let digest = blake3::hash(&data).to_hex();
+    println!("blake3         {digest}");
+    if !info.is_dll() {
+        match crate::title_layout::resolve(digest.as_str(), &info, &data) {
+            Ok(p) => println!("VI layout      {} (Series X block {} MiB)", p.label, p.budgets[1].2 >> 20),
+            Err(reason) => println!("VI layout      unsupported ({reason})"),
+        }
+    }
     if let Some(cv) = &info.codeview {
         println!("pdb            {}  (key {})", cv.pdb_path, cv.symbol_key());
     }
