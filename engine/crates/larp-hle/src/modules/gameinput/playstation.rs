@@ -1034,7 +1034,7 @@ pub(super) fn release_report(
 }
 
 #[cfg(windows)]
-pub(super) use host::{hid_paths, pads_into, rumble, stop_rumble};
+pub(super) use host::{connection_for_path, hid_paths, pads_into, rumble, stop_rumble};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -1235,6 +1235,12 @@ mod host {
     /// its address: not opened again on every scan (two feature reports
     /// and a log line each time) while that pad stays open.
     static TWINS: Mutex<Vec<(Vec<u16>, [u8; 6])>> = Mutex::new(Vec::new());
+
+    pub(in super::super) fn connection_for_path(path: &str) -> Option<u64> {
+        lock().iter().find(|p| {
+            String::from_utf16_lossy(&p.path).trim_end_matches('\0').eq_ignore_ascii_case(path)
+        }).map(|p| p.id)
+    }
 
     fn fill_states_at(pads: &[Pad], now: Instant, out: &mut Vec<(u64, PadState)>) {
         out.clear();

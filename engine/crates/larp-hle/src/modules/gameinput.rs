@@ -44,6 +44,8 @@ mod speaker_link;
 mod ps5_trigger;
 mod touchpad;
 mod trainer;
+#[cfg(windows)]
+mod trainer_raw;
 pub(crate) use mnk::aim_settings;
 
 /// The F1 settings menu has the input.
@@ -953,6 +955,8 @@ impl Hub {
     /// A hub over the host's input, polled from now on.
     fn start(source: Box<dyn Source>) -> &'static Hub {
         let hub = Hub::new(source);
+        #[cfg(windows)]
+        trainer_raw::start();
         larp_gpu::on_every_report(stats::report);
         larp_gpu::queue::on_present(stats::presented);
         hub.poll();
@@ -1014,6 +1018,7 @@ impl Hub {
         // Native Windows HID PlayStation fallback (USB + Bluetooth, zero SDL3 required):
         // if SDL3 didn't already open a PlayStation pad, merge native HID DualSense/DS4 input.
         let sdl_has_ps = ps_slots.iter().any(|&p| p);
+        let mut hid_id = None;
         let mut hid_ps_pad = if sdl_has_ps || playstation::mode() == playstation::Mode::Off {
             PS_IDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
             None
@@ -1021,7 +1026,10 @@ impl Hub {
             let mut pads = Vec::new();
             playstation::pads_into(&mut pads);
             *PS_IDS.lock().unwrap_or_else(|e| e.into_inner()) = pads.iter().map(|&(id, _)| id).collect();
-            pads.first().map(|&(_, pad)| pad)
+            pads.first().map(|&(id, pad)| {
+                hid_id = Some(id);
+                pad
+            })
         };
         let any_ps_pressed = pads
             .iter()
@@ -1051,9 +1059,17 @@ impl Hub {
             {
                 let sampled = Instant::now();
                 let mut shortcuts = lock(&self.pad_shortcuts);
-                for (pad, shortcut) in pads.iter_mut().chain([&mut hid_ps_pad]).zip(shortcuts.iter_mut()) {
+                for ((pad, id), shortcut) in pads.iter_mut().map(|pad| (pad, None))
+                    .chain([(&mut hid_ps_pad, hid_id)]).zip(shortcuts.iter_mut())
+                {
                     if let Some(pad) = pad {
+                        // Allow the same shortcut to close the trainer even when
+                        // it owns navigation. Only filtered input can reach VI.
                         toggle_trainer |= shortcut.trainer.poll(pad, sampled, trainer_active);
+                        #[cfg(windows)]
+                        if let Some(id) = id {
+                            *pad = trainer_raw::filter(id, *pad, sampled);
+                        }
                         match shortcut.poll(pad, sampled) {
                             Some(PadShortcut::Settings) => pad_actions |= crate::settings::TOGGLE,
                             Some(PadShortcut::Fps) => fps = true,
