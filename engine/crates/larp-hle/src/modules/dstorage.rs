@@ -30,6 +30,7 @@ use std::os::windows::fs::FileExt;
 use std::os::windows::io::FromRawHandle;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use larp_formats::bcpack::{self, Tables};
 use larp_gpu::mips::Destination;
@@ -1475,21 +1476,78 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     let entry = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
     let owned = entry.reader();
     let file = owned.as_ref().unwrap_or(&entry.file);
-    let mut done = 0;
-    let result = loop {
-        if done == out.len() {
-            break Ok(());
-        }
-        match file.seek_read(&mut out[done..], request.offset + done as u64) {
-            Ok(0) => break Err(END_OF_FILE),
-            Ok(n) => done += n,
-            Err(error) => break Err(from_win32(&error)),
-        }
-    };
+    // VI's decoded-result store is disk-backed and has no in-memory decoded
+    // cache-release hook. Retain the bounded retry/backoff behavior, but do
+    // not pretend that a cache-reclaim callback exists.
+    let result = read_exact_with(out, request.offset, |buf, at| file.seek_read(buf, at), std::thread::sleep)
+        .map_err(|(_, hr)| hr);
     if let Some(reader) = owned {
         entry.readers.lock().unwrap_or_else(|e| e.into_inner()).push(reader);
     }
     result
+}
+
+/// Waits between retries when Windows refuses a read for a transient resource
+/// error, in milliseconds (~1.5 s total).
+const RETRY_WAITS_MS: [u64; 8] = [2, 5, 10, 20, 50, 100, 300, 1000];
+
+fn is_transient_resource_error(error: &std::io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{
+        ERROR_COMMITMENT_LIMIT, ERROR_NONPAGED_SYSTEM_RESOURCES, ERROR_NOT_ENOUGH_MEMORY,
+        ERROR_NO_SYSTEM_RESOURCES, ERROR_OUTOFMEMORY, ERROR_PAGED_SYSTEM_RESOURCES,
+        ERROR_WORKING_SET_QUOTA,
+    };
+    matches!(
+        error.raw_os_error(),
+        Some(code)
+            if code == ERROR_NOT_ENOUGH_MEMORY as i32
+                || code == ERROR_OUTOFMEMORY as i32
+                || code == ERROR_NO_SYSTEM_RESOURCES as i32
+                || code == ERROR_NONPAGED_SYSTEM_RESOURCES as i32
+                || code == ERROR_PAGED_SYSTEM_RESOURCES as i32
+                || code == ERROR_WORKING_SET_QUOTA as i32
+                || code == ERROR_COMMITMENT_LIMIT as i32
+    )
+}
+
+fn note_transient_retry(error: &std::io::Error) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            %error,
+            "dstorage: Windows refused a read for a transient resource error; retrying after backoff (logged once)"
+        );
+    }
+}
+
+/// Reads the complete range, preserving the actual prefix length on failure.
+/// Transient Windows resource errors receive a finite backoff schedule.
+#[inline]
+fn read_exact_with(
+    out: &mut [u8],
+    offset: u64,
+    mut read: impl FnMut(&mut [u8], u64) -> std::io::Result<usize>,
+    mut wait: impl FnMut(Duration),
+) -> Result<(), (usize, HRESULT)> {
+    let mut done = 0;
+    let mut waited = 0;
+    while done < out.len() {
+        match read(&mut out[done..], offset + done as u64) {
+            Ok(0) => return Err((done, END_OF_FILE)),
+            Ok(n) => done += n,
+            Err(error) if is_transient_resource_error(&error) => {
+                if waited < RETRY_WAITS_MS.len() {
+                    note_transient_retry(&error);
+                    wait(Duration::from_millis(RETRY_WAITS_MS[waited]));
+                    waited += 1;
+                } else {
+                    return Err((done, from_win32(&error)));
+                }
+            }
+            Err(error) => return Err((done, from_win32(&error))),
+        }
+    }
+    Ok(())
 }
 
 /// Runs `fill` on the destination's first `len` bytes; `fill` returns how
@@ -1819,5 +1877,98 @@ mod queue_tests {
             .expect("small stream resumes once oversized finishes");
         assert_eq!(resumed.lane, 2);
         lanes.finish(&resumed, Ok(()));
+    }
+}
+
+
+#[cfg(test)]
+mod read_retry_tests {
+    use super::*;
+
+    #[test]
+    fn transient_resource_errors_back_off_and_recover() {
+        for code in [8, 14, 1450, 1451, 1452, 1453, 1455] {
+            assert!(is_transient_resource_error(&std::io::Error::from_raw_os_error(code)));
+        }
+        for code in [2, 5, 38, 1454] {
+            assert!(!is_transient_resource_error(&std::io::Error::from_raw_os_error(code)));
+        }
+        assert!(RETRY_WAITS_MS.iter().sum::<u64>() < 2000);
+
+        let mut out = [0; 4];
+        let mut calls = 0;
+        let mut waits = Vec::new();
+        let result = read_exact_with(
+            &mut out,
+            100,
+            |buf, at| {
+                calls += 1;
+                match calls {
+                    1 => Err(std::io::Error::from_raw_os_error(1455)),
+                    2 => Err(std::io::Error::from_raw_os_error(8)),
+                    3 => Err(std::io::Error::from_raw_os_error(14)),
+                    4 => {
+                        assert_eq!(at, 100);
+                        buf.copy_from_slice(b"wxyz");
+                        Ok(4)
+                    }
+                    _ => unreachable!(),
+                }
+            },
+            |delay| waits.push(delay),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(&out, b"wxyz");
+        assert_eq!(waits, [Duration::from_millis(2), Duration::from_millis(5), Duration::from_millis(10)]);
+    }
+
+    #[test]
+    fn persistent_transient_errors_stop_after_the_bounded_schedule() {
+        let mut out = [0; 4];
+        let mut calls = 0;
+        let mut waits = Vec::new();
+        let error = std::io::Error::from_raw_os_error(1450);
+        let expected = from_win32(&error);
+        let result = read_exact_with(
+            &mut out,
+            17,
+            |_, _| {
+                calls += 1;
+                Err(std::io::Error::from_raw_os_error(1450))
+            },
+            |delay| waits.push(delay),
+        );
+        assert_eq!(result, Err((0, expected)));
+        assert_eq!(calls, RETRY_WAITS_MS.len() + 1);
+        assert_eq!(waits.len(), RETRY_WAITS_MS.len());
+    }
+
+    #[test]
+    fn partial_prefix_is_preserved_and_nontransient_errors_are_not_retried() {
+        let mut out = [0; 4];
+        let mut calls = 0;
+        let mut waits = Vec::new();
+        let error = std::io::Error::from_raw_os_error(5);
+        let expected = from_win32(&error);
+        let result = read_exact_with(
+            &mut out,
+            17,
+            |buf, at| {
+                calls += 1;
+                if calls == 1 {
+                    assert_eq!(at, 17);
+                    buf[..2].copy_from_slice(b"ab");
+                    Ok(2)
+                } else {
+                    assert_eq!(at, 19);
+                    Err(std::io::Error::from_raw_os_error(5))
+                }
+            },
+            |delay| waits.push(delay),
+        );
+        assert_eq!(result, Err((2, expected)));
+        assert_eq!(&out, &[b'a', b'b', 0, 0]);
+        assert_eq!(calls, 2);
+        assert!(waits.is_empty());
     }
 }

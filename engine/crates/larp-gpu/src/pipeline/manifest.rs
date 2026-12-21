@@ -52,7 +52,7 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 38] = [
+const RUNTIME_ONLY: [&str; 41] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -61,6 +61,9 @@ const RUNTIME_ONLY: [&str; 38] = [
     "LARP_QUAD_PREWARM",
     "LARP_QUAD_VARIANT_WAIT",
     "LARP_PIPELINE_WAIT_MS",
+    "LARP_PIPELINE_WORKERS",
+    "LARP_IN_WORLD_PIPELINE_WORKERS",
+    "LARP_PIPELINE_RECOVERY",
     "LARP_PIPELINE_HOLD_PRIORITY",
     "LARP_PIPELINE_BLOBS_MEMORY_MB",
     "LARP_WORKER_STACK_MB",
@@ -648,6 +651,21 @@ mod tests {
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
         assert_eq!(names, [&b"LARP_PRELOADX"[..], b"LARP_SHADER_REPLACE", b"Larp_Pipeline_Blobs", b"VKD3D_CONFIG"]);
+    }
+
+    #[test]
+    fn worker_counts_preserve_the_warm_manifest() {
+        // A warm start adds workers unless one of the first three asks for a
+        // count. Asking must not itself make the next start a cold one.
+        for name in [
+            "LARP_PIPELINE_WORKERS",
+            "LARP_PRELOAD_THREADS",
+            "LARP_PRELOAD_CPU",
+            "LARP_IN_WORLD_PIPELINE_WORKERS",
+            "LARP_PIPELINE_RECOVERY",
+        ] {
+            assert!(!affects_blobs(OsStr::new(name)), "{name}");
+        }
     }
 
     #[test]

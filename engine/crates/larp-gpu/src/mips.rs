@@ -1523,6 +1523,10 @@ fn advance(store: &mut Store, handle: u64, r: &mut Record) {
     }
 }
 
+fn retained_levels(first: u32, end: u32, new: (u32, u32)) -> std::iter::Peekable<impl Iterator<Item = u32>> {
+    (first..end).filter(move |level| !(new.0..new.1).contains(level)).peekable()
+}
+
 /// The change `c` of `handle` is complete: the levels it keeps are copied on
 /// the card from the texture the handle shows into its own, which the
 /// handle shows from now on, and the drain makes the slots showing the
@@ -1570,15 +1574,15 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     let mut whole = missing == 0;
     let mut hashes = c.hashes;
     let mut ops = Vec::new();
-    let kept: Vec<u32> = (c.first..layout.desc.mips).filter(|l| !(c.new.0..c.new.1).contains(l)).collect();
-    if !kept.is_empty() {
+    let mut kept = retained_levels(c.first, layout.desc.mips, c.new);
+    if kept.peek().is_some() {
         match &r.shown {
             Some((_, old_shape, old)) => {
                 whole &= r.shown_whole;
                 let mut subresources = Vec::new();
                 let mut lacking = 0;
                 let mut bytes = 0;
-                for &level in &kept {
+                for level in kept {
                     for slice in 0..slices {
                         match (subresource(old_shape, old, level, slice), subresource(&shape, &hosted, level, slice)) {
                             (Some(from), Some(to)) => {
@@ -1605,6 +1609,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
             None => {
                 whole = false;
                 premise(PLACE, || {
+                    let kept: Vec<_> = kept.collect();
                     format!("handle {handle:#x} keeps levels {kept:?} it never held (its first change brought none): not uploaded")
                 });
             }
@@ -1953,12 +1958,11 @@ fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
 /// `LARP_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
 fn kept_cap() -> Option<u64> {
     static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    *CAP.get_or_init(|| {
-        std::env::var("LARP_KEPT_MIPS_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .and_then(|mb| mb.checked_shl(20))
-    })
+    *CAP.get_or_init(|| std::env::var("LARP_KEPT_MIPS_MB").ok().and_then(|v| parse_kept_cap(&v)))
+}
+
+fn parse_kept_cap(value: &str) -> Option<u64> {
+    value.trim().parse::<u64>().ok()?.checked_mul(1 << 20)
 }
 
 /// The bytes of the kept textures (`crate::hostmem`'s line), under the
@@ -3629,8 +3633,38 @@ mod departures_tests {
 }
 
 #[cfg(test)]
+mod retained_levels_tests {
+    use super::retained_levels;
+
+    #[test]
+    fn retained_levels_are_lazy_and_preserve_range_semantics() {
+        assert_eq!(retained_levels(2, 2, (2, 2)).peek(), None);
+        assert_eq!(retained_levels(2, 7, (2, 7)).peek(), None);
+        let mut partial = retained_levels(1, 7, (1, 3));
+        assert_eq!(partial.peek(), Some(&3));
+        assert!(partial.eq(3..7));
+        let mut missing = retained_levels(2, 5, (2, 2));
+        assert_eq!(missing.peek(), Some(&2));
+        assert_eq!(missing.collect::<Vec<_>>(), [2, 3, 4]);
+    }
+}
+
+#[cfg(test)]
 mod kept_limit_tests {
     use super::kept_limit;
+
+    #[test]
+    fn overflowing_mib_caps_use_auto_instead_of_wrapping_to_small_limits() {
+        let max = u64::MAX >> 20;
+        assert_eq!(super::parse_kept_cap("0"), Some(0));
+        assert_eq!(super::parse_kept_cap(" 512 "), Some(512 << 20));
+        assert_eq!(super::parse_kept_cap(&max.to_string()), Some(max << 20));
+        for mib in [max + 1, max + 2, u64::MAX] {
+            let cap = super::parse_kept_cap(&mib.to_string());
+            assert_eq!(cap, None);
+            assert_eq!(kept_limit(12 << 30, cap), 512 << 20);
+        }
+    }
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {

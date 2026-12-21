@@ -1019,7 +1019,8 @@ impl Hub {
         // if SDL3 didn't already open a PlayStation pad, merge native HID DualSense/DS4 input.
         let sdl_has_ps = ps_slots.iter().any(|&p| p);
         let mut hid_id = None;
-        let mut hid_ps_pad = if sdl_has_ps || playstation::mode() == playstation::Mode::Off {
+        let input_mode = playstation::mode();
+        let mut hid_ps_pad = if !playstation::should_read_hid(input_mode, sdl_has_ps) {
             PS_IDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
             None
         } else {
@@ -1087,10 +1088,17 @@ impl Hub {
             if fps {
                 larp_gpu::overlay::perf::toggle_visibility();
             }
-            let mut host_pad = merged(&pads);
-            if let Some(ps) = hid_ps_pad {
-                host_pad = with_keys(host_pad, &ps);
-            }
+            let host_pad = if input_mode == playstation::Mode::Native {
+                // Native prefers a reporting HID pad; SDL remains the fallback
+                // until HID has delivered its first usable report.
+                hid_ps_pad.unwrap_or_else(|| merged(&pads))
+            } else {
+                let mut host = merged(&pads);
+                if let Some(ps) = hid_ps_pad {
+                    host = with_keys(host, &ps);
+                }
+                host
+            };
             held_at_menu(menu_input(host_pad, perf_key(keys), pad_actions))
         };
         let events = self.state().poll(&self.devices, pad, keys);

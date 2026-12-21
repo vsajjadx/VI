@@ -1041,6 +1041,7 @@ pub(super) enum Mode {
     Off,
     Auto,
     Both,
+    Native,
 }
 
 fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
@@ -1057,12 +1058,20 @@ fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
     if val == "1" {
         return Mode::Both;
     }
+    if val.eq_ignore_ascii_case("native") {
+        return Mode::Native;
+    }
     Mode::Auto
 }
 
 /// `LARP_DUALSENSE`, named before the DualShock 4 was read and kept for
-/// both: 0 reads no PlayStation pad, 1 reads them beside XInput's pads, and
-/// anything else only while XInput lists none.
+/// both: 0 disables HID, 1 combines it with host pads, native prefers
+/// reporting HID while retaining SDL as fallback. Auto reads HID only
+/// when SDL does not list a PlayStation pad.
+pub(super) fn should_read_hid(mode: Mode, sdl_has_ps: bool) -> bool {
+    mode != Mode::Off && (!sdl_has_ps || mode == Mode::Native)
+}
+
 #[cfg(windows)]
 pub(super) fn mode() -> Mode {
     static MODE: std::sync::LazyLock<Mode> = std::sync::LazyLock::new(|| {
@@ -2123,6 +2132,19 @@ mod host {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_hid_can_read_beside_an_sdl_playstation_pad() {
+        use super::{Mode, should_read_hid};
+        assert!(!should_read_hid(Mode::Off, false));
+        assert!(!should_read_hid(Mode::Off, true));
+        assert!(should_read_hid(Mode::Auto, false));
+        assert!(!should_read_hid(Mode::Auto, true));
+        assert!(should_read_hid(Mode::Both, false));
+        assert!(!should_read_hid(Mode::Both, true));
+        assert!(should_read_hid(Mode::Native, false));
+        assert!(should_read_hid(Mode::Native, true));
+    }
+
     /// An effect the title keeps on one trigger leaves the other trigger
     /// to `SetRumble`'s level; a trigger with an effect of its own keeps it.
     #[test]
@@ -2584,6 +2606,7 @@ mod tests {
         assert_eq!(parse_dualsense_mode(Some("0 ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some(" off ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some("1 ")), Mode::Both);
+        assert_eq!(parse_dualsense_mode(Some(" Native ")), Mode::Native);
 
         assert!(parse_flag(Some("1")));
         assert!(parse_flag(Some("1 ")));
