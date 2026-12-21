@@ -1,193 +1,224 @@
 {
-  "distribution_version": "1.2.7.9",
-  "distribution_tag": "v1.2.7.9",
-  "baseline_release_commit": "55be57dbde5f7c0f90cc8ef3e9dbae1d2a2ab246",
-  "renderer_origin": {
-    "version": "v0.5.5",
-    "commit": "8c65543e1b02bdb7c3c84e28a6f285f5685c7121",
-    "repository": "https://github.com/skuza-oss/vodka",
-    "imported_compatibility_snapshot": "062d175fe7a443caa399ef2930b065d1d3969767"
-  },
-  "engine_family": "vi-native-v2",
-  "engine_source_tree": "5138f801381e49200c692289131fddaabd88e9c7",
-  "engine_target": "x86_64-pc-windows-msvc",
-  "engine_target_cpu": "x86-64-v3",
-  "engine_sha256": "4e84c19b9a636fe845c58a35725042e37e1233be32aff1e1bbfd8272a364fa0d",
-  "engine_bytes": 29440000,
-  "engine_component_version": "0.1.0",
-  "launcher_source_tree": "59d0b23dc26f0d8ae93e8487a3abcdf65e0d2dbf",
-  "launcher_component_version": "1.2.7.9",
-  "launcher_binaries": {
-    "GTA-VI.exe": {
-      "bytes": 2643968,
-      "sha256": "6500099587fc840935114a484b63387483f2d27b5c4226e71a47b13476096d89"
-    },
-    "VI-Settings.exe": {
-      "bytes": 2643968,
-      "sha256": "6288b54c5d644ebadb3bc1563081b56d20c40ac134f376c9a23d31d890106f93"
-    },
-    "bin/VI-Runner.exe": {
-      "bytes": 116224,
-      "sha256": "cce5f5e2835f089c443443e7bdb5ebcee8cfde6dc9642f51f874059bae2ec81d"
-    }
-  },
-  "legacy_runtime": {
-    "original_release_zip_sha256": "d8fc34d2b802cc8f3eb3a0790814f1793817fc3b53c3a79dece1af31d50e3268",
-    "original_engine_sha256": "514ce89e8007d8aa6b9bcba223e1d0fdc7bbeee01bd1eb5f89a6655d823c2184",
-    "original_source_asset": "Vi-Legacy-Source-1.2.3.1.zip",
-    "original_source_asset_sha256": "19e4ec2de22588492baccfc481eca25fa267fb2aa5d01888295d1a127415549f",
-    "base_source_tag": "v1.2.3.1",
-    "base_source_commit": "f9fb061678a4df6d8674bace63d78d1a7e2f1165",
-    "source_revision": "sha256:fbd5c9e0028bac85d0bbd5c6631c9e437964fa65226e879b7d3b0bb1f83691b0",
-    "source_asset": "Vi-Legacy-Source-1.2.3.1-VI-compat.zip",
-    "source_asset_sha256": "fbd5c9e0028bac85d0bbd5c6631c9e437964fa65226e879b7d3b0bb1f83691b0",
-    "engine_sha256": "9a8dc0977c15b5a79e43059f7eb520f1972d672cb8fec0598b85884299eddceb",
-    "engine_bytes": 17494528,
-    "runner_sha256": "5f23cf0f339a9d6a21afe12c96a9f34061846735a8683299d0d17e7e33ba66c1",
-    "manifest_sha256": "c008a9b186f854a2b051c1262047db0efa29f49b583e93aa021acee8c140f2aa"
-  },
-  "engine_build_id": "1.2.7.9",
-  "lemon_source": {
-    "repository": "https://github.com/vsajjadx/shadPS4",
-    "revision": "8fbe7b23d164bbcbe967a1613ee962963bc93c70",
-    "license": "GPL-3.0-or-later"
-  },
-  "launcher_build_source_tree": "59d0b23dc26f0d8ae93e8487a3abcdf65e0d2dbf",
-  "optional_trainer": {
-    "name": "Menyoo DX12",
-    "version": "4.1.0",
-    "mode": "trainer",
-    "source": "https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0",
-    "release_archive_sha256": "c9b9ace451625317c0c6f562290246f4b72b9cb0573e951f7cec2da9895d0c1f",
-    "trainer_sha256": "fde476720c90c421ac1342ecb3a1ab72dc751954452ebad1df3f71e6ed6e2086",
-    "included_in_runtime_archive": false,
-    "default_controller_shortcut": "R1 + D-pad Down",
-    "keyboard_shortcut": "F7",
-    "dualsense_navigation": "Windows Raw Input",
-    "scope": "Current VI, single-player"
-  },
-  "additional_sources": {
-    "reflection_history": {
-      "project": "Nerr 5.1 via GIMZZY",
-      "license": "GPL-3.0-or-later",
-      "source": "https://git.gtahub.st/gimzzy/GimzzyLarp/commit/b74581c0b50b27f2adec5b06fb99a91fc9b0b96b"
-    },
-    "placed_texture_rows": {
-      "project": "LarpCity",
-      "source": "https://github.com/larpcity/larp/commit/57e94fd29cfa24fad00c5446db67d3a78af9ad81"
-    },
-    "upload_coalescing": {
-      "project": "Vodka",
-      "source": "https://github.com/skuza-oss/vodka/commit/a3afc7a9efc494d1eb05b530003071f0ca55211d"
-    },
-    "scoped_build_barriers": {
-      "project": "Vodka",
-      "source": "https://github.com/skuza-oss/vodka/blob/v0.6.3/crates/larp-gpu/src/rt.rs#L3856-L3916",
-      "default_enabled": false
-    }
-  },
-  "distribution_channel": "release",
-  "launcher_change": "Add speaker controls and live preference persistence. Coordinate the default trainer shortcut with the engine and preserve custom bindings. Verify the updated GTX runtime.",
-  "base_revision": "55be57dbde5f7c0f90cc8ef3e9dbae1d2a2ab246",
-  "base_release_tag": "v1.2.7.8",
-  "source_archive": "Vi-Source-1.2.7.9.zip",
-  "release_tag": "v1.2.7.9",
-  "engine_change": "Play dedicated DualSense sounds over Bluetooth and USB. Apply live F1 gain with peak limiting, speaker feedback and recovery after silence. Route DualSense input to VI Trainer and isolate menu navigation from gameplay. Recognize compatible 1.0.2.1 game layouts independently of the cache key.",
-  "engine_built_from_snapshot": "2af90b5e2eb1aafb4cd406d41411a31e53e168e8",
-  "graphics_change_sources": {
-    "idle_numbered_copies": {
-      "project": "JAXE",
-      "source": "https://git.gtahub.st/MrEikka/jaxe/src/commit/1161b2695def9332d8b141db9ee11b902ce187ab/crates/jaxe-gpu/src/memory.rs",
-      "scope": "Reference for reclaiming idle, unreferenced directory entries. VI uses bounded pressure-based retirement."
-    },
-    "perf5": {
-      "vodka": {
-        "version": "0.7.0",
-        "revision": "ad61e45734ef790fe2de3f16e425eb566e48fc2d",
-        "source": "https://github.com/skuza-oss/vodka/releases/tag/v0.7.0",
-        "parts": [
-          "Reuse thin command stream buffers and wake waiters at completion",
-          "TLSF selection in D3D12MA and cached texture allocation information with VI field comparison and device separation",
-          "Defer compacted-size allocation on ray tracing refits (Tequila 0.2.0, vaststudios, VODKA #669)",
-          "Ordered submission on an independent thread based on LarpCity #5706, enabled by default with VI_SUBMIT_AHEAD=0 rollback. VI retains the owner and guards outstanding pipeline work, skipped frame boundaries, GPU timers and failed thread startup.",
-          "D3D12 render target count checks and storage of descriptor snapshots only for reusable transient layouts",
-          "Aggregate texture refresh timing and byte counts at the parallel join"
-        ]
-      },
-      "larpcity": {
-        "revision": "90b83a4a9d7538e76e91b191e9f4df3864e931cb",
-        "source": "https://github.com/larpcity/larp/commit/90b83a4a9d7538e76e91b191e9f4df3864e931cb",
-        "parts": [
-          "Bounded reuse of per-submission Batch and planning maps"
-        ]
-      }
-    }
-  },
-  "dualsense_speaker": {
-    "controls": "Graphics > Frame generation > DualSense speaker",
-    "speaker": true,
-    "volume_db": 0,
-    "volume_range_db": {
-      "minimum": -30,
-      "maximum": 24,
-      "step": 1
-    },
-    "police_scanner": true,
-    "limiter": {
-      "linked_stereo": true,
-      "scope": "controller speaker only",
-      "transports": [
-        "USB",
-        "Bluetooth"
-      ]
-    },
-    "bluetooth_write_retry": "One retry for fresh audio on a transient zero-byte write during playback. Never replay a partial write.",
-    "bluetooth_route_refresh": [
-      "audio resumes after silence",
-      "rumble"
-    ],
-    "live_volume": {
-      "hardware": true,
-      "controller_mix": true,
-      "restart_required": false,
-      "quiet_preview_ms": 95
-    },
-    "launcher_controls": [
-      "Speaker output",
-      "Speaker volume",
-      "Police scanner on speaker"
-    ],
-    "live_menu": "F1 below Frame Generation",
-    "live_keys": [
-      "VI_DS_SPEAKER",
-      "VI_DS_SPEAKER_GAIN_DB",
-      "VI_DS_SPEAKER_RADIO"
-    ],
-    "persists_to_launcher": true,
-    "transports": [
-      "USB WASAPI",
-      "Bluetooth HID Opus"
-    ],
-    "fallback": "Controller effects return to the normal mix when the last DualSense disconnects.",
-    "routing": "Controller effects and the selected scanner stay exclusive to the connected DualSense, even with its speaker off, a headset plugged in or its audio link unavailable. Disabling scanner routing puts the scanner in the main mix.",
-    "route_source": "https://github.com/larpcity/larp/pull/3116",
-    "author": "a-elkaim",
-    "route_revision": "8e3c7bac825559b7e24d18b5edcfd5cb52d112ae",
-    "license": "GPL-3.0-or-later",
-    "transport_references": [
-      "vsajjadx/shadPS4 64178007",
-      "vsajjadx/KytyPS5 ca572792",
-      "awalol/DS5Dongle"
-    ]
-  },
-  "game_compatibility": {
-    "target": "Xbox Series 1.0.2.1",
-    "engines": [
-      "Current VI",
-      "GTX"
-    ],
-    "match": "Known file or compatible image layout and required functions",
-    "cache_identity": "Actual file BLAKE3",
-    "optional_features": "Build-specific functions still require individual verification."
-  }
+    "distribution_version":  "1.2.7.10",
+    "distribution_tag":  "v1.2.7.10",
+    "baseline_release_commit":  "77be7c3bb74160e80261f9f623669c1c3ea26212",
+    "renderer_origin":  {
+                            "version":  "v0.5.5",
+                            "commit":  "8c65543e1b02bdb7c3c84e28a6f285f5685c7121",
+                            "repository":  "https://github.com/skuza-oss/vodka",
+                            "imported_compatibility_snapshot":  "062d175fe7a443caa399ef2930b065d1d3969767"
+                        },
+    "engine_family":  "vi-native-v2",
+    "engine_source_tree":  "13e276d3992d1c6e1afe412d6bb3af17f1f21796",
+    "engine_target":  "x86_64-pc-windows-msvc",
+    "engine_target_cpu":  "x86-64-v3",
+    "engine_sha256":  "d01e2f991f33e583a91d004f2bd23e7a17ea2a003b05ebbfcfffa2d1d40c7da5",
+    "engine_bytes":  29373440,
+    "engine_component_version":  "0.1.0",
+    "launcher_source_tree":  "cc1a91fa2468e611d3a3690fa592617d65bcb8ab",
+    "launcher_component_version":  "1.2.7.10",
+    "launcher_binaries":  {
+                              "GTA-VI.exe":  {
+                                                 "bytes":  2643968,
+                                                 "sha256":  "4f190caf2c3376b10d646587cffdd9664be92efc62c22d04d09b75a0ec85af46"
+                                             },
+                              "VI-Settings.exe":  {
+                                                      "bytes":  2643968,
+                                                      "sha256":  "a0d9cdf3c751e06e6e99967d109bc4dd9b92e713bf362cb54b50168988ca1cfa"
+                                                  },
+                              "bin/VI-Runner.exe":  {
+                                                        "bytes":  116224,
+                                                        "sha256":  "abdf93ef5f304c952c6de3e5dd77897186a3cf414abcaa75dbd2ed16da633d52"
+                                                    }
+                          },
+    "legacy_runtime":  {
+                           "original_release_zip_sha256":  "d8fc34d2b802cc8f3eb3a0790814f1793817fc3b53c3a79dece1af31d50e3268",
+                           "original_engine_sha256":  "514ce89e8007d8aa6b9bcba223e1d0fdc7bbeee01bd1eb5f89a6655d823c2184",
+                           "original_source_asset":  "Vi-Legacy-Source-1.2.3.1.zip",
+                           "original_source_asset_sha256":  "19e4ec2de22588492baccfc481eca25fa267fb2aa5d01888295d1a127415549f",
+                           "base_source_tag":  "v1.2.3.1",
+                           "base_source_commit":  "f9fb061678a4df6d8674bace63d78d1a7e2f1165",
+                           "source_revision":  "sha256:fbd5c9e0028bac85d0bbd5c6631c9e437964fa65226e879b7d3b0bb1f83691b0",
+                           "source_asset":  "Vi-Legacy-Source-1.2.3.1-VI-compat.zip",
+                           "source_asset_sha256":  "fbd5c9e0028bac85d0bbd5c6631c9e437964fa65226e879b7d3b0bb1f83691b0",
+                           "engine_sha256":  "9a8dc0977c15b5a79e43059f7eb520f1972d672cb8fec0598b85884299eddceb",
+                           "engine_bytes":  17494528,
+                           "runner_sha256":  "5f23cf0f339a9d6a21afe12c96a9f34061846735a8683299d0d17e7e33ba66c1",
+                           "manifest_sha256":  "c008a9b186f854a2b051c1262047db0efa29f49b583e93aa021acee8c140f2aa"
+                       },
+    "engine_build_id":  "1.2.7.10",
+    "lemon_source":  {
+                         "repository":  "https://github.com/vsajjadx/shadPS4",
+                         "revision":  "8fbe7b23d164bbcbe967a1613ee962963bc93c70",
+                         "license":  "GPL-3.0-or-later"
+                     },
+    "launcher_build_source_tree":  "cc1a91fa2468e611d3a3690fa592617d65bcb8ab",
+    "optional_trainer":  {
+                             "name":  "Menyoo DX12",
+                             "version":  "4.1.0",
+                             "mode":  "trainer",
+                             "source":  "https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0",
+                             "release_archive_sha256":  "c9b9ace451625317c0c6f562290246f4b72b9cb0573e951f7cec2da9895d0c1f",
+                             "trainer_sha256":  "fde476720c90c421ac1342ecb3a1ab72dc751954452ebad1df3f71e6ed6e2086",
+                             "included_in_runtime_archive":  false,
+                             "default_controller_shortcut":  "R1 + D-pad Down",
+                             "keyboard_shortcut":  "F7",
+                             "dualsense_navigation":  "Windows Raw Input",
+                             "scope":  "Current VI, single-player"
+                         },
+    "additional_sources":  {
+                               "reflection_history":  {
+                                                          "project":  "Nerr 5.1 via GIMZZY",
+                                                          "license":  "GPL-3.0-or-later",
+                                                          "source":  "https://git.gtahub.st/gimzzy/GimzzyLarp/commit/b74581c0b50b27f2adec5b06fb99a91fc9b0b96b"
+                                                      },
+                               "placed_texture_rows":  {
+                                                           "project":  "LarpCity",
+                                                           "source":  "https://github.com/larpcity/larp/commit/57e94fd29cfa24fad00c5446db67d3a78af9ad81"
+                                                       },
+                               "upload_coalescing":  {
+                                                         "project":  "Vodka",
+                                                         "source":  "https://github.com/skuza-oss/vodka/commit/a3afc7a9efc494d1eb05b530003071f0ca55211d"
+                                                     },
+                               "scoped_build_barriers":  {
+                                                             "project":  "Vodka",
+                                                             "source":  "https://github.com/skuza-oss/vodka/blob/v0.6.3/crates/larp-gpu/src/rt.rs#L3856-L3916",
+                                                             "default_enabled":  false
+                                                         }
+                           },
+    "distribution_channel":  "release",
+    "launcher_change":  "Version 1.2.7.10 launcher build; preserve existing VI settings and PlayStation prompt selection.",
+    "base_revision":  "77be7c3bb74160e80261f9f623669c1c3ea26212",
+    "base_release_tag":  "v1.2.7.9",
+    "source_archive":  "Vi-Source-1.2.7.10.zip",
+    "release_tag":  "v1.2.7.10",
+    "engine_change":  "Port verified VODKA safety fixes: overflow-safe mip and sparse ranges, bounded DirectStorage retries, rectangle vertex bounds, stable pipeline manifest identity, and native DualSense HID mode.",
+    "engine_built_from_snapshot":  "13e276d3992d1c6e1afe412d6bb3af17f1f21796",
+    "graphics_change_sources":  {
+                                    "idle_numbered_copies":  {
+                                                                 "project":  "JAXE",
+                                                                 "source":  "https://git.gtahub.st/MrEikka/jaxe/src/commit/1161b2695def9332d8b141db9ee11b902ce187ab/crates/jaxe-gpu/src/memory.rs",
+                                                                 "scope":  "Reference for reclaiming idle, unreferenced directory entries. VI uses bounded pressure-based retirement."
+                                                             },
+                                    "perf5":  {
+                                                  "vodka":  {
+                                                                "version":  "0.7.0",
+                                                                "revision":  "ad61e45734ef790fe2de3f16e425eb566e48fc2d",
+                                                                "source":  "https://github.com/skuza-oss/vodka/releases/tag/v0.7.0",
+                                                                "parts":  [
+                                                                              "Reuse thin command stream buffers and wake waiters at completion",
+                                                                              "TLSF selection in D3D12MA and cached texture allocation information with VI field comparison and device separation",
+                                                                              "Defer compacted-size allocation on ray tracing refits (Tequila 0.2.0, vaststudios, VODKA #669)",
+                                                                              "Ordered submission on an independent thread based on LarpCity #5706, enabled by default with VI_SUBMIT_AHEAD=0 rollback. VI retains the owner and guards outstanding pipeline work, skipped frame boundaries, GPU timers and failed thread startup.",
+                                                                              "D3D12 render target count checks and storage of descriptor snapshots only for reusable transient layouts",
+                                                                              "Aggregate texture refresh timing and byte counts at the parallel join"
+                                                                          ]
+                                                            },
+                                                  "larpcity":  {
+                                                                   "revision":  "90b83a4a9d7538e76e91b191e9f4df3864e931cb",
+                                                                   "source":  "https://github.com/larpcity/larp/commit/90b83a4a9d7538e76e91b191e9f4df3864e931cb",
+                                                                   "parts":  [
+                                                                                 "Bounded reuse of per-submission Batch and planning maps"
+                                                                             ]
+                                                               }
+                                              }
+                                },
+    "dualsense_speaker":  {
+                              "controls":  "Graphics \u003e Frame generation \u003e DualSense speaker",
+                              "speaker":  true,
+                              "volume_db":  0,
+                              "volume_range_db":  {
+                                                      "minimum":  -30,
+                                                      "maximum":  24,
+                                                      "step":  1
+                                                  },
+                              "police_scanner":  true,
+                              "limiter":  {
+                                              "linked_stereo":  true,
+                                              "scope":  "controller speaker only",
+                                              "transports":  [
+                                                                 "USB",
+                                                                 "Bluetooth"
+                                                             ]
+                                          },
+                              "bluetooth_write_retry":  "One retry for fresh audio on a transient zero-byte write during playback. Never replay a partial write.",
+                              "bluetooth_route_refresh":  [
+                                                              "audio resumes after silence",
+                                                              "rumble"
+                                                          ],
+                              "live_volume":  {
+                                                  "hardware":  true,
+                                                  "controller_mix":  true,
+                                                  "restart_required":  false,
+                                                  "quiet_preview_ms":  95
+                                              },
+                              "launcher_controls":  [
+                                                        "Speaker output",
+                                                        "Speaker volume",
+                                                        "Police scanner on speaker"
+                                                    ],
+                              "live_menu":  "F1 below Frame Generation",
+                              "live_keys":  [
+                                                "VI_DS_SPEAKER",
+                                                "VI_DS_SPEAKER_GAIN_DB",
+                                                "VI_DS_SPEAKER_RADIO"
+                                            ],
+                              "persists_to_launcher":  true,
+                              "transports":  [
+                                                 "USB WASAPI",
+                                                 "Bluetooth HID Opus"
+                                             ],
+                              "fallback":  "Controller effects return to the normal mix when the last DualSense disconnects.",
+                              "routing":  "Controller effects and the selected scanner stay exclusive to the connected DualSense, even with its speaker off, a headset plugged in or its audio link unavailable. Disabling scanner routing puts the scanner in the main mix.",
+                              "route_source":  "https://github.com/larpcity/larp/pull/3116",
+                              "author":  "a-elkaim",
+                              "route_revision":  "8e3c7bac825559b7e24d18b5edcfd5cb52d112ae",
+                              "license":  "GPL-3.0-or-later",
+                              "transport_references":  [
+                                                           "vsajjadx/shadPS4 64178007",
+                                                           "vsajjadx/KytyPS5 ca572792",
+                                                           "awalol/DS5Dongle"
+                                                       ]
+                          },
+    "game_compatibility":  {
+                               "target":  "Xbox Series 1.0.2.1",
+                               "engines":  [
+                                               "Current VI",
+                                               "GTX"
+                                           ],
+                               "match":  "Known file or compatible image layout and required functions",
+                               "cache_identity":  "Actual file BLAKE3",
+                               "optional_features":  "Build-specific functions still require individual verification."
+                           },
+    "source_revision":  "c50984e2c765f3c3feddca3cffd042a7b9898ec3",
+    "launcher_source_revision":  "c50984e2c765f3c3feddca3cffd042a7b9898ec3",
+    "vodka_migration":  {
+                            "upstream":  "skuza-oss/vodka v0.9.0-rc.1",
+                            "features":  [
+                                             {
+                                                 "upstream":  "de80681",
+                                                 "feature":  "Mip retained-level cap overflow safety"
+                                             },
+                                             {
+                                                 "upstream":  "7c5a5b3",
+                                                 "feature":  "Sparse buffer range overflow safety"
+                                             },
+                                             {
+                                                 "upstream":  "43ba8a2",
+                                                 "feature":  "Bounded DirectStorage retry and backoff"
+                                             },
+                                             {
+                                                 "upstream":  "de38e0d845df46f1dde07859df45bb718d6681d4",
+                                                 "feature":  "Rectangle vertex-range overflow safety"
+                                             },
+                                             {
+                                                 "upstream":  "d349171",
+                                                 "feature":  "Pipeline manifest identity stability"
+                                             },
+                                             {
+                                                 "upstream":  "3661ad38c8a85b06333053e03bc8b297957785f3",
+                                                 "feature":  "Native DualSense HID beside SDL PlayStation pads"
+                                             }
+                                         ]
+                        }
 }
