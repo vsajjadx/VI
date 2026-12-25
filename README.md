@@ -4,7 +4,7 @@ VI is a Windows x64 game-compatibility and rendering project. This repository co
 
 > **Latest update: 1.2.7.14 — Multi-Engine Launcher (offline overlay)**
 >
-> [Open the 1.2.7.14 release](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.14) · [Download the overlay ZIP](https://github.com/vsajjadx/VI/releases/download/v1.2.7.14/VI-MultiEngine-Launcher-1.2.7.14-overlay.zip)
+> [Open the 1.2.7.14 release](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.14) · [Download the overlay ZIP](https://github.com/vsajjadx/VI/releases/download/v1.2.7.14/VI-MultiEngine-Launcher-1.2.7.14-overlay.zip) · [SHA-256](https://github.com/vsajjadx/VI/releases/download/v1.2.7.14/SHA256SUMS.txt)
 >
 > This is an **update overlay**, not a standalone full game/runtime package. It updates an existing compatible VI multi-engine installation. It does not contain game files, saves, the Menyoo DLL, or the full native runtime. Read the release notes and check the SHA-256 file before installing.
 
@@ -29,7 +29,7 @@ VI is a Windows x64 game-compatibility and rendering project. This repository co
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-VI-MultiEngine.ps1 -TargetRoot "G:\GTA6.Xbox.v1.0.2.1"
 ```
 
-The target must already contain the VI Native runtime (`bin/VI-Engine.exe`), launcher profile files (`vi-launcher.json` and `VI-Native.json`), and the existing VODKA and Tequila engine directories. The installer refuses to proceed if required files are missing or a game/engine process is running.
+The target must already contain the VI Native runtime (`bin/VI-Engine.exe`) and launcher profile files (`vi-launcher.json` and `VI-Native.json`). The installer creates the VODKA and Tequila engine directories if missing, and refuses to proceed if required base files are missing or a game/engine process is running.
 
 The overlay preserves the existing game image, saves, user data and Native engine. It replaces the launcher, runner, VODKA and Tequila binaries and their settings schemas. It does not download components or launch the game. Do not extract this overlay over an unrelated or clean game directory.
 
