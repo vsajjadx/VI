@@ -1,0 +1,82 @@
+{
+    "schemaVersion":  2,
+    "launcherVersion":  "1.2.7.14",
+    "releaseDate":  "2026-12-26",
+    "gameImage":  {
+                      "sha256":  "a874ba1441252ae17a8e799b38debc129a8c45f31d539793e8fa59a2edc949a6",
+                      "verifiedLayoutSha256":  "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
+                      "vodkaBuildId":  "vi-a874-20261224",
+                      "titleFunctionsBound":  72,
+                      "titleFunctionsMissing":  0,
+                      "gameExecutableModified":  false
+                  },
+    "engines":  {
+                    "vodka":  {
+                                  "version":  "0.9.2",
+                                  "settingsUiOptionCount":  268,
+                                  "binarySha256":  "5A60BC45DAD41EBCB8B8B57C8B96D094DF6D02148CDA5D420B9F90A16DE444E0"
+                              },
+                    "tequila":  {
+                                    "version":  "0.5.2",
+                                    "settingsUiOptionCount":  135,
+                                    "binarySha256":  "B3D9BDE5DC5F9E1FA4840476AD18D137698F8645346ABE2451ADD0BCF7336A73"
+                                }
+                },
+    "launcher":  {
+                     "settingsExeSha256":  "154B21C5F76E9596C11A38372291CEA06246B5B717D865E5FFEBDBB7296DF74D",
+                     "playStubSha256":  "F1D2D0DC3A560F2B417DC646FE85B5E5A1CE36DA64D8D0D8E2056504D0207414",
+                     "runnerSha256":  "D948040F4A8D0549E0814CDEFC3427819D566F8A7F6D324D82B5687F535905D3"
+                 },
+    "controllerShortcuts":  {
+                                "menu":  "L2 + Share/Create",
+                                "fpsOverlay":  "L1 + Share/Create",
+                                "firstPerson":  "R1 + Share/Create",
+                                "frameGeneration":  "F2 keyboard; optional pad chord defaults Off"
+                            },
+    "validation":  {
+                       "tequilaHle":  "250 passed; 0 failed; 5 ignored (gameinput suite)",
+                       "vodkaHle":  "387 passed; 2 unrelated remap precision failures; 3 ignored (gameinput suite); F10/F1 targeted tests pass",
+                       "vodkaRemapTargeted":  "1 passed; 0 failed",
+                       "launcherBuild":  "passed; VI-Settings, GTA-VI and VI-Runner rebuilt with shared VI icon",
+                       "schemaCounts":  "passed; both settings-schema JSON files validated and FPS labels corrected to F10",
+                       "uiSmoke":  "passed for Tequila and VODKA",
+                       "installerWhatIf":  "pending",
+                       "installation":  "pending",
+                       "gameplayLaunch":  "pending",
+                       "trainerStateMachine":  "2 passed per engine (Native, VODKA, Tequila); 0 failed",
+                       "trainerRepeatLimiter":  "70 ms debounce, 360 ms initial delay, 115 ms repeat interval, 36 ms button pulse",
+                       "trainerModLoader":  "VODKA/Tequila loader path verified against LARP mods.rs; gameplay launch not run by design",
+                       "trainerNative":  "5 passed; 0 failed",
+                       "trainerTequila":  "2 passed; 0 failed",
+                       "trainerVodka":  "2 passed; 0 failed",
+                       "trainerToggle":  "F3 keyboard and DualSense Share + Circle",
+                       "trainerRuntime":  "Menyoo DX12 4.1.0 SHA-256 verified; LARP mods loader path and environment verified",
+                       "gameplay":  "not yet run",
+                       "trainerTotal":  "9 passed; 0 failed",
+                       "vodkaHotkeys":  "F10 panel default/edge: 2 passed; F1/menu shortcut registry: 2 passed",
+                       "tequilaHotkeys":  "F10 consumes key and leaves F9 to title: 1 passed; F1 menu tests pass in gameinput suite",
+                       "engineIcons":  "VODKA and Tequila PE icon resources pixel-match GTA-VI.exe at 32x32; both --version smoke tests passed"
+                   },
+    "trainer":  {
+                    "supportedEngines":  [
+                                             "vi",
+                                             "vodka",
+                                             "tequila"
+                                         ],
+                    "package":  "Menyoo DX12 4.1.0 (verified local DLL; original binary unchanged)",
+                    "modPath":  "bin/mods/MenyooDX12.dll",
+                    "keyboardToggle":  "F3",
+                    "dualSenseToggle":  "Share + Circle",
+                    "navigationInput":  {
+                                            "debounceMs":  70,
+                                            "initialRepeatDelayMs":  360,
+                                            "repeatIntervalMs":  115,
+                                            "pulseMs":  36
+                                        },
+                    "loading":  "Native: VI mod path; VODKA/Tequila: LARP_MODS_DIR=bin\\mods and LARP_NO_MODS=0 when enabled"
+                },
+    "engineHashes":  {
+                         "vodka":  "5A60BC45DAD41EBCB8B8B57C8B96D094DF6D02148CDA5D420B9F90A16DE444E0",
+                         "tequila":  "B3D9BDE5DC5F9E1FA4840476AD18D137698F8645346ABE2451ADD0BCF7336A73"
+                     }
+}

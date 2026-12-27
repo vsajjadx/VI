@@ -1,0 +1,3073 @@
+{
+  "engine": "vodka",
+  "version": "0.9.2",
+  "keyCount": 261,
+  "metadataCount": 261,
+  "settings": [
+    {
+      "key": "alpha_transmission",
+      "label": "Alpha Transmission",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "anisotropic_filtering",
+      "label": "Anisotropic Filtering",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "color_filter",
+      "label": "Color Filter",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "damage_models_enabled",
+      "label": "Damage Models Enabled",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "deepsurface_quality",
+      "label": "Deepsurface Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "desired_fps",
+      "label": "Desired Fps",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "first_person_key",
+      "label": "First Person Key",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "global_illumination_quality",
+      "label": "Global Illumination Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "graphics_quality_preset",
+      "label": "Graphics Quality Preset",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "lens_flares_screen_res_div_exponent",
+      "label": "Lens Flares Screen Res Div Exponent",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "lighting_quality",
+      "label": "Lighting Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "map_msaa",
+      "label": "Map Msaa",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "max_tex_upgrades_per_frame",
+      "label": "Max Tex Upgrades Per Frame",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "menu_key",
+      "label": "Menu Key",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "menu_scale",
+      "label": "Menu Scale",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "overlay_opacity",
+      "label": "Overlay Opacity",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "panel_key",
+      "label": "Panel Key",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "panel_position",
+      "label": "Panel Position",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "perf_overlay",
+      "label": "Perf Overlay",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "small_cull_threshold",
+      "label": "Small Cull Threshold",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "ssro_sample_count",
+      "label": "Ssro Sample Count",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "subsurface_scatter_quality",
+      "label": "Subsurface Scatter Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "timecycle_quality",
+      "label": "Timecycle Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "vrs_enabled",
+      "label": "Vrs Enabled",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Advanced / untested",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_connection",
+      "label": "Controller Connection",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_cop_scanner",
+      "label": "Controller Cop Scanner",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_edge_left_fn",
+      "label": "Controller Edge Left Fn",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_edge_left_paddle",
+      "label": "Controller Edge Left Paddle",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_edge_right_fn",
+      "label": "Controller Edge Right Fn",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_edge_right_paddle",
+      "label": "Controller Edge Right Paddle",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_haptics_boost",
+      "label": "Controller Haptics Boost",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_light_bar",
+      "label": "Controller Light Bar",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_light_bar_color",
+      "label": "Controller Light Bar Color",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_light_bar_jason",
+      "label": "Controller Light Bar Jason",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_light_bar_lucia",
+      "label": "Controller Light Bar Lucia",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_mute_button",
+      "label": "Controller Mute Button",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_circle",
+      "label": "Controller Remap Boat Circle",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_cross",
+      "label": "Controller Remap Boat Cross",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_down",
+      "label": "Controller Remap Boat Down",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_l1",
+      "label": "Controller Remap Boat L1",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_l2",
+      "label": "Controller Remap Boat L2",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_l3",
+      "label": "Controller Remap Boat L3",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_left",
+      "label": "Controller Remap Boat Left",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_options",
+      "label": "Controller Remap Boat Options",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_r1",
+      "label": "Controller Remap Boat R1",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_r2",
+      "label": "Controller Remap Boat R2",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_r3",
+      "label": "Controller Remap Boat R3",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_right",
+      "label": "Controller Remap Boat Right",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_square",
+      "label": "Controller Remap Boat Square",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_touchpad_click",
+      "label": "Controller Remap Boat Touchpad Click",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_triangle",
+      "label": "Controller Remap Boat Triangle",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_boat_up",
+      "label": "Controller Remap Boat Up",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_circle",
+      "label": "Controller Remap Circle",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_cross",
+      "label": "Controller Remap Cross",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_down",
+      "label": "Controller Remap Down",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_circle",
+      "label": "Controller Remap Drive Circle",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_cross",
+      "label": "Controller Remap Drive Cross",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_down",
+      "label": "Controller Remap Drive Down",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_l1",
+      "label": "Controller Remap Drive L1",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_l2",
+      "label": "Controller Remap Drive L2",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_l3",
+      "label": "Controller Remap Drive L3",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_left",
+      "label": "Controller Remap Drive Left",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_options",
+      "label": "Controller Remap Drive Options",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_r1",
+      "label": "Controller Remap Drive R1",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_r2",
+      "label": "Controller Remap Drive R2",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_r3",
+      "label": "Controller Remap Drive R3",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_right",
+      "label": "Controller Remap Drive Right",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_square",
+      "label": "Controller Remap Drive Square",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_touchpad_click",
+      "label": "Controller Remap Drive Touchpad Click",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_triangle",
+      "label": "Controller Remap Drive Triangle",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drive_up",
+      "label": "Controller Remap Drive Up",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_circle",
+      "label": "Controller Remap Drone Circle",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_cross",
+      "label": "Controller Remap Drone Cross",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_down",
+      "label": "Controller Remap Drone Down",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_l1",
+      "label": "Controller Remap Drone L1",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_l2",
+      "label": "Controller Remap Drone L2",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_l3",
+      "label": "Controller Remap Drone L3",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_left",
+      "label": "Controller Remap Drone Left",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_options",
+      "label": "Controller Remap Drone Options",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_r1",
+      "label": "Controller Remap Drone R1",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_r2",
+      "label": "Controller Remap Drone R2",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_r3",
+      "label": "Controller Remap Drone R3",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_right",
+      "label": "Controller Remap Drone Right",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_square",
+      "label": "Controller Remap Drone Square",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_touchpad_click",
+      "label": "Controller Remap Drone Touchpad Click",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_triangle",
+      "label": "Controller Remap Drone Triangle",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_drone_up",
+      "label": "Controller Remap Drone Up",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_circle",
+      "label": "Controller Remap Fly Circle",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_cross",
+      "label": "Controller Remap Fly Cross",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_down",
+      "label": "Controller Remap Fly Down",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_l1",
+      "label": "Controller Remap Fly L1",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_l2",
+      "label": "Controller Remap Fly L2",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_l3",
+      "label": "Controller Remap Fly L3",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_left",
+      "label": "Controller Remap Fly Left",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_options",
+      "label": "Controller Remap Fly Options",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_r1",
+      "label": "Controller Remap Fly R1",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_r2",
+      "label": "Controller Remap Fly R2",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_r3",
+      "label": "Controller Remap Fly R3",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_right",
+      "label": "Controller Remap Fly Right",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_square",
+      "label": "Controller Remap Fly Square",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_touchpad_click",
+      "label": "Controller Remap Fly Touchpad Click",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_triangle",
+      "label": "Controller Remap Fly Triangle",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_fly_up",
+      "label": "Controller Remap Fly Up",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_l1",
+      "label": "Controller Remap L1",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_l2",
+      "label": "Controller Remap L2",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_l3",
+      "label": "Controller Remap L3",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_left",
+      "label": "Controller Remap Left",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_options",
+      "label": "Controller Remap Options",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_r1",
+      "label": "Controller Remap R1",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_r2",
+      "label": "Controller Remap R2",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_r3",
+      "label": "Controller Remap R3",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_right",
+      "label": "Controller Remap Right",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_square",
+      "label": "Controller Remap Square",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_touchpad_click",
+      "label": "Controller Remap Touchpad Click",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_triangle",
+      "label": "Controller Remap Triangle",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_remap_up",
+      "label": "Controller Remap Up",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_speaker",
+      "label": "Controller Speaker",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_speaker_phone",
+      "label": "Controller Speaker Phone",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_speaker_volume",
+      "label": "Controller Speaker Volume",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_swipe_down",
+      "label": "Controller Swipe Down",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_swipe_down_hold",
+      "label": "Controller Swipe Down Hold",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_swipe_left",
+      "label": "Controller Swipe Left",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_swipe_left_hold",
+      "label": "Controller Swipe Left Hold",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_swipe_right",
+      "label": "Controller Swipe Right",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_swipe_right_hold",
+      "label": "Controller Swipe Right Hold",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_swipe_up",
+      "label": "Controller Swipe Up",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_swipe_up_hold",
+      "label": "Controller Swipe Up Hold",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_touchpad",
+      "label": "Controller Touchpad",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_touchpad_invert",
+      "label": "Controller Touchpad Invert",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_touchpad_sensitivity",
+      "label": "Controller Touchpad Sensitivity",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_trigger_aim",
+      "label": "Controller Trigger Aim",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_trigger_brake",
+      "label": "Controller Trigger Brake",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_trigger_gas",
+      "label": "Controller Trigger Gas",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_trigger_shoot",
+      "label": "Controller Trigger Shoot",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_trigger_stiffness",
+      "label": "Controller Trigger Stiffness",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_trigger_strength",
+      "label": "Controller Trigger Strength",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_vibration_strength",
+      "label": "Controller Vibration Strength",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "controller_wanted_stars",
+      "label": "Controller Wanted Stars",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Controller & input",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "left_stick_curve",
+      "label": "Left stick curve",
+      "about": "Controller only. Quadratic softens small moves and keeps the full push.",
+      "group": "Controller & input",
+      "page": "Picture",
+      "choices": [
+        "linear",
+        "quadratic"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "left_stick_sensitivity",
+      "label": "Left stick sensitivity",
+      "about": "Controller only. Below 100%, a full push reduces movement and steering.",
+      "group": "Controller & input",
+      "page": "Picture",
+      "choices": [
+        "25%",
+        "50%",
+        "60%",
+        "70%",
+        "80%",
+        "90%",
+        "100%",
+        "110%",
+        "120%",
+        "130%",
+        "140%",
+        "150%",
+        "175%",
+        "200%"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "right_stick_curve",
+      "label": "Right stick curve",
+      "about": "Controller only. Quadratic softens small moves and keeps the full push.",
+      "group": "Controller & input",
+      "page": "Picture",
+      "choices": [
+        "linear",
+        "quadratic"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "right_stick_sensitivity",
+      "label": "Right stick sensitivity",
+      "about": "Controller only. Below 100%, a full push turns the camera more slowly.",
+      "group": "Controller & input",
+      "page": "Picture",
+      "choices": [
+        "25%",
+        "50%",
+        "60%",
+        "70%",
+        "80%",
+        "90%",
+        "100%",
+        "110%",
+        "120%",
+        "130%",
+        "140%",
+        "150%",
+        "175%",
+        "200%"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "decoration_resolution_shift",
+      "label": "Decoration Resolution Shift",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Display & HDR",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "fur_display_quality",
+      "label": "Fur Display Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Display & HDR",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "gamma",
+      "label": "Gamma",
+      "about": "The picture's gamma, 2.4 at the title's default of 15 (gamma x 0.0533 + 1.6).",
+      "group": "Display & HDR",
+      "page": "Picture",
+      "choices": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18",
+        "19",
+        "20",
+        "21",
+        "22",
+        "23",
+        "24",
+        "25",
+        "26",
+        "27",
+        "28",
+        "29",
+        "30"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "hdr_black_level",
+      "label": "HDR black level",
+      "about": "How dark the shadows get in HDR. Lower gives deeper blacks. The game's default is 50.",
+      "group": "Display & HDR",
+      "page": "Picture",
+      "choices": [
+        "0",
+        "5",
+        "10",
+        "15",
+        "20",
+        "25",
+        "30",
+        "35",
+        "40",
+        "45",
+        "50",
+        "55",
+        "60",
+        "65",
+        "70",
+        "75",
+        "80",
+        "85",
+        "90",
+        "95",
+        "100"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "hdr_brightness",
+      "label": "HDR brightness",
+      "about": "Overall brightness of the picture in HDR. Highlights stay under the peak brightness. The game's default is 50.",
+      "group": "Display & HDR",
+      "page": "Picture",
+      "choices": [
+        "0",
+        "5",
+        "10",
+        "15",
+        "20",
+        "25",
+        "30",
+        "35",
+        "40",
+        "45",
+        "50",
+        "55",
+        "60",
+        "65",
+        "70",
+        "75",
+        "80",
+        "85",
+        "90",
+        "95",
+        "100"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "hdr_paper_white",
+      "label": "HDR HUD brightness",
+      "about": "Brightness of the HUD, the game's menus and the F9 and F10 overlays in HDR, in nits. The default is 150.",
+      "group": "Display & HDR",
+      "page": "Picture",
+      "choices": [
+        "80",
+        "100",
+        "120",
+        "150",
+        "180",
+        "203",
+        "250",
+        "300",
+        "400",
+        "500"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "hdr_peak_brightness",
+      "label": "HDR peak brightness",
+      "about": "Brightest highlights in HDR, in nits. Set it to your display's peak brightness. The game's default is 1000.",
+      "group": "Display & HDR",
+      "page": "Picture",
+      "choices": [
+        "400",
+        "500",
+        "600",
+        "700",
+        "800",
+        "900",
+        "1000",
+        "1100",
+        "1200",
+        "1300",
+        "1400",
+        "1500",
+        "1600",
+        "1700",
+        "1800",
+        "1900",
+        "2000",
+        "2500",
+        "3000",
+        "4000"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "hdr",
+      "label": "HDR10",
+      "about": "HDR10 output (BT.2020 PQ). Requires Windows HDR turned on for your display; falls back cleanly to SDR otherwise.",
+      "group": "Display & HDR",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "resolution",
+      "label": "Output resolution",
+      "about": "Output resolution passed to the engine at launch.",
+      "group": "Display & HDR",
+      "page": "Picture",
+      "choices": [
+        "1280x720",
+        "1600x900",
+        "1920x1080",
+        "2560x1440",
+        "3840x2160"
+      ],
+      "default": "1920x1080",
+      "source": "launcher"
+    },
+    {
+      "key": "sync_interval",
+      "label": "Sync interval",
+      "about": "Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.",
+      "group": "Display & HDR",
+      "page": "Picture",
+      "choices": [
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "volumetrics_raymarch_resolution_unclamped",
+      "label": "Volumetrics Raymarch Resolution Unclamped",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Display & HDR",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "display_mode",
+      "label": "Window mode",
+      "about": "Borderless: fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed: standard movable window with a frame. Alt+Enter toggles while playing.",
+      "group": "Display & HDR",
+      "page": "Picture",
+      "choices": [
+        "borderless",
+        "windowed"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "aim_vignette",
+      "label": "Aim and speed vignette",
+      "about": "Experimental, game build 1.0.2.1 only. Off: no dark vignette when aiming or moving fast; the exposure then stays as it is too.",
+      "group": "Effects",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "dark_edges",
+      "label": "Dark screen edges",
+      "about": "Experimental, partial: if square blocks show, turn it back on. Off: the top, bottom and sides are not darkened.",
+      "group": "Effects",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "depth_of_field",
+      "label": "Depth of field",
+      "about": "Experimental. Off: no depth-of-field blur, everything stays in focus.",
+      "group": "Effects",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "heat_haze",
+      "label": "Heat haze",
+      "about": "Experimental. Off: skips heat shimmer distortion while keeping sky and atmosphere intact.",
+      "group": "Effects",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "motion_blur",
+      "label": "Motion blur",
+      "about": "The title's motion blur.",
+      "group": "Effects",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "motion_blur_limit",
+      "label": "Motion blur limit",
+      "about": "Longest blur, the limit of the motion blur's length (the title's default is 16).",
+      "group": "Effects",
+      "page": "Picture",
+      "choices": [
+        "4",
+        "8",
+        "12",
+        "16",
+        "24",
+        "32"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "motion_blur_scale",
+      "label": "Motion blur scale",
+      "about": "Strength of the motion blur, a factor on its length (the title's default is 1).",
+      "group": "Effects",
+      "page": "Picture",
+      "choices": [
+        "0.25",
+        "0.5",
+        "0.75",
+        "1",
+        "1.5",
+        "2"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "particle_quality",
+      "label": "Particle Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Effects",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "vignette",
+      "label": "Vignette",
+      "about": "Experimental. Off: the corners of the picture are not darkened (the final pass runs a little slower).",
+      "group": "Effects",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "volumetrics_lighting_quality",
+      "label": "Volumetrics Lighting Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Effects",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "volumetrics_quality",
+      "label": "Volumetrics Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Effects",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "water_lighting_quality",
+      "label": "Water Lighting Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Effects",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "water_quality",
+      "label": "Water Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Effects",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "water_simulation_quality",
+      "label": "Water Simulation Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Effects",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "water_surface_wave_sim_quality",
+      "label": "Water Surface Wave Sim Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Effects",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "first_person_fov",
+      "label": "First-person FOV",
+      "about": "Base horizontal field of view at 16:9. Zoom still works.",
+      "group": "General",
+      "page": "Picture",
+      "choices": [
+        "70",
+        "71",
+        "72",
+        "73",
+        "74",
+        "75",
+        "76",
+        "77",
+        "78",
+        "79",
+        "80",
+        "81",
+        "82",
+        "83",
+        "84",
+        "85",
+        "86",
+        "87",
+        "88",
+        "89",
+        "90",
+        "91",
+        "92",
+        "93",
+        "94",
+        "95",
+        "96",
+        "97",
+        "98",
+        "99",
+        "100",
+        "101",
+        "102",
+        "103",
+        "104",
+        "105",
+        "106",
+        "107",
+        "108",
+        "109",
+        "110",
+        "111",
+        "112",
+        "113",
+        "114",
+        "115",
+        "116",
+        "117",
+        "118",
+        "119",
+        "120"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "first_person",
+      "label": "First-person view",
+      "about": "Switches to the character's view on foot and while driving. F7 also toggles it. Game build 1.0.2.1 only.",
+      "group": "General",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "perf_alerts",
+      "label": "Perf Alerts",
+      "about": "Auto warns only when VRAM, memory or shader compiling hurts FPS (F11 hides it). Always shows what limits FPS at the top. Off: none.",
+      "group": "General",
+      "page": "Picture",
+      "choices": [
+        "auto",
+        "always",
+        "off"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "panel_scale",
+      "label": "Performance overlay size",
+      "about": "Resize the F9 performance overlay and its text. Large sizes shrink to fit the screen.",
+      "group": "General",
+      "page": "Picture",
+      "choices": [
+        "75%",
+        "100%",
+        "125%",
+        "150%",
+        "200%"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "rain_fix",
+      "label": "Rain Fix override (F10)",
+      "about": "Default follows the launcher. On or Off overrides it immediately. Missions and cutscenes keep their own rain.",
+      "group": "General",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "scaling_mode",
+      "label": "Render scale (title's)",
+      "about": "The title's own render size as a part of the output size; while DLSS or FSR upscales its size is used instead.",
+      "group": "General",
+      "page": "Picture",
+      "choices": [
+        "1/1",
+        "1/2",
+        "2/3",
+        "3/4",
+        "4/5",
+        "5/6",
+        "7/8",
+        "9/10",
+        "11/12",
+        "14/15",
+        "29/30"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "async_compute_enabled",
+      "label": "Async Compute Enabled",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Performance & memory",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "vi_card_budget_mb",
+      "label": "Card budget (MB)",
+      "about": "Launcher option passed as --card-budget. Engine-specific value.",
+      "group": "Performance & memory",
+      "page": "Launcher",
+      "choices": [
+        "default",
+        "512",
+        "768",
+        "1024",
+        "1536",
+        "2048",
+        "3072",
+        "4096"
+      ],
+      "default": "default",
+      "source": "launcher"
+    },
+    {
+      "key": "frame_rate",
+      "label": "Frame-rate cap",
+      "about": "1000 disables the frame-rate cap. The engine receives this through LARP_FRAME_RATE.",
+      "group": "Performance & memory",
+      "page": "Picture",
+      "choices": [
+        "1000",
+        "360",
+        "240",
+        "180",
+        "165",
+        "144",
+        "120",
+        "90",
+        "75",
+        "60",
+        "40",
+        "30",
+        "20"
+      ],
+      "default": "1000",
+      "source": "launcher"
+    },
+    {
+      "key": "vi_prepare_jobs",
+      "label": "Pipeline preparation workers",
+      "about": "Worker count passed to prepare-shaders --jobs. Engine default is automatic.",
+      "group": "Performance & memory",
+      "page": "Launcher",
+      "choices": [
+        "default",
+        "1",
+        "2",
+        "3",
+        "4",
+        "6",
+        "8",
+        "12",
+        "16",
+        "24",
+        "32"
+      ],
+      "default": "default",
+      "source": "launcher"
+    },
+    {
+      "key": "vi_stream_budget_mb",
+      "label": "Stream budget (MB)",
+      "about": "Launcher option passed as --stream-budget. Engine-specific value.",
+      "group": "Performance & memory",
+      "page": "Launcher",
+      "choices": [
+        "default",
+        "1024",
+        "1536",
+        "2048",
+        "2500",
+        "3072",
+        "4096",
+        "5120",
+        "6144",
+        "8192"
+      ],
+      "default": "default",
+      "source": "launcher"
+    },
+    {
+      "key": "transfer_queues_enabled",
+      "label": "Transfer Queues Enabled",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Performance & memory",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "bvh_quality",
+      "label": "Bvh Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "directional_screen_space_shadow_quality",
+      "label": "Directional Screen Space Shadow Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "directional_shadow_quality",
+      "label": "Directional Shadow Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "full_reflections",
+      "label": "Full Reflections",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "local_shadow_quality",
+      "label": "Local Shadow Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "mirror_quality",
+      "label": "Mirror Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "raw_reflections",
+      "label": "Raw Reflections",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "reflection_quality",
+      "label": "Reflection Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "rt_directional_shadows",
+      "label": "Rt Directional Shadows",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "rt_dynamic_shadows",
+      "label": "Rt Dynamic Shadows",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "rt_local_shadows",
+      "label": "Rt Local Shadows",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "rt_lod_light_shadows",
+      "label": "Rt Lod Light Shadows",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "shadow_alpha_shadow_quality",
+      "label": "Shadow Alpha Shadow Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "shadow_alpha_tinted_shadows",
+      "label": "Shadow Alpha Tinted Shadows",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "shadow_grass_shadows",
+      "label": "Shadow Grass Shadows",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "shadow_long_shadows",
+      "label": "Shadow Long Shadows",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "shadow_particle_shadows",
+      "label": "Shadow Particle Shadows",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "shadow_soft_shadows",
+      "label": "Shadow Soft Shadows",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "water_reflection_res_x",
+      "label": "Water Reflection Res X",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "water_reflection_res_y",
+      "label": "Water Reflection Res Y",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "water_reflection_ssr",
+      "label": "Water Reflection Ssr",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "world_height_shadow_quality",
+      "label": "World Height Shadow Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Shadows & ray tracing",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "decal_quality",
+      "label": "Decal Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "grass_lod",
+      "label": "Grass Lod",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "hair_gpu_memory_budget",
+      "label": "Hair Gpu Memory Budget",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "hair_simulation_quality",
+      "label": "Hair Simulation Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "imposter_quality",
+      "label": "Imposter Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "lod_scale",
+      "label": "Lod Scale",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "manual_mip_bias",
+      "label": "Manual Mip Bias",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "ped_max_texture_quality",
+      "label": "Ped Max Texture Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "ped_prop_max_texture_quality",
+      "label": "Ped Prop Max Texture Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "pom_quality",
+      "label": "Pom Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tessellation",
+      "label": "Tessellation",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_buildings",
+      "label": "Tex Lod Scale Buildings",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_global",
+      "label": "Tex Lod Scale Global",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_hd",
+      "label": "Tex Lod Scale Hd",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_lod",
+      "label": "Tex Lod Scale Lod",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_mat_high",
+      "label": "Tex Lod Scale Mat High",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_mat_low",
+      "label": "Tex Lod Scale Mat Low",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_mat_med",
+      "label": "Tex Lod Scale Mat Med",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_objects",
+      "label": "Tex Lod Scale Objects",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_orphan_hd",
+      "label": "Tex Lod Scale Orphan Hd",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_slod1",
+      "label": "Tex Lod Scale Slod1",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_slod2",
+      "label": "Tex Lod Scale Slod2",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_slod3",
+      "label": "Tex Lod Scale Slod3",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tex_lod_scale_slod4",
+      "label": "Tex Lod Scale Slod4",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "texture_detail",
+      "label": "Texture detail",
+      "about": "Streamed textures one or two levels coarser than the title asks for, at every distance: each level down takes about three quarters off the nearest textures' memory on the card. For a card whose memory fills (the VRAM row of the panel, F9).",
+      "group": "Textures & geometry",
+      "page": "Picture",
+      "choices": [
+        "full",
+        "1 level down",
+        "2 levels down"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "texture_quality",
+      "label": "Texture Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "texture_streaming_quality",
+      "label": "Texture Streaming Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tree_quality",
+      "label": "Tree Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "tree_tessellation_enabled",
+      "label": "Tree Tessellation Enabled",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "vehicle_hd_count",
+      "label": "Vehicle Hd Count",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "vehicle_lod_bias",
+      "label": "Vehicle Lod Bias",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "vehicle_max_texture_quality",
+      "label": "Vehicle Max Texture Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "water_tessellation_quality",
+      "label": "Water Tessellation Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "weapon_max_texture_quality",
+      "label": "Weapon Max Texture Quality",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Textures & geometry",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "frame_generation",
+      "label": "Frame generation",
+      "about": "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR is 2x; XeSS is 2x on NVIDIA/AMD and up to 4x on Intel Arc). Needs DLSS, FSR or XeSS upscaling.",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "2x",
+        "3x",
+        "4x"
+      ],
+      "default": "off",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "frame_generator",
+      "label": "Frame generator",
+      "about": "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe; takes effect on restart).",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "dlss",
+        "fsr",
+        "xess"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "frame_pacing",
+      "label": "Frame Pacing",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Upscaling & frame generation",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "frame_warp_reach",
+      "label": "Frame Warp reach",
+      "about": "Degrees Frame Warp may turn a frame (less in 3rd person, vehicles, low FPS). Above 1.9 leaves NGX's cleanest kernel: more edge smear.",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "1.0",
+        "1.5",
+        "1.9",
+        "2.5",
+        "3.0",
+        "4.0"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "neural_rendering",
+      "label": "Neural Rendering (DLSS 5)",
+      "about": "Off by default. Native Windows + upscaler. Get Runtimes in System. RTX 50 uses NVIDIA-signed NGX. RTX 20/30/40 uses hash-pinned openNR.",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "neural_rendering_auto_mask",
+      "label": "Neural Rendering Auto Mask",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Upscaling & frame generation",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "neural_rendering_detail",
+      "label": "Neural Rendering Detail",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Upscaling & frame generation",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "neural_rendering_local_tone",
+      "label": "Neural Rendering Local Tone",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Upscaling & frame generation",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "neural_rendering_passes",
+      "label": "Neural Rendering Passes",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Upscaling & frame generation",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "neural_rendering_preset",
+      "label": "Neural Rendering Preset",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Upscaling & frame generation",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "neural_rendering_scale",
+      "label": "Neural Rendering resolution",
+      "about": "Sets the model resolution. Lower settings reduce GPU work and fine detail. The display resolution stays the same.",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "100%",
+        "75%",
+        "50%",
+        "25%"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "neural_rendering_skin_detail",
+      "label": "Neural Rendering Skin Detail",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Upscaling & frame generation",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "neural_rendering_strength",
+      "label": "Neural Rendering Strength",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Upscaling & frame generation",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "neural_rendering_style",
+      "label": "Neural Rendering Style",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Upscaling & frame generation",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "reflex",
+      "label": "NVIDIA Reflex",
+      "about": "The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. Boost also holds the card at its highest clock. NVIDIA cards.",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on",
+        "boost"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "ray_reconstruction",
+      "label": "Ray Reconstruction",
+      "about": "Use DLSS to denoise ray-traced reflections and shadows. Requires nvngx_dlssd.dll. The title's spatial filters are configured at startup.",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "frame_warp",
+      "label": "Reflex 2 Frame Warp",
+      "about": "Experimental. Warps the 3D view to your aim. RTX, nvngx_latewarp.dll and an upscaler. Alone or with DLSS FG, not FSR/XeSS FG. Off by default.",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "sharpen_intensity",
+      "label": "Sharpen Intensity",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Upscaling & frame generation",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "upscaler_sharpener",
+      "label": "Sharpening filter",
+      "about": "RCAS (default) or NIS with DLSS and FSR. CAS requires DLSS. Switches live.",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "rcas",
+        "cas",
+        "nis"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "taa",
+      "label": "Temporal anti-aliasing",
+      "about": "The title's temporal anti-aliasing: 0 turns it off, above 0 on (1 is the title's default).",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "0",
+        "1",
+        "2"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "texture_sharpness",
+      "label": "Texture Sharpness",
+      "about": "Advanced engine setting. Values are passed through to this engine without renaming.",
+      "group": "Upscaling & frame generation",
+      "page": "Untested",
+      "choices": [],
+      "default": "default",
+      "source": "key-inventory"
+    },
+    {
+      "key": "upscaler",
+      "label": "Upscaler",
+      "about": "Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS, FSR or XeSS to change the render scale.",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "dlss",
+        "fsr",
+        "xess"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "upscaler_mode",
+      "label": "Upscaler mode",
+      "about": "Series S defaults to Quality (1280x720 at 1920x1080), Series X to Performance. Native DLAA on Series S is experimental up to 2560x1440.",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "native",
+        "ultra quality",
+        "quality",
+        "balanced",
+        "performance",
+        "ultra performance"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "upscaler_sharpening",
+      "label": "Upscaler sharpening",
+      "about": "Sharpening strength for the upscaled picture (off to 1.0): RCAS or NIS with DLSS and FSR, CAS with DLSS only.",
+      "group": "Upscaling & frame generation",
+      "page": "Picture",
+      "choices": [
+        "off",
+        "0.1",
+        "0.2",
+        "0.3",
+        "0.4",
+        "0.5",
+        "0.6",
+        "0.7",
+        "0.8",
+        "0.9",
+        "1"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "crowd_density",
+      "label": "Crowd density",
+      "about": "Scales ambient pedestrian and scenario spawn density live (0% to 150%) to cut CPU AI and draw load (1.0.2.1).",
+      "group": "World & population",
+      "page": "Picture",
+      "choices": [
+        "0%",
+        "10%",
+        "25%",
+        "40%",
+        "50%",
+        "65%",
+        "75%",
+        "85%",
+        "100%",
+        "125%",
+        "150%"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "draw_scale",
+      "label": "Draw distance scale",
+      "about": "Scales object and grass detail distances and raises small-object culling below 100% to cut CPU draw calls live.",
+      "group": "World & population",
+      "page": "Picture",
+      "choices": [
+        "20%",
+        "30%",
+        "40%",
+        "50%",
+        "60%",
+        "70%",
+        "80%",
+        "90%",
+        "100%",
+        "125%",
+        "150%"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    },
+    {
+      "key": "traffic_density",
+      "label": "Traffic density",
+      "about": "Scales road and parked vehicle spawn density live (0% to 150%) to cut CPU simulation and draw load (1.0.2.1).",
+      "group": "World & population",
+      "page": "Picture",
+      "choices": [
+        "0%",
+        "10%",
+        "25%",
+        "40%",
+        "50%",
+        "65%",
+        "75%",
+        "85%",
+        "100%",
+        "125%",
+        "150%"
+      ],
+      "default": "default",
+      "source": "SETTINGS"
+    }
+  ]
+}

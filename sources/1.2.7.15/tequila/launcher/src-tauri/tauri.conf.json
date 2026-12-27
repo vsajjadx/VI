@@ -1,0 +1,38 @@
+{
+    "$schema":  "https://schema.tauri.app/config/2",
+    "productName":  "vi_t",
+    "version":  "0.5.2",
+    "identifier":  "app.tequila.launcher",
+    "build":  {
+                  "beforeDevCommand":  "pnpm dev",
+                  "devUrl":  "http://127.0.0.1:1420",
+                  "beforeBuildCommand":  "pnpm build",
+                  "frontendDist":  "../dist"
+              },
+    "app":  {
+                "windows":  [
+                                {
+                                    "label":  "main",
+                                    "create":  false,
+                                    "title":  "vi_t",
+                                    "decorations":  false,
+                                    "center":  true,
+                                    "width":  1280,
+                                    "height":  720,
+                                    "minWidth":  1024,
+                                    "minHeight":  576,
+                                    "backgroundColor":  "#080c1d"
+                                }
+                            ],
+                "security":  {
+                                 "csp":  "default-src \u0027self\u0027; style-src \u0027self\u0027 \u0027unsafe-inline\u0027; connect-src ipc: http://ipc.localhost"
+                             }
+            },
+    "bundle":  {
+                   "active":  false,
+                   "icon":  [
+                                "icons/icon.ico"
+                            ],
+                   "publisher":  "vi_t"
+               }
+}
