@@ -42,3 +42,18 @@ jobs:
           path: sources/1.2.7.15/${{ matrix.engine }}/target/release/${{ matrix.engine }}.exe
       - name: Test
         run: cargo test --release --locked --no-fail-fast -p larp-overlay -p larp-gpu -p larp-hle -p larp-game
+
+  launcher:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build launcher
+        shell: powershell
+        run: .\sources\1.2.7.15\launcher\launcher\Build-VI-Launchers.ps1 -Output "$env:GITHUB_WORKSPACE\launcher-out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher
+          path: launcher-out

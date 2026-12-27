@@ -492,7 +492,7 @@ internal sealed class ViSettings
 
     public ViSettings()
     {
-        Engine = "vi";
+        Engine = "vodka";
         EngineSettings = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
         EngineRuntime = ViRuntime.AutoRuntime;
         Profile = "series-x";
@@ -543,10 +543,8 @@ internal static partial class ViRuntime {
         public string engine_family { get; set; }
         public int shader_replacement_assets { get; set; }
     }
-    internal static bool NativeV2
-    {
-        get { return NativePackage.Value != null && NativePackage.Value.engine_family == "vi-native-v2"; }
-    }
+    // The launcher always shows the last Current VI build's pages.
+    internal static bool NativeV2 { get { return true; } }
     internal static string ProfileOverride;
     internal static bool KeepIntro;
     private static readonly string Data=Path.Combine(Root,"data");
@@ -561,36 +559,16 @@ internal static partial class ViRuntime {
 
     internal static string GetEngineExecutable(ViSettings s)
     {
-        string engine = String.IsNullOrEmpty(s.Engine) ? "vi" : s.Engine.ToLowerInvariant();
-        switch (engine)
-        {
-            case "vodka":
-                {
-                    var p = Path.Combine(Root, "bin", "engines", "vodka", "vodka.exe");
-                    if (File.Exists(p)) return p;
-                    throw new IOException("VODKA engine not found at " + p);
-                }
-            case "tequila":
-                {
-                    var p = Path.Combine(Root, "bin", "engines", "tequila", "tequila.exe");
-                    if (File.Exists(p)) return p;
-                    throw new IOException("Tequila engine not found at " + p);
-                }
-            case "vi":
-            default:
-                return EnginePath;
-        }
+        string engine = NormalizeEngine(s.Engine);
+        var path = Path.Combine(Root, "bin", "engines", engine, engine + ".exe");
+        if (File.Exists(path)) return path;
+        throw new IOException(EngineDisplayName(s) + " engine not found at " + path);
     }
 
+    // Only VODKA and Tequila exist; settings saved for a removed engine move to VODKA.
     internal static string NormalizeEngine(string value)
     {
-        switch ((value ?? "vi").Trim().ToLowerInvariant())
-        {
-            case "vodka": return "vodka";
-            case "tequila": return "tequila";
-            case "gtx": return "gtx";
-            default: return "vi";
-        }
+        return (value ?? "").Trim().ToLowerInvariant() == "tequila" ? "tequila" : "vodka";
     }
     internal static bool IsLarpEngine(ViSettings s)
     {
@@ -599,21 +577,11 @@ internal static partial class ViRuntime {
     }
     internal static string EngineSelectionValue(ViSettings s)
     {
-        if (s == null) return "vi-auto";
-        string engine = NormalizeEngine(s.Engine);
-        if (engine == "vodka" || engine == "tequila" || engine == "gtx") return engine;
-        string runtime = NormalizeEngineRuntime(s.EngineRuntime);
-        return runtime == LegacyRuntime ? "gtx" : runtime == CurrentRuntime ? "vi" : "vi-auto";
+        return NormalizeEngine(s == null ? null : s.Engine);
     }
     internal static string EngineDisplayName(ViSettings s)
     {
-        switch (NormalizeEngine(s == null ? "vi" : s.Engine))
-        {
-            case "vodka": return "VODKA";
-            case "tequila": return "Tequila";
-            case "gtx": return "GTX";
-            default: return UsesLegacyRuntime(s) ? "GTX" : "VI Native";
-        }
+        return NormalizeEngine(s == null ? null : s.Engine) == "tequila" ? "Tequila" : "VODKA";
     }
     internal static EngineSettingsSchema LoadEngineSettingsSchema(string engine)
     {
@@ -650,6 +618,33 @@ internal static partial class ViRuntime {
             if (s.AdvancedOptions.TryGetValue("VI_STREAM_BUDGET_MB",out oldValuesValue)) result["vi_stream_budget_mb"] = oldValuesValue;
         if (s != null && s.AdvancedOptions != null && (s.EngineSettings == null || !s.EngineSettings.TryGetValue(engine,out oldValues) || oldValues == null || !oldValues.ContainsKey("vi_card_budget_mb")))
             if (s.AdvancedOptions.TryGetValue("VI_CARD_BUDGET_MB",out oldValuesValue)) result["vi_card_budget_mb"] = oldValuesValue;
+        return result;
+    }
+    // The launcher's own pages apply to both engines. A value picked on the
+    // engine's settings tab (other than its catalog default) takes priority.
+    internal static Dictionary<string, string> EffectiveEngineOptions(ViSettings s)
+    {
+        string engine = NormalizeEngine(s.Engine);
+        var result = EngineSettingsFor(s, engine);
+        var main = new Dictionary<string, string>(NativeAdvancedIni(s));
+        foreach (var pair in NativeIniValues(s, GpuName)) main[pair.Key] = pair.Value;
+        main = NativeV2IniValues(s, main);
+        Dictionary<string, string> stored = null;
+        if (s.EngineSettings != null) s.EngineSettings.TryGetValue(engine, out stored);
+        EngineSettingsSchema schema;
+        try { schema = LoadEngineSettingsSchema(engine); }
+        catch (IOException) { return result; }
+        foreach (var option in schema.settings)
+        {
+            string value, own;
+            if (!main.TryGetValue(option.key, out value) || value == "default") continue;
+            if (stored != null && stored.TryGetValue(option.key, out own) && own != "default" &&
+                own != (option.@default ?? "default")) continue;
+            bool lemon = option.key == "frame_generator" && value == "lemon";
+            if (!lemon && option.choices != null && option.choices.Length > 0 &&
+                !option.choices.Contains(value, StringComparer.OrdinalIgnoreCase)) continue;
+            result[option.key] = value;
+        }
         return result;
     }
     private static void NormalizeEngineSettings(ViSettings s)
@@ -700,24 +695,6 @@ internal static partial class ViRuntime {
         return new HardwareCaps{Known=true,Vendor=vendor,VramMiB=vram,Name=line.Substring(split+1).Trim(),Dxr=flag("dxr"),Vrs=flag("vrs"),Wave32=flag("wave32"),Upload=flag("upload"),DepthBias=flag("depthbias"),Hdr=hdr};
     }
     private static HardwareCaps DetectHardware(){
-        // This command creates only a temporary host device and queries its
-        // features. Never launches a title or touches saves/caches.
-        if(File.Exists(EnginePath)&&!OfficialNativeMode){
-            try{
-                var info=new ProcessStartInfo(EnginePath,"hardware-info"){WorkingDirectory=Path.GetDirectoryName(EnginePath),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
-                foreach(string k in info.EnvironmentVariables.Keys.Cast<string>().Where(ViCompatibility.IsEngineEnvironmentVariable).ToArray())info.EnvironmentVariables.Remove(k);
-                using(var p=new Process{StartInfo=info}){
-                    var found=new List<string>();
-                    p.OutputDataReceived+=(o,e)=>{if(e.Data!=null&&e.Data.StartsWith("VI_HW ",StringComparison.Ordinal))lock(found)found.Add(e.Data);};
-                    p.ErrorDataReceived+=(o,e)=>{};
-                    p.Start();p.BeginOutputReadLine();p.BeginErrorReadLine();
-                    if(p.WaitForExit(6000)){
-                        p.WaitForExit();
-                        if(p.ExitCode==0)lock(found){foreach(string line in found){var c=ParseHardwareInfo(line);if(c!=null)return c;}}
-                    }else{try{p.Kill();p.WaitForExit(1000);}catch{}}
-                }
-            }catch{}
-        }
         // WMI can identify a single PCI adapter. Direct3D reports the features.
         var unknown=new HardwareCaps();
         try
@@ -796,7 +773,7 @@ internal static partial class ViRuntime {
     internal static bool OlderRtx{get{return Hardware.Known&&Hardware.OldRtx;}}
     internal static bool NativeDlssFg{get{return CanUseDlssFgLibraries&&(!Hardware.Known||Hardware.CanTryDlssFg);}}
     internal static bool MultiFrameGpu{get{return Hardware.Known&&Hardware.Blackwell;}}
-    private static readonly int[] LemonMultipliers={0,2,3,4,6};
+    private static readonly int[] LemonMultipliers={0,2};
     internal static int MaxFgFor(HardwareCaps h,string backend,bool fsr,bool dlss,bool experimental=false){
         if(backend=="mvfg"||backend=="ditto")backend="fsr";
         if(backend=="auto"){
@@ -1198,7 +1175,7 @@ internal static partial class ViRuntime {
     }
     private static void SyncLarpEngineSettings(ViSettings s){
         string engine=NormalizeEngine(s.Engine);
-        var options=EngineSettingsFor(s,engine);
+        var options=EffectiveEngineOptions(s);
         var values=options.Where(pair=>pair.Value!="default"&&pair.Key!="resolution"&&pair.Key!="frame_rate"&&pair.Key!="vi_stream_budget_mb"&&pair.Key!="vi_card_budget_mb"&&pair.Key!="vi_prepare_jobs"&&pair.Key!="vi_menu_pad_chord"&&pair.Key!="vi_fps_pad_chord"&&pair.Key!="vi_fg_pad_chord"&&pair.Key!="vi_first_person_pad_chord").ToDictionary(pair=>pair.Key,pair=>pair.Value,StringComparer.OrdinalIgnoreCase);
         string title=Path.Combine(Data,"7952987A");
         Directory.CreateDirectory(Path.Combine(title,"storage"));
@@ -1364,7 +1341,7 @@ internal static partial class ViRuntime {
         var env=info.EnvironmentVariables;
         if(IsLarpEngine(s)){
             foreach(string key in env.Keys.Cast<string>().Where(k=>k.StartsWith("VI_",StringComparison.OrdinalIgnoreCase)||k.StartsWith("LARP_",StringComparison.OrdinalIgnoreCase)).ToArray())env.Remove(key);
-            var options=EngineSettingsFor(s,s.Engine);
+            var options=EffectiveEngineOptions(s);
             string bindings=Path.Combine(Data,"bindings-"+NormalizeEngine(s.Engine)+".ini");
             env["LARP_GAME_DIR"]=Path.GetDirectoryName(game);
             env["LARP_CACHE_DIR"]=cache;
@@ -1604,7 +1581,7 @@ internal static partial class ViRuntime {
     }
     // Local upstream comparison: the official executable has no VI-specific
     // startup gate or acknowledgements. Never manufacture a preparation receipt.
-    internal static bool NativeMode{get{return ViCompatibility.HasNativeMetadata(Root);}}
+    internal static bool NativeMode{get{return true;}}
     internal static bool OfficialNativeMode{get{return NativeMode||ViCompatibility.HasOfficialMetadata(Root);}}
     internal static string NativeEngineName{get{return "VI";}}
     private static string NativeCache(ViSettings s){
@@ -2318,65 +2295,21 @@ internal static partial class ViRuntime {
         }
     }
     private static void LaunchPrepared(ViSettings s,Action<string> progress,bool only){
-        if(IsLarpEngine(s)){LaunchLarpPrepared(s,progress,only);return;}
-        if(UsesLegacyRuntime(s)){LaunchLegacyPrepared(s,progress,only);return;}
-        if(NativeMode){LaunchNativePrepared(s,progress,only);return;}
-        if(OfficialNativeMode){LaunchOfficialNative(s,progress,only);return;}
-        CheckPackage(progress);Sync(s);Directory.CreateDirectory(Cache(s));
-        RememberPreviousCaches(s);
-        ViCacheReuse.ImportPrevious(Cache(s),s.PreviousCacheDirectories,progress);
-        s.PreviousCacheDirectories=new string[0];
-        WriteAtomic(Config,new JavaScriptSerializer().Serialize(s));
-        if(!only&&s.BoosterEnabled)ViGameBooster.Run(s.BoosterBrowsers,s.BoosterMedia,s.BoosterLaunchers,LogsDirectory,progress);
-        var args=PlayArgs(s).ToArray();var start=StartInfo(s,args,false);
-        string log=Log(only?"precompile":"play");
-        string ack=only?null:log+"."+Guid.NewGuid().ToString("N")+".ack";
-        string isolated=null;
-        start.EnvironmentVariables["VI_PRESTART"]="1";
-        if(only){
-            isolated=Path.Combine(Data,"vi-preparation-"+Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(Path.Combine(isolated,"7952987A"));
-            File.Copy(LiveIni,Path.Combine(isolated,"7952987A","settings.ini"),true);
-            start.EnvironmentVariables["VI_DATA_DIR"]=isolated;
-            start.EnvironmentVariables["VI_PREPARE_ONLY"]="1";
-            start.EnvironmentVariables["VI_DISCOVERY_ONLY"]="1";
-            start.EnvironmentVariables["VI_CONTROLS_INI"]=Path.Combine(isolated,"vi-controls.ini");
-            start.EnvironmentVariables["VI_LIVE_FILE"]=Path.Combine(isolated,"vi-live-settings.txt");
-            File.Copy(Controls,Path.Combine(isolated,"vi-controls.ini"),true);
-            File.Copy(PanelFile,Path.Combine(isolated,"vi-live-settings.txt"),true);
-        }else start.EnvironmentVariables["VI_START_ACK"]=ack;
-        ViCompatibility.PrepareLegacyEnvironment(start,Root);
-        start.FileName=Path.Combine(Root,"bin","VI-Runner.exe");
-        start.Arguments=String.Join(" ",new[]{EnginePath,log}.Concat(args).Select(Quote));
-        if(progress!=null)progress("Preparing all recorded and observed startup pipelines locally. The game window remains closed.");
-        try{
-            using(var p=Process.Start(start)){
-                if(p==null)throw new IOException("Runner did not start.");
-                WaitForPreparation(p,log,progress,only,ack,EnginePath);
-            }
-        }finally{
-            if(ack!=null&&File.Exists(ack))File.Delete(ack);
-            if(isolated!=null&&Directory.Exists(isolated)&&!AnyEngine())Directory.Delete(isolated,true);
-        }
+        LaunchLarpPrepared(s,progress,only);
     }
+
     private static void LaunchSelected(ViSettings settings, Action<string> progress, bool only)
     {
         WithEngine(() =>
         {
-            if (IsLarpEngine(settings) && progress != null) progress("Selected " + EngineDisplayName(settings) + ".");
-            else if (NormalizeEngineRuntime(settings.EngineRuntime) == AutoRuntime && progress != null)
-                progress("Auto selected " + EngineRuntimeName(EffectiveEngineRuntime(settings)) + ".");
+            if (progress != null) progress("Selected " + EngineDisplayName(settings) + ".");
             LaunchPrepared(settings, progress, only);
         });
     }
 
     public static void Play(ViSettings s,Action<string> progress){LaunchSelected(s,progress,false);}
     public static void PlayDiagnostics(ViSettings s,Action<string> progress){Play(s,progress);}
-    public static bool IsPrepared(ViSettings s){
-        if(IsLarpEngine(s))return IsLarpPrepared(s);
-        string dir=Path.Combine(UsesLegacyRuntime(s)?LegacyCache():NativeMode?NativeCache(s):Cache(s),"pipelines");
-        return File.Exists(Path.Combine(dir,"created-pipelines.bin"))&&File.Exists(Path.Combine(dir,"created-shaders.bin"));
-    }
+    public static bool IsPrepared(ViSettings s){return IsLarpPrepared(s);}
     public static void Prepare(ViSettings s,Action<string> progress,bool refresh){LaunchSelected(s,progress,true);}
     public static void CompileShaders(ViSettings s,Action<string> progress){LaunchSelected(s,progress,true);}
     public static string SavesFolder(ViSettings s)

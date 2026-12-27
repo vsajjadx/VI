@@ -55,9 +55,7 @@ internal sealed partial class ViLauncher : Form
     private string cacheDirectory;
     private readonly Dictionary<string, ComboBox> advancedChoices = new Dictionary<string, ComboBox>(StringComparer.Ordinal);
     private Dictionary<string, string> startupOptions;
-    private readonly ComboBox runtime = Choice(new Option("VI Native (Auto)", "vi-auto"),
-        new Option("VI Native", "vi"), new Option("VODKA", "vodka"),
-        new Option("Tequila", "tequila"), new Option("GTX compatibility", "gtx"));
+    private readonly ComboBox runtime = Choice(new Option("VODKA", "vodka"), new Option("Tequila", "tequila"));
     private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X (experimental)", "series-x"));
     private readonly ComboBox resolution = Choice();
     private static readonly Option[] Upscalers = {
@@ -1345,11 +1343,12 @@ internal sealed partial class ViLauncher : Form
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         var activeLayout=SettingsList();
         ListExtra(activeLayout,0,"VI_CONTROL_LAYOUT");
+        activeLayout.Visible=false;
         top.Controls.Add(activeLayout,0,0);
         var tabs=ButtonRow();tabs.WrapContents=true;
         var mapping=MenuTab("VI KEY MAP");var input=MenuTab("MOUSE & CONTROLLER");var native=MenuTab("NATIVE KEY MAP");
         mapping.AccessibleRole=input.AccessibleRole=native.AccessibleRole=AccessibleRole.PageTab;
-        tabs.Controls.Add(mapping);tabs.Controls.Add(input);tabs.Controls.Add(native);
+        tabs.Controls.Add(mapping);tabs.Controls.Add(input);
         top.Controls.Add(tabs,0,1);
         Action<int> select=page=>{
             mappingPage.Visible=page==0;inputPage.Visible=page==1;nativeBindingsPage.Visible=page==2;
@@ -1379,7 +1378,7 @@ internal sealed partial class ViLauncher : Form
             "VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_DS_TOUCHPAD");
         BuildNativeBindingsPage();
         mousePage.Controls.Add(inputPage);mousePage.Controls.Add(mappingPage);mousePage.Controls.Add(nativeBindingsPage);mousePage.Controls.Add(top);
-        select(SelectedOption("VI_CONTROL_LAYOUT")=="native"?2:0);
+        select(0);
     }
     private void BuildNativeBindingsPage(){
         var outer=PageList(nativeBindingsPage);
@@ -1493,10 +1492,10 @@ internal sealed partial class ViLauncher : Form
     }
 
     private static string EngineIdFromSelection(string selection){
-        return selection=="vodka"||selection=="tequila"?selection:"vi";
+        return ViRuntime.NormalizeEngine(selection);
     }
     private static string EngineRuntimeFromSelection(string selection){
-        return selection=="vi-auto"?ViRuntime.AutoRuntime:selection=="gtx"?ViRuntime.LegacyRuntime:ViRuntime.CurrentRuntime;
+        return ViRuntime.CurrentRuntime;
     }
     private string SelectedLarpEngine(){
         string selected=Value(runtime);return selected=="vodka"||selected=="tequila"?selected:null;
@@ -1612,25 +1611,18 @@ internal sealed partial class ViLauncher : Form
         AddDetailedSettings(outer,4,tuning,"Advanced engine settings");
         var tuningSection=tuning.Parent;
         Action updateEngine=()=>{
-            string selection=Value(runtime)??"vi-auto";
-            bool gtx=selection=="gtx",larp=selection=="vodka"||selection=="tequila";
-            resolved.Text=selection=="vodka"?"VODKA uses its own settings and isolated pipeline cache.":
-                selection=="tequila"?"Tequila uses its own settings and isolated pipeline cache; Series X is required for complete prewarm.":
-                gtx?"GTX compatibility engine. Graphics and controls are configured in-game.":
-                selection=="vi-auto"?"VI Native is selected automatically.":"";
-            resolved.Visible=resolved.Text.Length>0;
-            ShowRow(profile,!gtx);
-            profile.Enabled=selection!="tequila";
-            if(selection=="tequila")SelectValue(profile,"series-x");
-            cacheLocation.Visible=sync.Visible=tuningSection.Visible=!gtx&&!larp;
-            graphicsTab.Visible=mouseTab.Visible=trainerTab.Visible=!gtx&&!larp;
-            engineTab.Visible=larp;
-            string engineTabText=selection=="vodka"?"VODKA Settings":"Tequila Settings";
+            string selection=EngineIdFromSelection(Value(runtime));
+            bool tequila=selection=="tequila";
+            resolved.Text=tequila?"Tequila uses its own settings and isolated pipeline cache; Series X is required for complete prewarm.":
+                "VODKA uses its own settings and isolated pipeline cache.";
+            resolved.Visible=true;
+            profile.Enabled=!tequila;
+            if(tequila)SelectValue(profile,"series-x");
+            cacheLocation.Visible=sync.Visible=tuningSection.Visible=false;
+            graphicsTab.Visible=mouseTab.Visible=trainerTab.Visible=engineTab.Visible=true;
+            string engineTabText=tequila?"Tequila Settings":"VODKA Settings";
             engineTab.Text=engineTabText;engineTab.AccessibleName=engineTabText;
-            if(larp)LoadEngineOptionDrafts(selection);
-            else{engineOptionsActiveEngine=null;foreach(var panel in engineOptionsPanels.Values)panel.Visible=false;}
-            if(larp&&!engineOptionsPage.Visible)SelectPage(LauncherPage.EngineOptions);
-            else if(!larp&&engineOptionsPage.Visible)SelectPage(LauncherPage.System);
+            LoadEngineOptionDrafts(selection);
         };
         runtime.SelectedIndexChanged+=(o,e)=>{CaptureEngineOptionDrafts(engineOptionsActiveEngine);updateEngine();};
         updateEngine();

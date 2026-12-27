@@ -14,7 +14,7 @@ foreach ($rel in $overlayFiles) {
     if (!(Test-Path -LiteralPath (Join-Path $OverlayRoot $rel))) { throw "Overlay incomplete: $rel" }
 }
 $targetFiles = @(
-    'vi-launcher.json','VI-Native.json','bin\VI-Engine.exe'
+    'vi-launcher.json'
 )
 foreach ($rel in $targetFiles) {
     if (!(Test-Path -LiteralPath (Join-Path $TargetRoot $rel))) { throw "Target is missing required existing runtime file: $rel" }
@@ -63,8 +63,17 @@ foreach ($engine in @('vodka','tequila')) {
 Copy-Item (Join-Path $OverlayRoot 'vi-multi-engine-manifest.json') $TargetRoot -Force
 Copy-Item (Join-Path $OverlayRoot 'README-MULTI-ENGINE-INTEGRATION.md') $TargetRoot -Force
 foreach ($file in $standalone) { Remove-Item -LiteralPath $file.FullName -Force }
+# Only VODKA and Tequila remain: earlier engines move into the backup.
+foreach ($rel in @('bin\VI-Engine.exe','bin\runtimes')) {
+    $src=Join-Path $TargetRoot $rel
+    if (Test-Path -LiteralPath $src) {
+        $dst=Join-Path $backup $rel
+        New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
+        Move-Item -LiteralPath $src -Destination $dst -Force
+    }
+}
 $checks = @(
-    'VI-Settings.exe','GTA-VI.exe','bin\VI-Runner.exe','bin\VI-Engine.exe',
+    'VI-Settings.exe','GTA-VI.exe','bin\VI-Runner.exe',
     'bin\engines\vodka\vodka.exe','bin\engines\tequila\tequila.exe',
     'bin\engines\vodka\settings-schema.json','bin\engines\tequila\settings-schema.json'
 )
@@ -79,7 +88,7 @@ $settingsVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $Targe
 $playVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $TargetRoot 'GTA-VI.exe')).FileVersion
 if ($settingsVersion -ne '1.2.7.16' -or $playVersion -ne '1.2.7.16') { throw "Wrong launcher versions ($settingsVersion / $playVersion). Backup: $backup" }
 Write-Host "VI multi-engine launcher installed. Backup: $backup"
-Write-Host 'Preserved vi-launcher.json, VI-Native.json, bin\VI-Engine.exe, game files, data, saves, logs, caches and vendor DLLs. Replaced VODKA and Tequila executables with the tested local builds; prior executables are in the backup.'
+Write-Host 'Moved bin\VI-Engine.exe and bin\runtimes (if present) into the backup. Preserved vi-launcher.json, game files, data, saves, logs, caches and vendor DLLs. Replaced VODKA and Tequila executables with the tested local builds; prior executables are in the backup.'
 Write-Host 'No game or engine was launched.'
 
 

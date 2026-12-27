@@ -1,6 +1,6 @@
 # VI — Multi-Engine Launcher Update 1.2.7.14
 
-VI is a Windows x64 game-compatibility and rendering project. This repository contains the VI engine and launcher sources, integration work, build instructions, verification records, and release links.
+VI is a Windows x64 game-compatibility and rendering project. This repository contains the VODKA, Tequila and launcher sources (under `sources/1.2.7.15`), integration work, build instructions, verification records, and release links.
 
 > **Latest update: 1.2.7.14 — Multi-Engine Launcher (offline overlay)**
 >
@@ -11,12 +11,12 @@ VI is a Windows x64 game-compatibility and rendering project. This repository co
 ## What 1.2.7.14 changes
 
 - Updates **VI-Settings.exe** and **GTA-VI.exe** to launcher version **1.2.7.14**.
-- Integrates three selectable engines: **Current VI (Native)**, **VODKA 0.9.2**, and **Tequila 0.5.2**.
-- Engine-specific settings are dynamic: the VODKA or Tequila settings tab appears only when that engine is selected; it is hidden for Native. VODKA exposes 268 settings and Tequila exposes 135.
+- Runs on two engines only: **VODKA 0.9.2** and **Tequila 0.5.2**. The launcher pages apply to both.
+- Engine-specific settings are dynamic: the VODKA or Tequila settings tab follows the selected engine. VODKA exposes 268 settings and Tequila exposes 135.
 - Keeps the launcher’s existing profile, Native runtime, game files, saves, data, logs and compatible caches. The installer backs up the files it replaces.
 - Sends the supported DualSense speaker, haptics, lightbar, touchpad and adaptive-trigger settings to both LARP-derived engines.
 - Shows shader preparation progress as a completed/total count and percentage. The preparation window is closed before the game process is spawned.
-- Integrates the optional Menyoo DX12 trainer path with all three engines, subject to the external trainer files being present and verified.
+- Integrates the optional Menyoo DX12 trainer path with both engines, subject to the external trainer files being present and verified.
 
 ## Install the 1.2.7.14 overlay
 
