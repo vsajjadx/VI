@@ -4,24 +4,24 @@ This is a **pre-release overlay** for an existing compatible VI multi-engine ins
 
 ## Included components
 
-- Launcher and Play stub: **1.2.7.16**.
-- VODKA: **0.9.2**.
+- VI Settings launcher and Play stub: **1.2.7.16**.
+- VODKA: **0.9.2** — rebuilt from the latest local source changes.
 - Tequila: **0.5.2**.
 - Existing enriched per-engine settings schemas and key maps.
-- VI F1 menu integration and VI-style compact performance HUD work.
+- VI F1 menu integration, FPS HUD and Frame Generation integration work.
 - Trainer entry points: F3 and DualSense Share + Circle.
 
 ## Install
 
 1. Close VI, all engine processes and the game.
 2. Extract this archive.
-3. Run `Install-VI-MultiEngine.ps1` with PowerShell. Add `-TargetRoot` for the existing VI installation directory.
+3. Run Install-VI-MultiEngine.ps1 with PowerShell. Add -TargetRoot for the existing VI installation directory.
 
-```powershell
+~~~powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-VI-MultiEngine.ps1 -TargetRoot "G:\GTA6.Xbox.v1.0.2.1"
-```
+~~~
 
-The target must already contain `bin\VI-Engine.exe`, `vi-launcher.json` and `VI-Native.json`. This overlay does not download components, launch the game, or replace the full Native runtime. The installer creates a timestamped backup and preserves profiles, Native runtime, game files, saves, data, logs and caches.
+The target must already contain bin\VI-Engine.exe, vi-launcher.json and VI-Native.json. This overlay does not download components, launch the game, or replace the full Native runtime. The installer creates a timestamped backup and preserves profiles, Native runtime, game files, saves, data, logs and caches.
 
 ## Controls
 
@@ -36,20 +36,28 @@ The target must already contain `bin\VI-Engine.exe`, `vi-launcher.json` and `VI-
 
 ## Verification performed for this preview
 
-- Launcher binaries built and file versions inspected as **1.2.7.16**.
-- Installer dry-run (`-WhatIf`) against `G:\GTA6.Xbox.v1.0.2.1` completed.
-- VODKA Overlay suite: **56 passed**.
-- VODKA FPS/FG label test: **1 passed**.
-- VODKA HLE targeted frame-generation tests: **3 passed**.
-- VODKA menu-close test using the F6 first-person binding: **1 passed**.
-- VODKA controller remap targeted tests: **2 passed** after fixing released-trigger baseline handling.
-- Tequila FG-label tests: **2 passed**.
-- Tequila GPU suite: **2,844 passed; 4 historical cache-compatibility tests failed**.
-- VODKA aircraft pitch test for F7 remains unresolved; broader VODKA HLE tests also contain failures outside this preview's targeted checks.
-- No full gameplay launch, live DualSense test, or end-to-end shader pre-compilation session was run for this preview.
+- Launcher binaries built; VI-Settings.exe and GTA-VI.exe report file version **1.2.7.16**.
+- Installer preflight and -WhatIf against G:\GTA6.Xbox.v1.0.2.1 passed. No installation was performed.
+- VODKA Release rebuilt; vodka --version reports **0.9.2**.
+- VODKA Overlay suite: **56 passed, 0 failed**.
+- VODKA targeted Frame Generation/HUD tests: **4 passed**.
+- VODKA targeted menu-close and controller-remap tests: **3 passed**.
+- Tequila targeted FG-label tests: **2 passed**.
+- Tequila HLE suite: **250 passed, 0 failed, 5 ignored**.
+- Tequila GPU suite: **2,844 passed; 4 historical v0.7.2 cache-compatibility tests failed**.
+- Broader VODKA HLE suite: **893 passed, 31 failed, 3 ignored**. An aircraft-pitch reachability test for F7 remains unresolved.
+- Trainer input tests: **9 passed, 0 failed**; Menyoo DX12 binary hash and local LARP loader path were checked.
+- The VODKA/Tequila --version smoke tests and launcher UI/schema smoke checks passed.
 
-## Release status and limitations
+## Not verified
 
-This is a **pre-release**, not a stable feature-parity release. Current VI parity is still in progress. Do not treat all FPS/FG, DualSense audio, pipeline preparation, input, and runtime behaviors as fully verified. Legacy engine choices/source were not removed. The installer is a non-destructive overlay and does not delete old engine source or runtime directories.
+- No game session or end-to-end gameplay launch was run.
+- Live DualSense speaker/audio response was not tested.
+- End-to-end pre-launch shader/pipeline compilation and closure of the preparation window before game process creation were not tested in this release pass.
+- The four Tequila historical cache tests and 31 broad VODKA HLE test failures remain unresolved.
 
-See `vi-multi-engine-manifest.json` for exact build hashes and validation scope.
+## Release status
+
+This is a **preview pre-release**, not a stable feature-parity release. Legacy engine choices/source were not removed. The installer is a non-destructive overlay; it does not delete old engine source or runtime directories.
+
+See vi-multi-engine-manifest.json for binary hashes and the exact validation scope.
