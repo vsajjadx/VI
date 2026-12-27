@@ -34,6 +34,20 @@ jobs:
             sources/1.2.7.15/${{ matrix.engine }}/target
           key: ${{ matrix.engine }}-${{ hashFiles(format('sources/1.2.7.15/{0}/Cargo.lock', matrix.engine)) }}-${{ github.sha }}
           restore-keys: ${{ matrix.engine }}-${{ hashFiles(format('sources/1.2.7.15/{0}/Cargo.lock', matrix.engine)) }}-
+      - name: Install pinned DXC
+        shell: powershell
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'dxc_2025_02_20.zip'
+          Invoke-WebRequest -Uri 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2502/dxc_2025_02_20.zip' -OutFile $archive
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = '70b1913a1bfce4a3e1a5311d16246f4ecdf3a3e613abec8aa529e57668426f85'
+          if ($actual -ne $expected) { throw "DXC archive SHA-256 mismatch: $actual" }
+          $destination = Join-Path $env:RUNNER_TEMP 'dxc'
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
+          $exe = Join-Path $destination 'bin\x64\dxc.exe'
+          if (!(Test-Path -LiteralPath $exe)) { throw "Missing x64 DXC: $exe" }
+          "DXC=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & $exe -help 2>&1 | Select-Object -First 1
       - name: Build
         run: cargo build --release --locked -p larp --bin ${{ matrix.engine }}
       - uses: actions/upload-artifact@v4
@@ -44,10 +58,10 @@ jobs:
       # The v0.7.2 package hashes are checked against the packager staged folder.
       - name: Test VODKA
         if: matrix.engine == 'vodka'
-        run: cargo test --release --locked --no-fail-fast -p larp-overlay -p larp-gpu -p larp-hle -p larp-game -- --test-threads=1 --skip shipped_replacements
+        run: cargo test --release --locked --no-fail-fast -p larp-overlay -p larp-gpu -p larp-hle -p larp-game -- --test-threads=1
       - name: Test Tequila
         if: matrix.engine == 'tequila'
-        run: cargo test --release --locked --no-fail-fast -p larp-gpu -p larp-hle -p larp-game -- --test-threads=1 --skip shipped_replacements
+        run: cargo test --release --locked --no-fail-fast -p larp-gpu -p larp-hle -p larp-game -- --test-threads=1
 
   launcher:
     runs-on: windows-2025
