@@ -146,7 +146,7 @@ impl Generator {
     pub fn name(self) -> &'static str {
         match self {
             Generator::Dlss => "DLSS",
-            Generator::Fsr => "FSR",
+            Generator::Fsr => if lemon_selected() { "Lemon FG" } else { "FSR" },
         }
     }
 }
@@ -236,6 +236,11 @@ fn most_for(generator: Generator, offered: u32, said: u32) -> u32 {
         Generator::Dlss => offered.max(said).min(MOST_GENERATED),
         Generator::Fsr => offered,
     }
+}
+
+/// Lemon FG takes FSR's place in this run (the launcher's choice).
+fn lemon_selected() -> bool {
+    std::env::var("LARP_LEMON_FG").is_ok_and(|value| value == "1")
 }
 
 /// The generator [`ask_generator`] named; unless it named one, DLSS where it
@@ -536,7 +541,7 @@ pub fn prepare() -> Vec<String> {
                 most + 1,
                 match generator {
                     Generator::Dlss => String::new(),
-                    Generator::Fsr => format!("; versions {}", FSR_VERSIONS.get().map_or(String::new(), |v| v.join(", "))),
+                    Generator::Fsr => if lemon_selected() { String::new() } else { format!("; versions {}", FSR_VERSIONS.get().map_or(String::new(), |v| v.join(", "))) },
                 }
             ),
             Err(refusal) => format!("frame generation by {name} not there: {}", refusal.why),
@@ -577,6 +582,16 @@ fn available_dlss() -> Result<u32, Refusal> {
 /// The most frames FSR generates to one of the title's, or why it is not
 /// there: AMD's runtime, and a version of its frame generation for the card.
 fn available_fsr() -> Result<u32, Refusal> {
+    if lemon_selected() {
+        crate::lemon_fg::prepare().map_err(|why| Refusal {
+            blocked: Blocked::Unsupported("Lemon FG is not supported on this GPU."),
+            why,
+        })?;
+        if CAMERA_SOURCE.get().is_none() {
+            return Err(Refusal { blocked: Blocked::GameBuild, why: NO_CAMERA_HOOK.to_owned() });
+        }
+        return Ok(FSR_MOST);
+    }
     crate::ffx::prepare().map_err(|why| Refusal {
         blocked: Blocked::NotInstalled,
         why: format!("AMD's FidelityFX runtime is not there: {why}"),
@@ -749,7 +764,7 @@ fn describe(texture: &ID3D12Resource) -> (D3D12_RESOURCE_DESC, (u64, u32, i32)) 
 }
 
 /// A texture of ours like `desc`, in `state`.
-fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Option<ID3D12Resource> {
+pub(crate) fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Option<ID3D12Resource> {
     let host = crate::host::host()?;
     let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
     let mut made: Option<ID3D12Resource> = None;
@@ -1323,9 +1338,15 @@ struct Made {
     flags: u32,
 }
 
-/// FSR's context, AMD's runtime's, and what it was made for.
+/// The active local generator's context.
+enum FeatureContext {
+    Fsr(crate::fsrfg::Context),
+    Lemon(Mutex<crate::lemon_fg::Context>),
+}
+
+/// The context and what it was made for.
 struct Feature {
-    context: crate::fsrfg::Context,
+    context: FeatureContext,
     made_for: Made,
 }
 
@@ -1868,6 +1889,20 @@ fn make_feature(made: Made) -> Option<Feature> {
         }
     };
     memory("right before the frame generation feature is made");
+    if lemon_selected() {
+        let context = crate::lemon_fg::Context::make([picture.0, picture.1], DXGI_FORMAT(picture.2));
+        memory("right after the frame generation feature is made");
+        return match context {
+            Ok(context) => Some(Feature { context: FeatureContext::Lemon(Mutex::new(context)), made_for: made }),
+            Err(why) => {
+                tracing::error!(
+                    picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
+                    "Lemon FG: {why}; the title's frames are presented as they are"
+                );
+                None
+            }
+        };
+    }
     let context = crate::fsrfg::Context::make([picture.0, picture.1], DXGI_FORMAT(picture.2), render, made.flags);
     memory("right after the frame generation feature is made");
     let context = match context {
@@ -1892,7 +1927,7 @@ fn make_feature(made: Made) -> Option<Feature> {
         card_memory_mb = context.memory / (1 << 20),
         "FSR frame generation: context made"
     );
-    Some(Feature { context, made_for: made })
+    Some(Feature { context: FeatureContext::Fsr(context), made_for: made })
 }
 
 /// A plane the title lays over its picture (a title texture's host copy)
@@ -2213,6 +2248,8 @@ pub(crate) fn present(
     let mut made = None;
     // Why the generation failed, if it did.
     let mut failure: Option<String> = None;
+    let mut lemon_capture: Option<crate::lemon_fg::CaptureBatch> = None;
+    let mut lemon_warmup = false;
     let swap_chain = p.swap_chain.as_raw();
     let frame_ms = step.as_secs_f32() * 1000.0;
     let ran = p.run(host, |list| {
@@ -2273,7 +2310,20 @@ pub(crate) fn present(
                     right,
                     forward,
                 };
-                failure = feature.context.generate(list, &frame).err();
+                match &feature.context {
+                    FeatureContext::Fsr(context) => failure = context.generate(list, &frame).err(),
+                    FeatureContext::Lemon(context) => {
+                        let outputs = std::slice::from_ref(&pictures.generated[0]);
+                        let title_frame = TITLE_FRAMES.load(Relaxed);
+                        match held(context).generate_many_with_capture(list, &pictures.kept, outputs, frame_ms, reset, title_frame) {
+                            Ok((generated, capture)) => {
+                                lemon_capture = capture;
+                                lemon_warmup = !generated;
+                            }
+                            Err(why) => failure = Some(why),
+                        }
+                    }
+                }
                 let to_show: Vec<_> = pictures
                     .generated
                     .iter()
@@ -2286,6 +2336,9 @@ pub(crate) fn present(
     });
     // What the list names, until it has run.
     p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone())));
+    if let Some(capture) = lemon_capture {
+        p.retire(Box::new(capture));
+    }
     // NR can release its output on the very next present. Its own fence
     // covers evaluation, while this list has a later, independent fence.
     if shown.rest().is_some() {
@@ -2323,6 +2376,13 @@ pub(crate) fn present(
         }
         // The title's picture is in ours: shown from there, once.
         return p.real_only(host, "generation failed");
+    }
+    if lemon_warmup {
+        // No history yet: nothing was generated, the title's picture is shown.
+        p.failures = 0;
+        p.anew = false;
+        p.earlier = Some(view);
+        return p.kept(host, false);
     }
     RESERVED_EACH.store(each, Relaxed);
     p.failures = 0;

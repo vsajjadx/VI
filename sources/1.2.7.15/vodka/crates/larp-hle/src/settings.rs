@@ -294,6 +294,10 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     if s.is_default_value(value) {
         return Some(None);
     }
+    // Lemon takes FSR's dispatch slot; the launcher selects it with LARP_LEMON_FG.
+    if s.target == Target::FrameGenerator && value.eq_ignore_ascii_case("lemon") {
+        return s.choice_index("fsr").map(Some);
+    }
     s.choice_index(value).map(Some)
 }
 

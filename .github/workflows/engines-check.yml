@@ -1,0 +1,44 @@
+name: Engines check
+
+on:
+  push:
+    branches: [feature/complete-two-engines]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engines-check
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [vodka, tequila]
+    defaults:
+      run:
+        shell: bash
+        working-directory: sources/1.2.7.15/${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            sources/1.2.7.15/${{ matrix.engine }}/target
+          key: ${{ matrix.engine }}-${{ hashFiles(format('sources/1.2.7.15/{0}/Cargo.lock', matrix.engine)) }}-${{ github.sha }}
+          restore-keys: ${{ matrix.engine }}-${{ hashFiles(format('sources/1.2.7.15/{0}/Cargo.lock', matrix.engine)) }}-
+      - name: Build
+        run: cargo build --release --locked -p larp --bin ${{ matrix.engine }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.engine }}-exe
+          path: sources/1.2.7.15/${{ matrix.engine }}/target/release/${{ matrix.engine }}.exe
+      - name: Test
+        run: cargo test --release --locked --no-fail-fast -p larp-overlay -p larp-gpu -p larp-hle -p larp-game

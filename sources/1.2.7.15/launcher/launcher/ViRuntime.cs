@@ -1383,6 +1383,7 @@ internal static partial class ViRuntime {
             // Hide only the in-game shader/pipeline progress banner; compilation and startup waits remain unchanged.
             env["LARP_HIDE_PIPELINE_BANNER"]="1";
             env["LARP_FG_HOTKEY"]="1";
+            if(EngineOptionValue(options,"frame_generator","default")=="lemon")env["LARP_LEMON_FG"]="1";
             string menuChord=EngineOptionValue(options,"vi_menu_pad_chord","l2+create");
             string fpsChord=EngineOptionValue(options,"vi_fps_pad_chord","l1+create");
             string fgChord=EngineOptionValue(options,"vi_fg_pad_chord","off");

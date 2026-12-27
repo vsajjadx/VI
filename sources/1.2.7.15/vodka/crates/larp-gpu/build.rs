@@ -3,6 +3,9 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=d3d12ma");
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR")).join("lemon-search.dxil");
+    std::fs::write(output, []).expect("initialize optional Lemon search shader");
+    println!("cargo:rerun-if-changed=src/lemon_fg.hlsl");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
