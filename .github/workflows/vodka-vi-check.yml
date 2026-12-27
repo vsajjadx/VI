@@ -40,3 +40,39 @@ jobs:
       - name: Test the menu input
         if: always()
         run: cargo test --release --locked -p larp-hle --lib menu
+
+  release:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: vodka-vi-menu
+          path: new
+      - name: Package the 1.2.7.15 overlay with the new vodka.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download v1.2.7.15 -p 'VI-MultiEngine-Launcher-1.2.7.15-overlay.zip' -O base.zip
+          if ((Get-FileHash base.zip).Hash -ne 'E64134789B8328798BD17736EF9835C826962817D16730A40FB21BE9B29269B9') { throw 'Base overlay hash mismatch' }
+          Expand-Archive base.zip overlay
+          Copy-Item new/vodka.exe overlay/bin/engines/vodka/vodka.exe -Force
+          $hash = (Get-FileHash overlay/bin/engines/vodka/vodka.exe).Hash
+          $path = 'overlay/vi-multi-engine-manifest.json'
+          $manifest = Get-Content $path -Raw | ConvertFrom-Json
+          $manifest.engines.vodka.binarySha256 = $hash
+          $manifest.engineHashes.vodka = $hash
+          $manifest.releaseDate = '2026-12-27'
+          $manifest.validation = [pscustomobject]@{ vodkaMenuTests = 'passed in CI'; gameplay = 'not tested' }
+          $manifest | ConvertTo-Json -Depth 8 | Set-Content $path
+          $zip = 'VI-MultiEngine-Launcher-1.2.7.16-overlay.zip'
+          Compress-Archive overlay/* $zip
+          "$((Get-FileHash $zip).Hash)  $zip" | Set-Content SHA256SUMS-1.2.7.16.txt
+          gh release create v1.2.7.16 $zip SHA256SUMS-1.2.7.16.txt --target $env:GITHUB_SHA --prerelease --title 'VI 1.2.7.16 - VI menu in VODKA (test)' --notes-file .github/release-1.2.7.16.md
+          if ($LASTEXITCODE) { throw 'Release failed' }
