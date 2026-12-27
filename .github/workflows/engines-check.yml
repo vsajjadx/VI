@@ -48,6 +48,9 @@ jobs:
           if (!(Test-Path -LiteralPath $exe)) { throw "Missing x64 DXC: $exe" }
           "DXC=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           & $exe -help 2>&1 | Select-Object -First 1
+          $shaderDir = Join-Path (Get-Location).Path 'target\shader-replace'
+          Remove-Item -LiteralPath $shaderDir -Recurse -Force -ErrorAction SilentlyContinue
+          if (Test-Path -LiteralPath $shaderDir) { throw "Could not clear stale shader output: $shaderDir" }
       - name: Build
         run: cargo build --release --locked -p larp --bin ${{ matrix.engine }}
       - uses: actions/upload-artifact@v4
