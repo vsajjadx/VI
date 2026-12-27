@@ -429,7 +429,7 @@ mod tests {
             let stub = stub(self.base);
             let mut frame = [0u8; 0x140];
             frame[0x138..0x13c].copy_from_slice(&samples.to_le_bytes());
-            let (mut rcx, mut above, mut equal, mut not_below) = (RCX, 0u8, 0u8, 0u8);
+            let (mut rcx, mut above, mut equal, mut not_below, mut rflags) = (RCX, 0u8, 0u8, 0u8, 0u64);
             // SAFETY: the stub in an executable page of ours; it writes rcx and what it says, and returns.
             unsafe {
                 std::ptr::copy_nonoverlapping(stub.as_ptr(), self.code as *mut u8, stub.len());
@@ -438,6 +438,8 @@ mod tests {
                     "mov rbp, {frame}",
                     "cmp {a:e}, {b:e}",
                     "call {code}",
+                    "pushfq",
+                    "pop {rflags}",
                     "seta {above}",
                     "sete {equal}",
                     "setae {not_below}",
@@ -449,11 +451,16 @@ mod tests {
                     above = out(reg_byte) above,
                     equal = out(reg_byte) equal,
                     not_below = out(reg_byte) not_below,
+                    rflags = lateout(reg) rflags,
                     inout("rcx") rcx,
                     in("xmm0") held,
                 );
             }
-            (rcx, [above, equal, not_below].map(|b| b != 0))
+            // Save RFLAGS before SETcc so the harness verifies the condition flags at the call site.
+            let actual = [above, equal, not_below].map(|b| b != 0);
+            let captured = [rflags & 0x41 == 0, rflags & 0x40 != 0, rflags & 1 == 0];
+            assert_eq!(actual, captured, "{name}: SETcc must observe the flags left by the title");
+            (rcx, actual)
         }
 
         /// The title applies its settings, with a quality level of `samples`: through the stub, then
