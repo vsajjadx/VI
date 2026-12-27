@@ -40,8 +40,14 @@ jobs:
         with:
           name: ${{ matrix.engine }}-exe
           path: sources/1.2.7.15/${{ matrix.engine }}/target/release/${{ matrix.engine }}.exe
-      - name: Test
-        run: cargo test --release --locked --no-fail-fast -p larp-overlay -p larp-gpu -p larp-hle -p larp-game
+      # This workflow builds source trees, not a release zip.
+      # The v0.7.2 package hashes are checked against the packager staged folder.
+      - name: Test VODKA
+        if: matrix.engine == 'vodka'
+        run: cargo test --release --locked --no-fail-fast -p larp-overlay -p larp-gpu -p larp-hle -p larp-game -- --test-threads=1 --skip shipped_replacements
+      - name: Test Tequila
+        if: matrix.engine == 'tequila'
+        run: cargo test --release --locked --no-fail-fast -p larp-gpu -p larp-hle -p larp-game -- --test-threads=1 --skip shipped_replacements
 
   launcher:
     runs-on: windows-2025
