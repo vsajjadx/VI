@@ -36,7 +36,7 @@ jobs:
         run: cargo test --release --locked -p larp-overlay --lib
       - name: Test the menu placement
         if: always()
-        run: cargo test --release --locked -p larp-gpu --lib overlay::
+        run: cargo test --release --locked -p larp-gpu --lib overlay
       - name: Test the menu input
         if: always()
         run: cargo test --release --locked -p larp-hle --lib menu
