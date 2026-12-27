@@ -27,7 +27,7 @@ jobs:
           path: sources/1.2.7.15/vodka/target/release/vodka.exe
       - name: Test the menu
         run: |
-          cargo test --release --locked -p larp-overlay --lib settings
+          cargo test --release --locked -p larp-overlay --lib
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --release --locked -p larp-gpu --lib overlay::fit
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

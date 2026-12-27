@@ -265,7 +265,14 @@ fn menu_hud_and_notices_share_background_opacity() {
     let progress = Notice::Progress {
         headline: "Preparing shaders".into(), detail: None, done: Some((1, 2)), warning: None,
     };
-    let perf = PerfView { fps: Some(60.0), frames_ms: vec![16.7; 120], ..Default::default() };
+    let perf = PerfView {
+        fps: Some(60.0), frames_ms: vec![16.7; 120], full: Some(Box::default()), ..Default::default()
+    };
+    // VI's compact strip has its own colours and square corners.
+    let strip = PerfView { fps: Some(60.0), ..Default::default() };
+    for (opacity, alpha) in [(40, 102), (80, 204), (100, 255)] {
+        assert_eq!(strip.draw_with_opacity(&Theme::EMBER, 1.0, opacity).alpha[0], alpha);
+    }
     for preset in ["paper", "ember"] {
         let theme = Theme::parse(preset);
         for (opacity, alpha) in [(40, 102), (80, 204), (100, 255)] {
