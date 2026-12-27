@@ -20,7 +20,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build vodka.exe
-        run: cargo build --release --locked -p vodka
+        run: cargo build --release --locked -p larp --bin vodka
       - uses: actions/upload-artifact@v4
         with:
           name: vodka-vi-menu
