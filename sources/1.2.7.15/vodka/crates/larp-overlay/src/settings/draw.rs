@@ -4,20 +4,41 @@ use crate::text::{baseline, fit, measure, Face, TextStyle};
 use crate::widgets::{self, ButtonLook, Stepper};
 use crate::{Canvas, Picture, Point, Rect, Rgb, Theme, Vram};
 
-pub(super) fn panel(view: &SettingsView, theme: &Theme, scale: f32, opacity: u32) -> Picture {
+pub(super) fn panel(view: &SettingsView, base_theme: &Theme, scale: f32, opacity: u32) -> Picture {
+    let theme = vi_theme(base_theme);
     let mut canvas = Canvas::panel(SIZE, scale, theme.bg, opacity);
-    header(&mut canvas, theme, view);
-    lead(&mut canvas, theme, view);
-    list(&mut canvas, theme, view);
+    let left = Rect::new(EDGE, 94.0, SIDE - EDGE - 16.0, FOOT.y - 94.0 - 15.0);
+    let right = Rect::new(SIDE, 94.0, CARD_WIDTH, FOOT.y - 94.0 - 15.0);
+    canvas.surface(left, 10.0, theme.panel);
+    canvas.outline(left, 10.0, 1.0, Rgb::hex(0x785589));
+    canvas.surface(right, 10.0, theme.panel);
+    canvas.outline(right, 10.0, 1.0, Rgb::hex(0x785589));
+    header(&mut canvas, &theme, view);
+    lead(&mut canvas, &theme, view);
+    list(&mut canvas, &theme, view);
     if let Some(memory) = &view.vram {
-        vram(&mut canvas, theme, memory);
+        vram(&mut canvas, &theme, memory);
     }
     if view.info != Default::default() {
-        info(&mut canvas, theme, view);
+        info(&mut canvas, &theme, view);
     }
-    footer(&mut canvas, theme, view);
-    canvas.outline(PANEL, 10.0, 1.0, theme.line);
+    footer_vi(&mut canvas, &theme, view);
+    canvas.outline(PANEL, 10.0, 1.0, theme.line_strong);
     canvas.finish(10.0)
+}
+
+fn vi_theme(base: &Theme) -> Theme {
+    Theme {
+        // Preserve the launcher's selected light/dark background and readable
+        // text colours; VI owns the menu's plum accent system and selection.
+        surface: Rgb::hex(0xD5A2D4),
+        hover: Rgb::hex(0x4A2C56),
+        line: Rgb::hex(0x573060),
+        line_strong: Rgb::hex(0x785589),
+        accent: Rgb::hex(0xFD74AF),
+        on_accent: Rgb::hex(0x240038),
+        ..*base
+    }
 }
 
 fn text(c: &mut Canvas, x: f32, y: f32, s: &str, style: TextStyle, colour: Rgb) -> f32 {
@@ -30,27 +51,25 @@ fn centred(c: &mut Canvas, rect: Rect, s: &str, style: TextStyle, colour: Rgb) {
 }
 
 fn header(c: &mut Canvas, t: &Theme, view: &SettingsView) {
-    widgets::logo(c, t, Point::new(LOGO.x, LOGO.y), LOGO.width);
+    let logo = TextStyle::new(Face::ItalicBlack, 23.0);
+    text(c, LOGO.x, LOGO.center().y + 1.0, "VI", logo, Rgb::hex(0xFD74AF));
     for (i, rect) in tabs(view) {
         let colour = if i == view.tab {
-            widgets::accent_slab(c, t, slab(rect));
-            t.on_accent
+            c.slab(slab(rect), 5.0, Rgb::hex(0xFBF3ED), Rgb::hex(0xD5A2D4));
+            Rgb::hex(0x240038)
         } else if view.hover == Some(Target::Tab(i)) {
+            c.rounded(rect, 5.0, Rgb::hex(0x4A2C56));
             t.fg
         } else {
+            c.rounded(rect, 5.0, Rgb::hex(0x240038));
             t.muted
         };
-        centred(c, rect.inset(5.0), &view.tabs[i], TAB, colour);
+        centred(c, rect.inset(4.0), &view.tabs[i], TAB, colour);
     }
     let hover = view.hover == Some(Target::Close);
-    if hover {
-        c.rounded(CLOSE, 7.0, t.surface);
-    }
-    let style = TextStyle::new(Face::SemiBold, 15.0);
-    let y = CLOSE.center().y;
-    let x = CLOSE.x + 10.0;
-    let width = text(c, x, y, "Close", style, if hover { t.fg } else { t.muted });
-    widgets::key_cap(c, t, Point::new(x + width + 8.0, y), "Esc");
+    c.rounded(CLOSE, 6.0, if hover { Rgb::hex(0xFD74AF) } else { Rgb::hex(0x240038) });
+    centred(c, CLOSE, "X", TextStyle::new(Face::Bold, 15.0),
+        if hover { Rgb::hex(0x240038) } else { Rgb::hex(0xFBF3ED) });
 }
 
 fn lead(c: &mut Canvas, t: &Theme, view: &SettingsView) {
@@ -124,12 +143,23 @@ fn list(c: &mut Canvas, t: &Theme, view: &SettingsView) {
 fn row(c: &mut Canvas, t: &Theme, view: &SettingsView, i: usize, rect: Rect, setting: &Setting) {
     let selected = view.selected == i;
     if selected {
-        c.surface(rect, 8.0, t.surface);
+        c.slab(rect, 6.0, Rgb::hex(0xFBF3ED), Rgb::hex(0xD5A2D4));
     }
+    let selected_theme = Theme {
+        fg: Rgb::hex(0x240038),
+        muted: Rgb::hex(0x3A1B4A),
+        subtle: Rgb::hex(0x583365),
+        surface: Rgb::hex(0xD5A2D4),
+        hover: Rgb::hex(0xC38AC4),
+        accent: Rgb::hex(0x240038),
+        on_accent: Rgb::hex(0xFBF3ED),
+        ..*t
+    };
+    let ui = if selected { &selected_theme } else { t };
     let y = rect.center().y;
     let control = control_rect(&setting.control, y);
     let label = label(setting, control);
-    text(c, LABEL_X, y, &label.text, LABEL, t.fg);
+    text(c, LABEL_X, y, &label.text, LABEL, ui.fg);
     if let (Some(tag), Some(bounds)) = (&setting.tag, label.tag) {
         let (line, ink) = if tag.warn { (t.warn, t.warn) } else { (t.line_strong, t.muted) };
         c.outline(bounds, 5.0, 1.0, line);
@@ -152,38 +182,38 @@ fn row(c: &mut Canvas, t: &Theme, view: &SettingsView, i: usize, rect: Rect, set
                 value, pips: (*index, *count), previous: *index > 0, next: *index < count.saturating_sub(1),
                 hover, selected,
             };
-            widgets::stepper(c, t, control, &stepper);
+            widgets::stepper(c, ui, control, &stepper);
         }
         Control::Switch(on) => {
             if hover == Some(Target::Switch(i)) {
-                c.rounded(highlight(control), 16.0, t.hover);
+                c.rounded(highlight(control), 16.0, ui.hover);
             }
-            widgets::switch(c, t, control, *on);
+            widgets::switch(c, ui, control, *on);
         }
         Control::Slider { value, fraction } => {
             if matches!(hover, Some(Target::Slider(n, _)) if n == i) {
-                c.rounded(highlight(control), 7.0, t.hover);
+                c.rounded(highlight(control), 7.0, ui.hover);
             }
-            widgets::slider(c, t, control, *fraction);
+            widgets::slider(c, ui, control, *fraction);
             let bounds = slider_value(control);
             let s = fit(value, VALUE, bounds.width);
-            text(c, bounds.right() - measure(&s, VALUE), y, &s, VALUE, t.fg);
+            text(c, bounds.right() - measure(&s, VALUE), y, &s, VALUE, ui.fg);
         }
         Control::Key { text, listening } => {
             let look = if *listening { ButtonLook::Listening } else { ButtonLook::Key };
-            widgets::button(c, t, control, text, look, pressed, selected);
+            widgets::button(c, ui, control, text, look, pressed, selected);
         }
         Control::Pad { buttons, look, listening } => {
             let text = pad_text(buttons, *listening);
             let look_of = if *listening { ButtonLook::Listening } else { ButtonLook::Key };
-            widgets::button(c, t, control, text, look_of, pressed, selected);
+            widgets::button(c, ui, control, text, look_of, pressed, selected);
             if text.is_empty() {
                 let wide = crate::pad::row_width(buttons, *look, PAD_ICON, PAD_GAP);
                 let x = control.center().x - wide / 2.0;
                 crate::pad::draw_row(c, x, control.center().y, PAD_ICON, PAD_GAP, buttons, *look);
             }
         }
-        Control::Button(text) => widgets::button(c, t, control, text, ButtonLook::Plain, pressed, selected),
+        Control::Button(text) => widgets::button(c, ui, control, text, ButtonLook::Plain, pressed, selected),
         Control::Fixed(value) => centred(c, control, value, VALUE, t.muted),
     }
 }
@@ -264,24 +294,63 @@ fn info(c: &mut Canvas, t: &Theme, view: &SettingsView) {
     }
 }
 
-fn footer(c: &mut Canvas, t: &Theme, view: &SettingsView) {
-    c.surface(FOOT, 0.0, t.panel);
-    c.fill(rule(FOOT.x, FOOT.y, FOOT.right()), t.line);
-    let style = TextStyle::new(Face::SemiBold, 14.0);
-    let y = FOOT.center().y;
-    let version = fit(&format!("VODKA {}", view.version), style, 240.0);
-    let left = EDGE + text(c, EDGE, y, &version, style, t.muted) + 22.0;
-    let mut x = FOOT.right() - EDGE;
-    for hint in view.hints.iter().rev() {
-        let start = x - widgets::key_hint_width(hint);
-        if start < left {
-            break;
-        }
-        widgets::key_hint(c, t, Point::new(start, y), hint);
-        x = start - 15.0;
-    }
+fn footer_vi(c: &mut Canvas, t: &Theme, view: &SettingsView) {
+    c.fill(FOOT, Rgb::hex(0x160D1F));
+    c.fill(rule(FOOT.x, FOOT.y, FOOT.right()), t.line_strong);
+    let style = TextStyle::new(Face::SemiBold, 12.5);
+    let hints = "F1 / Esc Close     F2 Frame Generation     F3 VI Trainer     F6 First Person     F10 FPS";
+    text(c, EDGE, FOOT.y + 16.0, &fit(hints, style, SIZE.width - EDGE * 2.0), style, t.fg);
     if let Some(status) = &view.status {
-        let s = fit(&status.text, style, (x - left - 7.0).max(0.0));
-        text(c, left, y, &s, style, if status.problem { t.danger } else { t.fg });
+        let status_style = TextStyle::new(Face::Regular, 11.5);
+        let status_text = fit(&status.text, status_style, 330.0);
+        let status_width = measure(&status_text, status_style);
+        text(c, SIZE.width - EDGE - status_width, FOOT.y + 32.0, &status_text,
+            status_style, if status.problem { t.danger } else { t.muted });
+    }
+}
+
+
+#[cfg(test)]
+mod vi_render_tests {
+    use super::*;
+
+    #[test]
+    fn vi_settings_keep_theme_background_opacity_and_native_controls() {
+        let view = SettingsView {
+            version: "0.9.2".into(),
+            tabs: vec!["Display".into(), "Quality".into(), "Input".into()],
+            tab: 0,
+            limiter: None,
+            fps: Some(60.0),
+            vram: None,
+            rows: vec![
+                Row::Heading { title: "Display".into(), note: None, major: true },
+                Row::Setting(Setting {
+                    label: "Resolution".into(),
+                    control: Control::Fixed("1920 x 1080".into()),
+                    changed: false,
+                    tag: None,
+                }),
+                Row::Setting(Setting {
+                    label: "Frame generation".into(),
+                    control: Control::Switch(true),
+                    changed: true,
+                    tag: None,
+                }),
+            ],
+            selected: usize::MAX,
+            scroll: 0.0,
+            info: Default::default(),
+            status: None,
+            hints: Vec::new(),
+            hover: None,
+        };
+        let theme = Theme::parse("paper");
+        let picture = panel(&view, &theme, 1.0, 40);
+        assert_eq!((picture.width, picture.height), (SIZE.width as u32, SIZE.height as u32));
+        assert_eq!(picture.alpha[0], 0);
+        assert!(picture.alpha.iter().filter(|&&alpha| alpha == 102).count() > picture.alpha.len() / 4);
+        assert!(picture.pixels.iter().zip(&picture.alpha)
+            .any(|(&rgb, &alpha)| alpha == 255 && rgb == theme.fg.0));
     }
 }

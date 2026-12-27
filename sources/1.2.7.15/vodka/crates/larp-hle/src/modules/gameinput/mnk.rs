@@ -2279,7 +2279,8 @@ pub(crate) fn set_auto_pad_layout(on: bool) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn uses_key(vk: u8) -> bool {
-    let Some(Some(live)) = STORE.get() else { return false };
+    // Conflict checks may run while the settings menu is built, before another input path initializes the store.
+    let Some(live) = store() else { return false };
     let b = live.bindings.lock().unwrap_or_else(|e| e.into_inner());
     let n = &b.native_actions;
     b.buttons.iter().any(|&(key, _)| key == vk)
@@ -4472,12 +4473,14 @@ pub(crate) mod tests {
             .args(["--exact", test, "--nocapture"])
             .env("LARP_MNK", "1")
             .env("LARP_MNK_BINDINGS", dir.join("bindings.ini"))
-            .env("LARP_DATA_DIR", &dir)
             .env(HOTKEY_TEST_CHILD, &dir)
+            .env("LARP_DATA_DIR", &dir)
             .output()
             .unwrap();
-        std::fs::remove_file(dir.join("bindings.ini")).unwrap();
-        std::fs::remove_dir(dir).unwrap();
+        // The child can create additional files below LARP_DATA_DIR while its
+        // process-wide settings and bindings watcher initialize. Remove the
+        // complete, uniquely named per-test scratch directory.
+        std::fs::remove_dir_all(&dir).unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed;"),

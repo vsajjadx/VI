@@ -363,10 +363,221 @@ fn mix_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
 }
 
 
+/// True for the live Tequila settings panel, not notices or achievements.
+pub(super) fn is_vi_settings_menu(panel: &Panel) -> bool {
+    panel.columns >= 70
+        && panel.rows.first().is_some_and(|row| {
+            row.band == Band::Title
+                && row.spans.len() >= 2
+                && row.spans[0].text.trim().eq_ignore_ascii_case("Settings")
+        })
+        && panel.rows.iter().filter(|row| row.band == Band::Rule).count() >= 2
+}
+
+fn menu_local(output: (u32, u32), cursor: [f32; 2]) -> Option<(f32, f32)> {
+    let (width, height) = output;
+    if width == 0 || height == 0 || !cursor[0].is_finite() || !cursor[1].is_finite() {
+        return None;
+    }
+    let k = (width as f32 / 1920.0).min(height as f32 / 1080.0);
+    if !k.is_finite() || k <= 0.0 { return None; }
+    let x = (cursor[0] * width as f32 - (width as f32 - 1920.0 * k) * 0.5) / k;
+    let y = (cursor[1] * height as f32 - (height as f32 - 1080.0 * k) * 0.5) / k;
+    Some((x, y))
+}
+
+/// Hit testing for the VI menu's 1920x1080 design surface.
+pub(super) fn menu_hit(
+    panel: &Panel,
+    output: (u32, u32),
+    cursor: [f32; 2],
+) -> Option<super::MenuHit> {
+    if !is_vi_settings_menu(panel) { return None; }
+    let (x, y) = menu_local(output, cursor)?;
+    let tabs = panel.rows.first()?.spans.len().saturating_sub(1);
+    if (20.0..76.0).contains(&y) && (1830.0..1888.0).contains(&x) {
+        return Some(super::MenuHit::Close);
+    }
+    if tabs > 0 && (96.0..148.0).contains(&y) && (33.0..1887.0).contains(&x) {
+        return Some(super::MenuHit::Tab((((x - 33.0) / 1854.0 * tabs as f32) as usize).min(tabs - 1)));
+    }
+    if (875.0..940.0).contains(&y) {
+        if (1042.0..1292.0).contains(&x) { return Some(super::MenuHit::Previous); }
+        if (1320.0..1570.0).contains(&x) { return Some(super::MenuHit::Apply); }
+        if (1598.0..1848.0).contains(&x) { return Some(super::MenuHit::Next); }
+    }
+    if (43.0..970.0).contains(&x) && (220.0..962.0).contains(&y) {
+        return Some(super::MenuHit::Row(((y - 220.0) / 53.0) as usize));
+    }
+    None
+}
+
+/// Converts the pointer to the panel's original slider columns.
+pub(super) fn slider_column(
+    panel: &Panel,
+    output: (u32, u32),
+    cursor: [f32; 2],
+    dragging: bool,
+) -> Option<f32> {
+    if !is_vi_settings_menu(panel) { return None; }
+    let (x, y) = menu_local(output, cursor)?;
+    let (slot, start, end, reset_len) = panel.rows.iter().skip(4).take(14).enumerate()
+        .find_map(|(slot, row)| match row.band {
+            Band::Slider { start, end, .. } => {
+                let reset_len = row.spans.get(2).map_or(7.0, |span| span.text.trim().len() as f32);
+                Some((slot, start, end, reset_len))
+            }
+            _ => None,
+        })?;
+    let top = 220.0 + 53.0 * slot as f32;
+    if !dragging && !(top..top + 49.0).contains(&y) { return None; }
+
+    // The FOV handler consumes native panel columns (not normalized values).
+    // The VI slider is drawn from 34..57, with its reset chip at column 60.
+    let reset_left = 865.0;
+    let reset_right = 960.0;
+    if (reset_left..reset_right).contains(&x) && (top + 25.0..top + 49.0).contains(&y) {
+        return Some(f32::from(end) + 3.0
+            + (x - reset_left) / (reset_right - reset_left) * reset_len);
+    }
+    let track_left = 610.0;
+    let track_right = 850.0;
+    if !dragging && !(track_left..=track_right).contains(&x) {
+        return None;
+    }
+    let fraction = ((x - track_left) / (track_right - track_left)).clamp(0.0, 1.0);
+    Some(f32::from(start) + (f32::from(end) - f32::from(start)) * fraction)
+}
+
+pub(super) fn paint_vi_settings(panel: &Panel, w: u32, h: u32) -> Option<Picture> {
+    if w<640||h<360||w>7680||h>4320{return None}
+    let k=(w as f32/1920.0).min(h as f32/1080.0);
+    let x=|v:f32|v*k+(w as f32-1920.0*k)*0.5;
+    let y=|v:f32|v*k+(h as f32-1080.0*k)*0.5;
+    let font=|face:&'static str,n:f32,b:i32|(face,(n*k).round().max(8.0) as u32,b);
+    let mut c=Canvas::new(w,h,false)?;
+    for iy in 0..h{
+        let t=iy as f32/(h-1).max(1) as f32;
+        c.gradient(0.,iy as f32,w as f32,iy as f32+1.,mix_rgb(PLUM_TL,PLUM_BL,t),mix_rgb(PLUM_TR,PLUM_BR,t));
+    }
+    let body=font(BODY_FACE,25.,400);
+    let small=font(BODY_FACE,21.,400);
+    let head=font(HEAD_FACE,34.,600);
+    let title = panel.rows.first()?;
+    if title.band != Band::Title || title.spans.len() < 2 { return None; }
+    c.text(x(34.), y(48.), "VI", font(TITLE_FACE, 60., 600), WHITE);
+    c.text(x(119.), y(50.), "SETTINGS", head, IVORY);
+
+    // Keep the VODKA/Tequila limiter data, but place it in the VI header.
+    if let Some(limiter) = panel.rows.get(1).and_then(|row| row.spans.get(1)) {
+        let label = format!("LIMITER  {}", limiter.text.trim());
+        let colour = if limiter.tone == Tone::Later { PINK } else { LILAC };
+        let label = c.fitted(&label, small, 980. * k);
+        c.text(x(430.), y(50.), &label, small, colour);
+    }
+
+    c.rect(x(1830.),y(20.),x(1888.),y(76.),INK,0.65,true);
+    c.text(x(1849.),y(48.),"X",body,IVORY);
+    let tabs: Vec<_> = title.spans.iter().skip(1).collect();
+    let count = tabs.len();
+    if count == 0 { return None; }
+    let tw = 1854. / count as f32;
+    for (i, t) in tabs.iter().enumerate() {
+        let left = 33. + tw * i as f32;
+        let active = t.tone == Tone::Value || t.text.trim().starts_with('[');
+        c.rect(x(left), y(96.), x(left + tw - 6.), y(148.),
+            if active { IVORY } else { INK }, if active { 1. } else { 0.42 }, true);
+        let label = t.text.trim().trim_start_matches('[').trim_end_matches(']');
+        let text = c.fitted(label, body, (tw - 25.) * k);
+        let width = c.width(&text, body);
+        c.text(x(left + tw / 2.) - width / 2., y(121.), &text, body,
+            if active { INK } else { WHITE });
+    }
+    c.rect(x(33.),y(171.),x(980.),y(985.),INK,0.30,true);
+    c.rect(x(1010.),y(171.),x(1888.),y(985.),INK,0.22,true);
+    if let Some(row)=panel.rows.get(2){
+        if let Some(span)=row.spans.first(){let t=c.fitted(&span.text,small,875.*k);c.text(x(54.),y(192.),&t,small,LILAC);}
+    }
+    let mut selected=None;
+    for (i,row) in panel.rows.iter().skip(4).take(14).enumerate(){
+        if row.spans.is_empty(){continue}
+        let top=220.+53.*i as f32;
+        let active=matches!(row.band,Band::Selected | Band::Slider { selected: true, .. });
+        if active{
+            c.gradient(x(43.),y(top),x(970.),y(top+49.),IVORY,LILAC);
+            selected=row.spans.first().map(|s|s.text.as_str());
+        }
+        let color=if active{INK}else{WHITE};
+        let label=c.fitted(&row.spans[0].text,body,502.*k);
+        c.text(x(60.),y(top+17.),&label,body,color);
+        if let Some(v)=row.spans.get(1){
+            let t=c.fitted(&v.text,small,345.*k);
+            c.text_right(x(950.),y(top+17.),&t,small,color);
+        }
+        if let Band::Slider { start, end, mark, .. } = row.band {
+            let track_left=610.;
+            let track_right=850.;
+            let fraction=f32::from(mark)/f32::from(u16::MAX);
+            let knob=(track_left+(track_right-track_left)*fraction).clamp(track_left,track_right);
+            c.capsule(x(track_left),y(top+32.),(track_right-track_left)*k,8.*k,
+                if active { PLUM_BL } else { (0x78,0x5D,0x85) });
+            c.capsule(x(track_left),y(top+32.),(knob-track_left).max(4.)*k,8.*k,
+                if active { INK } else { LILAC });
+            c.disc(x(knob),y(top+36.),8.*k,if active { INK } else { IVORY });
+            let reset=row.spans.get(2).map_or("[Reset]",|v|v.text.as_str());
+            c.rect(x(865.),y(top+25.),x(960.),y(top+49.),INK,0.50,true);
+            let reset=c.fitted(reset,small,88.*k);
+            let reset_width=c.width(&reset,small);
+            c.text(x(912.5)-reset_width/2.,y(top+37.),&reset,small,
+                if active { IVORY } else { WHITE });
+            let _native_columns=(start,end);
+        }
+    }
+    c.text(x(1042.),y(213.),"OPTION DETAILS",head,IVORY);
+    if let Some(label)=selected{
+        let text=c.fitted(label,head,800.*k);
+        c.text(x(1042.),y(285.),&text,head,WHITE);
+    }
+    let mut yy=340.;
+    for row in panel.rows.iter().skip(19).take(panel.rows.len().saturating_sub(21)){
+        for span in &row.spans{
+            for line in c.wrap(span.text.trim(),body,790.*k){
+                if yy>812.{break}
+                c.text(x(1042.),y(yy),&line,body,WHITE);yy+=37.;
+            }
+        }
+        yy+=6.;
+    }
+    for (left,label) in [(1042.,"< Previous"),(1320.,"Apply"),(1598.,"Next >")]{
+        c.rect(x(left),y(875.),x(left+250.),y(940.),INK,0.58,true);
+        let ww=c.width(label,body);c.text(x(left+125.)-ww/2.,y(907.),label,body,IVORY);
+    }
+    let hints = c.fitted("F1 / Esc Close   F2 FG   F3 VI Trainer   F6 First Person   F10 FPS", body, 1510. * k);
+    c.text(x(34.), y(1034.), &hints, body, IVORY);
+    c.text_right(x(1888.),y(1034.),"Keyboard / DualSense / Controller",small,LILAC);
+    Some(Picture{width:w,height:h,pixels:c.finish().into_iter().map(|p|[p[0],p[1],p[2]]).collect()})
+}
+
+
 /// Keep the same one-line layout in the GDI and bitmap renderers.
 pub(super) fn is_strip(panel: &Panel) -> bool {
     panel.columns == 40 && matches!(&panel.rows[..], [row] if row.spans.len() == 6
         && row.spans[0].text == "GAME" && row.spans[2].text == "OUT")
+}
+
+fn vi_fg_label(snapshot: &super::tequila_perf::PerfSnapshot) -> String {
+    let active = snapshot.fg_backend.is_some()
+        || snapshot.fg_shown_fps.is_some()
+        || snapshot.fg_multiplier.is_some_and(|v| v.is_finite() && v >= 1.2);
+    if !active {
+        return "VI FG OFF".to_owned();
+    }
+    snapshot.fg_multiplier
+        .filter(|v| v.is_finite() && *v >= 1.2)
+        .map_or_else(
+            || "VI FG ON".to_owned(),
+            |ratio| format!("VI FG X{}", ratio.round().clamp(2.0, 4.0) as u32),
+        )
 }
 
 pub(super) fn paint_tequila_performance(
@@ -380,14 +591,7 @@ pub(super) fn paint_tequila_performance(
         .or(snapshot.fps)
         .map(|v| format!("{v:.0}")).unwrap_or_else(|| "--".into());
     let frame = snapshot.frame_ms.map(|v| format!("{v:.1}ms")).unwrap_or_else(|| "--.-ms".into());
-    let mode = if snapshot.fg_backend.is_some()
-        || snapshot.fg_shown_fps.is_some()
-        || snapshot.fg_multiplier.is_some_and(|v| v >= 1.2)
-    {
-        "FG ON"
-    } else {
-        "FG OFF"
-    };
+    let mode = vi_fg_label(snapshot);
     let panel = Panel {
         columns: 40,
         rows: vec![super::Row {
@@ -446,7 +650,137 @@ pub(super) fn paint_performance(panel: &Panel, scale: f32, output: (u32, u32)) -
     field("OUT", 96., 122., 10., (0xDA, 0xC6, 0xE2), -1);
     field(&spans[3].text, 123., 155., 16., (0xFF, 0x99, 0xC7), 1);
     field(&spans[4].text, 168., 238., 13., IVORY, 0);
-    let status = match mode { "FG OFF" => DIM, "FG IDLE" => (0xFF, 0xCF, 0x87), _ => (0xB0, 0xF5, 0xDB) };
+    let status = if mode == "VI FG OFF" { DIM } else { (0xB0, 0xF5, 0xDB) };
     field(mode, 247., 308., 13., status, 0);
     Some(Picture { width: w, height: h, pixels: c.finish().into_iter().map(|p| [p[0], p[1], p[2]]).collect() })
+}
+
+
+#[cfg(test)]
+mod vi_fg_label_tests {
+    use super::*;
+    use super::super::tequila_perf::{HudMode, PerfSnapshot};
+
+    fn snapshot(multiplier: Option<f32>, backend: Option<&str>, shown: Option<f32>) -> PerfSnapshot {
+        PerfSnapshot {
+            mode: HudMode::Simple,
+            fg_multiplier: multiplier,
+            fg_backend: backend.map(str::to_owned),
+            fg_shown_fps: shown,
+            ..PerfSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn compact_counter_labels_x2_x3_and_off_consistently() {
+        assert_eq!(vi_fg_label(&snapshot(Some(2.0), Some("DLSS"), Some(120.0))), "VI FG X2");
+        assert_eq!(vi_fg_label(&snapshot(Some(3.0), Some("DLSS"), Some(180.0))), "VI FG X3");
+        assert_eq!(vi_fg_label(&snapshot(None, None, None)), "VI FG OFF");
+    }
+
+    #[test]
+    fn active_frame_generation_without_a_known_multiplier_is_not_reported_off() {
+        assert_eq!(vi_fg_label(&snapshot(None, Some("DLSS"), None)), "VI FG ON");
+    }
+}
+
+#[cfg(test)]
+mod vi_settings_tests {
+    use super::*;
+    use super::super::{MenuHit, Row, Span};
+
+    fn panel() -> Panel {
+        let span = |column, text: &str, tone| Span {
+            column,
+            text: text.to_owned(),
+            tone,
+        };
+        let row = |band, spans| Row { band, spans };
+        let mut rows = vec![
+            row(Band::Title, vec![
+                span(1, "Settings", Tone::Heading),
+                span(40, "[Picture]", Tone::Value),
+                span(52, "HDR & FX", Tone::Dim),
+                span(64, "Controls", Tone::Dim),
+            ]),
+            row(Band::Plain, vec![
+                span(1, "Limiter:", Tone::Dim),
+                span(10, "No limit", Tone::Now),
+            ]),
+            row(Band::Plain, vec![span(1, "Picture settings", Tone::Text)]),
+            row(Band::Rule, Vec::new()),
+        ];
+        rows.push(row(
+            Band::Slider { selected: true, start: 34, end: 57, mark: 32768 },
+            vec![
+                span(2, "Panel opacity", Tone::Heading),
+                span(34, "80%", Tone::Value),
+                span(60, "now", Tone::Now),
+            ],
+        ));
+        for i in 1..14 {
+            rows.push(row(
+                if i == 2 { Band::Selected } else { Band::Plain },
+                vec![
+                    span(2, &format!("Setting {i}"), Tone::Text),
+                    span(34, "On", Tone::Value),
+                    span(60, "now", Tone::Now),
+                ],
+            ));
+        }
+        rows.push(row(Band::Rule, Vec::new()));
+        rows.push(row(Band::Plain, vec![span(1, "Description line", Tone::Text)]));
+        rows.push(row(Band::Plain, vec![span(1, "Effect line", Tone::Now)]));
+        rows.push(row(Band::Plain, vec![span(1, "Keyboard / controller hints", Tone::Dim)]));
+        Panel { columns: 76, rows }
+    }
+
+    fn cursor(x: f32, y: f32) -> [f32; 2] {
+        [x / 1920.0, y / 1080.0]
+    }
+
+    #[test]
+    fn recognizes_only_the_settings_panel() {
+        let panel = panel();
+        assert!(is_vi_settings_menu(&panel));
+        let notice = Panel {
+            columns: 76,
+            rows: vec![Row {
+                band: Band::Title,
+                spans: vec![Span { column: 1, text: "Notice".into(), tone: Tone::Heading }],
+            }],
+        };
+        assert!(!is_vi_settings_menu(&notice));
+    }
+
+    #[test]
+    fn hit_tests_close_tabs_rows_and_footer_actions() {
+        let panel = panel();
+        assert_eq!(menu_hit(&panel, (1920, 1080), cursor(1850.0, 48.0)), Some(MenuHit::Close));
+        assert_eq!(menu_hit(&panel, (1920, 1080), cursor(960.0, 120.0)), Some(MenuHit::Tab(1)));
+        assert_eq!(menu_hit(&panel, (1920, 1080), cursor(100.0, 245.0)), Some(MenuHit::Row(0)));
+        assert_eq!(menu_hit(&panel, (1920, 1080), cursor(1100.0, 900.0)), Some(MenuHit::Previous));
+        assert_eq!(menu_hit(&panel, (1920, 1080), cursor(1400.0, 900.0)), Some(MenuHit::Apply));
+        assert_eq!(menu_hit(&panel, (1920, 1080), cursor(1700.0, 900.0)), Some(MenuHit::Next));
+        assert_eq!(menu_hit(&panel, (1920, 1080), cursor(10.0, 10.0)), None);
+    }
+
+    #[test]
+    fn slider_maps_the_pointer_to_the_native_setting_range() {
+        let panel = panel();
+        let column = slider_column(&panel, (1920, 1080), cursor(730.0, 245.0), false).unwrap();
+        assert!((column - 45.5).abs() < 0.01, "unexpected native slider column: {column}");
+        let reset = slider_column(&panel, (1920, 1080), cursor(900.0, 245.0), false).unwrap();
+        assert!((60.0..67.0).contains(&reset), "reset chip did not map to [Reset]: {reset}");
+        assert!(slider_column(&panel, (1920, 1080), cursor(500.0, 400.0), false).is_none());
+        assert!(slider_column(&panel, (0, 1080), cursor(730.0, 245.0), false).is_none());
+    }
+
+    #[test]
+    fn renders_the_vi_menu_at_the_requested_output_size() {
+        let picture = paint_vi_settings(&panel(), 1280, 720).unwrap();
+        assert_eq!((picture.width, picture.height), (1280, 720));
+        assert_eq!(picture.pixels.len(), 1280 * 720);
+        assert!(picture.pixels.iter().any(|pixel| *pixel != [0, 0, 0]));
+    }
 }

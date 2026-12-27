@@ -1,4 +1,4 @@
-﻿[CmdletBinding(SupportsShouldProcess=$true)]
+[CmdletBinding(SupportsShouldProcess=$true)]
 param(
     [string]$TargetRoot = 'G:\GTA6.Xbox.v1.0.2.1',
     [string]$BackupRoot = 'C:\AI-Workspace\VI-VODKA-Migration\backups'
@@ -77,7 +77,7 @@ $installedTequilaHash=(Get-FileHash (Join-Path $TargetRoot 'bin\engines\tequila\
 if ($installedTequilaHash -ne $expectedTequilaHash) { throw "Tequila binary hash mismatch after install. Backup: $backup" }
 $settingsVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $TargetRoot 'VI-Settings.exe')).FileVersion
 $playVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $TargetRoot 'GTA-VI.exe')).FileVersion
-if ($settingsVersion -ne '1.2.7.14' -or $playVersion -ne '1.2.7.14') { throw "Wrong launcher versions ($settingsVersion / $playVersion). Backup: $backup" }
+if ($settingsVersion -ne '1.2.7.16' -or $playVersion -ne '1.2.7.16') { throw "Wrong launcher versions ($settingsVersion / $playVersion). Backup: $backup" }
 Write-Host "VI multi-engine launcher installed. Backup: $backup"
 Write-Host 'Preserved vi-launcher.json, VI-Native.json, bin\VI-Engine.exe, game files, data, saves, logs, caches and vendor DLLs. Replaced VODKA and Tequila executables with the tested local builds; prior executables are in the backup.'
 Write-Host 'No game or engine was launched.'

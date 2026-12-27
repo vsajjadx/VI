@@ -44,8 +44,8 @@ pub(super) fn tabs(view: &SettingsView) -> impl Iterator<Item = (usize, Rect)> +
     })
 }
 
-const CARD_WIDTH: f32 = 296.0;
-const SIDE: f32 = SIZE.width - EDGE - CARD_WIDTH;
+pub(super) const CARD_WIDTH: f32 = 296.0;
+pub(super) const SIDE: f32 = SIZE.width - EDGE - CARD_WIDTH;
 const TOP: f32 = LEAD.y + LEAD.height;
 pub(super) const VRAM: Rect = Rect::new(SIDE, TOP + 14.0, CARD_WIDTH, 68.0);
 pub(super) const INSET: f32 = 18.0;

@@ -1,7 +1,7 @@
-{
+﻿{
     "schemaVersion":  2,
-    "launcherVersion":  "1.2.7.14",
-    "releaseDate":  "2026-12-26",
+    "launcherVersion":  "1.2.7.16-rc.1",
+    "releaseDate":  "2026-12-27",
     "gameImage":  {
                       "sha256":  "a874ba1441252ae17a8e799b38debc129a8c45f31d539793e8fa59a2edc949a6",
                       "verifiedLayoutSha256":  "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
@@ -14,18 +14,18 @@
                     "vodka":  {
                                   "version":  "0.9.2",
                                   "settingsUiOptionCount":  268,
-                                  "binarySha256":  "5A60BC45DAD41EBCB8B8B57C8B96D094DF6D02148CDA5D420B9F90A16DE444E0"
+                                  "binarySha256":  "E7BC1E0315A5FAA84B43D49B9DDC818B439E9845C0026CBD43C477FF3997AB7A"
                               },
                     "tequila":  {
                                     "version":  "0.5.2",
                                     "settingsUiOptionCount":  135,
-                                    "binarySha256":  "B3D9BDE5DC5F9E1FA4840476AD18D137698F8645346ABE2451ADD0BCF7336A73"
+                                    "binarySha256":  "A2891F4EAACE81BE44257C001229ED3CF288ABF0DEE352B31624119AA8AF9FD3"
                                 }
                 },
     "launcher":  {
-                     "settingsExeSha256":  "154B21C5F76E9596C11A38372291CEA06246B5B717D865E5FFEBDBB7296DF74D",
-                     "playStubSha256":  "F1D2D0DC3A560F2B417DC646FE85B5E5A1CE36DA64D8D0D8E2056504D0207414",
-                     "runnerSha256":  "D948040F4A8D0549E0814CDEFC3427819D566F8A7F6D324D82B5687F535905D3"
+                     "settingsExeSha256":  "C7930DA56511A26A5BDE7854A703534266330B4A71E830C72E2DC36D685423EB",
+                     "playStubSha256":  "ED7A78384479CECBEFC597AE7E35F36CB637242F3D2892500665723704F7B9B6",
+                     "runnerSha256":  "FCAAFAD04C51CD607476A92A9D42966B990CBCBB3FBF6EDBC21D8338A47630C8"
                  },
     "controllerShortcuts":  {
                                 "menu":  "L2 + Share/Create",
@@ -36,13 +36,13 @@
     "validation":  {
                        "tequilaHle":  "250 passed; 0 failed; 5 ignored (gameinput suite)",
                        "vodkaHle":  "387 passed; 2 unrelated remap precision failures; 3 ignored (gameinput suite); F10/F1 targeted tests pass",
-                       "vodkaRemapTargeted":  "1 passed; 0 failed",
-                       "launcherBuild":  "passed; VI-Settings, GTA-VI and VI-Runner rebuilt with shared VI icon",
+                       "vodkaRemapTargeted":  "2 passed after preserving idle trigger values on remap",
+                       "launcherBuild":  "passed; launcher EXEs file version 1.2.7.16 and VI-Runner built",
                        "schemaCounts":  "passed; both settings-schema JSON files validated and FPS labels corrected to F10",
                        "uiSmoke":  "passed for Tequila and VODKA",
-                       "installerWhatIf":  "pending",
+                       "installerWhatIf":  "passed against G:\\GTA6.Xbox.v1.0.2.1 using staged 1.2.7.16-rc.1 overlay",
                        "installation":  "pending",
-                       "gameplayLaunch":  "pending",
+                       "gameplayLaunch":  "not run for this preview",
                        "trainerStateMachine":  "2 passed per engine (Native, VODKA, Tequila); 0 failed",
                        "trainerRepeatLimiter":  "70 ms debounce, 360 ms initial delay, 115 ms repeat interval, 36 ms button pulse",
                        "trainerModLoader":  "VODKA/Tequila loader path verified against LARP mods.rs; gameplay launch not run by design",
@@ -51,11 +51,22 @@
                        "trainerVodka":  "2 passed; 0 failed",
                        "trainerToggle":  "F3 keyboard and DualSense Share + Circle",
                        "trainerRuntime":  "Menyoo DX12 4.1.0 SHA-256 verified; LARP mods loader path and environment verified",
-                       "gameplay":  "not yet run",
+                       "gameplay":  "not run; no live game, DualSense or end-to-end shader-precompile session claimed",
                        "trainerTotal":  "9 passed; 0 failed",
                        "vodkaHotkeys":  "F10 panel default/edge: 2 passed; F1/menu shortcut registry: 2 passed",
                        "tequilaHotkeys":  "F10 consumes key and leaves F9 to title: 1 passed; F1 menu tests pass in gameinput suite",
-                       "engineIcons":  "VODKA and Tequila PE icon resources pixel-match GTA-VI.exe at 32x32; both --version smoke tests passed"
+                       "engineIcons":  "VODKA and Tequila PE icon resources pixel-match GTA-VI.exe at 32x32; both --version smoke tests passed",
+                       "releaseChannel":  "pre-release; Current VI feature parity is incomplete",
+                       "vodkaOverlay":  "56 passed; 0 failed",
+                       "vodkaFgHud":  "1 passed",
+                       "vodkaHleFrameGeneration":  "3 passed",
+                       "vodkaMenuClose":  "1 passed; F6 key binding",
+                       "vodkaAircraftF7":  "1 unresolved failure; not claimed as passed",
+                       "vodkaHleBroad":  "893 passed; 31 failed in broader suite; includes storage/DStorage failures",
+                       "tequilaFgLabel":  "2 passed",
+                       "tequilaGpuBroad":  "2844 passed; 4 historical v0.7.2 cache compatibility tests failed",
+                       "releaseBuild":  "passed; VODKA 0.9.2 and Tequila 0.5.2 release binaries; both --version smoke tests passed",
+                       "releaseArtifactHashes":  "SHA-256 recorded for launcher, runner and both engine binaries; copied artifacts verified"
                    },
     "trainer":  {
                     "supportedEngines":  [
@@ -76,7 +87,7 @@
                     "loading":  "Native: VI mod path; VODKA/Tequila: LARP_MODS_DIR=bin\\mods and LARP_NO_MODS=0 when enabled"
                 },
     "engineHashes":  {
-                         "vodka":  "5A60BC45DAD41EBCB8B8B57C8B96D094DF6D02148CDA5D420B9F90A16DE444E0",
-                         "tequila":  "B3D9BDE5DC5F9E1FA4840476AD18D137698F8645346ABE2451ADD0BCF7336A73"
+                         "vodka":  "E7BC1E0315A5FAA84B43D49B9DDC818B439E9845C0026CBD43C477FF3997AB7A",
+                         "tequila":  "A2891F4EAACE81BE44257C001229ED3CF288ABF0DEE352B31624119AA8AF9FD3"
                      }
 }

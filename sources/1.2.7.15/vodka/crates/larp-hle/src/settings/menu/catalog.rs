@@ -524,7 +524,7 @@ options! {
     }
     OVERLAYS("Overlays") {
         "menu_key" => row("Settings menu key", "Open or close settings. Reset to restore F1."),
-        "first_person_key" => row("First-person key", "Choose Off to free F7 for another action."),
+        "first_person_key" => row("First-person key", "Choose Off to free F6 for another action."),
         "perf_overlay" => row("Performance overlay",
             "Show a compact frame rate display or detailed performance statistics."),
         "panel_scale" => row("Performance overlay size",

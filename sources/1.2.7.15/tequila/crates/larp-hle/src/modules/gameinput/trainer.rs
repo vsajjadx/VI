@@ -1,16 +1,17 @@
 //! VI Trainer input bridge and bounded menu navigation.
-use super::{B, PadState, RIGHT_SHOULDER, UP, DOWN, LEFT, RIGHT, A, X, Y};
+use super::{B, PadState, VIEW, UP, DOWN, LEFT, RIGHT, A, X, Y};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const CHORD: u32 = RIGHT_SHOULDER | DOWN; // R1 + D-pad Down
-const GRACE: Duration = Duration::from_millis(250);
+const CHORD: u32 = VIEW | B; // DualSense Share + Circle
+const GRACE: Duration = Duration::from_millis(90);
 const DEBOUNCE: Duration = Duration::from_millis(70);
 const REPEAT_AFTER: Duration = Duration::from_millis(360);
 const REPEAT_EVERY: Duration = Duration::from_millis(115);
 const PULSE: Duration = Duration::from_millis(36);
 const NAV: [u32; 8] = [UP, DOWN, LEFT, RIGHT, A, B, X, Y];
 static OPEN: AtomicBool = AtomicBool::new(false);
+static KEY_HELD: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Default)]
 struct RepeatButton {
@@ -33,9 +34,6 @@ impl TrainerChord {
         let held = pad.buttons & CHORD;
         let edge = held & !self.held;
         self.held = held;
-        if edge != 0 && edge & CHORD != 0 {
-            eprintln!("VI Trainer: controller chord edge held={held:#06x} allowed={allowed}");
-        }
         self.captured &= held;
         if !allowed {
             self.first_at = None;
@@ -85,16 +83,25 @@ impl TrainerChord {
     }
 }
 
-pub(super) fn observe_keys(_keys: &[super::KeyState]) { }
+pub(super) fn observe_keys(keys: &[super::KeyState]) {
+    let held = keys.iter().any(|key| key.virtual_key == 0x72); // F3
+    if KEY_HELD.swap(held, Ordering::AcqRel) != held && held {
+        OPEN.fetch_xor(true, Ordering::AcqRel);
+    }
+}
 
 #[cfg(windows)]
 pub(super) fn enabled() -> bool {
-    if std::env::var("LARP_TRAINER_TOGGLE").as_deref() != Ok("1")
-        || std::env::var("LARP_NO_MODS").as_deref() == Ok("1") { return false; }
-    // Menyoo may load after the first input poll; do not cache an early false.
-    let module = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(
-        windows_sys::core::w!("MenyooDX12.dll")) };
-    !module.is_null()
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        if std::env::var("LARP_TRAINER_TOGGLE").as_deref() != Ok("1")
+            || std::env::var("LARP_NO_MODS").as_deref() == Ok("1") { return false; }
+        let module = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(
+            windows_sys::core::w!("MenyooDX12.dll")) };
+        let loaded = !module.is_null();
+        eprintln!("VI Trainer: Share + Circle, F3, loaded={loaded}");
+        loaded
+    });
+    *ON
 }
 
 #[cfg(not(windows))]
@@ -102,7 +109,6 @@ pub(super) fn enabled() -> bool { false }
 
 #[cfg(windows)]
 pub(super) fn toggle() {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP};
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
     OPEN.fetch_xor(true, Ordering::AcqRel);
     let mut pid = 0;
@@ -110,13 +116,12 @@ pub(super) fn toggle() {
         let hwnd = wm::GetForegroundWindow();
         if hwnd.is_null() || wm::GetWindowThreadProcessId(hwnd, &mut pid) == 0
             || pid != std::process::id() || wm::IsIconic(hwnd) != 0 { return; }
-        // Menyoo reads asynchronous keyboard state; WM_KEYDOWN does not set it.
-        keybd_event(0x76, 0, 0, 0);
-        std::thread::sleep(Duration::from_millis(35));
-        keybd_event(0x76, 0, KEYEVENTF_KEYUP, 0);
-        eprintln!("VI Trainer: R1 + D-pad Down synthesized F7 toggle");
+        let down = wm::PostMessageW(hwnd, wm::WM_KEYDOWN, 0x72, 0x003D_0001) != 0;
+        let up = down && wm::PostMessageW(hwnd, wm::WM_KEYUP, 0x72, 0xC03D_0001u32 as isize) != 0;
+        eprintln!("VI Trainer: Share + Circle, F3 toggle sent={}", down && up);
     }
 }
+
 #[cfg(not(windows))]
 pub(super) fn toggle() {}
 
@@ -124,20 +129,20 @@ pub(super) fn toggle() {}
 mod tests {
     use super::*;
     #[test]
-    fn r1_dpad_down_is_edge_triggered_and_captured_until_release() {
+    fn share_circle_is_edge_triggered_and_captured_until_release() {
         let mut chord = TrainerChord::default();
         let now = Instant::now();
-        let mut pad = PadState { buttons: DOWN, ..Default::default() };
+        let mut pad = PadState { buttons: VIEW, ..Default::default() };
         assert!(!chord.poll(&mut pad, now, true));
-        pad.buttons = RIGHT_SHOULDER | DOWN;
+        pad.buttons = VIEW | B;
         assert!(chord.poll(&mut pad, now + Duration::from_millis(20), true));
         assert_eq!(pad.buttons & CHORD, 0);
-        pad.buttons = RIGHT_SHOULDER | DOWN;
+        pad.buttons = VIEW | B;
         assert!(!chord.poll(&mut pad, now + Duration::from_millis(40), true));
         assert_eq!(pad.buttons & CHORD, 0);
         pad.buttons = 0;
         chord.poll(&mut pad, now + Duration::from_millis(50), true);
-        pad.buttons = RIGHT_SHOULDER | DOWN;
+        pad.buttons = VIEW | B;
         assert!(chord.poll(&mut pad, now + Duration::from_millis(70), true));
     }
 

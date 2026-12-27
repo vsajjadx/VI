@@ -1067,11 +1067,11 @@ fn pad_chord_held(pads: &[Option<PadState>; PADS], hid: Option<PadState>, mask: 
 }
 fn menu_held(pad: &PadState, keys: &[KeyState], back: u32, chord: bool) -> u32 {
     use crate::settings as menu;
-    // F1 opens settings; F3 switches first-person; F7 is reserved for Menyoo.
+    // F1 opens settings; F6 switches first-person; F3 is reserved for VI Trainer.
     // The remaining keys navigate the menu.
     const KEYS: [(u8, u32); 11] = [
         (0x70, menu::TOGGLE),
-        (0x72, menu::FIRST_PERSON),
+        (0x75, menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
         (0x25, menu::LEFT),
@@ -1304,7 +1304,7 @@ fn menu_back_sources_remain_distinct() {
 // fresh press, including a script sharing slot zero with a physical pad.
 fn filter_menu_input(pad: &mut PadState, keys: &mut Vec<KeyState>, back: u32, closing: u32) {
     // F3 is consumed by first-person; F7 is reserved for the Menyoo DX12 toggle.
-    keys.retain(|key| !matches!(key.virtual_key, 0x72 | 0x76) && !mnk::closing_key(key.virtual_key, closing));
+    keys.retain(|key| !matches!(key.virtual_key, 0x72 | 0x75) && !mnk::closing_key(key.virtual_key, closing));
     if back != 0 && back & !closing == 0 {
         pad.buttons &= !B;
     }
@@ -1341,14 +1341,14 @@ fn menu_input(
 }
 
 #[test]
-fn f3_is_first_person_and_f7_is_reserved_for_trainer() {
+fn f6_is_first_person_and_f3_is_reserved_for_trainer() {
     use crate::settings::FIRST_PERSON;
     let key = |virtual_key| KeyState { virtual_key, ..Default::default() };
-    assert_ne!(menu_held(&PadState::default(), &[key(0x72)], 0, false) & FIRST_PERSON, 0);
-    assert_eq!(menu_held(&PadState::default(), &[key(0x76)], 0, false) & FIRST_PERSON, 0);
-    let mut keys = vec![key(0x76)];
+    assert_ne!(menu_held(&PadState::default(), &[key(0x75)], 0, false) & FIRST_PERSON, 0);
+    assert_eq!(menu_held(&PadState::default(), &[key(0x72)], 0, false) & FIRST_PERSON, 0);
+    let mut keys = vec![key(0x72)];
     filter_menu_input(&mut PadState::default(), &mut keys, 0, 0);
-    assert!(keys.is_empty(), "F7 must not reach the title while Menyoo owns it");
+    assert!(keys.is_empty(), "F3 must not reach the title while VI Trainer owns it");
 }
 
 #[test]

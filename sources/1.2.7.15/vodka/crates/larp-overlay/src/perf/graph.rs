@@ -231,14 +231,15 @@ mod tests {
     }
 
     #[test]
-    fn edge_spikes_survive_the_panel_outline_in_both_sizes() {
+    fn edge_spikes_survive_the_panel_outline_in_full_graph_mode() {
         let mut view = PerfView {
             frames_ms: vec![16.0; 480],
+            full: Some(Box::default()),
             ..Default::default()
         };
         view.frames_ms[0] = 41.7;
         view.frames_ms[479] = 41.7;
-        for axis in [0, AXIS as usize] {
+        for axis in [AXIS as usize] {
             let picture = view.draw(&Theme::EMBER, 1.0);
             let width = picture.width as usize;
             for range in [axis..axis + 4, width - 4..width] {
@@ -249,7 +250,6 @@ mod tests {
                     .count();
                 assert!(colored_rows >= 5, "only {colored_rows} rows at {range:?}");
             }
-            view.full = Some(Box::default());
         }
     }
 

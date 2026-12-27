@@ -91,6 +91,13 @@ pub struct Pipelines {
     pub queued: u64,
 }
 
+fn vi_fg_label(frame_generation: Option<&FrameGeneration>) -> String {
+    frame_generation.map_or_else(
+        || "VI FG OFF".to_owned(),
+        |fg| format!("VI FG X{}", fg.ratio.round().clamp(2.0, 4.0) as u32),
+    )
+}
+
 impl PerfView {
     pub fn size(&self) -> Size {
         if self.full.is_none() {
@@ -129,8 +136,9 @@ impl PerfView {
         // a one-pixel pink-to-purple lower edge.
         for y in 0..24 {
             let t = y as f32 / 23.0;
-            canvas.fill(
+            canvas.surface(
                 Rect::new(0.0, y as f32, 312.0, 1.0),
+                0.0,
                 BG_TOP.mix(BG_BOTTOM, t),
             );
         }
@@ -152,10 +160,7 @@ impl PerfView {
         let frame_ms = self
             .frame_ms
             .map_or_else(|| "-".to_owned(), |v| format!("{v:.1} ms"));
-        let mode = self.frame_generation.as_ref().map_or_else(
-            || "FG OFF".to_owned(),
-            |fg| format!("FG {}×", fg.ratio.round().clamp(2.0, 4.0) as u32),
-        );
+        let mode = vi_fg_label(self.frame_generation.as_ref());
 
         let mut field =
             |text: &str, left: f32, right: f32, size: f32, color: Rgb, face: Face, align: i8| {
@@ -176,7 +181,7 @@ impl PerfView {
         field(&output, 123.0, 155.0, 16.0, PINK, Face::SemiBold, 1);
         field(&frame_ms, 168.0, 238.0, 13.0, IVORY, Face::SemiBold, 0);
         let mode_color = match mode.as_str() {
-            "FG OFF" => Rgb([184, 156, 192]),
+            "VI FG OFF" => Rgb([184, 156, 192]),
             "FG IDLE" => Rgb([255, 207, 135]),
             _ => Rgb([176, 245, 219]),
         };
@@ -190,6 +195,13 @@ mod tests {
     use super::layout::Block;
     use super::*;
     use crate::Pool;
+    #[test]
+    fn compact_vi_strip_uses_the_vi_fg_label() {
+        let fg = FrameGeneration { backend: "DLSS".into(), ratio: 2.0, fps: 120.0 };
+        assert_eq!(vi_fg_label(Some(&fg)), "VI FG X2");
+        assert_eq!(vi_fg_label(None), "VI FG OFF");
+    }
+
     #[test]
     fn compact_vi_strip_matches_original_geometry_and_keeps_real_fg_rate() {
         let view = PerfView {

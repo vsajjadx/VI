@@ -40,6 +40,16 @@ pub(super) fn click(s: &mut State) -> bool {
 pub(super) fn apply(s: &mut State, hit: overlay::MenuHit, press: Press) -> bool {
     match hit {
         overlay::MenuHit::Slider => false,
+        overlay::MenuHit::Close => { super::close(s); true }
+        overlay::MenuHit::Previous => {
+            act_on(s, if s.menu.edit.is_some() { LEFT } else { super::PREV_PAGE });
+            true
+        }
+        overlay::MenuHit::Apply => { act_on(s, CONFIRM); true }
+        overlay::MenuHit::Next => {
+            act_on(s, if s.menu.edit.is_some() { RIGHT } else { super::NEXT_PAGE });
+            true
+        }
         overlay::MenuHit::Tab(i) => {
             if i >= PAGE_COUNT || i == s.menu.page {
                 return false;
@@ -125,6 +135,23 @@ mod tests {
         assert!(apply(&mut s, overlay::MenuHit::Row(row), Press::Right));
         assert_eq!(s.opts[0].wanted, saved);
         assert!(!apply(&mut s, overlay::MenuHit::Slider, Press::Left));
+
+        // The VI footer navigates tabs when idle and changes the selected
+        // value when an option is being edited.
+        assert!(apply(&mut s, overlay::MenuHit::Previous, Press::Left));
+        assert_eq!(s.menu.page, PAGE_COUNT - 1);
+        assert!(apply(&mut s, overlay::MenuHit::Next, Press::Left));
+        assert_eq!(s.menu.page, PICTURE_PAGE);
+        s.menu.edit = Some(1);
+        let before = s.menu.edit;
+        assert!(apply(&mut s, overlay::MenuHit::Previous, Press::Left));
+        assert_ne!(s.menu.edit, before);
+        assert!(apply(&mut s, overlay::MenuHit::Next, Press::Left));
+        assert_eq!(s.menu.edit, before);
+        s.menu.edit = None;
+
+        assert!(apply(&mut s, overlay::MenuHit::Close, Press::Left));
+        assert!(!s.menu.open);
         let _ = std::fs::remove_file(path);
     }
 }

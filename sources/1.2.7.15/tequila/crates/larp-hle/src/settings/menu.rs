@@ -34,7 +34,7 @@ pub const BACK: u32 = 0x20;
 pub const PREV_PAGE: u32 = 0x40;
 pub const NEXT_PAGE: u32 = 0x80;
 pub const TOGGLE: u32 = 0x100;
-/// F3 switches the `first_person` option even when the menu is closed.
+/// F6 switches the `first_person` option even when the menu is closed.
 pub const FIRST_PERSON: u32 = 0x200;
 // Win32 key messages can arrive between input polls; queue one F2 edge.
 static FRAME_GENERATION_TOGGLE: AtomicBool = AtomicBool::new(false);

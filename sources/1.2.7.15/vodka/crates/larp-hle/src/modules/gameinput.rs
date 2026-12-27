@@ -742,7 +742,7 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
 /// Virtual key for the performance overlay. Zero leaves every key to the game.
 static PERF_KEY: AtomicU8 = AtomicU8::new(0x79);
 
-static FIRST_PERSON_KEY: AtomicU8 = AtomicU8::new(0x76);
+static FIRST_PERSON_KEY: AtomicU8 = AtomicU8::new(0x75);
 
 pub(crate) fn menu_key() -> u8 {
     larp_gpu::overlay::advisor::menu_key()
@@ -1427,7 +1427,7 @@ fn menu_input(
 fn closing_menu_filters_only_continuous_closing_inputs() {
     use crate::settings::{BACK, PAD_BACK, SCRIPT_BACK, TOGGLE};
     let filter = |back, closing| {
-        let mut keys = [0x70, 0x1b, b'W', 0x76].map(|virtual_key| KeyState {
+        let mut keys = [0x70, 0x1b, b'W', 0x75].map(|virtual_key| KeyState {
             virtual_key, ..Default::default()
         }).to_vec();
         let mut pad = PadState { buttons: A | B, left_y: 0.8, ..Default::default() };

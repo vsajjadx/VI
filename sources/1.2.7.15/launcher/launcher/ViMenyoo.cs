@@ -394,12 +394,14 @@ internal sealed partial class ViLauncher
     private void RefreshTrainer()
     {
         trainerIssue=ViRuntime.TrainerProblem(ViRuntime.TrainerBin);
-        bool legacy=!ViRuntime.NativeV2 || ViRuntime.UsesLegacyRuntime(new ViSettings { EngineRuntime=Value(runtime) });
-        trainerEnabled.Enabled=!legacy && trainerIssue==null;
-        trainerInstall.Visible=!legacy && ViRuntime.CanInstallTrainer();
+        // VI Trainer is provided by both selected Larp engines. Do not gate
+        // the page on the legacy Current VI native runtime marker.
+        bool supported=SelectedLarpEngine()=="vodka" || SelectedLarpEngine()=="tequila";
+        trainerEnabled.Enabled=supported && trainerIssue==null;
+        trainerInstall.Visible=supported && ViRuntime.CanInstallTrainer();
         trainerSource.Visible=trainerInstall.Visible;
-        trainerFolder.Visible=Directory.Exists(ViRuntime.TrainerData);
-        if (legacy) trainerIssue="Select Current VI in System to use VI Trainer.";
+        trainerFolder.Visible=supported && Directory.Exists(ViRuntime.TrainerData);
+        if (!supported) trainerIssue="Select VODKA or Tequila in Engine to use VI Trainer.";
         ShowTrainerState();
     }
 
@@ -451,14 +453,14 @@ internal sealed partial class ViLauncher
         trainerEnabled.Name="MenyooEnabled";
         trainerEnabled.AccessibleName="Enable VI Trainer on Play";
         trainerEnabled.CheckedChanged+=(o,e)=>ShowTrainerState();
-        help.SetToolTip(trainerEnabled,"Use the single-player trainer in Current VI. Save or Play applies this choice.");
+        help.SetToolTip(trainerEnabled,"Use VI Trainer in VODKA or Tequila. Save or Play applies this choice.");
         trainerState.Name="MenyooStatus";
         trainerState.Margin=new Padding(8,1,4,3);
         trainerState.MaximumSize=new Size(655,0);
         row.Controls.Add(trainerEnabled);
         row.Controls.Add(trainerState);
         box.Controls.Add(row,0,1);
-        var note=Caption("Single player only. Choose Save or Play to apply this setting to both launchers.");
+        var note=Caption("Single player only. F3 or Share + Circle opens VI Trainer on PlayStation controllers; F3 or View + B works on Xbox controllers. Choose Save or Play to apply this setting.");
         note.Margin=new Padding(0,0,0,12);
         box.Controls.Add(note,0,2);
         var tools=ButtonRow();
@@ -487,7 +489,7 @@ internal sealed partial class ViLauncher
         foreach(float width in new float[]{24,22,29,25}) keys.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,width));
         var rows=new string[][] {
             new[]{"Action","Keyboard","PlayStation","Xbox"},
-            new[]{"Open / close","F7","R1 + D-pad down","RB + D-pad down"},
+            new[]{"Open / close","F3","Share + Circle","View + B"},
             new[]{"Navigate","Arrow keys","D-pad","D-pad"},
             new[]{"Select","Enter","Cross  \u00d7","A"},
             new[]{"Back","Backspace","Circle  \u25cb","B"}

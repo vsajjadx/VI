@@ -323,7 +323,7 @@ impl Remap {
             return pad;
         }
         let mut out = raw;
-        for at in (0..COUNT).filter(|&at| presses(at) != Some(at)) {
+        for at in (0..COUNT).filter(|&at| presses(at) != Some(at) && down(&raw, at)) {
             match at {
                 L2 => out.left_trigger = 0.0,
                 R2 => out.right_trigger = 0.0,

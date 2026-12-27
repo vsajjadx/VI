@@ -453,6 +453,9 @@ pub fn menu_slider_column(output: (u32, u32), cursor: [f32; 2], dragging: bool) 
     }
     let guard = slot.panel.lock().unwrap_or_else(|e| e.into_inner());
     let panel = &guard.as_ref()?.1;
+    if !legacy_menu_forced() && vi_look::is_vi_settings_menu(panel) {
+        return vi_look::slider_column(panel, output, cursor, dragging);
+    }
     if !legacy_menu_forced() && tequila_ui::is_settings_menu(panel) {
         let cached = LAST_MENU_LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((size, layout)) = cached.as_ref()
@@ -477,6 +480,12 @@ pub enum MenuHit {
     Row(usize),
     /// The FOV slider's track or reset button (its own drag code handles it).
     Slider,
+    /// Close the menu from the VI header.
+    Close,
+    /// Footer actions in the VI menu.
+    Previous,
+    Apply,
+    Next,
 }
 
 /// Hit-tests a normalized client cursor against the shown settings menu.
@@ -488,9 +497,11 @@ pub fn menu_hit(output: (u32, u32), cursor: [f32; 2]) -> Option<MenuHit> {
     }
     let guard = slot.panel.lock().unwrap_or_else(|e| e.into_inner());
     let panel = &guard.as_ref()?.1;
-    if legacy_menu_forced() || !tequila_ui::is_settings_menu(panel) {
-        return None;
+    if legacy_menu_forced() { return None; }
+    if vi_look::is_vi_settings_menu(panel) {
+        return vi_look::menu_hit(panel, output, cursor);
     }
+    if !tequila_ui::is_settings_menu(panel) { return None; }
     let cached = LAST_MENU_LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
     let hit = match cached.as_ref() {
         Some((size, layout)) if *size == output => layout.hit_test(output.0, output.1, cursor),
@@ -1501,7 +1512,9 @@ mod copy {
         }
         let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
         let d = fit_panel(&mut drawn, place, output, room, |number| changed_panel(place, number))?;
-        let use_tequila = place == Place::Middle && !legacy_menu_forced() && tequila_ui::is_settings_menu(&d.source);
+        let use_vi_menu = place == Place::Middle && !legacy_menu_forced() && super::vi_look::is_vi_settings_menu(&d.source);
+        let use_tequila = place == Place::Middle && !legacy_menu_forced()
+            && tequila_ui::is_settings_menu(&d.source) && !use_vi_menu;
         let use_tequila_top =
             place == Place::Top && !legacy_menu_forced() && tequila_perf::is_pipeline_progress_panel(&d.source);
         let use_tequila_alert = place == Place::Alert && !legacy_menu_forced();
@@ -1558,7 +1571,11 @@ mod copy {
             // or its room changes. A failed upload is tried again at the
             // next present.
             let look = d.look?;
-            if use_tequila {
+            if use_vi_menu {
+                let picture = super::vi_look::paint_vi_settings(&d.source, width, height)?;
+                d.panel = Some(prepare(host, &picture, output, texel, 0)?);
+                d.telemetry_epoch = advisor::telemetry_epoch() / 2;
+            } else if use_tequila {
                 d.panel = Some(if blend::ready(host, output.format) {
                     let (pw, ph, rgba, layout) = tequila_ui::paint_settings_panel_premul(&d.source, width, height)?;
                     *LAST_MENU_LAYOUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(((width, height), layout));

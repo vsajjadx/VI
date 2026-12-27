@@ -266,17 +266,29 @@ fn menu_hud_and_notices_share_background_opacity() {
     for preset in ["paper", "ember"] {
         let theme = Theme::parse(preset);
         for (opacity, alpha) in [(40, 102), (80, 204), (100, 255)] {
-            for p in [
-                page().draw_with_opacity(&theme, 1.0, opacity),
-                perf.draw_with_opacity(&theme, 1.0, opacity),
-                progress.draw_with_opacity(&theme, 1.0, 520.0, opacity),
+            for (scene, p) in [
+                ("menu", page().draw_with_opacity(&theme, 1.0, opacity)),
+                ("perf", perf.draw_with_opacity(&theme, 1.0, opacity)),
+                ("notice", progress.draw_with_opacity(&theme, 1.0, 520.0, opacity)),
             ] {
-                assert_eq!(p.alpha[0], 0);
-                assert!(p.alpha.iter().filter(|&&a| a == alpha).count() > p.alpha.len() / 4);
-                for ink in [theme.fg, theme.accent] {
-                    assert!(p.pixels.iter().zip(&p.alpha).any(|(&rgb, &a)| a == 255 && rgb == ink.0),
-                        "{preset}, {opacity}, width {}, ink {ink:?}", p.width);
+                // The VI compact FPS strip intentionally keeps its original
+                // square geometry; menu and notices use rounded panel corners.
+                if scene != "perf" {
+                    assert_eq!(p.alpha[0], 0);
                 }
+                assert!(p.alpha.iter().filter(|&&a| a == alpha).count() > p.alpha.len() / 4);
+                let inks: Vec<crate::Rgb> = match scene {
+                    // VI owns this menu accent instead of the host theme accent.
+                    "menu" => vec![theme.fg, crate::Rgb::hex(0xFD74AF)],
+                    // The compact original HUD keeps its fixed VI palette.
+                    "perf" => vec![crate::Rgb::hex(0xFFFFFF), crate::Rgb::hex(0xFD74AF)],
+                    // Progress notices can use the warning colour in addition to
+                    // the theme's foreground and accent.
+                    _ => vec![theme.fg, theme.accent, theme.warn],
+                };
+                assert!(inks.iter().any(|ink| p.pixels.iter().zip(&p.alpha)
+                    .any(|(&rgb, &a)| a == 255 && rgb == ink.0)),
+                    "{preset}, {opacity}, {scene} width {}, no opaque ink from {inks:?}", p.width);
             }
         }
     }

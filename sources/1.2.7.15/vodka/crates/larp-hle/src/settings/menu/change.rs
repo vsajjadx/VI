@@ -139,7 +139,7 @@ fn shortcut_conflict(def: &Setting, value: Option<f64>) -> bool {
     let vk = value as u8;
     vk != 0 && ((def.key == "menu_key" && is_perf_key(vk))
         || (def.key == "panel_key" && menu_key() == vk)
-        || (vk != 0x79 && mnk::uses_key(vk)))
+        || mnk::uses_key(vk))
 }
 
 fn previews(def: &Setting) -> bool {
