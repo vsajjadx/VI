@@ -1176,10 +1176,10 @@ fn mouse_uses_the_displayed_rows_and_drags_outside_until_release_or_focus_loss()
     v.scroll = 0.0;
     v.selected = 1;
     s.menu.items = vec![Some(switch), Some(item)];
-    let find = |x, target: fn(Target) -> bool| (0..640).map(|y| Point::new(x, y as f32))
+    let find = |x, target: fn(Target) -> bool| (0..720).map(|y| Point::new(x, y as f32))
         .find(|&p| v.target(p).is_some_and(target)).unwrap();
     let above = find(80.0, |t| t == Target::Row(0));
-    let slider = find(560.0, |t| matches!(t, Target::Slider(1, _)));
+    let slider = find(470.0, |t| matches!(t, Target::Slider(1, _)));
     s.menu.shown = Some(v);
     let now = Instant::now();
     assert!(!mouse::handle(&mut s, Pointer::default(), above, now));
@@ -1262,7 +1262,7 @@ fn a_setting_that_only_appeared_is_not_edited_when_the_change_before_it_is_not_s
     press(&mut s, CONFIRM);
     let i = s.menu.items.iter().position(|&i| i == Some(fov)).unwrap();
     let view = s.menu.shown.as_ref().unwrap();
-    let at = (0..640).map(|y| Point::new(560.0, y as f32))
+    let at = (0..720).map(|y| Point::new(470.0, y as f32))
         .find(|&p| matches!(view.target(p), Some(Target::Slider(row, _)) if row == i)).unwrap();
     let click = Pointer { down: true, pressed: true, moved: true, ..Pointer::default() };
     assert!(mouse::handle(&mut s, click, at, Instant::now()));
@@ -1607,7 +1607,7 @@ fn dragging_menu_size_keeps_the_row_captured_through_redraw_and_release() {
     let item = Item::Option("menu_scale");
     select(&mut s, Tab::Display, item);
     let v = s.menu.shown.as_ref().unwrap();
-    let at = (0..640).map(|y| Point::new(560.0, y as f32))
+    let at = (0..720).map(|y| Point::new(470.0, y as f32))
         .find(|&p| matches!(v.target(p), Some(Target::Slider(i, _)) if i == v.selected)).unwrap();
     let now = Instant::now();
     let down = Pointer { down: true, moved: true, ..Pointer::default() };

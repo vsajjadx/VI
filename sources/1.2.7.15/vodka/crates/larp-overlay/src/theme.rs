@@ -78,6 +78,44 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// VI's plum F1 menu.
+    pub const VI: Theme = Theme {
+        bg: Rgb::hex(0x45_24_56),
+        panel: Rgb::hex(0x3c_14_4c),
+        surface: Rgb::hex(0x53_2b_66),
+        hover: Rgb::hex(0x74_40_80),
+        line: Rgb::hex(0x74_40_80),
+        line_strong: Rgb::hex(0x92_5c_98),
+        fg: Rgb::hex(0xff_ff_ff),
+        muted: Rgb::hex(0xd5_a2_d4),
+        subtle: Rgb::hex(0xb8_9c_c0),
+        accent: Rgb::hex(0xfd_74_af),
+        on_accent: Rgb::hex(0x24_00_38),
+        ok: Rgb::hex(0x7b_e0_a8),
+        warn: Rgb::hex(0xff_c4_5c),
+        on_warn: Rgb::hex(0x24_00_38),
+        danger: Rgb::hex(0xff_6b_6b),
+    };
+
+    /// The same colours for the ivory selected row.
+    pub const VI_SELECTED: Theme = Theme {
+        bg: Rgb::hex(0xfb_f3_ed),
+        panel: Rgb::hex(0xf3_e3_ee),
+        surface: Rgb::hex(0xea_d3_ea),
+        hover: Rgb::hex(0xdd_bd_e0),
+        line: Rgb::hex(0xc9_9d_cc),
+        line_strong: Rgb::hex(0x8a_52_90),
+        fg: Rgb::hex(0x24_00_38),
+        muted: Rgb::hex(0x5b_25_65),
+        subtle: Rgb::hex(0x74_40_80),
+        accent: Rgb::hex(0xb8_2e_6e),
+        on_accent: Rgb::hex(0xff_ff_ff),
+        ok: Rgb::hex(0x14_6c_43),
+        warn: Rgb::hex(0x8a_52_00),
+        on_warn: Rgb::hex(0xff_ff_ff),
+        danger: Rgb::hex(0xa3_14_2c),
+    };
+
     /// As more of the scene shows through, move secondary ink towards
     /// the theme's foreground (darker on Paper). Keep captions distinct.
     pub fn for_opacity(self, percent: u32) -> Self {

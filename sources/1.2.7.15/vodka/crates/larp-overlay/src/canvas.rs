@@ -192,6 +192,12 @@ impl Canvas {
         self.draw_rect(rect, radius, 0.0, 0.0, colour, colour, self.opacity);
     }
 
+    /// A background shaded from `top` to `bottom`, at the panel's opacity.
+    pub fn shaded_surface(&mut self, rect: Rect, top: Rgb, bottom: Rgb) {
+        let (top, bottom) = (Rgb(premultiply(top, self.opacity)), Rgb(premultiply(bottom, self.opacity)));
+        self.draw_rect(rect, 0.0, 0.0, 0.0, top, bottom, self.opacity);
+    }
+
     pub fn rounded(&mut self, rect: Rect, radius: f32, colour: Rgb) {
         self.draw_rect(rect, radius, 0.0, 0.0, colour, colour, 255);
     }

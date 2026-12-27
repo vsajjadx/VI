@@ -231,15 +231,17 @@ mod tests {
     }
 
     #[test]
-    fn edge_spikes_survive_the_panel_outline_in_full_graph_mode() {
+    fn edge_spikes_survive_the_panel_outline() {
         let mut view = PerfView {
             frames_ms: vec![16.0; 480],
+            // VI's compact strip has no graph.
             full: Some(Box::default()),
             ..Default::default()
         };
         view.frames_ms[0] = 41.7;
         view.frames_ms[479] = 41.7;
-        for axis in [AXIS as usize] {
+        {
+            let axis = AXIS as usize;
             let picture = view.draw(&Theme::EMBER, 1.0);
             let width = picture.width as usize;
             for range in [axis..axis + 4, width - 4..width] {

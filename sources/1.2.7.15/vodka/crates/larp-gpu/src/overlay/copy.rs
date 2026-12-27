@@ -309,9 +309,11 @@ mod tests {
         for position in [PanelPosition::TopLeft, PanelPosition::TopRight,
                          PanelPosition::BottomLeft, PanelPosition::BottomRight] {
             let hud = |size, zoom| raster(size, fit::corner(screen, size, zoom, position).unwrap());
+            // VI's menu fills the screen at 100% and above, so it covers
+            // every HUD; a smaller menu leaves the FPS strip in sight.
             assert!(hud(full, 100).intersects(&large));
-            assert!(!hud(full, 100).intersects(&small));
-            assert!(!hud(compact, 75).intersects(&large));
+            assert!(hud(compact, 75).intersects(&large));
+            assert!(!hud(compact, 75).intersects(&small));
         }
         assert_eq!(PLACES.last(), Some(&Place::Middle));
     }
