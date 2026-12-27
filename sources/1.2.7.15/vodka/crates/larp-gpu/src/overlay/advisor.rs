@@ -1795,7 +1795,7 @@ mod tests {
             "FPS drops, stutters and blurry textures are likely. Lower the texture quality or upscaling mode."
         );
         assert_eq!(keys, [
-            KeyHint { keys: vec!["F10".into()], action: "Settings".into() },
+            KeyHint { keys: vec![format!("F{}", menu_key() - 0x6f)], action: "Settings".into() },
             KeyHint { keys: vec![DISMISS_KEY.into()], action: "Dismiss".into() },
         ]);
         // When the performance overlay claims F11, omit the shadowed Dismiss hint.
@@ -1803,12 +1803,12 @@ mod tests {
         let Notice::Warning { keys: shadowed_keys, .. } = cause.warning_with_dismiss(true) else {
             panic!("expected a warning");
         };
-        assert_eq!(shadowed_keys, [KeyHint { keys: vec!["F10".into()], action: "Settings".into() }]);
+        assert_eq!(shadowed_keys, [KeyHint { keys: vec![format!("F{}", menu_key() - 0x6f)], action: "Settings".into() }]);
         set_dismiss_overridden(true);
         let shadowed = alerts.banner(Mode::Always, &diagnose(&full)).unwrap();
         let Notice::Warning { keys: live_shadowed_keys, .. } = shadowed else { panic!("expected a warning") };
         set_dismiss_overridden(false);
-        assert_eq!(live_shadowed_keys, [KeyHint { keys: vec!["F10".into()], action: "Settings".into() }]);
+        assert_eq!(live_shadowed_keys, [KeyHint { keys: vec![format!("F{}", menu_key() - 0x6f)], action: "Settings".into() }]);
     }
 
     #[test]
