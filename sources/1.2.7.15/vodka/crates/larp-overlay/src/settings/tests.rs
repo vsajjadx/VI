@@ -268,10 +268,10 @@ fn menu_hud_and_notices_share_background_opacity() {
     let perf = PerfView {
         fps: Some(60.0), frames_ms: vec![16.7; 120], full: Some(Box::default()), ..Default::default()
     };
-    // VI's compact strip has its own colours and square corners.
+    // VI's compact strip is opaque with square corners, as in Current VI.
     let strip = PerfView { fps: Some(60.0), ..Default::default() };
-    for (opacity, alpha) in [(40, 102), (80, 204), (100, 255)] {
-        assert_eq!(strip.draw_with_opacity(&Theme::EMBER, 1.0, opacity).alpha[0], alpha);
+    for opacity in [40, 80, 100] {
+        assert!(strip.draw_with_opacity(&Theme::EMBER, 1.0, opacity).alpha.iter().all(|&a| a == 255));
     }
     for preset in ["paper", "ember"] {
         let theme = Theme::parse(preset);
