@@ -10,7 +10,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         shell: powershell
@@ -19,16 +19,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            sources/1.2.7.15/vodka/target
+          key: vodka-${{ hashFiles('sources/1.2.7.15/vodka/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: vodka-${{ hashFiles('sources/1.2.7.15/vodka/Cargo.lock') }}-
       - name: Build vodka.exe
         run: cargo build --release --locked -p larp --bin vodka
       - uses: actions/upload-artifact@v4
         with:
           name: vodka-vi-menu
           path: sources/1.2.7.15/vodka/target/release/vodka.exe
-      - name: Test the menu
-        run: |
-          cargo test --release --locked -p larp-overlay --lib
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --release --locked -p larp-gpu --lib overlay::fit
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --release --locked -p larp-hle --lib settings::menu
+      - name: Test the menu drawing
+        run: cargo test --release --locked -p larp-overlay --lib
+      - name: Test the menu placement
+        if: always()
+        run: cargo test --release --locked -p larp-gpu --lib overlay::
+      - name: Test the menu input
+        if: always()
+        run: cargo test --release --locked -p larp-hle --lib menu
