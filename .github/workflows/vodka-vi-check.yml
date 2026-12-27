@@ -1,0 +1,34 @@
+name: VODKA VI menu check
+
+on:
+  push:
+    branches: [feature/vodka-vi-menu]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: powershell
+        working-directory: sources/1.2.7.15/vodka
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build vodka.exe
+        run: cargo build --release --locked -p vodka
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vodka-vi-menu
+          path: sources/1.2.7.15/vodka/target/release/vodka.exe
+      - name: Test the menu
+        run: |
+          cargo test --release --locked -p larp-overlay --lib settings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --release --locked -p larp-gpu --lib overlay::fit
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --release --locked -p larp-hle --lib settings::menu

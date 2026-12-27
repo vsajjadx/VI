@@ -63,10 +63,9 @@ fn every_tab_is_whole_beside_the_others() {
         for (i, rect) in tabs(&view) {
             let name = measure(&view.tabs[i], TAB);
             assert!(rect.width >= name + 20.0, "{}: {} of {name}", view.tabs[i], rect.width);
-            assert!(rect.right() <= CLOSE.x);
-            // The name is not shortened, and its slab goes around it.
+            assert!(rect.right() <= SIZE.width - EDGE && rect.y >= CLOSE.bottom());
+            // The name is not shortened.
             assert_eq!(fit(&view.tabs[i], TAB, rect.inset(5.0).width), view.tabs[i]);
-            assert!(slab(rect).width >= name + 12.0);
         }
         view = page();
     }
@@ -92,9 +91,9 @@ fn a_pad_row_shows_its_buttons_and_is_pressed_like_a_key() {
 #[test]
 fn pointer_hits_controls_before_their_rows() {
     let view = page();
-    let mut right = LOGO.right();
+    let mut right = 0.0;
     for (i, rect) in tabs(&view) {
-        assert!(rect.x >= right && rect.right() <= CLOSE.x);
+        assert!(rect.x >= right && rect.right() <= SIZE.width - EDGE);
         assert!(measure(&view.tabs[i], TAB) <= rect.inset(5.0).width);
         assert_eq!(view.target(rect.center()), Some(Target::Tab(i)));
         right = rect.right();
@@ -157,7 +156,7 @@ fn a_notice_stays_whole_and_never_pushes_the_facts_or_reset_out() {
     view.info.title = "Frame generation type".into();
     view.info.notice = Some(notice.into());
     view.info.facts = ["Applies", "Generating now", "Ready now", "Default"].map(|f| (f.into(), "FSR".into())).into();
-    for (about, shown) in [("Short.".to_owned(), true), ("A long description. ".repeat(12), false)] {
+    for (about, shown) in [("Short.".to_owned(), true), ("A long description. ".repeat(60), false)] {
         view.info.about = about;
         let card = InfoCard::new(&view);
         assert_eq!(card.notice.join(" "), notice);
@@ -169,7 +168,7 @@ fn a_notice_stays_whole_and_never_pushes_the_facts_or_reset_out() {
         assert_eq!(view.target(card.reset.unwrap().center()), Some(Target::Reset));
     }
     // A warning tag uses the warning colour, and only then.
-    let theme = Theme::EMBER;
+    let theme = Theme::VI_SELECTED; // row 1 is the selected one
     view.info = Info::default();
     let inked = |view: &SettingsView| {
         let p = view.draw(&theme, 1.0);
@@ -191,8 +190,12 @@ fn partial_rows_only_receive_hits_inside_the_clip() {
     assert_eq!(view.target(Point::new(switch.x, LIST.y - 1.0)), None);
     assert_eq!(view.target(Point::new(switch.x, LIST.y + 1.0)), Some(Target::Switch(2)));
     let bottom = control(&view, 12).center();
+    assert!(bottom.y < LIST.bottom());
+    view.scroll = 16.0 * 36.0;
+    let bottom_row = 16;
+    let bottom = control(&view, bottom_row).center();
     view.scroll += bottom.y - LIST.bottom();
-    assert_eq!(view.target(Point::new(bottom.x, LIST.bottom() - 1.0)), Some(Target::Switch(12)));
+    assert_eq!(view.target(Point::new(bottom.x, LIST.bottom() - 1.0)), Some(Target::Switch(bottom_row)));
     assert_eq!(view.target(Point::new(bottom.x, LIST.bottom())), None);
 }
 
@@ -267,7 +270,6 @@ fn menu_hud_and_notices_share_background_opacity() {
         let theme = Theme::parse(preset);
         for (opacity, alpha) in [(40, 102), (80, 204), (100, 255)] {
             for p in [
-                page().draw_with_opacity(&theme, 1.0, opacity),
                 perf.draw_with_opacity(&theme, 1.0, opacity),
                 progress.draw_with_opacity(&theme, 1.0, 520.0, opacity),
             ] {
@@ -280,4 +282,19 @@ fn menu_hud_and_notices_share_background_opacity() {
             }
         }
     }
+}
+
+/// The F1 menu wears VI's colours at every opacity, and its bottom buttons
+/// step the selected choice.
+#[test]
+fn vi_menu_keeps_opacity_and_steps_the_selected_choice() {
+    let view = page();
+    for (opacity, alpha) in [(40, 102), (80, 204), (100, 255)] {
+        let p = view.draw_with_opacity(&Theme::EMBER, 1.0, opacity);
+        assert_eq!(p.alpha[0], 0);
+        assert!(p.alpha.iter().filter(|&&a| a == alpha).count() > p.alpha.len() / 4);
+        assert!(p.pixels.iter().zip(&p.alpha).any(|(&rgb, &a)| a == 255 && rgb == Theme::VI.fg.0));
+    }
+    assert_eq!(view.target(PREVIOUS.center()), Some(Target::Previous(1)));
+    assert_eq!(view.target(NEXT.center()), Some(Target::Next(1)));
 }
