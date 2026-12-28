@@ -1304,7 +1304,7 @@ fn menu_back_sources_remain_distinct() {
 // fresh press, including a script sharing slot zero with a physical pad.
 fn filter_menu_input(pad: &mut PadState, keys: &mut Vec<KeyState>, back: u32, closing: u32) {
     // F3 is consumed by first-person; F7 is reserved for the Menyoo DX12 toggle.
-    keys.retain(|key| !matches!(key.virtual_key, 0x72 | 0x75) && !mnk::closing_key(key.virtual_key, closing));
+    keys.retain(|key| !matches!(key.virtual_key, 0x72 | 0x75 | 0x76) && !mnk::closing_key(key.virtual_key, closing));
     if back != 0 && back & !closing == 0 {
         pad.buttons &= !B;
     }
