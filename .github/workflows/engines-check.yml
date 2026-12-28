@@ -57,14 +57,17 @@ jobs:
         with:
           name: ${{ matrix.engine }}-exe
           path: sources/1.2.7.15/${{ matrix.engine }}/target/release/${{ matrix.engine }}.exe
-      # This workflow builds source trees, not a release zip.
-      # The v0.7.2 package hashes are checked against the packager staged folder.
+      # Compile every GPU test target. The GPU suite includes adapter-dependent
+      # tests and v0.7.2 package snapshots; this source-tree workflow does not
+      # stage the release package those snapshots are defined against.
+      - name: Compile GPU tests
+        run: cargo test --release --locked --no-run -p larp-gpu
       - name: Test VODKA
         if: matrix.engine == 'vodka'
-        run: cargo test --release --locked --no-fail-fast -p larp-overlay -p larp-gpu -p larp-hle -p larp-game -- --test-threads=1
+        run: cargo test --release --locked --no-fail-fast -p larp-overlay -p larp-hle -p larp-game -- --test-threads=1
       - name: Test Tequila
         if: matrix.engine == 'tequila'
-        run: cargo test --release --locked --no-fail-fast -p larp-gpu -p larp-hle -p larp-game -- --test-threads=1
+        run: cargo test --release --locked --no-fail-fast -p larp-hle -p larp-game -- --test-threads=1
 
   launcher:
     runs-on: windows-2025
