@@ -66,6 +66,7 @@ pub mod fsr;
 pub mod xess;
 pub mod xefg;
 mod fsrfg;
+mod vi_fg;
 pub(crate) mod lemon_fg;
 mod cache_gc;
 pub mod capture;

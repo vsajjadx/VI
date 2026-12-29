@@ -333,6 +333,10 @@ pub(crate) struct Frame<'a> {
     pub fov: f32,
     pub frame_ms: f32,
     pub reset: bool,
+    /// World units to the metre (0: as the runtime takes it).
+    pub meters: f32,
+    /// Least and most luminance, in place of those of the picture's format.
+    pub luminance: Option<[f32; 2]>,
     /// The camera in the world: its position and its unit axes.
     pub position: [f32; 3],
     pub up: [f32; 3],
@@ -480,7 +484,7 @@ impl Context {
                 far: f.planes[1],
                 fov: f.fov,
                 // As AMD's sample: the runtime's own unit.
-                meters: 0.0,
+                meters: f.meters,
                 depth: ffx::resource(f.depth, ffx::STATE_COMPUTE_READ),
                 vectors: ffx::resource(f.vectors, ffx::STATE_COMPUTE_READ),
                 position: f.position,
@@ -504,7 +508,7 @@ impl Context {
                 count: 1,
                 reset: f.reset,
                 transfer,
-                luminance,
+                luminance: f.luminance.unwrap_or(luminance),
                 rect,
                 frame,
             };

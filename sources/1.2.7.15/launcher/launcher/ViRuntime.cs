@@ -773,7 +773,7 @@ internal static partial class ViRuntime {
     internal static bool OlderRtx{get{return Hardware.Known&&Hardware.OldRtx;}}
     internal static bool NativeDlssFg{get{return CanUseDlssFgLibraries&&(!Hardware.Known||Hardware.CanTryDlssFg);}}
     internal static bool MultiFrameGpu{get{return Hardware.Known&&Hardware.Blackwell;}}
-    private static readonly int[] LemonMultipliers={0,2};
+    private static readonly int[] LemonMultipliers={0,2,3,4,6};
     internal static int MaxFgFor(HardwareCaps h,string backend,bool fsr,bool dlss,bool experimental=false){
         if(backend=="mvfg"||backend=="ditto")backend="fsr";
         if(backend=="auto"){
@@ -1188,7 +1188,7 @@ internal static partial class ViRuntime {
         var iniLines=values.OrderBy(pair=>pair.Key,StringComparer.OrdinalIgnoreCase).Select(pair=>pair.Key+" = "+pair.Value);
         WriteAtomic(settingsPath,String.Join("\r\n",iniLines)+"\r\n");
         string bindings=Path.Combine(Data,"bindings-"+engine+".ini");
-        WriteAtomic(bindings,NativeBindingText(s));
+        WriteAtomic(bindings,LarpBindingText(s));
     }
     private static void Sync(ViSettings s){
         if (IsLarpEngine(s)) { SyncLarpEngineSettings(s); return; }
@@ -1817,6 +1817,40 @@ internal static partial class ViRuntime {
         }
         b.Append("InvertY = ").Append(s.AdvancedOptions["VI_MOUSE_INVERT_Y"]=="1"?"1":"0").Append("\r\n");
         return b.ToString();
+    }
+    // Bindings for VODKA and Tequila. The VI layout is the controller diagram's text as it is. The
+    // native layout puts the Native Key Map over it, under the names the two engines read; an action
+    // neither engine has (walk, stick drags, radio wheel, aircraft throttle) is not written.
+    private static readonly string[][] LarpContextKeys={
+        new[]{"Horn","horn"},new[]{"AircraftYawLeft","flight_yaw_left"},new[]{"AircraftYawRight","flight_yaw_right"},
+        new[]{"AircraftPitchForward","flight_pitch_down"},new[]{"AircraftPitchBack","flight_pitch_up"},
+        new[]{"AircraftRollLeft","flight_roll_left"},new[]{"AircraftRollRight","flight_roll_right"},
+        new[]{"AircraftFire","flight_fire"},new[]{"AircraftGear","flight_gear"}
+    };
+    internal static string LarpBindingText(ViSettings s){
+        var keys=new List<string>();
+        var values=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        Action<string,string> set=(key,value)=>{if(!values.ContainsKey(key))keys.Add(key);values[key]=value;};
+        foreach(string row in NativeBindingText(s).Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)){
+            int equal=row.IndexOf('=');
+            if(equal>0)set(row.Substring(0,equal).Trim(),row.Substring(equal+1).Trim());
+        }
+        set("KeyboardDriving",s.AdvancedOptions["VI_NATIVE_CONTROL_keyboard_driving"]);
+        set("VehicleAutoCenter",s.AdvancedOptions["VI_NATIVE_CONTROL_vehicle_auto_center"]);
+        if(s.AdvancedOptions["VI_CONTROL_LAYOUT"]=="native"){
+            Func<string,string> native=key=>ViNativeControls.Value(ViNativeControls.Rows.First(row=>row.Key==key),s.NativeBindings);
+            foreach(var pair in NativeV2ControlKeys)set(pair[0],native(pair[1]));
+            // Unbound leaves the engine's own aircraft and horn keys in place.
+            foreach(var pair in LarpContextKeys){
+                string value=native(pair[1]);
+                if(!String.Equals(value,"none",StringComparison.OrdinalIgnoreCase))set(pair[0],value);
+            }
+            set("DpadRight",CombineNativeKeys(values["DpadRight"],native("interact")));
+            set("RT",CombineNativeKeys("Mouse1",native("shoot_key")));
+            set("LT",CombineNativeKeys("Mouse2",native("aim_key")));
+            set("NativeActions","1");
+        }
+        return "# VI launcher bindings for VODKA and Tequila.\r\n"+String.Join("",keys.Select(key=>key+" = "+values[key]+"\r\n"));
     }
     internal static int NativeKeyCode(string text){
         text=(text??"").Trim();

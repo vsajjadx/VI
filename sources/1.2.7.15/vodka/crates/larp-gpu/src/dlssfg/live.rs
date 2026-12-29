@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use super::{DLSS_MOST_SETTLED, GAVE_UP, Generator, MOST_GENERATED, OFFERED, most_now};
+use super::{DLSS_MOST_SETTLED, GAVE_UP, Generator, LEMON_MOST, MOST_GENERATED, OFFERED, most_now};
 use crate::streamline::{self, Cause};
 
 /// The generators F10 offers. XeSS is not a [`Generator`]: its swap chain
@@ -53,7 +53,7 @@ impl Observed {
     /// Generated frames were shown, `rate` pictures to each of the title's.
     /// A rate of one is none.
     pub(crate) fn shown(&self, backend: Backend, rate: u32) {
-        let rate = rate.min(MOST_GENERATED + 1);
+        let rate = rate.min(LEMON_MOST + 1);
         self.0.store(if rate < 2 { 0 } else { (backend as u32) << 8 | rate }, Relaxed);
     }
 
@@ -107,7 +107,7 @@ pub(super) struct Refusal {
     pub why: String,
 }
 
-/// The highest rate a generator runs at (2 to 4).
+/// The highest rate a generator runs at (2 to 6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cap {
     pub most: u32,

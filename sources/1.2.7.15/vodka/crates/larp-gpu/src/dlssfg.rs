@@ -73,6 +73,7 @@
 //! asked of it again for the same picture, render size and flags; FSR
 //! steps aside meanwhile, and DLSS does not take over.
 
+use std::collections::VecDeque;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
@@ -125,6 +126,9 @@ const FAILURES_TO_GIVE_UP: u32 = 8;
 /// The frames FSR generates to one of the title's: the one between two of
 /// them (`frame-interpolation.md`).
 const FSR_MOST: u32 = 1;
+
+/// Lemon FG's most generated frames (a 6x rate); it has no 5x.
+const LEMON_MOST: u32 = 5;
 
 /// What generates the frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,7 +283,7 @@ pub fn offered() -> Result<(Generator, u32), String> {
 /// any thread at any time; taken at the title's next present. What will be
 /// generated: `count` within what [`offered`] says, 0 where it offers none.
 pub fn ask(count: u32) -> u32 {
-    ASKED.store(count.min(MOST_GENERATED), Relaxed);
+    ASKED.store(count.min(LEMON_MOST), Relaxed);
     wanted().1
 }
 
@@ -302,7 +306,7 @@ pub(crate) fn asked_xess_multiplier() -> u32 {
     if ASKED_GENERATOR.load(Relaxed) != 3 {
         return 0;
     }
-    let generated = ASKED.load(Relaxed);
+    let generated = ASKED.load(Relaxed).min(MOST_GENERATED);
     if (1..=3).contains(&generated) { generated + 1 } else { 0 }
 }
 
@@ -354,7 +358,7 @@ pub fn status() -> String {
     };
     // The layer's upscaler, whose dispatch gives the inputs: as the title
     // was last told, without fixing what it is told first.
-    if !crate::dlss::on() {
+    if !crate::dlss::on() && !lemon_selected() && CAMERA_SOURCE.get().is_some() {
         return "Needs the layer's upscaler (DLSS or FSR) on.".to_owned();
     }
     let count = asked.min(most);
@@ -363,7 +367,7 @@ pub fn status() -> String {
         return dlss_status(asked, most, active.then(|| SL_PRESENTS.load(Relaxed)));
     }
     let mut said = if active {
-        format!("FSR generates {count} to each frame ({}x), by {}.", count + 1, fsr_version())
+        format!("{} generates {count} to each frame ({}x), by {}.", generator.name(), count + 1, fsr_version())
     } else {
         format!("{}: taken at the title's next present.", generator.name())
     };
@@ -397,7 +401,12 @@ fn wanted() -> (Generator, u32) {
     }
     let generator = chosen();
     match OFFERED[generator.index()].get() {
-        Some(Ok(most)) if can(generator) => (generator, asked().min(most_now(generator, *most))),
+        Some(Ok(most)) if can(generator) => {
+            let count = asked().min(most_now(generator, *most));
+            // Lemon FG has no 5x: asked for it, 4x.
+            let count = if count == 4 && generator == Generator::Fsr && lemon_selected() { 3 } else { count };
+            (generator, count)
+        }
         _ => (generator, 0),
     }
 }
@@ -587,18 +596,12 @@ fn available_fsr() -> Result<u32, Refusal> {
             blocked: Blocked::Unsupported("Lemon FG is not supported on this GPU."),
             why,
         })?;
-        if CAMERA_SOURCE.get().is_none() {
-            return Err(Refusal { blocked: Blocked::GameBuild, why: NO_CAMERA_HOOK.to_owned() });
-        }
-        return Ok(FSR_MOST);
+        return Ok(LEMON_MOST);
     }
     crate::ffx::prepare().map_err(|why| Refusal {
         blocked: Blocked::NotInstalled,
         why: format!("AMD's FidelityFX runtime is not there: {why}"),
     })?;
-    if CAMERA_SOURCE.get().is_none() {
-        return Err(Refusal { blocked: Blocked::GameBuild, why: NO_CAMERA_HOOK.to_owned() });
-    }
     let versions: Vec<String> = crate::ffx::versions(crate::ffx::CREATE_FRAMEGENERATION).into_iter().map(|(_, name)| name).collect();
     if versions.is_empty() {
         return Err(Refusal {
@@ -606,8 +609,21 @@ fn available_fsr() -> Result<u32, Refusal> {
             why: "AMD's FidelityFX runtime offers no frame generation on this card".to_owned(),
         });
     }
+    if CAMERA_SOURCE.get().is_none() && !vi_available(versions.first()) {
+        return Err(Refusal { blocked: Blocked::GameBuild, why: NO_CAMERA_HOOK.to_owned() });
+    }
     let _ = FSR_VERSIONS.set(versions);
     Ok(FSR_MOST)
+}
+
+/// VI's own generator ([`crate::vi_fg`]) can stand in for FSR: AMD's runtime
+/// offers the 3.1.6 it is made of.
+fn vi_available(newest: Option<&String>) -> bool {
+    newest.is_some_and(|version| version == "3.1.6") && crate::vi_fg::prepare().is_ok()
+}
+
+fn vi_can_take(format: DXGI_FORMAT) -> bool {
+    crate::vi_fg::supported_format(format) && vi_available(FSR_VERSIONS.get().and_then(|v| v.first()))
 }
 
 /// What the layer's answer to the title's upscaler dispatch (DLSS's or
@@ -1336,12 +1352,15 @@ struct Made {
     render: [u32; 2],
     /// FSR's creation flags ([`crate::fsrfg::flags`]).
     flags: u32,
+    /// Made from the title's final picture alone (Lemon FG, VI's generator).
+    local: bool,
 }
 
 /// The active local generator's context.
 enum FeatureContext {
     Fsr(crate::fsrfg::Context),
     Lemon(Mutex<crate::lemon_fg::Context>),
+    Vi(crate::vi_fg::Context),
 }
 
 /// The context and what it was made for.
@@ -1418,9 +1437,16 @@ struct Cadence {
     // Keep the scheduled time separate from the actual entry (wake jitter).
     kept_due: Option<Instant>,
     paired: bool,
+    /// Frames generated to each of the title's (0 reads as 1).
+    each: u32,
 }
 
 impl Cadence {
+    /// Half the time between two shown pictures.
+    fn tolerance(&self, interval: Duration) -> Duration {
+        interval / (2 * (self.each.max(1) + 1))
+    }
+
     fn arrive(&mut self, now: Instant, focused: bool) -> Option<Duration> {
         if !focused {
             *self = Self::default();
@@ -1441,14 +1467,14 @@ impl Cadence {
         if caught_up { return false; }
         let Some(kept) = self.kept else { return true };
         let elapsed = now.saturating_duration_since(kept);
-        let tolerance = interval / 4;
+        let tolerance = self.tolerance(interval);
         // A real-only recovery breaks the pair. Its next arrival may be a
         // full interval later, so only enforce the lower bound in that case.
         elapsed >= tolerance && (!self.paired || elapsed <= interval - tolerance)
     }
 
     fn earliest_real(&self) -> Option<Instant> {
-        self.kept?.checked_add(self.interval? / 4)
+        self.kept?.checked_add(self.tolerance(self.interval?))
     }
 }
 
@@ -1459,6 +1485,15 @@ enum Show {
 }
 
 impl Show {
+    /// When the picture `slot` places after this one is due, `each` generated
+    /// to each of the title's.
+    fn slot_due(self, interval: Duration, slot: u32, each: u32) -> Option<Instant> {
+        match self {
+            Self::Called { entered, hr: 0, .. } => Some(entered + interval * slot / (each + 1)),
+            _ => None,
+        }
+    }
+
     fn due(self, interval: Duration, previous: Option<Instant>) -> Option<Instant> {
         match self {
             Self::Called { entered, hr: 0, .. } => Some(cadence_due(previous, entered, interval / 2)),
@@ -1513,6 +1548,14 @@ struct Presenting {
     retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
     /// FSR 2x queues exactly one real picture per successful generated call.
     waiting: Option<Instant>,
+    /// Above 2x: the generated pictures still to show before the kept one,
+    /// each with its time.
+    between: VecDeque<(Instant, usize)>,
+    /// VI's generator takes FSR's place for pictures of this size and format:
+    /// FSR failed on them.
+    vi_for: Option<(u32, u32, i32)>,
+    /// The fence value of VI's generator's last run, to read its scene cut.
+    vi_signature: Option<(u64, Arc<Feature>)>,
     cadence: Cadence,
     /// The last frame's camera, if the frame before this one was generated to.
     earlier: Option<View>,
@@ -1551,6 +1594,9 @@ impl Presenting {
             stretched: None,
             retiring: Vec::new(),
             waiting: None,
+            between: VecDeque::new(),
+            vi_for: None,
+            vi_signature: None,
             cadence: Cadence::default(),
             earlier: None,
             anew: true,
@@ -1599,6 +1645,8 @@ impl Presenting {
         self.reset_cadence();
         self.release_images();
         self.field_refused = false;
+        self.vi_for = None;
+        self.vi_signature = None;
         self.feature = None;
         self.refused = None;
     }
@@ -1779,6 +1827,7 @@ impl Presenting {
     }
 
     fn reset_cadence(&mut self) {
+        self.between.clear();
         self.cut();
         self.cadence = Cadence::default();
         self.kept_failures = 0;
@@ -1828,6 +1877,10 @@ impl Presenting {
         self.reap();
         self.waiting = None;
         wake_pacer();
+        while let Some((at, slot)) = self.between.pop_front() {
+            wait_for_picture(at);
+            self.show(host, Shown::Generated(slot), false);
+        }
         wait_for_picture(due);
         LATE.fetch_add(1, Relaxed);
         tracing::trace!(?due, wake = ?Instant::now(), "FSR kept picture claimed by title");
@@ -1898,6 +1951,23 @@ fn make_feature(made: Made) -> Option<Feature> {
                 tracing::error!(
                     picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
                     "Lemon FG: {why}; the title's frames are presented as they are"
+                );
+                None
+            }
+        };
+    }
+    if made.local {
+        let context = crate::vi_fg::Context::make([picture.0, picture.1], DXGI_FORMAT(picture.2));
+        memory("right after the frame generation feature is made");
+        return match context {
+            Ok(context) => {
+                *held(&FSR_RUNS) = Some(format!("{} (VI FG, final picture)", context.provider));
+                Some(Feature { context: FeatureContext::Vi(context), made_for: made })
+            }
+            Err(why) => {
+                tracing::error!(
+                    picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
+                    "VI frame generation: {why}; the title's frames are presented as they are"
                 );
                 None
             }
@@ -2178,6 +2248,7 @@ pub(crate) fn present(
     p.window = (window, format);
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let step = p.cadence.arrive(arrival, focused_window(swap_chain));
+    p.cadence.each = each;
     let inputs = take_submitted();
     // Why this frame is presented as it is, if it is.
     let aside = |p: &mut Presenting, counter: &AtomicU64| {
@@ -2197,43 +2268,56 @@ pub(crate) fn present(
         p.cut();
         return false;
     };
-    let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
-    let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
-        static SAID: AtomicBool = AtomicBool::new(false);
-        if !SAID.swap(true, Relaxed) {
-            tracing::warn!(
-                camera = ?inputs.camera,
-                planes = ?inputs.planes,
-                fov = inputs.fov,
-                "frame generation: the title's viewport record is not the camera of its upscaler dispatch (no \
-                 record, axes not of length one and at right angles, or other planes or field of view); such frames \
-                 are presented as they are (said once; counted)"
-            );
+    // Lemon FG and VI's generator read the title's final picture alone: the
+    // one by choice, the other where FSR has no camera or failed.
+    let lemon = lemon_selected();
+    let local = lemon || CAMERA_SOURCE.get().is_none() || p.vi_for == Some((size[0], size[1], format.0));
+    let native = if local {
+        None
+    } else {
+        let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
+        let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) {
+                tracing::warn!(
+                    camera = ?inputs.camera,
+                    planes = ?inputs.planes,
+                    fov = inputs.fov,
+                    "frame generation: the title's viewport record is not the camera of its upscaler dispatch (no \
+                     record, axes not of length one and at right angles, or other planes or field of view); such frames \
+                     are presented as they are (said once; counted)"
+                );
+            }
+            return aside(p, &NO_CAMERA);
+        };
+        {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) {
+                tracing::debug!(
+                    camera = ?inputs.camera,
+                    render = format_args!("{}x{}", inputs.render[0], inputs.render[1]),
+                    motion_vectors = format_args!("{}x{} scale {} {}", inputs.vectors_size[0], inputs.vectors_size[1], inputs.vectors_scale[0], inputs.vectors_scale[1]),
+                    jitter = format_args!("{} {}", inputs.jitter[0], inputs.jitter[1]),
+                    depth_inverted = inputs.depth_inverted,
+                    picture = format_args!("{}x{} format {}", size[0], size[1], format.0),
+                    window = format_args!("{}x{}", window[0], window[1]),
+                    planes_over = over.len(),
+                    "frame generation: the first frame with inputs"
+                );
+            }
         }
-        return aside(p, &NO_CAMERA);
+        Some((inputs, view))
     };
-    {
-        static SAID: AtomicBool = AtomicBool::new(false);
-        if !SAID.swap(true, Relaxed) {
-            tracing::debug!(
-                camera = ?inputs.camera,
-                render = format_args!("{}x{}", inputs.render[0], inputs.render[1]),
-                motion_vectors = format_args!("{}x{} scale {} {}", inputs.vectors_size[0], inputs.vectors_size[1], inputs.vectors_scale[0], inputs.vectors_scale[1]),
-                jitter = format_args!("{} {}", inputs.jitter[0], inputs.jitter[1]),
-                depth_inverted = inputs.depth_inverted,
-                picture = format_args!("{}x{} format {}", size[0], size[1], format.0),
-                window = format_args!("{}x{}", window[0], window[1]),
-                planes_over = over.len(),
-                "frame generation: the first frame with inputs"
-            );
-        }
-    }
     let failed = &FAILED[generator.index()];
     let picture = (size[0], size[1], format.0);
-    let wanted = Made {
-        picture,
-        render: inputs.render,
-        flags: crate::fsrfg::flags(inputs.depth_inverted, inputs.vectors_jittered, inputs.vectors_at_output, format),
+    let wanted = match &native {
+        Some((inputs, _)) => Made {
+            picture,
+            render: inputs.render,
+            flags: crate::fsrfg::flags(inputs.depth_inverted, inputs.vectors_jittered, inputs.vectors_at_output, format),
+            local: false,
+        },
+        None => Made { picture, render: size, flags: 0, local: true },
     };
     if p.refused == Some(wanted) {
         RESERVED_EACH.store(0, Relaxed);
@@ -2243,7 +2327,18 @@ pub(crate) fn present(
         give_up(generator, format_args!("no textures for the generated frames"));
         return aside(p, failed);
     };
-    let reset = p.anew || inputs.reset || p.earlier.is_none();
+    let finished_now = p.reap().0;
+    let cut = p.vi_signature.take().is_some_and(|(sent, old)| match &old.context {
+        FeatureContext::Vi(context) => finished_now >= sent && context.scene_cut() == Some(true),
+        _ => false,
+    });
+    let frame_ms = step.as_secs_f32() * 1000.0;
+    let reset = p.anew
+        || cut
+        || match &native {
+            Some((inputs, _)) => inputs.reset || p.earlier.is_none(),
+            None => !lemon && !crate::vi_fg::interval_valid(frame_ms),
+        };
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
     let mut made = None;
     // Why the generation failed, if it did.
@@ -2251,7 +2346,6 @@ pub(crate) fn present(
     let mut lemon_capture: Option<crate::lemon_fg::CaptureBatch> = None;
     let mut lemon_warmup = false;
     let swap_chain = p.swap_chain.as_raw();
-    let frame_ms = step.as_secs_f32() * 1000.0;
     let ran = p.run(host, |list| {
         if feature.is_none() {
             made = Some(make_feature(wanted).map(Arc::new));
@@ -2289,33 +2383,43 @@ pub(crate) fn present(
                     .map(|g| transition(g, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
                     .collect();
                 list.ResourceBarrier(&to_write);
-                let [right, up, forward, position] = view.axes();
-                let frame = crate::fsrfg::Frame {
-                    swap_chain,
-                    depth: &inputs.copies.depth,
-                    vectors: &inputs.copies.vectors,
-                    picture: &pictures.kept,
-                    output: &pictures.generated[0],
-                    size,
-                    format,
-                    render: inputs.render,
-                    jitter: inputs.jitter,
-                    vectors_scale: inputs.vectors_scale,
-                    planes: inputs.planes,
-                    fov: inputs.fov,
-                    frame_ms,
-                    reset,
-                    position,
-                    up,
-                    right,
-                    forward,
-                };
                 match &feature.context {
-                    FeatureContext::Fsr(context) => failure = context.generate(list, &frame).err(),
+                    FeatureContext::Fsr(context) => {
+                        if let Some((inputs, view)) = &native {
+                            let [right, up, forward, position] = view.axes();
+                            let frame = crate::fsrfg::Frame {
+                                swap_chain,
+                                depth: &inputs.copies.depth,
+                                vectors: &inputs.copies.vectors,
+                                picture: &pictures.kept,
+                                output: &pictures.generated[0],
+                                size,
+                                format,
+                                render: inputs.render,
+                                jitter: inputs.jitter,
+                                vectors_scale: inputs.vectors_scale,
+                                planes: inputs.planes,
+                                fov: inputs.fov,
+                                frame_ms,
+                                reset,
+                                meters: 0.0,
+                                luminance: None,
+                                position,
+                                up,
+                                right,
+                                forward,
+                            };
+                            failure = context.generate(list, &frame).err();
+                        }
+                    }
+                    FeatureContext::Vi(context) => {
+                        failure = context
+                            .generate(list, &pictures.kept, &pictures.generated[0], swap_chain, frame_ms, reset)
+                            .err();
+                    }
                     FeatureContext::Lemon(context) => {
-                        let outputs = std::slice::from_ref(&pictures.generated[0]);
                         let title_frame = TITLE_FRAMES.load(Relaxed);
-                        match held(context).generate_many_with_capture(list, &pictures.kept, outputs, frame_ms, reset, title_frame) {
+                        match held(context).generate_many_with_capture(list, &pictures.kept, &pictures.generated, frame_ms, reset, title_frame) {
                             Ok((generated, capture)) => {
                                 lemon_capture = capture;
                                 lemon_warmup = !generated;
@@ -2335,7 +2439,7 @@ pub(crate) fn present(
         }
     });
     // What the list names, until it has run.
-    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone())));
+    p.retire(Box::new((pictures.clone(), native.as_ref().map(|(inputs, _)| inputs.copies.clone()), feature.clone())));
     if let Some(capture) = lemon_capture {
         p.retire(Box::new(capture));
     }
@@ -2350,6 +2454,8 @@ pub(crate) fn present(
                 p.retire(Box::new(old));
             }
         }
+        // FSR takes no context for these pictures: VI's generator from the next.
+        Some(None) if !wanted.local && vi_can_take(format) => p.vi_for = Some(wanted.picture),
         Some(None) => p.refused = Some(wanted),
         None => {}
     }
@@ -2370,7 +2476,10 @@ pub(crate) fn present(
                 );
             }
             p.failures += 1;
-            if p.failures >= FAILURES_TO_GIVE_UP {
+            if p.failures >= FAILURES_TO_GIVE_UP && !wanted.local && vi_can_take(format) {
+                p.vi_for = Some(wanted.picture);
+                p.failures = 0;
+            } else if p.failures >= FAILURES_TO_GIVE_UP {
                 give_up(generator, format_args!("{FAILURES_TO_GIVE_UP} generations failed in a row, the last: {why}"));
             }
         }
@@ -2381,23 +2490,31 @@ pub(crate) fn present(
         // No history yet: nothing was generated, the title's picture is shown.
         p.failures = 0;
         p.anew = false;
-        p.earlier = Some(view);
+        p.earlier = native.as_ref().map(|(_, view)| *view);
         return p.kept(host, false);
     }
     RESERVED_EACH.store(each, Relaxed);
     p.failures = 0;
     p.anew = false;
-    p.earlier = Some(view);
+    p.earlier = native.as_ref().map(|(_, view)| *view);
+    if let Some(feature) = &feature
+        && let FeatureContext::Vi(context) = &feature.context
+    {
+        context.mark_inputs_submitted();
+        p.vi_signature = Some((p.sent, feature.clone()));
+    }
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
-    debug_assert_eq!(each, 1);
     if !p.cadence.permit(Instant::now(), caught_up) {
         DROPPED.fetch_add(1, Relaxed);
         return p.real_only(host, if caught_up { "catch-up" } else { "spacing" });
     }
     let first = p.show(host, Shown::Generated(0), true);
     let previous = p.cadence.kept_due.filter(|_| p.cadence.paired);
-    let Some(due) = p.cadence.interval.and_then(|interval| first.due(interval, previous)) else {
+    let due = p.cadence.interval.and_then(|interval| {
+        if each == 1 { first.due(interval, previous) } else { first.slot_due(interval, each, each) }
+    });
+    let Some(due) = due else {
         DROPPED.fetch_add(1, Relaxed);
         p.cut();
         return match first {
@@ -2413,6 +2530,14 @@ pub(crate) fn present(
         tracing::trace!(?due, ?returned, already_due = returned >= due, "FSR kept deadline");
     }
     p.cadence.kept_due = Some(due);
+    p.between.clear();
+    if let Some(interval) = p.cadence.interval {
+        for slot in 1..each {
+            if let Some(at) = first.slot_due(interval, slot, each) {
+                p.between.push_back((at, slot as usize));
+            }
+        }
+    }
     p.waiting = Some(due);
     // Before the pacer can take the kept picture and find its present failed.
     OBSERVED.shown(Backend::Fsr, each + 1);
@@ -3158,7 +3283,7 @@ fn pacer(host: &'static Host) {
     let spin = fg_spin_margin();
     let mut presenting = held(&PRESENTING);
     loop {
-        let Some(at) = presenting.as_ref().and_then(|p| p.waiting) else {
+        let Some(at) = presenting.as_ref().and_then(|p| p.between.front().map(|slot| slot.0).or(p.waiting)) else {
             presenting = WAITING.wait(presenting).unwrap_or_else(|e| e.into_inner());
             continue;
         };
@@ -3186,9 +3311,13 @@ fn pacer(host: &'static Host) {
         if let Some(p) = presenting.as_mut() {
             let _zone = larp_tracy::zone!("frame generation: show a waiting picture");
             p.reap();
-            p.waiting = None;
-            tracing::trace!(due = ?at, late_us = (now - at).as_micros() as u64, "FSR worker kept picture");
-            p.kept(host, true);
+            if let Some((_, slot)) = p.between.pop_front() {
+                p.show(host, Shown::Generated(slot), false);
+            } else {
+                p.waiting = None;
+                tracing::trace!(due = ?at, late_us = (now - at).as_micros() as u64, "FSR worker kept picture");
+                p.kept(host, true);
+            }
         }
     }
 }

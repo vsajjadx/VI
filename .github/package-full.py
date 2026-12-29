@@ -29,10 +29,13 @@ for engine in ['vodka', 'tequila']:
     generator = next(s for s in schema['settings'] if s['key'] == 'frame_generator')
     if 'lemon' not in generator['choices']:
         generator['choices'].insert(generator['choices'].index('fsr') + 1, 'lemon')
+    generation = next(s for s in schema['settings'] if s['key'] == 'frame_generation')
+    if '6x' not in generation['choices']:
+        generation['choices'].append('6x')
     (target / 'settings-schema.json').write_text(json.dumps(schema, indent=2), encoding='utf-8')
 
-(root / 'VERSION.txt').write_text('1.2.7.16-rc.3\n', encoding='utf-8')
-shutil.copy2('.github/release-rc3.md', root / 'README.md')
+(root / 'VERSION.txt').write_text('1.2.7.16-rc.4\n', encoding='utf-8')
+shutil.copy2('.github/release-rc4.md', root / 'README.md')
 
 files = [{'path': p.relative_to(root).as_posix(), 'size': p.stat().st_size,
           'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}

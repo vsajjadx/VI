@@ -99,6 +99,7 @@ pub mod fsr;
 pub mod xess;
 pub mod xefg;
 mod fsrfg;
+mod vi_fg;
 pub mod capture;
 pub mod console;
 pub mod copyback;

@@ -1343,12 +1343,11 @@ internal sealed partial class ViLauncher : Form
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         var activeLayout=SettingsList();
         ListExtra(activeLayout,0,"VI_CONTROL_LAYOUT");
-        activeLayout.Visible=false;
         top.Controls.Add(activeLayout,0,0);
         var tabs=ButtonRow();tabs.WrapContents=true;
         var mapping=MenuTab("VI KEY MAP");var input=MenuTab("MOUSE & CONTROLLER");var native=MenuTab("NATIVE KEY MAP");
         mapping.AccessibleRole=input.AccessibleRole=native.AccessibleRole=AccessibleRole.PageTab;
-        tabs.Controls.Add(mapping);tabs.Controls.Add(input);
+        tabs.Controls.Add(mapping);tabs.Controls.Add(input);tabs.Controls.Add(native);
         top.Controls.Add(tabs,0,1);
         Action<int> select=page=>{
             mappingPage.Visible=page==0;inputPage.Visible=page==1;nativeBindingsPage.Visible=page==2;
@@ -1378,7 +1377,7 @@ internal sealed partial class ViLauncher : Form
             "VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_DS_TOUCHPAD");
         BuildNativeBindingsPage();
         mousePage.Controls.Add(inputPage);mousePage.Controls.Add(mappingPage);mousePage.Controls.Add(nativeBindingsPage);mousePage.Controls.Add(top);
-        select(0);
+        select(SelectedOption("VI_CONTROL_LAYOUT")=="native"?2:0);
     }
     private void BuildNativeBindingsPage(){
         var outer=PageList(nativeBindingsPage);
