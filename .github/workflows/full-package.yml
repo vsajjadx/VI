@@ -85,7 +85,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: v1.2.7.16-rc.3
-      ZIP: VI-1.2.7.16-rc.3-Windows-NVIDIA-OFFLINE.zip
+      PACKAGE: VI-1.2.7.16-rc.3-Windows-NVIDIA-OFFLINE.zip
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -100,7 +100,7 @@ jobs:
           test -f pkg/VI/bin/engines/vodka/vodka.exe
           test -f built/vodka/shader-replace/"$(ls built/vodka/shader-replace | head -1)"
           python3 .github/package-full.py
-          (cd pkg && zip -qr "../$ZIP" VI)
-          sha256sum "$ZIP" > "$ZIP.sha256"
+          (cd pkg && zip -qr "../$PACKAGE" VI)
+          sha256sum "$PACKAGE" > "$PACKAGE.sha256"
       - name: Publish
-        run: gh release create "$TAG" "$ZIP" "$ZIP.sha256" --prerelease --target "$GITHUB_SHA" --title "VI 1.2.7.16-rc.3 (VODKA + Tequila)" --notes-file .github/release-rc3.md
+        run: gh release create "$TAG" "$PACKAGE" "$PACKAGE.sha256" --prerelease --target "$GITHUB_SHA" --title "VI 1.2.7.16-rc.3 (VODKA + Tequila)" --notes-file .github/release-rc3.md
