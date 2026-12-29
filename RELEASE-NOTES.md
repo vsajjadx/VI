@@ -1,17 +1,5 @@
-# VI 1.2.7.16-rc.5 — فقط VODKA و Tequila
+# VI Tequila preview
 
-بسته‌ی کامل (آفلاین). فایل‌های بازی، سیو و کش داخلش نیست.
+VI now uses Tequila exclusively. The launcher migrates older selections while keeping Tequila settings, uses the dedicated Tequila cache and prepares the Series X profile. This package preserves the verified rc.5 Tequila executable and shader binaries. The experimental performance build is tracked separately.
 
-## نصب
-1. ZIP را در یک پوشه‌ی **جدید** استخراج کنید.
-2. برای نگه داشتن تنظیمات و سیو قبلی، پوشه‌ی `data` و فایل‌های `vi-launcher.json` و `game-dir.txt` را از نصب قبلی کپی کنید.
-3. `VI-Settings.exe` را باز کنید، مسیر بازی و موتور (VODKA یا Tequila) را انتخاب کنید و با `GTA-VI.exe` اجرا کنید.
-
-## تازه نسبت به rc.4
-- پاپ‌آپ‌های روی بازی حذف شدند: هشدارهای VRAM، حافظه و شیدر، هشدار نورپردازی، و کارت دستاوردها (پیشرفت ذخیره می‌شود و صدای آن پخش می‌شود).
-- منوی F1، شمارنده‌ی FPS و نوار Limiter (اگر خودتان روشنش کنید) سر جایشان هستند.
-
-## تست‌ها
-بیلد و تست‌های overlay/HLE/game روی CI پاس شده‌اند. تست‌های GPU فقط کامپایل شده‌اند. **داخل بازی تست نشده است.**
-
-Source: branch `release/1.2.7.16-rc.5` of this repository (GPL-3.0 and the licenses in this folder).
+[Original release notes](docs/rc5-notes.md) and [binary provenance](docs/rc5-identity.json)

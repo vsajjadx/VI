@@ -55,7 +55,7 @@ internal sealed partial class ViLauncher : Form
     private string cacheDirectory;
     private readonly Dictionary<string, ComboBox> advancedChoices = new Dictionary<string, ComboBox>(StringComparer.Ordinal);
     private Dictionary<string, string> startupOptions;
-    private readonly ComboBox runtime = Choice(new Option("VODKA", "vodka"), new Option("Tequila", "tequila"));
+    private readonly ComboBox runtime = Choice(new Option("Tequila", "tequila"));
     private readonly ComboBox profile = Choice(new Option("Series S", "series-s"), new Option("Series X (experimental)", "series-x"));
     private readonly ComboBox resolution = Choice();
     private static readonly Option[] Upscalers = {
@@ -1497,17 +1497,17 @@ internal sealed partial class ViLauncher : Form
         return ViRuntime.CurrentRuntime;
     }
     private string SelectedLarpEngine(){
-        string selected=Value(runtime);return selected=="vodka"||selected=="tequila"?selected:null;
+        string selected=Value(runtime);return selected=="tequila"?selected:null;
     }
     private void BuildEngineOptionsPage(ViSettings settings){
-        foreach(string engine in new[]{"vodka","tequila"}){
+        foreach(string engine in new[]{"tequila"}){
             var schema=ViRuntime.LoadEngineSettingsSchema(engine);engineOptionSchemas[engine]=schema;
             engineOptionDrafts[engine]=ViRuntime.EngineSettingsFor(settings,engine);
             var panel=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Visible=false,BackColor=Color.Transparent};
             engineOptionsPanels[engine]=panel;engineOptionsPage.Controls.Add(panel);
             var outer=PageList(panel);
-            var intro=Section(engine=="vodka"?"VODKA engine settings":"Tequila engine settings");
-            var note=Caption(schema.settings.Length+" engine options. These values are saved separately from the other engine.");
+            var intro=Section("Tequila engine settings");
+            var note=Caption(schema.settings.Length+" engine options. These values are saved in your Tequila profile.");
             intro.Controls.Add(note,0,1);outer.Controls.Add(intro,0,0);
             int groupRow=1;
             foreach(var group in schema.settings.GroupBy(option=>String.IsNullOrWhiteSpace(option.group)?"General":option.group)){
@@ -1546,7 +1546,7 @@ internal sealed partial class ViLauncher : Form
         engineOptionDrafts[engine]=map;
     }
     private void LoadEngineOptionDrafts(ViSettings settings){
-        foreach(string engine in new[]{"vodka","tequila"})engineOptionDrafts[engine]=ViRuntime.EngineSettingsFor(settings,engine);
+        foreach(string engine in new[]{"tequila"})engineOptionDrafts[engine]=ViRuntime.EngineSettingsFor(settings,engine);
         LoadEngineOptionDrafts(SelectedLarpEngine());
     }
     private void LoadEngineOptionDrafts(string engine){
@@ -1562,7 +1562,7 @@ internal sealed partial class ViLauncher : Form
         }
     }
     private Dictionary<string,Dictionary<string,string>> ReadEngineSettingsDrafts(){
-        CaptureEngineOptionDrafts("vodka");CaptureEngineOptionDrafts("tequila");
+        CaptureEngineOptionDrafts("tequila");
         var result=new Dictionary<string,Dictionary<string,string>>(StringComparer.OrdinalIgnoreCase);
         foreach(var pair in engineOptionDrafts)result[pair.Key]=new Dictionary<string,string>(pair.Value,StringComparer.OrdinalIgnoreCase);
         return result;
@@ -1573,8 +1573,8 @@ internal sealed partial class ViLauncher : Form
         for(int i=0;i<5;i++)outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         BuildPaths(outer);
         var platform=Section("Engine");var settings=SettingsList();
-        ListRow(settings,0,"Engine",runtime,"Select the engine used by VI. Click the VODKA or Tequila tab to open that engine settings page.");
-        ListRow(settings,1,"Console profile",profile,"VODKA supports Series S and Series X. Tequila preparation is currently pinned to Series X.");
+        ListRow(settings,0,"Engine",runtime,"Open Tequila Settings to configure the engine.");
+        ListRow(settings,1,"Console profile",profile,"Tequila prepares shaders for Series X.");
         platform.Controls.Add(settings,0,1);outer.Controls.Add(platform,0,1);
         var resolved=Caption("");
         platform.Controls.Add(resolved,0,2);
@@ -1611,15 +1611,14 @@ internal sealed partial class ViLauncher : Form
         var tuningSection=tuning.Parent;
         Action updateEngine=()=>{
             string selection=EngineIdFromSelection(Value(runtime));
-            bool tequila=selection=="tequila";
-            resolved.Text=tequila?"Tequila uses its own settings and isolated pipeline cache; Series X is required for complete prewarm.":
-                "VODKA uses its own settings and isolated pipeline cache.";
+            runtime.Enabled=false;
+            resolved.Text="Tequila uses its own settings and pipeline cache. Series X is required for full preparation.";
             resolved.Visible=true;
-            profile.Enabled=!tequila;
-            if(tequila)SelectValue(profile,"series-x");
+            profile.Enabled=false;
+            SelectValue(profile,"series-x");
             cacheLocation.Visible=sync.Visible=tuningSection.Visible=false;
             graphicsTab.Visible=mouseTab.Visible=trainerTab.Visible=engineTab.Visible=true;
-            string engineTabText=tequila?"Tequila Settings":"VODKA Settings";
+            string engineTabText="Tequila Settings";
             engineTab.Text=engineTabText;engineTab.AccessibleName=engineTabText;
             LoadEngineOptionDrafts(selection);
         };

@@ -492,7 +492,7 @@ internal sealed class ViSettings
 
     public ViSettings()
     {
-        Engine = "vodka";
+        Engine = "tequila";
         EngineSettings = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
         EngineRuntime = ViRuntime.AutoRuntime;
         Profile = "series-x";
@@ -565,15 +565,15 @@ internal static partial class ViRuntime {
         throw new IOException(EngineDisplayName(s) + " engine not found at " + path);
     }
 
-    // Only VODKA and Tequila exist; settings saved for a removed engine move to VODKA.
+    // Old engine selections migrate to Tequila. Keep the saved Tequila options.
     internal static string NormalizeEngine(string value)
     {
-        return (value ?? "").Trim().ToLowerInvariant() == "tequila" ? "tequila" : "vodka";
+        return "tequila";
     }
     internal static bool IsLarpEngine(ViSettings s)
     {
         string engine = NormalizeEngine(s == null ? "vi" : s.Engine);
-        return engine == "vodka" || engine == "tequila";
+        return engine == "tequila";
     }
     internal static string EngineSelectionValue(ViSettings s)
     {
@@ -581,12 +581,12 @@ internal static partial class ViRuntime {
     }
     internal static string EngineDisplayName(ViSettings s)
     {
-        return NormalizeEngine(s == null ? null : s.Engine) == "tequila" ? "Tequila" : "VODKA";
+        return "Tequila";
     }
     internal static EngineSettingsSchema LoadEngineSettingsSchema(string engine)
     {
         engine = NormalizeEngine(engine);
-        if (engine != "vodka" && engine != "tequila") throw new ArgumentException("Engine has no LARP settings schema.");
+        if (engine != "tequila") throw new ArgumentException("Engine has no LARP settings schema.");
         string file = Path.Combine(Root, "bin", "engines", engine, "settings-schema.json");
         if (!File.Exists(file)) throw new IOException("Missing " + engine + " settings catalog: " + file);
         var js = new JavaScriptSerializer();
@@ -653,8 +653,8 @@ internal static partial class ViRuntime {
         if (s.EngineSettings != null)
             foreach (var engine in s.EngineSettings)
             {
-                string name = NormalizeEngine(engine.Key);
-                if (name != "vodka" && name != "tequila") continue;
+                if (!String.Equals(engine.Key, "tequila", StringComparison.OrdinalIgnoreCase)) continue;
+                const string name = "tequila";
                 var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 if (engine.Value != null)
                     foreach (var pair in engine.Value)
@@ -1182,9 +1182,8 @@ internal static partial class ViRuntime {
         Directory.CreateDirectory(Path.Combine(title,"saves"));
         // settings.ini is a per-launch bridge, not the persistent per-engine profile.
         // Rebuild it from the selected engine only so legacy VI Native/other-engine
-        // keys cannot leak into VODKA or Tequila and trigger ignored-key warnings.
+        // keys cannot leak into Tequila and trigger ignored-key warnings.
         string settingsPath=Path.Combine(title,"settings.ini");
-        if(engine=="vodka"){values["menu_key"]="f1";values["panel_key"]="f10";values["first_person_key"]="f7";}
         var iniLines=values.OrderBy(pair=>pair.Key,StringComparer.OrdinalIgnoreCase).Select(pair=>pair.Key+" = "+pair.Value);
         WriteAtomic(settingsPath,String.Join("\r\n",iniLines)+"\r\n");
         string bindings=Path.Combine(Data,"bindings-"+engine+".ini");
@@ -1818,7 +1817,7 @@ internal static partial class ViRuntime {
         b.Append("InvertY = ").Append(s.AdvancedOptions["VI_MOUSE_INVERT_Y"]=="1"?"1":"0").Append("\r\n");
         return b.ToString();
     }
-    // Bindings for VODKA and Tequila. The VI layout is the controller diagram's text as it is. The
+    // Bindings for Tequila. The VI layout is the controller diagram's text as it is. The
     // native layout puts the Native Key Map over it, under the names the two engines read; an action
     // neither engine has (walk, stick drags, radio wheel, aircraft throttle) is not written.
     private static readonly string[][] LarpContextKeys={
@@ -1850,7 +1849,7 @@ internal static partial class ViRuntime {
             set("LT",CombineNativeKeys("Mouse2",native("aim_key")));
             set("NativeActions","1");
         }
-        return "# VI launcher bindings for VODKA and Tequila.\r\n"+String.Join("",keys.Select(key=>key+" = "+values[key]+"\r\n"));
+        return "# VI launcher bindings for Tequila.\r\n"+String.Join("",keys.Select(key=>key+" = "+values[key]+"\r\n"));
     }
     internal static int NativeKeyCode(string text){
         text=(text??"").Trim();
@@ -2244,9 +2243,6 @@ internal static partial class ViRuntime {
         string cache=Cache(s),pipelines=Path.Combine(cache,"pipelines");
         Directory.CreateDirectory(pipelines);
         var args=new List<string>{"prepare-shaders",shader,"--prepare-mode","full"};
-        var options=EngineSettingsFor(s,engine);string jobs=EngineOptionValue(options,"vi_prepare_jobs","default");
-        if(engine=="vodka"&&jobs!="default"){args.Add("--jobs");args.Add(jobs);}
-        if(engine=="vodka"){args.Add("--console");args.Add(s.Profile);}
         var start=StartInfo(s,args,true);
         string log=Log(engine+"-prepare");
         var output=new StringBuilder();

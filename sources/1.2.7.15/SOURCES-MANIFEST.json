@@ -1,31 +1,12 @@
-﻿{
-    "packageVersion":  "1.2.7.15",
-    "branch":  "source-snapshots/1.2.7.15",
-    "baseCommit":  "bf46e048bb57eecb7ff7332a15dcc8a74e9677bd",
-    "sourceLayout":  "sources/1.2.7.15",
-    "engines":  {
-                    "vodka":  {
-                                  "source":  "vodka/",
-                                  "sourceFolder":  "vodka-v0.9.2-source/git.vodka.build--skuza--vodka",
-                                  "sourceBuildOutputSha256":  "4633CA2768E565B5EB2310562D4963AD1689BF8C23E193EAC91BE22369968150",
-                                  "installedBinarySha256":  "4633CA2768E565B5EB2310562D4963AD1689BF8C23E193EAC91BE22369968150",
-                                  "binaryHashMatch":  true
-                              },
-                    "tequila":  {
-                                    "source":  "tequila/",
-                                    "sourceFolder":  "tequila",
-                                    "sourceGitCommit":  "109f766b574ed70a5b62734f1cc83845d7c7177a",
-                                    "sourceBuildOutputSha256":  "BA79373A27428DC861BAD5901CF14CAF7DB9FAF5C0AEF6DB662CC1B1D9E94520",
-                                    "installedBinarySha256":  "BA79373A27428DC861BAD5901CF14CAF7DB9FAF5C0AEF6DB662CC1B1D9E94520",
-                                    "binaryHashMatch":  true,
-                                    "workingTreeChangesIncluded":  true
-                                }
-                },
-    "launcher":  {
-                     "source":  "launcher/launcher/",
-                     "version":  "1.2.7.15",
-                     "versionFileLine":  "[assembly: System.Reflection.AssemblyInformationalVersion(\"1.2.7.15\")]",
-                     "overlayAndSchemasIncluded":  true,
-                     "builtLauncherBinariesIncluded":  false
-                 }
+{
+  "distribution_version": "1.2.7.16-tequila-preview",
+  "baseline_tag": "v1.2.7.16-rc.5",
+  "baseline_commit": "3ea237b0134d5908b0afe0df4bccde7ef655199b",
+  "source_root": "sources/1.2.7.15",
+  "engines": [
+    "tequila"
+  ],
+  "launcher": "launcher/launcher",
+  "shader_source": "verified rc.5 package",
+  "binary_manifest": "engine-files.sha256.json"
 }

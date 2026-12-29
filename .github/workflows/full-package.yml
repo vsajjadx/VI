@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [vodka, tequila]
+        engine: [tequila]
     defaults:
       run:
         shell: bash
@@ -61,9 +61,6 @@ jobs:
             sources/1.2.7.15/${{ matrix.engine }}/target/release/shader-replace/**
       - name: Compile GPU tests
         run: cargo test --release --locked --no-run -p larp-gpu
-      - name: Test VODKA
-        if: matrix.engine == 'vodka'
-        run: cargo test --release --locked --no-fail-fast -p larp-overlay -p larp-hle -p larp-game -- --test-threads=1
       - name: Test Tequila
         if: matrix.engine == 'tequila'
         run: cargo test --release --locked --no-fail-fast -p larp-hle -p larp-game -- --test-threads=1
@@ -91,24 +88,25 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: v1.2.7.16-rc.5
       PACKAGE: VI-1.2.7.16-rc.5-Windows-NVIDIA-OFFLINE.zip
+      OUTPUT: VI-Tequila-Preview.zip
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
       - name: Assemble
         run: |
-          mv vodka tequila -t "$(mkdir -p built && echo built)"
+          mv tequila -t "$(mkdir -p built && echo built)"
           gh release download "$TAG" -p "$PACKAGE" -O base.zip
           echo "d580c553270662df2abbcda134a520abef1e19d345efbb548354ea2229792d8e  base.zip" | sha256sum -c -
           unzip -q base.zip -d pkg
-          test -f pkg/VI/bin/engines/vodka/vodka.exe
-          test -f built/vodka/shader-replace/"$(ls built/vodka/shader-replace | head -1)"
+          test -f pkg/VI/bin/engines/tequila/tequila.exe
+          test -f built/tequila/shader-replace/"$(ls built/tequila/shader-replace | head -1)"
           python3 .github/package-full.py
-          (cd pkg && zip -qr "../$PACKAGE" VI)
-          sha256sum "$PACKAGE" > "$PACKAGE.sha256"
+          (cd pkg && zip -qr "../$OUTPUT" VI)
+          sha256sum "$OUTPUT" > "$OUTPUT.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: VI-offline-rebuild
           if-no-files-found: error
           path: |
-            VI-*.zip
-            VI-*.zip.sha256
+            VI-Tequila-Preview.zip
+            VI-Tequila-Preview.zip.sha256

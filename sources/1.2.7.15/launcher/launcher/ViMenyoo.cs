@@ -396,12 +396,12 @@ internal sealed partial class ViLauncher
         trainerIssue=ViRuntime.TrainerProblem(ViRuntime.TrainerBin);
         // VI Trainer is provided by both selected Larp engines. Do not gate
         // the page on the legacy Current VI native runtime marker.
-        bool supported=SelectedLarpEngine()=="vodka" || SelectedLarpEngine()=="tequila";
+        bool supported=SelectedLarpEngine()=="tequila";
         trainerEnabled.Enabled=supported && trainerIssue==null;
         trainerInstall.Visible=supported && ViRuntime.CanInstallTrainer();
         trainerSource.Visible=trainerInstall.Visible;
         trainerFolder.Visible=supported && Directory.Exists(ViRuntime.TrainerData);
-        if (!supported) trainerIssue="Select VODKA or Tequila in Engine to use VI Trainer.";
+        if (!supported) trainerIssue="Select Tequila in Engine to use VI Trainer.";
         ShowTrainerState();
     }
 
@@ -453,7 +453,7 @@ internal sealed partial class ViLauncher
         trainerEnabled.Name="MenyooEnabled";
         trainerEnabled.AccessibleName="Enable VI Trainer on Play";
         trainerEnabled.CheckedChanged+=(o,e)=>ShowTrainerState();
-        help.SetToolTip(trainerEnabled,"Use VI Trainer in VODKA or Tequila. Save or Play applies this choice.");
+        help.SetToolTip(trainerEnabled,"Use VI Trainer in Tequila. Save or Play applies this choice.");
         trainerState.Name="MenyooStatus";
         trainerState.Margin=new Padding(8,1,4,3);
         trainerState.MaximumSize=new Size(655,0);

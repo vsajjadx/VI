@@ -1,15 +1,12 @@
 {
-  "distribution_version": "1.2.7.16-rc.5",
-  "distribution_tag": "v1.2.7.16-rc.5",
-  "release_commit": "3ea237b0134d5908b0afe0df4bccde7ef655199b",
+  "distribution_version": "1.2.7.16-tequila-preview",
+  "baseline_tag": "v1.2.7.16-rc.5",
+  "baseline_commit": "3ea237b0134d5908b0afe0df4bccde7ef655199b",
   "source_root": "sources/1.2.7.15",
-  "package": "VI-1.2.7.16-rc.5-Windows-NVIDIA-OFFLINE.zip",
-  "package_sha256": "d580c553270662df2abbcda134a520abef1e19d345efbb548354ea2229792d8e",
-  "executable_sha256": {
-    "VI-Settings.exe": "ac883247350c0fb494bb448b155b2e54c52ced18c0b6d293422c55ec752409f3",
-    "bin/VI-Runner.exe": "1131f340d67795c3aaa9804f6e6e0980bfbf1b78e583565b41c8d527ee13772f",
-    "bin/engines/tequila/tequila.exe": "5904322808c524e77a8b75519ad9c280be5e4c09a92df3599660b3f2988e796a",
-    "bin/engines/vodka/vodka.exe": "d60594591214e2e3c47bcd3bbbcf2488d4bef1ae6a3043bbf00d5d273108b03f",
-    "GTA-VI.exe": "9e8b888a2e3e36b3d52e3b7b7b54886737402019840f085f7b6c684116b3d4cb"
-  }
+  "engines": [
+    "tequila"
+  ],
+  "launcher": "launcher/launcher",
+  "shader_source": "verified rc.5 package",
+  "binary_manifest": "engine-files.sha256.json"
 }

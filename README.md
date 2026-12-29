@@ -1,21 +1,13 @@
-# VI 1.2.7.16-rc.5 · VODKA and Tequila
+# VI · Tequila preview
 
-[Release notes](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.16-rc.5) · [Windows x64 NVIDIA offline ZIP](https://github.com/vsajjadx/VI/releases/download/v1.2.7.16-rc.5/VI-1.2.7.16-rc.5-Windows-NVIDIA-OFFLINE.zip) · [SHA-256](https://github.com/vsajjadx/VI/releases/download/v1.2.7.16-rc.5/VI-1.2.7.16-rc.5-Windows-NVIDIA-OFFLINE.zip.sha256) · [راهنمای فارسی](RELEASE-NOTES.md)
+This Windows x64 preview uses Tequila with the Series X preparation profile. The [published rc.5 build](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.16-rc.5) is the original two-engine baseline.
 
-This release candidate includes the launcher and both engines. Supply your own game files. Saves and caches are excluded.
+## Run
 
-## Install
+Extract the entire preview into a fresh folder. Keep your own game files separate. Back up existing saves and settings before copying over `data`, `vi-launcher.json` and `game-dir.txt`. Open `VI-Settings.exe`, choose the game directory and check Tequila Settings. Launch with `GTA-VI.exe`. The first run may take several minutes to prepare pipelines.
 
-1. Verify the ZIP with `Get-FileHash .\VI-1.2.7.16-rc.5-Windows-NVIDIA-OFFLINE.zip` and compare the result with the linked SHA-256 file.
-2. Extract into a fresh directory. Back up your previous installation before copying over `data`, `vi-launcher.json` and `game-dir.txt` if present.
-3. Open `VI-Settings.exe`, choose the game directory and engine, then start `GTA-VI.exe`.
+## Build
 
-## Source and build
+[Launcher](sources/1.2.7.15/launcher/launcher) · [Engine](sources/1.2.7.15/tequila) · [Changes and credits](RELEASE-NOTES.md)
 
-The directory name reflects the original 1.2.7.15 snapshot. The [launcher](sources/1.2.7.15/launcher/launcher), [VODKA](sources/1.2.7.15/vodka) and [Tequila](sources/1.2.7.15/tequila) include subsequent changes through [rc.5](https://github.com/vsajjadx/VI/commit/3ea237b0134d5908b0afe0df4bccde7ef655199b). See [package identity](SOURCE-IDENTITY.json) for the published executable hashes.
-
-The [Full package workflow](.github/workflows/full-package.yml) builds both engines and the launcher on Windows. Run it manually on main to assemble a test artifact using the verified rc.5 ZIP for unchanged runtime dependencies. It leaves the published release intact.
-
-## Credits and history
-
-Preserve upstream credits, license files and third-party notices when redistributing VI. Earlier [Native metadata](docs/native-1.2.7.10.json), [release notes](docs/history-1.2.7.9.md) and [overlay instructions](docs/overlay-1.2.7.14.md) are historical records. Their download links are retired.
+Run the [Full package workflow](.github/workflows/full-package.yml) manually. It builds the launcher and engine, verifies the rc.5 ZIP, retains its tested Tequila executable, unchanged shader binaries and runtime dependencies, then assembles the single-engine artifact. Keep all upstream licenses and notices. No game files, personal data or warm caches are included.

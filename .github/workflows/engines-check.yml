@@ -2,7 +2,7 @@ name: Engines check
 
 on:
   push:
-    branches: [feature/complete-two-engines]
+    branches: [perf/tequila-only]
 
 permissions:
   contents: read
@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [vodka, tequila]
+        engine: [tequila]
     defaults:
       run:
         shell: bash
@@ -62,9 +62,6 @@ jobs:
       # stage the release package those snapshots are defined against.
       - name: Compile GPU tests
         run: cargo test --release --locked --no-run -p larp-gpu
-      - name: Test VODKA
-        if: matrix.engine == 'vodka'
-        run: cargo test --release --locked --no-fail-fast -p larp-overlay -p larp-hle -p larp-game -- --test-threads=1
       - name: Test Tequila
         if: matrix.engine == 'tequila'
         run: cargo test --release --locked --no-fail-fast -p larp-hle -p larp-game -- --test-threads=1
