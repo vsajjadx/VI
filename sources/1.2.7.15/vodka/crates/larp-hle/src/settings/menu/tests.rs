@@ -1697,7 +1697,7 @@ fn f1_never_shows_unloaded_dlss_frame_generation_as_active() {
     assert!(act(&mut s, Action::Release, now));
     select(&mut s, Tab::Graphics, rate);
     assert_eq!(shown(&s).1, None);
-    assert!(act(&mut s, Action::Fraction(1.0), now));
+    assert!(act(&mut s, Action::Fraction(0.75), now));
     assert!(act(&mut s, Action::Release, now));
     s.menu.frame_gen.running = Some((larp_gpu::dlssfg::Backend::Fsr, 2));
     select(&mut s, Tab::Graphics, rate);
