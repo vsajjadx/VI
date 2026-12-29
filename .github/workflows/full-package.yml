@@ -2,7 +2,7 @@ name: Full package
 
 on:
   push:
-    branches: [release/1.2.7.16-rc.4]
+    branches: [release/1.2.7.16-rc.5]
 
 permissions:
   contents: read
@@ -92,8 +92,8 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: v1.2.7.16-rc.4
-      PACKAGE: VI-1.2.7.16-rc.4-Windows-NVIDIA-OFFLINE.zip
+      TAG: v1.2.7.16-rc.5
+      PACKAGE: VI-1.2.7.16-rc.5-Windows-NVIDIA-OFFLINE.zip
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -111,4 +111,4 @@ jobs:
           (cd pkg && zip -qr "../$PACKAGE" VI)
           sha256sum "$PACKAGE" > "$PACKAGE.sha256"
       - name: Publish
-        run: gh release create "$TAG" "$PACKAGE" "$PACKAGE.sha256" --prerelease --target "$GITHUB_SHA" --title "VI 1.2.7.16-rc.4 (VODKA + Tequila)" --notes-file .github/release-rc4.md
+        run: gh release create "$TAG" "$PACKAGE" "$PACKAGE.sha256" --prerelease --target "$GITHUB_SHA" --title "VI 1.2.7.16-rc.5 (VODKA + Tequila)" --notes-file .github/release-rc5.md

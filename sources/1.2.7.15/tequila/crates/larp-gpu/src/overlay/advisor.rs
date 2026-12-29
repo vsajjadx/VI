@@ -766,6 +766,7 @@ impl Alerts {
 
     /// The banner for the top of the picture: the alert shown, with what
     /// raised it, else the limiter bar with `always`, else none.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn banner(&self, mode: Mode, diagnosis: &Diagnosis) -> Option<Panel> {
         match (self.shown, mode) {
             (Some(kind), _) => self.tracks[kind as usize].cause.map(alert_panel),
@@ -1036,7 +1037,8 @@ fn tick(now: Instant, fps: Option<f32>) {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let previous = state.alerts.shown;
     state.alerts.step_sample(now, &sample, mode);
-    let banner = state.alerts.banner(mode, &diagnosis);
+    // No warning popups over the game: only the limiter bar, which is asked for.
+    let banner = (mode == Mode::Always && !state.alerts.bar_hidden).then(|| bar_panel(&diagnosis));
     if banner == state.drawn {
         return;
     }

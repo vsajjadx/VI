@@ -6,15 +6,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use larp_gpu::overlay::Panel;
 
 use super::{
     AchievementNotice, AchievementStore, AchievementsConfig, QUIET_IMPORT_WINDOW, ToastsMode,
     current_unix_secs, parse_progress_update, sound,
 };
 
-const HOLD: Duration = Duration::from_millis(4500);
-const MENU_RETRY: Duration = Duration::from_millis(250);
 const QUEUE_CAP: usize = 16;
 
 #[derive(Default)]
@@ -184,7 +181,6 @@ fn run(inbox: &Inbox) {
     let overrides: Vec<_> = paths.iter().map(|p| p.as_path()).collect();
 
     let mut queue = VecDeque::with_capacity(QUEUE_CAP);
-    let mut active = None;
     let mut deadline = None;
     loop {
         let batch = inbox.next(deadline);
@@ -210,29 +206,14 @@ fn run(inbox: &Inbox) {
             tracing::warn!(%error, "could not save achievement progress");
         }
 
-        let now = Instant::now();
-        if active.as_ref().is_some_and(|(until, _)| *until <= now) {
-            active = None; // dropping the guard only hides its own generation
-        }
-        if active.is_none()
-            && let Some(next) = queue.front()
-            && let Some(guard) = Panel::try_show_achievement(
-                next.heading,
-                &next.title,
-                &next.badge,
-                next.tier.is_rare(),
-            )
-        {
-            active = Some((Instant::now() + HOLD, guard));
+        // No achievement cards over the game: progress is saved and the chime
+        // still plays.
+        for next in queue.drain(..) {
             if next.chime && volume > 0 {
                 sound::play_chime(next.tier, volume, &overrides);
             }
-            queue.pop_front();
         }
-        deadline = active
-            .as_ref()
-            .map(|(until, _)| *until)
-            .or_else(|| (!queue.is_empty()).then(|| Instant::now() + MENU_RETRY));
+        deadline = None;
         if !store.seeded_quiet_import
             && let Some(start) = store.quiet_window_started
         {

@@ -838,6 +838,7 @@ impl Alerts {
 
     /// The banner for the top of the picture: the alert shown, with what
     /// raised it, else the limiter bar with `always`, else none.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn banner(&self, mode: Mode, diagnosis: &Diagnosis) -> Option<Notice> {
         match (self.shown, mode) {
             (Some(kind), _) => self.tracks[kind as usize].cause.map(Cause::warning),
@@ -1086,11 +1087,8 @@ fn run() {
                 {
                     stamped.get_or_init(|| config.log(usage, arch));
                 }
-                if !lighting.step(now, settled, crate::rt::lighting, |warning| {
-                    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-                    super::show_notice(warning.clone());
-                    state.drawn = Some(warning);
-                }) {
+                // The lighting warning goes to the log only, not over the game.
+                if !lighting.step(now, settled, crate::rt::lighting, |_| {}) {
                     tick(now, (seconds > 0.0).then(|| presented as f32 / seconds));
                 }
             }
@@ -1122,7 +1120,10 @@ fn tick(now: Instant, fps: Option<f32>) {
     state.alerts.step_sample(now, &sample, mode);
     // The bar would repeat the progress card right above it.
     let told = matches!(diagnosis, Diagnosis::CompilingShaders { .. }) && super::top_shown();
-    let banner = state.alerts.banner(mode, &diagnosis).filter(|b| !(told && matches!(b, Notice::Limiter(_))));
+    // No warning popups over the game: only the limiter bar, which is asked for.
+    let banner = (mode == Mode::Always && !state.alerts.bar_hidden && !told)
+        .then(|| diagnosis.limiter().map(Notice::Limiter))
+        .flatten();
     if banner == state.drawn {
         return;
     }

@@ -34,8 +34,8 @@ for engine in ['vodka', 'tequila']:
         generation['choices'].append('6x')
     (target / 'settings-schema.json').write_text(json.dumps(schema, indent=2), encoding='utf-8')
 
-(root / 'VERSION.txt').write_text('1.2.7.16-rc.4\n', encoding='utf-8')
-shutil.copy2('.github/release-rc4.md', root / 'README.md')
+(root / 'VERSION.txt').write_text('1.2.7.16-rc.5\n', encoding='utf-8')
+shutil.copy2('.github/release-rc5.md', root / 'README.md')
 
 files = [{'path': p.relative_to(root).as_posix(), 'size': p.stat().st_size,
           'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}
