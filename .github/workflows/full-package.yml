@@ -1,8 +1,7 @@
 name: Full package
 
 on:
-  push:
-    branches: [release/1.2.7.16-rc.5]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -88,8 +87,6 @@ jobs:
     needs: [engine, launcher]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    permissions:
-      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: v1.2.7.16-rc.5
@@ -100,15 +97,18 @@ jobs:
       - name: Assemble
         run: |
           mv vodka tequila -t "$(mkdir -p built && echo built)"
-          gh release download 55555 -p 'VI-1.2.7.15-*.zip' -O base.zip
-          gh release download v1.2.7.16-rc.1 -p '*overlay.zip' -O rc1.zip
-          # Both archives use backslashes: unzip turns them into folders and exits 1.
-          unzip -q base.zip -d pkg || [ $? -eq 1 ]
-          unzip -q rc1.zip -d rc1 || [ $? -eq 1 ]
+          gh release download "$TAG" -p "$PACKAGE" -O base.zip
+          echo "d580c553270662df2abbcda134a520abef1e19d345efbb548354ea2229792d8e  base.zip" | sha256sum -c -
+          unzip -q base.zip -d pkg
           test -f pkg/VI/bin/engines/vodka/vodka.exe
           test -f built/vodka/shader-replace/"$(ls built/vodka/shader-replace | head -1)"
           python3 .github/package-full.py
           (cd pkg && zip -qr "../$PACKAGE" VI)
           sha256sum "$PACKAGE" > "$PACKAGE.sha256"
-      - name: Publish
-        run: gh release create "$TAG" "$PACKAGE" "$PACKAGE.sha256" --prerelease --target "$GITHUB_SHA" --title "VI 1.2.7.16-rc.5 (VODKA + Tequila)" --notes-file .github/release-rc5.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VI-offline-rebuild
+          if-no-files-found: error
+          path: |
+            VI-*.zip
+            VI-*.zip.sha256
