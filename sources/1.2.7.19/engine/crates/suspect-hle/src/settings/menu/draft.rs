@@ -60,6 +60,7 @@ pub(super) fn prepared(menu: &Menu) -> usize {
 }
 
 fn put(menu: &mut Menu, row: Row, v: u16) {
+    if menu.held.launcher_only(row) { return; }
     menu.draft.retain(|(of, _)| *of != row);
     // What was prepared for the same key goes, and what the choice takes out of the file.
     let (at, fields) = (saved::place(row), saved::governed(row, v));
@@ -119,6 +120,7 @@ pub(super) fn linked(menu: &Menu, id: SettingId, v: u16) -> Option<Vec<(SettingI
 
 /// Prepares `v` for `row`; the value it has already takes what was prepared away.
 pub(super) fn stage(menu: &mut Menu, row: Row, v: u16) {
+    if menu.held.launcher_only(row) { return; }
     if let Some(lock) = menu.held.lock_for(row, v) {
         menu.note = Some(reasons::of_lock(lock));
         return;
@@ -614,7 +616,7 @@ fn reset(menu: &mut Menu, only_page: bool) {
         Page::Achievements if only_page => menu.rows(),
         _ => rows::options().filter(|&row| if only_page { page_of(row) == Some(page) } else { !at_once(row) }).collect(),
     };
-    let mut picks: Vec<(Row, u16)> = rows.into_iter().filter_map(|row| Some((row, menu.held.default_of(row)?))).collect();
+    let mut picks: Vec<(Row, u16)> = rows.into_iter().filter(|&row| !menu.held.launcher_only(row)).filter_map(|row| Some((row, menu.held.default_of(row)?))).collect();
     let mode = picks.iter().position(|&(row, _)| is_a_set(row)).map(|i| picks.remove(i));
     let (now, later): (Vec<_>, Vec<_>) = picks.into_iter().partition(|&(row, _)| at_once(row));
     let now: Vec<_> = now.into_iter().filter(|&(row, v)| menu.held.lock(row).is_none() && menu.held.value(row) != Some(v)).collect();

@@ -10,7 +10,7 @@ use suspect_ingame_ui::settings::{Control as Kind, value};
 use suspect_ingame_ui::{Settings, Truth, When};
 
 use super::reasons::{self, Reason, standing, why_not};
-use super::rows::{self, Notice, PAGES, Press, Row, def_of, group_of};
+use super::rows::{self, Notice, Press, Row, def_of, group_of};
 use super::view::{self, Control, Help, RowView, Shown, Tag, View};
 use super::words::{self, about, keys, label, say, t};
 use super::{Device, Menu, bench, compare, culprit, draft, optimize, tuner, when_words};
@@ -105,7 +105,7 @@ fn frame(menu: &Menu, total: usize, first: usize) -> View {
         live: live(),
         chain: chain(menu),
         pending: (waiting > 0).then(|| format!("{}: {waiting}", t("menu.restart_needed"))),
-        categories: PAGES.iter().map(|def| (def.icon, t(def.name), def.page == menu.page)).collect(),
+        categories: menu.held.pages().map(|def| (def.icon, t(def.name), def.page == menu.page)).collect(),
         title: t(def.name),
         about_title: t(def.about),
         total,

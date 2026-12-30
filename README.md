@@ -29,7 +29,7 @@ The compact monitor shows one FPS number at the top center. It uses the measured
 
 With the default controller bindings use L2 + Create for settings, L1 + Create for the monitor and R1 + Create for first person. The frame generation shortcut starts disabled. Choose a combination in controller settings to enable it.
 
-The launcher provides 135 settings in 10 groups. Touchpad modes include map pan and pinch zoom, swipes and split click. See the release notes for hardware testing limits and game-specific options.
+Open VI Settings > On next launch for startup options and Graphics > Frame generation to choose the generator. F1 shows live controls, including the compatible frame multipliers. Available controls depend on the hardware. Touchpad modes include map pan and pinch zoom, swipes and split click. See the release notes for hardware testing limits and game-specific options.
 
 ## Source
 

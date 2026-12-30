@@ -3,7 +3,7 @@
 
 use suspect_gpu::overlay::suspect as panel;
 
-use super::rows::{PAGES, Row};
+use super::rows::Row;
 use super::view::{self, Hit, Spot};
 use super::{BACK, Device, LEFT, Menu, Poll, RIGHT, draft, pages};
 
@@ -167,7 +167,7 @@ fn click(menu: &mut Menu, hit: Hit) {
             menu.leave_row();
             menu.note = None;
             menu.bar = None;
-            if let Some(def) = PAGES.get(i) {
+            if let Some(def) = menu.held.pages().nth(i) {
                 menu.page = def.page;
             }
         }

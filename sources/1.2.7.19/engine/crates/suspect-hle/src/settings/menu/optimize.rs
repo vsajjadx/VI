@@ -150,7 +150,7 @@ struct Item {
 
 /// What `profile` would give; `None` without this PC's figures, or for a profile of the player's that is not kept yet.
 fn items(menu: &Menu, profile: usize) -> Option<Vec<Item>> {
-    let free = |item: &Item| menu.held.lock(item.row).is_none();
+    let free = |item: &Item| !menu.held.launcher_only(item.row) && menu.held.lock(item.row).is_none();
     if profile < PREFERENCES.len() {
         let item = |advice: &adaptive::Advice| {
             let row = saved::row_of(advice.section, advice.key)?;
@@ -166,7 +166,7 @@ fn items(menu: &Menu, profile: usize) -> Option<Vec<Item>> {
 /// What a profile of the player's would give besides the choices of its rows.
 fn beside(menu: &Menu, profile: usize, picks: &[(Row, u16)]) -> Vec<Loose> {
     let Some(kept) = profile.checked_sub(PREFERENCES.len()).and_then(|slot| menu.tune.slots[slot].as_ref()) else { return Vec::new() };
-    let mut beside = saved::beside(&kept.doc, menu.held.file(), options().filter(|&row| menu.held.lock(row).is_none()), picks);
+    let mut beside = saved::beside(&kept.doc, menu.held.file(), options().filter(|&row| !menu.held.launcher_only(row) && menu.held.lock(row).is_none()), picks);
     beside.extend(saved::untold(&kept.doc, menu.held.file(), unlisted()));
     beside
 }

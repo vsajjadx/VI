@@ -171,7 +171,7 @@ fn plan(menu: &Menu) -> Plan {
     // What does nothing as things stand spoils nothing.
     let unheard = |row: Row| matches!(row, Row::Own(i) if OWN[i].key == "draw_scale") && !crate::settings::draw_scale_counts();
     let idle = |row: Row| (is_of_hdr(row) && !reasons::hdr_out()) || unheard(row) || reasons::why_not(menu, row, &prepared, truth.as_ref()).is_some_and(|why| why.marked);
-    let mut all: Vec<Row> = rows::options().filter(|&row| held.lock(row).is_none()).collect();
+    let mut all: Vec<Row> = rows::options().filter(|&row| !held.launcher_only(row) && held.lock(row).is_none()).collect();
     all.sort_by_key(|&row| draft::turn(row));
     let mut group: Set = 0;
     let add = |plan: &mut Plan, group: &mut Set, row: Row, to: u16| {
@@ -189,6 +189,7 @@ fn plan(menu: &Menu) -> Plan {
         // (What nobody chose may show another value than its default: the title's own.)
         let chosen = held.value(row) != Some(usual) && held.before(row) != Some(usual);
         if held.pending(row) || held.timing(row, usual) == When::Start || waits_for_the_title(row) {
+            if crate::settings::vi_limits().is_some() { continue; }
             // It is what runs that is seen: a choice that waits for the next start does nothing yet.
             if is_of_the_picture(row) && held.running(row) != Some(usual) && (chosen || held.value(row) == Some(usual)) && !idle(row) {
                 plan.restart.push(label(row));

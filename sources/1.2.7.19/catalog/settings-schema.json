@@ -1,9 +1,340 @@
 {
   "engine": "vi",
   "version": "1.2.7.19",
-  "keyCount": 129,
-  "metadataCount": 129,
+  "keyCount": 142,
+  "metadataCount": 142,
   "settings": [
+    {
+      "key": "vi_picture_mode",
+      "label": "Picture mode",
+      "about": "Overrides resolution and scaling at launch. The native and title-scaled modes disable frame generation. Engine default restores your individual settings.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "1080p-to-1440p",
+        "1080p-upscaled",
+        "native-1440p"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "neural_rendering_route",
+      "label": "Neural rendering model",
+      "about": "Choose the installed Neural Rendering runtime.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "nvidia",
+        "opennr"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "neural_rendering_place",
+      "label": "Neural rendering stage",
+      "about": "Apply the neural model before or after exposure and color processing.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "light",
+        "picture"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "audio_output",
+      "label": "Audio output",
+      "about": "Select stereo or use the Windows speaker layout.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "game",
+        "surround",
+        "stereo"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "fg_camera",
+      "label": "Frame generation camera",
+      "about": "Select how frame generation samples the camera.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "auto",
+        "synced",
+        "real"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "fps_mode",
+      "label": "Performance mode",
+      "about": "Reduces scene detail and the cost of reflections and local shadows.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "off",
+        "on",
+        "max"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "ray_tracing",
+      "label": "Ray tracing preset",
+      "about": "Select the game ray tracing preset.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "off",
+        "lite",
+        "full"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "host_ray_tracing",
+      "label": "Hardware ray tracing",
+      "about": "Use hardware ray tracing or an empty ray tracing scene.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "hardware",
+        "off"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "rt_ultra",
+      "label": "Ray tracing quality",
+      "about": "Choose the reconstruction path. Engine default uses the regular game path.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "crisp",
+        "max",
+        "auto",
+        "raw",
+        "rr"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "rt_gi_ultra",
+      "label": "Ultra indirect lighting",
+      "about": "Use ultra ray-traced global illumination.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "rr_preset",
+      "label": "Ray reconstruction preset",
+      "about": "Choose the DLSS Ray Reconstruction model preset.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "auto",
+        "d",
+        "e",
+        "f"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "rr_mode",
+      "label": "Ray reconstruction scale",
+      "about": "Overrides the upscaler scale while DLSS Ray Reconstruction is active.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "native",
+        "quality",
+        "balanced",
+        "performance",
+        "ultra performance"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "ultrawide",
+      "label": "Ultrawide output",
+      "about": "Use the display aspect ratio for a 16:9 output.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "auto",
+        "on",
+        "off"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "anisotropy",
+      "label": "Anisotropic filtering",
+      "about": "Set a minimum texture filtering level.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "2x",
+        "4x",
+        "8x",
+        "16x"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "hdr_with_windows",
+      "label": "Follow Windows HDR",
+      "about": "Enable HDR when Windows HDR is already active.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "kept_textures_mb",
+      "label": "Retain fine textures (MB)",
+      "about": "Video memory for texture levels released by the game. Zero disables retention.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "auto",
+        "0",
+        "128",
+        "192",
+        "256",
+        "384",
+        "512",
+        "1024",
+        "2048"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "inflate_cache_mb",
+      "label": "Decompression cache (MB)",
+      "about": "System memory for decompressed game data.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "auto",
+        "0",
+        "64",
+        "128",
+        "192",
+        "256",
+        "512",
+        "768",
+        "1024",
+        "2048"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "ds_effects",
+      "label": "DualSense effects",
+      "about": "Prepare adaptive triggers and haptics at startup or when the controller connects.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "always",
+        "auto"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "ds_ps5_feel",
+      "label": "DualSense PS5 haptics",
+      "about": "Choose the controller haptic response.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "auto",
+        "on",
+        "off"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "mixed_input",
+      "label": "Simultaneous mouse and controller",
+      "about": "Allow mixed mouse, keyboard and controller input.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "native_actions",
+      "label": "Native keyboard actions",
+      "about": "Enable PC-only keyboard and mouse actions on supported game builds.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "weather_fix",
+      "label": "Seasonal weather correction",
+      "about": "Apply the seasonal weather correction when the game starts.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
+    {
+      "key": "nvapi_cvv",
+      "label": "NVIDIA CPU-visible VRAM",
+      "about": "Opt in to CPU-visible VRAM on supported NVIDIA devices.",
+      "group": "On next launch",
+      "page": "Startup",
+      "choices": [
+        "off",
+        "on"
+      ],
+      "default": "default",
+      "source": "vi-launcher"
+    },
     {
       "key": "alpha_transmission",
       "label": "Alpha Transmission",
@@ -48,20 +379,6 @@
       "source": "key-inventory"
     },
     {
-      "key": "desired_fps",
-      "label": "Desired Fps",
-      "about": "Experimental game field. VI can write it, but a visible effect has not been confirmed.",
-      "group": "Advanced / untested",
-      "page": "Untested",
-      "choices": [
-        "30",
-        "40",
-        "60"
-      ],
-      "default": "default",
-      "source": "key-inventory"
-    },
-    {
       "key": "global_illumination_quality",
       "label": "Global Illumination Quality",
       "about": "Choose a value supported by the VI engine or keep the engine default.",
@@ -72,21 +389,6 @@
         "medium",
         "high",
         "ultra"
-      ],
-      "default": "default",
-      "source": "key-inventory"
-    },
-    {
-      "key": "graphics_quality_preset",
-      "label": "Graphics Quality Preset",
-      "about": "Experimental game field. VI can write it, but a visible effect has not been confirmed.",
-      "group": "Advanced / untested",
-      "page": "Untested",
-      "choices": [
-        "0",
-        "1",
-        "2",
-        "3"
       ],
       "default": "default",
       "source": "key-inventory"
@@ -952,7 +1254,19 @@
         "1600x900",
         "1920x1080",
         "2560x1440",
-        "3840x2160"
+        "3840x2160",
+        "5120x2160",
+        "5120x1440",
+        "3840x1600",
+        "3440x1440",
+        "2560x1600",
+        "2560x1080",
+        "1920x1200",
+        "1664x936",
+        "3840x2400",
+        "1680x1050",
+        "1280x800",
+        "3840x1080"
       ],
       "default": "1920x1080",
       "source": "launcher"
@@ -1398,7 +1712,11 @@
         "1536",
         "2048",
         "3072",
-        "4096"
+        "4096",
+        "6144",
+        "8192",
+        "10240",
+        "12288"
       ],
       "default": "default",
       "source": "launcher"
@@ -1437,11 +1755,16 @@
         "default",
         "1024",
         "1536",
+        "2000",
         "2048",
         "2500",
+        "3000",
         "3072",
+        "4000",
         "4096",
+        "5000",
         "5120",
+        "6000",
         "6144",
         "8192"
       ],
@@ -1540,21 +1863,6 @@
     {
       "key": "reflection_quality",
       "label": "Reflection Quality",
-      "about": "Choose a value supported by the VI engine or keep the engine default.",
-      "group": "Shadows & ray tracing",
-      "page": "Untested",
-      "choices": [
-        "low",
-        "medium",
-        "high",
-        "ultra"
-      ],
-      "default": "default",
-      "source": "key-inventory"
-    },
-    {
-      "key": "rt_directional_shadows",
-      "label": "Rt Directional Shadows",
       "about": "Choose a value supported by the VI engine or keep the engine default.",
       "group": "Shadows & ray tracing",
       "page": "Untested",
@@ -2172,21 +2480,6 @@
       "source": "SETTINGS"
     },
     {
-      "key": "texture_quality",
-      "label": "Texture Quality",
-      "about": "Experimental game field. VI can write it, but a visible effect has not been confirmed.",
-      "group": "Textures & geometry",
-      "page": "Untested",
-      "choices": [
-        "low",
-        "medium",
-        "high",
-        "ultra"
-      ],
-      "default": "default",
-      "source": "key-inventory"
-    },
-    {
       "key": "texture_streaming_quality",
       "label": "Texture Streaming Quality",
       "about": "Choose a value supported by the VI engine or keep the engine default.",
@@ -2197,34 +2490,6 @@
         "medium",
         "high",
         "ultra"
-      ],
-      "default": "default",
-      "source": "key-inventory"
-    },
-    {
-      "key": "tree_quality",
-      "label": "Tree Quality",
-      "about": "Choose a value supported by the VI engine or keep the engine default.",
-      "group": "Textures & geometry",
-      "page": "Untested",
-      "choices": [
-        "low",
-        "medium",
-        "high",
-        "ultra"
-      ],
-      "default": "default",
-      "source": "key-inventory"
-    },
-    {
-      "key": "tree_tessellation_enabled",
-      "label": "Tree Tessellation Enabled",
-      "about": "Choose a value supported by the VI engine or keep the engine default.",
-      "group": "Textures & geometry",
-      "page": "Untested",
-      "choices": [
-        "off",
-        "on"
       ],
       "default": "default",
       "source": "key-inventory"
@@ -2439,22 +2704,6 @@
       "source": "SETTINGS"
     },
     {
-      "key": "sharpen_intensity",
-      "label": "Sharpen Intensity",
-      "about": "Experimental game field. VI can write it, but a visible effect has not been confirmed.",
-      "group": "Upscaling & frame generation",
-      "page": "Untested",
-      "choices": [
-        "0",
-        "0.25",
-        "0.5",
-        "0.75",
-        "1"
-      ],
-      "default": "default",
-      "source": "key-inventory"
-    },
-    {
       "key": "taa",
       "label": "Temporal anti-aliasing",
       "about": "0 turns TAA off. External temporal upscalers use 1 instead of 0 to preserve camera jitter.",
@@ -2523,28 +2772,6 @@
       "source": "SETTINGS"
     },
     {
-      "key": "crowd_density",
-      "label": "Crowd density",
-      "about": "Scales ambient pedestrian and scenario spawn density live (0% to 150%) to cut CPU AI and draw load (1.0.2.1).",
-      "group": "World & population",
-      "page": "Picture",
-      "choices": [
-        "0%",
-        "10%",
-        "25%",
-        "40%",
-        "50%",
-        "65%",
-        "75%",
-        "85%",
-        "100%",
-        "125%",
-        "150%"
-      ],
-      "default": "default",
-      "source": "SETTINGS"
-    },
-    {
       "key": "draw_scale",
       "label": "Draw distance scale",
       "about": "Scales object, grass and nearby texture detail distances. Default 100%. Higher values increase CPU and VRAM use.",
@@ -2559,28 +2786,6 @@
         "70%",
         "80%",
         "90%",
-        "100%",
-        "125%",
-        "150%"
-      ],
-      "default": "default",
-      "source": "SETTINGS"
-    },
-    {
-      "key": "traffic_density",
-      "label": "Traffic density",
-      "about": "Scales road and parked vehicle spawn density live (0% to 150%) to cut CPU simulation and draw load (1.0.2.1).",
-      "group": "World & population",
-      "page": "Picture",
-      "choices": [
-        "0%",
-        "10%",
-        "25%",
-        "40%",
-        "50%",
-        "65%",
-        "75%",
-        "85%",
         "100%",
         "125%",
         "150%"

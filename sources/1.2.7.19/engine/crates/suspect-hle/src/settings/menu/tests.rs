@@ -69,21 +69,41 @@ fn vi_f1_portable_roundtrip() {
     let Some(mut r) = alone_in("vi_f1_portable_roundtrip",
         "frame_generator = fsr\nframe_generation = 2x\nupscaler = dlss\nlocal_shadow_quality = high\n",
         &[("VI_F1_FG_LIMITS", "0,0,0,0,2,2,6")]) else { return };
+    crate::settings::state().as_mut().unwrap().live = true;
+    r.menu.held.read();
     let backend = engine(SettingId::StreamlineFg);
     let factor = engine(SettingId::FrameGen);
     assert_eq!(r.menu.held.value(backend), Some(4));
-    assert_eq!(draft::choices(&r.menu, backend), [4, 5, 6]);
     assert_eq!(draft::choices(&r.menu, factor), [0, 1]);
-    for id in [SettingId::MfgUnlocker, SettingId::RawTreeQuality, SettingId::KeyboardDriving, SettingId::VehicleAutoCenter] {
-        assert!(left_out(id), "{id:?}");
-    }
+    assert!(r.menu.held.launcher_only(backend));
+    assert!(!r.menu.held.launcher_only(factor));
+    assert!(r.menu.held.launcher_only(engine(SettingId::Reflex)));
+    assert!(r.menu.held.launcher_only(own("audio_output").unwrap()));
     r.menu.set(backend, 6);
-    assert_eq!(draft::choices(&r.menu, factor), [0, 1, 2, 3, 4, 5]);
-    r.menu.set(factor, 4);
-    r.apply();
-    let ini = std::fs::read_to_string(&r.file).unwrap();
-    assert!(ini.contains("frame_generator = mvfg") && ini.contains("frame_generation = 5x"), "{ini}");
-    r.choose(backend, 4);
+    assert_eq!(draft::prepared(&r.menu), 0);
+    let visible: Vec<_> = r.menu.held.pages().map(|def| def.page).collect();
+    assert!(!visible.contains(&Page::RayTracing));
+    r.menu.page = visible[0];
+    for &page in &visible {
+        assert_eq!(r.menu.page, page);
+        assert!(!r.menu.rows().is_empty());
+        r.menu.step_page(true);
+        r.menu.step_page(false);
+        assert_eq!(r.menu.page, page);
+        r.menu.step_page(true);
+    }
+    r.choose(engine(SettingId::RawTweaks), value::ON);
+    for category in rows::PAGES.iter() {
+        r.menu.page = category.page;
+        for row in r.menu.rows() {
+            for v in r.menu.held.choices(row) {
+                assert_ne!(r.menu.held.timing(row,v), suspect_ingame_ui::When::Start, "{row:?}");
+            }
+        }
+    }
+    r.choose(factor, 0);
+    assert!(std::fs::read_to_string(&r.file).unwrap().contains("frame_generation = off"));
+    r.choose(factor, 1);
     let ini = std::fs::read_to_string(&r.file).unwrap();
     assert!(ini.contains("frame_generator = fsr") && ini.contains("frame_generation = 2x"), "{ini}");
     r.choose(engine(SettingId::LocalShadowQuality), 2);

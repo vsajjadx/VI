@@ -595,7 +595,25 @@ internal static partial class ViRuntime {
         if (schema == null || schema.settings == null || schema.settings.Length == 0 ||
             !String.Equals(schema.engine, engine, StringComparison.OrdinalIgnoreCase))
             throw new IOException("Invalid " + engine + " settings catalog: " + file);
+        // Only usable controls are passed to the form. Older profiles may
+        // still contain hidden keys, but they must not become native INI rows.
+        schema.settings=schema.settings.Where(o=>o!=null && !String.IsNullOrWhiteSpace(o.key) &&
+            !String.IsNullOrWhiteSpace(o.label) && o.choices!=null &&
+            o.choices.Any(v=>!String.IsNullOrWhiteSpace(v) && v!="default") &&
+            !RetiredOption(o.key)).ToArray();
+        foreach(var item in schema.settings)
+            item.choices=item.choices.Where(v=>!String.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         return schema;
+    }
+    internal static bool RetiredOption(string key){
+        if(key.StartsWith("VI_NATIVE_",StringComparison.OrdinalIgnoreCase))key=key.Substring(10);
+        switch(key.ToLowerInvariant()){
+            case "desired_fps": case "graphics_quality_preset": case "texture_quality":
+            case "sharpen_intensity": case "tree_quality": case "tree_tessellation_enabled":
+            case "rt_directional_shadows": case "crowd_density": case "traffic_density":
+            case "control_vehicle_auto_center": case "control_keyboard_driving": return true;
+        }
+        return false;
     }
     internal static Dictionary<string, string> EngineSettingsFor(ViSettings s, string engine)
     {
@@ -605,7 +623,7 @@ internal static partial class ViRuntime {
         {
             Dictionary<string, string> stored;
             if (s.EngineSettings.TryGetValue(engine, out stored) && stored != null)
-                foreach (var pair in stored) result[pair.Key] = pair.Value;
+                foreach (var pair in stored) if(!RetiredOption(pair.Key))result[pair.Key] = pair.Value;
         }
         try
         {
@@ -644,6 +662,22 @@ internal static partial class ViRuntime {
             if (!lemon && option.choices != null && option.choices.Length > 0 &&
                 !option.choices.Contains(value, StringComparer.OrdinalIgnoreCase)) continue;
             result[option.key] = value;
+        }
+        string mode;
+        if(result.TryGetValue("vi_picture_mode",out mode) &&
+           (mode=="1080p-to-1440p" || mode=="native-1440p" || mode=="1080p-upscaled")){
+            result["resolution"]="2560x1440";
+            if(mode=="1080p-upscaled"){
+                if(result["upscaler"]=="off" || result["upscaler"]=="default")
+                    result["upscaler"]=HasRtx && HasDlss ? "dlss" : "fsr";
+                result["upscaler_mode"]="ultra quality";
+                result["scaling_mode"]="default";
+            }else{
+                result["upscaler"]="off";
+                result["scaling_mode"]=mode=="native-1440p"?"1/1":"3/4";
+                result["frame_generation"]="off";
+                result["ray_reconstruction"]="off";
+            }
         }
         return result;
     }
@@ -1192,8 +1226,26 @@ internal static partial class ViRuntime {
     }
     // These options are consumed outside the game's flat settings.ini.
     internal static readonly Dictionary<string,string> ViLaunchOptions = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase) {
-        {"crowd_density","SUSPECT_CROWD_DENSITY"},
-        {"traffic_density","SUSPECT_TRAFFIC_DENSITY"},
+        {"neural_rendering_place","SUSPECT_DLSS_NR_PLACE"},
+        {"neural_rendering_route","SUSPECT_DLSS_NR_ROUTE"},
+        {"audio_output","SUSPECT_AUDIO_OUTPUT"},
+        {"fg_camera","SUSPECT_FG_CAMERA"},
+        {"fps_mode","SUSPECT_FPS_MODE"},
+        {"ray_tracing","SUSPECT_RT_PRESET"},
+        {"host_ray_tracing","SUSPECT_RT"},
+        {"rt_ultra","SUSPECT_RT_ULTRA"},
+        {"rt_gi_ultra","SUSPECT_RT_GI_ULTRA"},
+        {"ultrawide","SUSPECT_ULTRAWIDE"},
+        {"anisotropy","SUSPECT_ANISOTROPY"},
+        {"hdr_with_windows","SUSPECT_HDR_WITH_WINDOWS"},
+        {"kept_textures_mb","SUSPECT_KEPT_MIPS_MB"},
+        {"inflate_cache_mb","SUSPECT_INFLATE_CACHE_MB"},
+        {"ds_effects","SUSPECT_DS_EFFECTS"},
+        {"ds_ps5_feel","SUSPECT_DS_PS5_FEEL"},
+        {"mixed_input","SUSPECT_MIXED_INPUT"},
+        {"native_actions","SUSPECT_NATIVE_ACTIONS"},
+        {"weather_fix","SUSPECT_WEATHER_FIX"},
+        {"nvapi_cvv","SUSPECT_CVV"},
         {"draw_scale","SUSPECT_DRAW_SCALE"},
         {"vignette","SUSPECT_VIGNETTE"},
         {"depth_of_field","SUSPECT_DOF"},
@@ -1223,7 +1275,7 @@ internal static partial class ViRuntime {
     private static void SyncLarpEngineSettings(ViSettings s){
         string engine=NormalizeEngine(s.Engine);
         var options=EffectiveEngineOptions(s);
-        var values=options.Where(pair=>!ViLaunchOptions.ContainsKey(pair.Key)&&pair.Value!="default"&&pair.Key!="display_mode"&&pair.Key!="hdr"&&pair.Key!="ray_reconstruction"&&pair.Key!="resolution"&&pair.Key!="frame_rate"&&pair.Key!="vi_stream_budget_mb"&&pair.Key!="vi_card_budget_mb"&&pair.Key!="vi_prepare_jobs"&&pair.Key!="vi_menu_pad_chord"&&pair.Key!="vi_fps_pad_chord"&&pair.Key!="vi_fg_pad_chord"&&pair.Key!="vi_first_person_pad_chord").ToDictionary(pair=>pair.Key,pair=>pair.Value,StringComparer.OrdinalIgnoreCase);
+        var values=options.Where(pair=>pair.Key!="vi_picture_mode"&&!ViLaunchOptions.ContainsKey(pair.Key)&&pair.Value!="default"&&pair.Key!="display_mode"&&pair.Key!="hdr"&&pair.Key!="ray_reconstruction"&&pair.Key!="resolution"&&pair.Key!="frame_rate"&&pair.Key!="vi_stream_budget_mb"&&pair.Key!="vi_card_budget_mb"&&pair.Key!="vi_prepare_jobs"&&pair.Key!="vi_menu_pad_chord"&&pair.Key!="vi_fps_pad_chord"&&pair.Key!="vi_fg_pad_chord"&&pair.Key!="vi_first_person_pad_chord").ToDictionary(pair=>pair.Key,pair=>pair.Value,StringComparer.OrdinalIgnoreCase);
         string title=Path.Combine(Data,"7952987A");
         Directory.CreateDirectory(Path.Combine(title,"storage"));
         Directory.CreateDirectory(Path.Combine(title,"saves"));
@@ -1461,9 +1513,13 @@ internal static partial class ViRuntime {
                 if(chosen=="default")continue;
                 if(item.Key=="vignette"||item.Key=="aim_vignette"||item.Key=="frame_warp"||item.Key=="neural_rendering")
                     chosen=chosen=="on"?"1":"0";
+                if(item.Key=="mixed_input"||item.Key=="weather_fix"||item.Key=="nvapi_cvv"||item.Key=="rt_gi_ultra")
+                    chosen=chosen=="on"?"1":"0";
                 env[item.Value]=chosen;
             }
+            if(s.AdvancedOptions["VI_DLSS_PRESET"]!="default")env["SUSPECT_DLSS_PRESET"]=s.AdvancedOptions["VI_DLSS_PRESET"];
             foreach(var item in ViAdvancedLaunchOptions){
+                if(item.Key=="VI_NATIVE_nvapi_cvv" && EngineOptionValue(options,"nvapi_cvv","default")!="default")continue;
                 string value;
                 if(!s.AdvancedOptions.TryGetValue(item.Key,out value)||String.IsNullOrEmpty(value)||value=="default")continue;
                 env[item.Value]=item.Key=="VI_NATIVE_nvapi_cvv"?(value=="on"?"1":"0"):value;

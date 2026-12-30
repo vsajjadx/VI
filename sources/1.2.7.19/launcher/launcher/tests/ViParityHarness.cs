@@ -34,20 +34,27 @@ internal static class ViParityHarness {
         var flags=BindingFlags.Instance|BindingFlags.NonPublic;
         using(var form=(Form)Activator.CreateInstance(typeof(ViLauncher),flags,null,new object[]{false},null)){
             var editors=(Dictionary<string,Control>)typeof(ViLauncher).GetField("engineOptionControls",flags).GetValue(form);
-            Assert(editors.Count==schema.settings.Length,"engine controls count");
+            var visible=schema.settings.Where(ViLauncher.VisibleEngineOption).ToArray();
+            Assert(editors.Count==visible.Length,"visible engine controls count");
+            Assert(!schema.settings.Any(o=>ViRuntime.RetiredOption(o.key)), "retired settings");
+            Assert(visible.Any(o=>o.key=="fg_camera") && visible.Any(o=>o.key=="audio_output"),"launcher-only controls");
             int choices=0;
-            foreach(var opt in schema.settings){
+            foreach(var opt in visible){
                 var ctrl=editors["vi:"+opt.key] as ComboBox;
                 Assert(ctrl!=null && ctrl.Items.Count>1,opt.key+" has no choices");
                 for(int i=0;i<ctrl.Items.Count;i++) {
                     ctrl.SelectedIndex=i;
-                    Assert(ctrl.SelectedIndex==i,opt.key+" selection");
+                    Assert(ctrl.SelectedIndex==i && !String.IsNullOrWhiteSpace(ctrl.GetItemText(ctrl.SelectedItem)),opt.key+" selection");
                     choices++;
                 }
                 ctrl.SelectedIndex=0;
             }
-            Console.WriteLine("PASS {0} editors, {1} selections, {2} groups",editors.Count, choices,schema.settings.Select(a=>a.group).Distinct().Count());
+            Console.WriteLine("PASS {0} editors, {1} selections, {2} groups",editors.Count, choices,visible.Select(a=>a.group).Distinct().Count());
         }
+        s.EngineSettings["vi"]["vi_picture_mode"]="native-1440p";
+        var picture=ViRuntime.EffectiveEngineOptions(s);
+        Assert(picture["resolution"]=="2560x1440" && picture["upscaler"]=="off" && picture["frame_generation"]=="off","picture mode");
+        s.EngineSettings["vi"].Remove("vi_picture_mode");
         // Simulate a portable upgrade over a previous launcher installation.
         string root=AppDomain.CurrentDomain.BaseDirectory;
         string legacy=Directory.CreateDirectory(Path.Combine(root,"bin","shader-replace")).FullName;

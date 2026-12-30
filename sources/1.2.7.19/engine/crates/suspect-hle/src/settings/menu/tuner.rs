@@ -101,7 +101,7 @@ pub(super) fn fars(menu: &Menu) -> Option<Ladder> {
 /// The mode can change while the game runs: something upscales, the change needs no restart and nothing fixes it.
 fn modes_free(menu: &Menu) -> bool {
     let row = Row::Engine(mode_row(menu));
-    menu.held.lock(row).is_none()
+    !menu.held.launcher_only(row) && menu.held.lock(row).is_none()
         && dlss::effective_upscaler() != dlss::OWN
         && dlss::live()
         && !suspect_gpu::rrraw::state::armed()
@@ -387,7 +387,7 @@ fn remarks(menu: &Menu, report: &Report) -> String {
     }
     let short = matches!(verdict.outcome, Outcome::Closest | Outcome::NothingHelps) && matches!(verdict.limit, Limit::Processor | Limit::Neither);
     if short
-        && let Some(row) = own("fps_mode").filter(|&row| menu.held.lock(row).is_none())
+        && let Some(row) = own("fps_mode").filter(|&row| !menu.held.launcher_only(row) && menu.held.lock(row).is_none())
         && crate::settings::own::get("fps_mode") == "off"
     {
         said.push(say("tune.hint.fps_mode", &[&label(row)]));

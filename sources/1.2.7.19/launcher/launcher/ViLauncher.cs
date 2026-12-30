@@ -386,10 +386,12 @@ internal sealed partial class ViLauncher : Form
         box.Leave+=(o,e)=>{title.BackColor=Color.Transparent;title.ForeColor=Foreground;};
     }
     private bool ListExtra(TableLayoutPanel grid,int row,string key){
+        if(ViRuntime.RetiredOption(key))return false;
         if(!ViRuntime.NativeV2&&ViOptionSpec.IsSpeakerOption(key))return false;
         if(ViRuntime.NativeMode&&!ViRuntime.NativeOptionSupported(key))return false;
         ViOptionSpec spec=Array.Find(ViOptionSpec.All,v=>v.Key==key);
         if(spec==null)throw new InvalidOperationException("Unknown option "+key);
+        if(spec.Values.Length<2 || spec.Labels.Any(String.IsNullOrWhiteSpace))return false;
         var values=new Option[spec.Values.Length];
         for(int i=0;i<values.Length;i++)values[i]=new Option(spec.Labels[i],spec.Values[i]);
         var box=Choice(values);box.Name=key;SelectValue(box,startupOptions[key]);advancedChoices.Add(key,box);
@@ -481,7 +483,7 @@ internal sealed partial class ViLauncher : Form
         AddGroup(outer,2,"Brightness & HDR","VI_NATIVE_gamma","VI_EXPOSURE","VI_HDR","VI_HDR_PAPER_WHITE","VI_HDR_MAX_NITS");
         if(ViRuntime.NativeV2){
             AddGroup(outer,3,"FPS overlay","VI_PERF_SIZE");
-            AddGroup(outer,4,"World detail and population","VI_NATIVE_draw_scale","VI_NATIVE_crowd_density","VI_NATIVE_traffic_density");
+            AddGroup(outer,4,"World detail","VI_NATIVE_draw_scale");
         }
         else AddGroup(outer,3,"FPS overlay","VI_PERF_SIZE","VI_PANEL_CORNER","VI_PANEL_SCALE","VI_PANEL_OPACITY","VI_PANEL_COLOR","VI_PANEL_SMALL_DETAIL");
     }
@@ -492,7 +494,7 @@ internal sealed partial class ViLauncher : Form
             ?"Lemon FG supports 2×, 3×, 4×, 5× and 6× in SDR, with or without upscaling."
             :"VI FG 2× requires SDR. Supported NVIDIA GPUs can also use native DLSS frame generation.");
         ListRow(grid,1,"Multiplier",framegen,"Number of displayed frames per rendered frame.");
-        if(ViRuntime.HasNvidia)ListExtra(grid,3,"VI_REFLEX");
+        if(ViRuntime.HasNvidia)ListExtra(grid,2,"VI_REFLEX");
         gen.Controls.Add(grid,0,1);
         framegenHotkeyPanel=new Panel{AutoSize=true,Dock=DockStyle.Top,BackColor=Color.Transparent};
         framegenReady.Text="Enable F2 frame generation hotkey";
@@ -1372,7 +1374,7 @@ internal sealed partial class ViLauncher : Form
         mouse.Controls.Add(SensitivityControl("Look sensitivity",lookSlider),0,3);
         mouse.Controls.Add(SensitivityControl("Aim sensitivity",aimSlider),0,4);
         outer.Controls.Add(mouse,0,0);
-        AddGroup(outer,1,"CAMERA & DRIVING","VI_NATIVE_first_person","VI_NATIVE_CONTROL_vehicle_auto_center","VI_NATIVE_CONTROL_keyboard_driving");
+        AddGroup(outer,1,"CAMERA","VI_NATIVE_first_person");
         AddGroup(outer,2,"CONTROLLER","VI_PROMPTS","VI_DS_TRIGGERS","VI_DS_TRIGGER_STRENGTH","VI_DS_LIGHTBAR",
             "VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_DS_TOUCHPAD");
         BuildNativeBindingsPage();
@@ -1450,7 +1452,6 @@ internal sealed partial class ViLauncher : Form
         mouseKeyboard.Checked=SelectedOption("VI_MOUSE_CAPTURE")!="0";
         SelectValue(advancedChoices["VI_MOUSE_INVERT_Y"],"0");
         SelectValue(advancedChoices["VI_WHEEL_SCROLL_INVERT"],"0");
-        SelectValue(advancedChoices["VI_NATIVE_CONTROL_vehicle_auto_center"],"1");
         RefreshNativeBindings();
     }
 
@@ -1499,6 +1500,20 @@ internal sealed partial class ViLauncher : Form
     private string SelectedLarpEngine(){
         string selected=Value(runtime);return selected=="vi"?selected:null;
     }
+    internal static bool VisibleEngineOption(EngineSettingDefinition setting){
+        switch(setting.key){
+            case "nvapi_cvv": case "reflex": case "frame_warp": case "frame_warp_reach":
+                return ViRuntime.HasNvidia;
+            case "rr_preset": case "rr_mode": case "ray_reconstruction":
+                return ViRuntime.HasRtx && ViRuntime.HasRayReconstruction;
+            case "neural_rendering_route": case "neural_rendering_place":
+            case "neural_rendering": case "neural_rendering_scale":
+                bool external=Directory.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"bin","engines","vi","dlss-nr-compat"));
+                if(setting.key=="neural_rendering_route")return external && ViRuntime.HasRtx;
+                return ViRuntime.Hardware.Blackwell || (ViRuntime.HasRtx && external);
+        }
+        return true;
+    }
     private void BuildEngineOptionsPage(ViSettings settings){
         foreach(string engine in new[]{"vi"}){
             var schema=ViRuntime.LoadEngineSettingsSchema(engine);engineOptionSchemas[engine]=schema;
@@ -1507,17 +1522,17 @@ internal sealed partial class ViLauncher : Form
             engineOptionsPanels[engine]=panel;engineOptionsPage.Controls.Add(panel);
             var outer=PageList(panel);
             var intro=Section("VI engine settings");
-            var note=Caption(schema.settings.Length+" engine options. These values are saved in your VI profile.");
+            var note=Caption("Changes apply on the next launch. Choose the frame generator in Graphics > Frame generation.");
             intro.Controls.Add(note,0,1);outer.Controls.Add(intro,0,0);
             int groupRow=1;
-            foreach(var group in schema.settings.GroupBy(option=>String.IsNullOrWhiteSpace(option.group)?"General":option.group)){
+            foreach(var group in schema.settings.Where(VisibleEngineOption).GroupBy(option=>String.IsNullOrWhiteSpace(option.group)?"General":option.group)){
                 var card=Section(group.Key);var grid=SettingsList();int row=0;
                 foreach(var option in group){
                     string controlKey=engine+":"+option.key;Control editor;
                     string description=String.IsNullOrWhiteSpace(option.about)?"Engine setting: "+option.key:option.about;
                     if(option.choices!=null&&option.choices.Length>0){
                         var choices=new List<Option>{new Option("Engine default","default")};
-                        foreach(string value in option.choices.Distinct(StringComparer.OrdinalIgnoreCase))if(value!="default")choices.Add(new Option(value,value));
+                        foreach(string value in option.choices.Distinct(StringComparer.OrdinalIgnoreCase))if(!String.IsNullOrWhiteSpace(value)&&value!="default")choices.Add(new Option(value,value));
                         var box=Choice(choices.ToArray());ListRow(grid,row,option.label,box,description);editor=box;
                     }else{
                         var label=new Label{Text=option.label,AutoEllipsis=true,Height=30,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Foreground,Padding=new Padding(4,0,0,0),Margin=new Padding(0,1,0,1)};
@@ -1534,7 +1549,8 @@ internal sealed partial class ViLauncher : Form
     }
     private void CaptureEngineOptionDrafts(string engine){
         if(String.IsNullOrEmpty(engine)||!engineOptionSchemas.ContainsKey(engine))return;
-        var map=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        // A temporarily unavailable hardware option must survive a save.
+        var map=new Dictionary<string,string>(engineOptionDrafts[engine],StringComparer.OrdinalIgnoreCase);
         foreach(var option in engineOptionSchemas[engine].settings){
             Control editor;if(!engineOptionControls.TryGetValue(engine+":"+option.key,out editor))continue;
             var box=editor as ComboBox;var input=editor as TextBox;
@@ -1573,8 +1589,8 @@ internal sealed partial class ViLauncher : Form
         for(int i=0;i<5;i++)outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         BuildPaths(outer);
         var platform=Section("Engine");var settings=SettingsList();
-        ListRow(settings,0,"Engine",runtime,"Open VI Settings to configure the engine.");
-        ListRow(settings,1,"Console profile",profile,"VI prepares shaders for Series X.");
+        // VI has one engine and a fixed console profile. Retain their
+        // backing selections without presenting two disabled drop-downs.
         platform.Controls.Add(settings,0,1);outer.Controls.Add(platform,0,1);
         var resolved=Caption("");
         platform.Controls.Add(resolved,0,2);

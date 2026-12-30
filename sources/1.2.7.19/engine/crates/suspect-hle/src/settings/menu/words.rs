@@ -141,7 +141,7 @@ pub(super) fn about(row: Row) -> String {
         Row::Engine(SettingId::StreamlineFg) if crate::settings::vi_limits().is_some() =>
             "Select a generator, apply your changes and relaunch VI. Lemon supports 2x through 6x in SDR. FSR supports 2x.".to_owned(),
         Row::Engine(SettingId::FrameGen) if crate::settings::vi_limits().is_some() =>
-            "Off disables generation. Multipliers depend on the selected generator. F2 toggles frame generation.".to_owned(),
+            "F2 toggles frame generation. To switch generators, use Frame generation in the VI launcher.".to_owned(),
         Row::Engine(id) if id.is_raw() => raw_about(id),
         Row::Engine(id) => engine_text(id, "about").map_or_else(|| id.spec().blurb.join(" ").trim().to_owned(), str::to_owned),
         Row::Own(i) => own_text(&OWN[i], "about", OWN[i].about).to_owned(),

@@ -339,7 +339,7 @@ const GROUPS: &[(Name, &str)] = &[
     (E(SettingId::HdrExposure), "menu.group.hdr_grade"),
     (E(SettingId::Upscaler), "menu.group.upscaler"),
     (E(SettingId::Sharpening), "menu.group.sharpening"),
-    (E(SettingId::StreamlineFg), "menu.group.generation"),
+    (E(SettingId::FrameGen), "menu.group.generation"),
     (E(SettingId::Reflex), "menu.group.latency"),
     (E(SettingId::RayReconstruction), "menu.group.neural"),
     (E(SettingId::DlssNr), "menu.group.dlss5"),

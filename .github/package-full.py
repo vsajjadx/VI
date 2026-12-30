@@ -39,7 +39,11 @@ def assemble(installation, output, built=None):
             raise ValueError("Unexpected runtime file " + key)
         payload[key] = data
     for file in ("settings-schema.json", "settings-keys.json"):
-        if payload[PREFIX + file] != (SOURCE / "catalog" / file).read_bytes():
+        catalog = (SOURCE / "catalog" / file).read_bytes()
+        if built:
+            # A rebuilt launcher must ship with the settings it was built for.
+            payload[PREFIX + file] = catalog
+        elif payload[PREFIX + file] != catalog:
             raise ValueError(file)
     if built:
         for key in IDENTITY["executable_sha256"]:

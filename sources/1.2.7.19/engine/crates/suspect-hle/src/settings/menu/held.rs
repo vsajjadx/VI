@@ -41,6 +41,10 @@ pub(super) struct Held {
     running: RestartTracker,
     /// Applied, but taken only at the next start although the option is of those taken at once.
     waiting: IdSet,
+    // Recompute when opening or applying. A renderer reset is live, a
+    // process restart is a launcher setting. Do not scan on each paint.
+    launch_only: IdSet,
+    visible_pages: [bool; super::rows::PAGES.len()],
     /// The settings file as of the last [`Held::read`], with what is about to be written.
     file: UnifiedDoc,
     /// The options a set (a preset, a picture mode) wrote into the file for the next start: the engine still holds the
@@ -89,6 +93,8 @@ impl Held {
             engine,
             running: RestartTracker::new(engine),
             waiting: IdSet::default(),
+            launch_only: IdSet::default(),
+            visible_pages: [true; super::rows::PAGES.len()],
             file: UnifiedDoc::new(),
             rewritten: IdSet::default(),
             locks: [None; SETTING_COUNT],
@@ -125,6 +131,23 @@ impl Held {
         self.take_rewritten();
         self.read_achievements();
         self.adopt(&SettingId::ALL);
+        if crate::settings::vi_limits().is_some() {
+            self.launch_only = SettingId::ALL.into_iter().filter(|&id| {
+                let row = Row::Engine(id);
+                if super::rows::left_out(id) { return false; }
+                self.pending(row) || host.timing(id) == When::Start ||
+                    self.choices(row).into_iter().any(|v| self.timing(row, v) == When::Start)
+            }).collect();
+            // Rebuild the sidebar only when the settings change, never per frame.
+            for def in &super::rows::PAGES {
+                let rows = super::rows::on_page(def.page, self.raw_fields(), 0);
+                self.visible_pages[def.page as usize] = rows.into_iter().any(|row| !self.launcher_only(row));
+            }
+        }
+    }
+
+    pub(super) fn pages(&self) -> impl Iterator<Item = &'static super::rows::PageDef> + '_ {
+        super::rows::PAGES.iter().filter(|def| self.visible_pages[def.page as usize])
     }
 
     /// Reads again what changes by itself while the menu is open: the shown rows and Suspect's options (a key changed
@@ -289,6 +312,14 @@ impl Held {
 
     /// The choices of a row in the order the player goes through them, without the words that are not offered
     /// ([`offered`]) unless one of them is what the row has now.
+    pub(super) fn launcher_only(&self, row: Row) -> bool {
+        match row {
+            Row::Engine(id) => self.launch_only.contains(id),
+            Row::Own(i) => crate::settings::vi_limits().is_some() && OWN[i].when == OwnWhen::Restart,
+            _ => false,
+        }
+    }
+
     pub(super) fn choices(&self, row: Row) -> Vec<u16> {
         if row == Row::Engine(SettingId::StreamlineFg) && let Some(limits) = crate::settings::vi_limits() {
             return (3u16..=6).filter(|&i| limits[usize::from(i)] >= 2).collect();
@@ -436,6 +467,9 @@ impl Held {
 
     /// Gives `row` the value `v`, in force as soon as it can be, and saves it. [`Held::read`] afterwards.
     pub(super) fn apply(&mut self, row: Row, v: u16) -> Result<When, Failure> {
+        if self.launcher_only(row) || (crate::settings::vi_limits().is_some() && self.timing(row, v) == When::Start) {
+            return Err(Failure::Refused);
+        }
         match row {
             Row::Engine(id) => {
                 let told = self.timing(row, v);

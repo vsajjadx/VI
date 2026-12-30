@@ -293,7 +293,16 @@ impl Menu {
         match self.page {
             Page::Optimize => optimize::lines(self),
             Page::Bench => bench::lines(self),
-            page => rows::on_page(page, self.held.raw_fields(), self.held.medals()),
+            page => {
+                let mut rows = rows::on_page(page, self.held.raw_fields(), self.held.medals());
+                rows.retain(|&row| !self.held.launcher_only(row));
+                if page == Page::Game && crate::settings::vi_limits().is_some()
+                    && matches!(crate::discord::status(), crate::discord::Status::Unavailable(_))
+                {
+                    rows.retain(|&row| !matches!(row, Row::Own(i) if suspect_settings_core::own::OWN[i].key == "discord_presence"));
+                }
+                rows
+            }
         }
     }
 
@@ -548,9 +557,11 @@ impl Menu {
     }
 
     fn step_page(&mut self, forward: bool) {
-        let n = PAGES.len();
-        let at = PAGES.iter().position(|def| def.page == self.page).unwrap_or(0);
-        self.page = PAGES[if forward { (at + 1) % n } else { (at + n - 1) % n }].page;
+        let pages: Vec<_> = self.held.pages().map(|def| def.page).collect();
+        let n = pages.len();
+        if n == 0 { return; }
+        let at = pages.iter().position(|&page| page == self.page).unwrap_or(0);
+        self.page = pages[if forward { (at + 1) % n } else { (at + n - 1) % n }];
     }
 
     /// Enter or a click on the selected row.
@@ -711,6 +722,10 @@ impl Menu {
 
     /// The menu as it stands, from the next present on.
     fn show(&mut self) {
+        if !self.held.pages().any(|def| def.page == self.page) {
+            self.page = Page::Display;
+            self.edit = None;
+        }
         self.drawn = Some(Instant::now());
         panel::show_menu(pages::scene(self));
     }
