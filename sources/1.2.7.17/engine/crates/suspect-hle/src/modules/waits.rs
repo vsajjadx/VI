@@ -1,0 +1,567 @@
+//! The title's `Sleep`, passed to the host with the call's place in the
+//! title noted for the frame's waits (`suspect_gpu::framewaits`): its
+//! polls sleep where its render thread ends a frame and where one of its
+//! pools has run out, and only the place tells those apart.
+//!
+//! The optional `SUSPECT_WAIT_SPIN_US` setting lets all title-imported non-alertable single-object waits poll briefly
+//! before blocking; it has no caller-RVA filter. It is off by default; see the FAQ before enabling it.
+#![allow(non_snake_case)]
+
+use std::cell::Cell;
+use std::hint::spin_loop;
+use std::marker::PhantomData;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Threading::{
+    WaitForSingleObject as host_wait_for_single_object,
+    WaitForSingleObjectEx as host_wait_for_single_object_ex,
+};
+
+use crate::{HleModule, hle_export, runtime};
+
+/// The place of the `Sleep(0)` a recording task skips (the return address's
+/// offset in the title's image); 0: none.
+static TASK_YIELD_PLACE: AtomicUsize = AtomicUsize::new(0);
+static TASK_YIELDS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// This thread is inside a recording task ([`RecordingTask`]).
+    static IN_RECORDING_TASK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// From now on a `Sleep(0)` that returns to `place` (an offset in the
+/// title's image) returns at once on a thread inside a [`RecordingTask`].
+/// The caller has verified the title's code at that place; 0 turns it off.
+pub fn skip_task_yield_at(place: usize) {
+    TASK_YIELD_PLACE.store(place, Relaxed);
+}
+
+/// The calling thread runs a recording task of the title until this is
+/// dropped: the only time [`skip_task_yield_at`]'s place is honoured.
+pub struct RecordingTask {
+    was: bool,
+    /// Entered and left on one thread.
+    _thread: PhantomData<*const ()>,
+}
+
+impl RecordingTask {
+    pub fn enter() -> Self {
+        Self { was: IN_RECORDING_TASK.replace(true), _thread: PhantomData }
+    }
+}
+
+impl Drop for RecordingTask {
+    fn drop(&mut self) {
+        IN_RECORDING_TASK.set(self.was);
+    }
+}
+
+/// Whether `Sleep(ms)` from `place` is the yield to skip: a `Sleep(0)`
+/// only, at the armed place only, inside a recording task only.
+#[inline]
+fn is_task_yield(ms: u32, place: usize, armed: usize, in_task: bool) -> bool {
+    ms == 0 && armed != 0 && place == armed && in_task
+}
+
+/// True if this call is skipped, which it then counts.
+#[inline]
+fn skip_task_yield(ms: u32, place: usize) -> bool {
+    if ms != 0 {
+        return false;
+    }
+    let armed = TASK_YIELD_PLACE.load(Relaxed);
+    if armed == 0 || !is_task_yield(ms, place, armed, IN_RECORDING_TASK.get()) {
+        return false;
+    }
+    let n = TASK_YIELDS_SKIPPED.fetch_add(1, Relaxed) + 1;
+    if n == 1 || (n >= 4096 && n.is_power_of_two()) {
+        tracing::info!("waits: Sleep(0) at title+{place:#x} skipped inside a recording task (skipped={n})");
+    }
+    true
+}
+
+/// `Sleep(ms)`: the return address is the place, and it is on the stack
+/// only here, before any frame of ours.
+#[unsafe(naked)]
+extern "system" fn Sleep(_ms: u32) {
+    core::arch::naked_asm!("mov rdx, [rsp]", "jmp {from}", from = sym sleep_from)
+}
+
+/// `Sleep(ms)` called from `caller`.
+extern "system" fn sleep_from(ms: u32, caller: usize) {
+    // An offset past the image's end is a caller above the title, and
+    // reads as one.
+    let place = runtime::main_image()
+        .and_then(|base| caller.checked_sub(base))
+        .unwrap_or(0);
+    if skip_task_yield(ms, place) {
+        return;
+    }
+    suspect_gpu::framewaits::title_sleep(place, ms, || {
+        if place == 0x1e9_51bb {
+            super::audio::scheduling::mixer_pacer();
+        }
+        if audio_pacer_wait(place, ms) {
+            sleep_audio_pacer(ms);
+        } else {
+            // SAFETY: unchanged host wait at every other call site.
+            unsafe { windows_sys::Win32::System::Threading::Sleep(ms) };
+        }
+    });
+}
+
+/// Only these two return addresses call the title's Sleep import thunk from
+/// audio pacing code. Keep render polling, Sleep(0), and long waits native.
+fn audio_pacer_wait(place: usize, ms: u32) -> bool {
+    matches!(place, 0x1e9_51bb | 0x43a_e2ad) && (1..=10).contains(&ms)
+}
+
+struct PacerTimer(HANDLE);
+
+impl PacerTimer {
+    fn open() -> Option<Self> {
+        use windows_sys::Win32::System::Threading::{
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW,
+        };
+        let enabled = std::env::var("SUSPECT_AUDIO_PACER_HIRES").ok().is_none_or(|s| s.trim() != "0");
+        if !enabled {
+            return None;
+        }
+        // SYNCHRONIZE | TIMER_MODIFY_STATE. The unnamed timer auto-resets.
+        let timer = unsafe {
+            CreateWaitableTimerExW(
+                std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, 0x0010_0002,
+            )
+        };
+        (!timer.is_null()).then_some(Self(timer))
+    }
+
+    fn wait(&self, ms: u32) -> bool {
+        use windows_sys::Win32::System::Threading::{INFINITE, SetWaitableTimer};
+        let due = -i64::from(ms) * 10_000;
+        // SAFETY: the calling thread owns this handle. Negative due times
+        // are relative, in 100 ns units. The wait never polls or spins.
+        unsafe {
+            SetWaitableTimer(self.0, &due, 0, None, std::ptr::null(), 0) != 0
+                && host_wait_for_single_object(self.0, INFINITE) == 0
+        }
+    }
+}
+
+impl Drop for PacerTimer {
+    fn drop(&mut self) {
+        // SAFETY: owns a non-null handle returned by CreateWaitableTimerExW.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+thread_local! {
+    static PACER_TIMER: Option<PacerTimer> = PacerTimer::open();
+}
+
+fn sleep_audio_pacer(ms: u32) {
+    use super::audio::telemetry;
+    let start = Instant::now();
+    let precise = PACER_TIMER.try_with(|timer| timer.as_ref().is_some_and(|timer| timer.wait(ms))).unwrap_or(false);
+    if precise {
+        telemetry::PACER_HIGH_RES.hit();
+    } else {
+        // SAFETY: plain wait if the high-resolution timer is unsupported,
+        // disabled, or could not be armed.
+        unsafe { windows_sys::Win32::System::Threading::Sleep(ms) };
+        telemetry::PACER_HOST_SLEEP.hit();
+    }
+    let overshoot = start.elapsed().saturating_sub(Duration::from_millis(u64::from(ms))).as_micros() as u64;
+    if overshoot >= 1_000 {
+        telemetry::PACER_OVERSHOOT.record(overshoot);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_short_audio_pacer_calls_use_the_precise_wait() {
+    for place in [0x1e9_51bb, 0x43a_e2ad] {
+        assert!(audio_pacer_wait(place, 1));
+        assert!(audio_pacer_wait(place, 10));
+        assert!(!audio_pacer_wait(place, 0));
+        assert!(!audio_pacer_wait(place, 11));
+        assert!(!audio_pacer_wait(place, u32::MAX));
+        assert!(!audio_pacer_wait(place + 1, 1));
+    }
+    assert!(!audio_pacer_wait(0x43c_4140, 4));
+}
+
+/// Maximum spin window accepted from the environment. Longer windows
+/// have already shown diminishing returns and can steal time from workers.
+const MAX_WAIT_SPIN_US: u32 = 200;
+
+/// Poll cadence while the title's wait is in its short spin window.
+const WAIT_POLL_INTERVAL: Duration = Duration::from_micros(1);
+
+/// Parse the opt-in spin window, keeping malformed values and unset values off.
+fn parse_wait_spin_us(raw: Option<&str>) -> u32 {
+    raw.and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+        .min(MAX_WAIT_SPIN_US)
+}
+
+/// The spin window is fixed at module initialization, before title imports are resolved.
+fn wait_spin_us() -> u32 {
+    static SPIN_US: OnceLock<u32> = OnceLock::new();
+    *SPIN_US.get_or_init(|| {
+        let raw = std::env::var("SUSPECT_WAIT_SPIN_US").ok();
+        let requested = raw
+            .as_deref()
+            .and_then(|value| value.trim().parse::<u32>().ok());
+        let spin_us = parse_wait_spin_us(raw.as_deref());
+
+        if let Some(requested) = requested {
+            if requested > MAX_WAIT_SPIN_US {
+                tracing::warn!(
+                    requested_us = requested,
+                    max_us = MAX_WAIT_SPIN_US,
+                    "SUSPECT_WAIT_SPIN_US was clamped"
+                );
+            }
+        } else if raw.is_some() {
+            tracing::warn!("invalid SUSPECT_WAIT_SPIN_US; wait polling remains disabled");
+        }
+
+        if spin_us != 0 {
+            tracing::info!(
+                spin_us,
+                "opt-in title wait polling enabled (non-alertable single-object waits)"
+            );
+        }
+        spin_us
+    })
+}
+
+/// Poll a waitable object briefly before making the requested blocking wait.
+///
+/// A zero-timeout wait is not a peek: if the object is signaled, the call
+/// performs the normal acquisition/auto-reset and that result belongs to
+/// the caller. Only WAIT_TIMEOUT is safe to retry. If the object is signaled
+/// after the last poll, it remains signaled for the final blocking wait.
+///
+/// A finite timeout can be extended by the spin window plus one in-flight poll;
+/// INFINITE remains infinite because internal WAIT_TIMEOUT results are never returned.
+#[inline]
+fn wait_with_spin(timeout_ms: u32, spin_us: u32, mut wait: impl FnMut(u32) -> u32) -> u32 {
+    if timeout_ms == 0 || spin_us == 0 {
+        return wait(timeout_ms);
+    }
+
+    let deadline = Instant::now() + Duration::from_micros(u64::from(spin_us));
+    let mut first_poll = true;
+    loop {
+        if !first_poll && Instant::now() >= deadline {
+            break;
+        }
+        first_poll = false;
+
+        let result = wait(0);
+        if result != WAIT_TIMEOUT {
+            return result;
+        }
+
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+
+        let next_poll = now + WAIT_POLL_INTERVAL;
+        while {
+            let now = Instant::now();
+            now < next_poll && now < deadline
+        } {
+            spin_loop();
+        }
+    }
+
+    wait(timeout_ms)
+}
+
+/// Alertable waits are passed straight through so APC delivery remains exactly
+/// the host API's responsibility.
+#[inline]
+fn wait_ex_with_spin(
+    timeout_ms: u32,
+    spin_us: u32,
+    alertable: i32,
+    mut wait: impl FnMut(u32, i32) -> u32,
+) -> u32 {
+    if alertable != 0 {
+        return wait(timeout_ms, alertable);
+    }
+
+    wait_with_spin(timeout_ms, spin_us, |timeout| wait(timeout, alertable))
+}
+
+/// The title's WaitForSingleObject, with the optional poll-before-block path.
+extern "system" fn WaitForSingleObject(handle: HANDLE, timeout_ms: u32) -> u32 {
+    wait_with_spin(timeout_ms, wait_spin_us(), |timeout| unsafe {
+        host_wait_for_single_object(handle, timeout)
+    })
+}
+
+/// The title's WaitForSingleObjectEx; alertable waits are never polled.
+extern "system" fn WaitForSingleObjectEx(handle: HANDLE, timeout_ms: u32, alertable: i32) -> u32 {
+    wait_ex_with_spin(
+        timeout_ms,
+        wait_spin_us(),
+        alertable,
+        |timeout, alertable| unsafe { host_wait_for_single_object_ex(handle, timeout, alertable) },
+    )
+}
+
+pub(crate) fn module() -> HleModule {
+    let mut exports = vec![hle_export!(Sleep)];
+    // Do not install wait hooks at all unless explicitly enabled. The default
+    // path therefore adds no per-wait branch or atomic read.
+    if wait_spin_us() != 0 {
+        exports.push(hle_export!(WaitForSingleObject));
+        exports.push(hle_export!(WaitForSingleObjectEx));
+    }
+
+    HleModule {
+        name: "waits",
+        dlls: &["kernel32.dll", "kernelbase.dll", "api-ms-win-core-synch-*"],
+        exports,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, ReleaseMutex, SetEvent,
+    };
+
+    #[test]
+    fn only_the_armed_zero_sleep_inside_a_recording_task_is_a_task_yield() {
+        const AT: usize = 0x0098_6B03;
+        assert!(is_task_yield(0, AT, AT, true));
+        // A sleep of any length is the title's to make.
+        assert!(!is_task_yield(1, AT, AT, true));
+        assert!(!is_task_yield(u32::MAX, AT, AT, true));
+        // Another place, and a caller outside the title's image (place 0).
+        assert!(!is_task_yield(0, AT + 1, AT, true));
+        assert!(!is_task_yield(0, AT - 5, AT, true));
+        assert!(!is_task_yield(0, 0, AT, true));
+        // The same place outside a recording task.
+        assert!(!is_task_yield(0, AT, AT, false));
+        // Not armed.
+        assert!(!is_task_yield(0, AT, 0, true));
+        assert!(!is_task_yield(0, 0, 0, true));
+    }
+
+    // The only test that arms the process-wide place or skips a yield.
+    #[test]
+    fn skipped_yields_are_counted_and_the_scope_ends_with_the_task() {
+        const AT: usize = 0x0098_6B03;
+        let skipped = || TASK_YIELDS_SKIPPED.load(Relaxed);
+        let before = skipped();
+        {
+            let _task = RecordingTask::enter();
+            assert!(!skip_task_yield(0, AT), "not armed");
+        }
+        skip_task_yield_at(AT);
+        assert!(!skip_task_yield(0, AT), "outside a task");
+        {
+            let _task = RecordingTask::enter();
+            assert!(skip_task_yield(0, AT));
+            assert!(!skip_task_yield(1, AT));
+            assert!(!skip_task_yield(0, AT + 4));
+            {
+                let _inner = RecordingTask::enter();
+                assert!(skip_task_yield(0, AT));
+            }
+            // Leaving an inner scope does not end the outer one.
+            assert!(skip_task_yield(0, AT));
+            // The scope is this thread's alone.
+            assert!(!std::thread::spawn(|| skip_task_yield(0, AT)).join().unwrap());
+        }
+        assert!(!skip_task_yield(0, AT), "the task is over");
+        assert_eq!(skipped(), before + 3);
+
+        skip_task_yield_at(0);
+        let _task = RecordingTask::enter();
+        assert!(!skip_task_yield(0, AT), "turned off");
+        assert_eq!(skipped(), before + 3);
+    }
+
+    #[test]
+    fn spin_setting_is_off_by_default_and_bounded() {
+        assert_eq!(parse_wait_spin_us(None), 0);
+        assert_eq!(parse_wait_spin_us(Some("0")), 0);
+        assert_eq!(parse_wait_spin_us(Some(" 50 ")), 50);
+        assert_eq!(parse_wait_spin_us(Some("200")), 200);
+        assert_eq!(parse_wait_spin_us(Some("201")), MAX_WAIT_SPIN_US);
+        assert_eq!(parse_wait_spin_us(Some("not-a-number")), 0);
+    }
+
+    #[test]
+    fn signaled_poll_result_is_returned_without_a_second_wait() {
+        let mut calls = Vec::new();
+        let result = wait_with_spin(100, 50, |timeout| {
+            calls.push(timeout);
+            WAIT_OBJECT_0
+        });
+
+        assert_eq!(result, WAIT_OBJECT_0);
+        assert_eq!(calls, [0]);
+    }
+
+    #[test]
+    fn zero_timeout_is_not_extended_by_the_spin_window() {
+        let mut calls = Vec::new();
+        let result = wait_with_spin(0, 50, |timeout| {
+            calls.push(timeout);
+            WAIT_TIMEOUT
+        });
+
+        assert_eq!(result, WAIT_TIMEOUT);
+        assert_eq!(calls, [0]);
+    }
+
+    #[test]
+    fn disabled_spin_uses_the_original_timeout_once() {
+        let mut calls = Vec::new();
+        let result = wait_with_spin(17, 0, |timeout| {
+            calls.push(timeout);
+            WAIT_TIMEOUT
+        });
+
+        assert_eq!(result, WAIT_TIMEOUT);
+        assert_eq!(calls, [17]);
+    }
+
+    #[test]
+    fn final_wait_keeps_the_callers_original_timeout() {
+        for original_timeout in [17, u32::MAX] {
+            let mut calls = Vec::new();
+            let result = wait_with_spin(original_timeout, 1, |timeout| {
+                calls.push(timeout);
+                if timeout == 0 {
+                    WAIT_TIMEOUT
+                } else {
+                    WAIT_OBJECT_0
+                }
+            });
+
+            assert_eq!(result, WAIT_OBJECT_0);
+            assert_eq!(calls.first(), Some(&0));
+            assert_eq!(calls.last(), Some(&original_timeout));
+        }
+    }
+
+    #[test]
+    fn non_timeout_statuses_are_returned_without_retrying() {
+        for status in [0x80, u32::MAX] {
+            let mut calls = 0;
+            let result = wait_with_spin(17, 50, |_| {
+                calls += 1;
+                status
+            });
+
+            assert_eq!(result, status);
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn alertable_waits_bypass_polling() {
+        let mut calls = Vec::new();
+        let result = wait_ex_with_spin(17, 50, 1, |timeout, alertable| {
+            calls.push((timeout, alertable));
+            WAIT_TIMEOUT
+        });
+
+        assert_eq!(result, WAIT_TIMEOUT);
+        assert_eq!(calls, [(17, 1)]);
+    }
+
+    #[test]
+    fn auto_reset_event_poll_consumes_the_signal_exactly_once() {
+        // SAFETY: create and close an event owned by this test.
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        assert!(!event.is_null());
+        // SAFETY: event is valid and owned by this test.
+        assert_ne!(unsafe { SetEvent(event) }, 0);
+
+        let result = wait_ex_with_spin(u32::MAX, 50, 0, |timeout, alertable| unsafe {
+            host_wait_for_single_object_ex(event, timeout, alertable)
+        });
+        assert_eq!(result, WAIT_OBJECT_0);
+
+        // The successful poll was the caller's wait and consumed the auto-reset
+        // signal; it must not be consumed a second time.
+        // SAFETY: event remains valid until CloseHandle below.
+        assert_eq!(
+            unsafe { host_wait_for_single_object(event, 0) },
+            WAIT_TIMEOUT
+        );
+        // SAFETY: close the handle created above.
+        assert_ne!(unsafe { CloseHandle(event) }, 0);
+    }
+
+    #[test]
+    fn abandoned_mutex_result_is_returned_and_ownership_is_granted_once() {
+        // SAFETY: create and close a mutex owned by this test.
+        let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, std::ptr::null()) };
+        assert!(!mutex.is_null());
+
+        let mutex_handle = mutex as usize;
+        let owner = std::thread::spawn(move || {
+            // SAFETY: the parent keeps the mutex handle open until this thread joins.
+            assert_eq!(
+                unsafe { host_wait_for_single_object(mutex_handle as HANDLE, u32::MAX) },
+                WAIT_OBJECT_0
+            );
+            // Exiting while owning the mutex deliberately makes it abandoned.
+        });
+        owner.join().expect("mutex owner thread");
+
+        let mut calls = Vec::new();
+        let result = wait_ex_with_spin(1_000, 50, 0, |timeout, alertable| {
+            calls.push(timeout);
+            // SAFETY: the mutex remains valid and is not owned by another thread.
+            unsafe { host_wait_for_single_object_ex(mutex, timeout, alertable) }
+        });
+
+        assert_eq!(result, 0x80); // WAIT_ABANDONED_0
+        assert_eq!(calls, [0]);
+        // SAFETY: WAIT_ABANDONED granted ownership to this thread.
+        assert_ne!(unsafe { ReleaseMutex(mutex) }, 0);
+        // SAFETY: close the mutex created above.
+        assert_ne!(unsafe { CloseHandle(mutex) }, 0);
+    }
+
+    #[test]
+    fn signal_after_the_spin_window_is_seen_by_the_final_wait() {
+        // SAFETY: create an event shared with the signaling test thread.
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        assert!(!event.is_null());
+
+        let signal_handle = event as usize;
+        let signaler = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            // SAFETY: the parent keeps the event alive until this thread joins.
+            assert_ne!(unsafe { SetEvent(signal_handle as HANDLE) }, 0);
+        });
+
+        let result = wait_ex_with_spin(1_000, 50, 0, |timeout, alertable| unsafe {
+            host_wait_for_single_object_ex(event, timeout, alertable)
+        });
+        assert_eq!(result, WAIT_OBJECT_0);
+        signaler.join().expect("event signaler thread");
+
+        // SAFETY: close the handle created above after the signaler has joined.
+        assert_ne!(unsafe { CloseHandle(event) }, 0);
+    }
+}

@@ -1,12 +1,14 @@
 {
-  "distribution_version": "1.2.7.16-tequila-preview",
-  "baseline_tag": "v1.2.7.16-rc.5",
-  "baseline_commit": "3ea237b0134d5908b0afe0df4bccde7ef655199b",
-  "source_root": "sources/1.2.7.15",
-  "engines": [
-    "tequila"
-  ],
-  "launcher": "launcher/launcher",
-  "shader_source": "verified rc.5 package",
-  "binary_manifest": "engine-files.sha256.json"
+  "version": "1.2.7.17",
+  "tag": "v1.2.7.17",
+  "platform": "Windows x64",
+  "render_api": "DirectX 12",
+  "source": "sources/1.2.7.17",
+  "installed_manifest": "sources/1.2.7.17/release/installed-files.json",
+  "executable_sha256": {
+    "GTA-VI.exe": "64c8aeb0bf0b690c2478346afb35adeed8bc8b38728ed7ae60459dc5ad76c0bb",
+    "VI-Settings.exe": "0f7f7dcc20e3558de6cf82612aa3fe7f2f4a6ab333b892d67e93f80ccbc18638",
+    "bin/VI-Runner.exe": "cfeb77aa1a7505a677039381d8a6300f0ebdfc38b8b834df63bc4fd52977e9fd",
+    "bin/engines/vi/VI-RenderDX12.exe": "5921ceb316ed357fc30b130176d3f609e21f437b95c4d8d9a61f0875435f611b"
+  }
 }

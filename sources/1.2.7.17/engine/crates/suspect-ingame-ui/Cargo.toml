@@ -1,0 +1,12 @@
+[package]
+name = "suspect-ingame-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+suspect-settings-core.workspace = true
+suspect-ui.workspace = true
+
+[dev-dependencies]
+suspect-ui = { workspace = true, features = ["soft"] }

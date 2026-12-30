@@ -1,13 +1,28 @@
-# VI · Tequila preview
+# VI 1.2.7.17
 
-This Windows x64 preview uses Tequila with the Series X preparation profile. The [published rc.5 build](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.16-rc.5) is the original two-engine baseline.
+VI is a single-engine DirectX 12 runtime for Windows x64. [Download the Windows package](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.17) or read the [release notes](RELEASE-NOTES.md).
 
-## Run
+## Install
 
-Extract the entire preview into a fresh folder. Keep your own game files separate. Back up existing saves and settings before copying over `data`, `vi-launcher.json` and `game-dir.txt`. Open `VI-Settings.exe`, choose the game directory and check Tequila Settings. Launch with `GTA-VI.exe`. The first run may take several minutes to prepare pipelines.
+1. Extract the entire Windows ZIP into a writable folder. Keep the game files separate. Back up your saves, configuration and cache before upgrading.
+2. Open `VI-Settings.exe`, choose the folder containing your own compatible game executable and `shaders.rpf`, then save. The tested game build is 1.0.2.1.
+3. For a fresh install, run `VI-First-Run.cmd` once. Wait for the game world to load, then close with Alt+F4. This creates the local pipeline catalog. The first run can take several minutes. Skip this step if this VI installation already has a working `cache-vi` catalog.
+4. Use `GTA-VI.exe` for normal play. The launcher checks and precompiles the catalog before starting. New scenes can still create new pipelines.
 
-## Build
+The download excludes game files, saves, personal settings, the optional trainer and machine-specific caches. For trainer installation, see `VI-Optional-Addons.txt` in the package.
 
-[Launcher](sources/1.2.7.15/launcher/launcher) · [Engine](sources/1.2.7.15/tequila) · [Changes and credits](RELEASE-NOTES.md)
+## Controls
 
-Run the [Full package workflow](.github/workflows/full-package.yml) manually. It builds the launcher and engine, verifies the rc.5 ZIP, retains its tested Tequila executable, unchanged shader binaries and runtime dependencies, then assembles the single-engine artifact. Keep all upstream licenses and notices. No game files, personal data or warm caches are included.
+| Key | Action |
+| --- | --- |
+| F1 | Graphics and engine settings |
+| F2 | Toggle frame generation |
+| F3 | Toggle the optional VI Trainer with default VI bindings |
+| F6 | First-person view |
+| F10 | Cycle the performance monitor |
+
+The monitor shows the real frame rate and output rate separately. Select FSR or Lemon in the launcher to use the tested 2× modes.
+
+## Source
+
+The [current build](sources/1.2.7.17) includes the engine, launcher, settings catalogs and build instructions. See [source identity](SOURCE-IDENTITY.json) for official executable hashes, [license](sources/1.2.7.17/engine/LICENSE) and [credits](sources/1.2.7.17/engine/NOTICE.md) for upstream terms. Older source snapshots remain for reference.

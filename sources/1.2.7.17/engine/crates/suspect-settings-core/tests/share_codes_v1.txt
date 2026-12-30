@@ -1,0 +1,32 @@
+# Codes and what they say. Written with src/share/table.rs, whose first lines have the command.
+VS103Z | defaults | - | 0
+VS11JC | ps5_pro | - | 0
+VS12HA | series_x | - | 0
+VS130S | series_s | - | 0
+VS14Q6 | low_spec_8gb | - | 0
+VS156N | high_end_pc | raw_block.small_cull_threshold=4, raw_block.manual_mip_bias=0 | 0
+VS165K | series-s-upscaled | - | 0
+VS17M0 | series-s | - | 0
+VS18VY | 1080p-to-1440p | - | 0
+VS19AD | 1080p-upscaled | - | 0
+VS1A9B | native-1440p | - | 0
+VS1BRR | series-x | - | 0
+VS1CF7 | ps5-pro | - | 0
+VS1DYM | high_end_pc | - | 0
+VS1EXJ | best_picture | - | 0
+VS1FC1 | best_picture_10gb | - | 0
+VS1G2E | best_picture_16gb | - | 0
+VS11DCZ | ps5_pro | suspect.ray_tracing=lite, raw_block.rt_directional_shadows=default, raw_block.rt_local_shadows=default, raw_block.rt_lod_light_shadows=default, raw_block.rt_dynamic_shadows=default, raw_block.bvh_quality=default | 0
+VS11D0JH06K | ps5_pro | suspect.ray_tracing=lite, raw_block.rt_directional_shadows=default, raw_block.rt_local_shadows=default, raw_block.rt_lod_light_shadows=default, raw_block.rt_dynamic_shadows=default, raw_block.bvh_quality=ultra | 0
+VS10ZTT9Q | defaults | graphics.upscaler_mode=balanced, graphics.fg_multiplier=2x, suspect.ray_tracing=lite, graphics.motion_blur=off | 0
+VS10ZVTFPV813 | defaults | graphics.upscaler_mode=balanced, graphics.fg_multiplier=2x, suspect.ray_tracing=lite, graphics.motion_blur=off, graphics.texture_detail=1 level down, graphics.vignette=off, graphics.depth_of_field=off, suspect.crowd_density=75%, suspect.traffic_density=75%, graphics.sharpening=0.3 | 0
+VS103YHE | defaults | suspect.monitor=compact | 0
+VS101H000FZZW3W | defaults | graphics.game.hud_scale=? | 0
+VS10W0JRGQ1 | defaults | graphics.upscaler_mode=balanced | 1
+VS10R540M | defaults | graphics.upscaler_mode=? | 1
+VS10J04PM1Q | no look | - | 1
+VS10KG1 | newer | - | 0
+VS1YW3 | newer | - | 0
+VS206S | newer | - | 0
+VS100JP | wrong | - | 0
+VS100007ZZZZZZG1 | wrong | - | 0

@@ -1,112 +1,33 @@
-name: Full package
-
+name: VI Windows package
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: full-package
-  cancel-in-progress: true
-
 jobs:
-  engine:
+  rebuild:
     runs-on: windows-2025
     timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [tequila]
-    defaults:
-      run:
-        shell: bash
-        working-directory: sources/1.2.7.15/${{ matrix.engine }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            sources/1.2.7.15/${{ matrix.engine }}/target
-          key: ${{ matrix.engine }}-${{ hashFiles(format('sources/1.2.7.15/{0}/Cargo.lock', matrix.engine)) }}-${{ github.sha }}
-          restore-keys: ${{ matrix.engine }}-${{ hashFiles(format('sources/1.2.7.15/{0}/Cargo.lock', matrix.engine)) }}-
-      - name: Install pinned DXC
-        shell: powershell
+      - name: Build VI executables and run tests
+        run: ./sources/1.2.7.17/Build-VI.ps1 -Output "$env:GITHUB_WORKSPACE/built"
+      - name: Retrieve the matching vendor runtimes
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'dxc_2025_02_20.zip'
-          Invoke-WebRequest -Uri 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2502/dxc_2025_02_20.zip' -OutFile $archive
-          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          $expected = '70b1913a1bfce4a3e1a5311d16246f4ecdf3a3e613abec8aa529e57668426f85'
-          if ($actual -ne $expected) { throw "DXC archive SHA-256 mismatch: $actual" }
-          $destination = Join-Path $env:RUNNER_TEMP 'dxc'
-          Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
-          $exe = Join-Path $destination 'bin\x64\dxc.exe'
-          if (!(Test-Path -LiteralPath $exe)) { throw "Missing x64 DXC: $exe" }
-          "DXC=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          & $exe -help 2>&1 | Select-Object -First 1
-          $shaderDir = Join-Path (Get-Location).Path 'target\shader-replace'
-          Remove-Item -LiteralPath $shaderDir -Recurse -Force -ErrorAction SilentlyContinue
-          if (Test-Path -LiteralPath $shaderDir) { throw "Could not clear stale shader output: $shaderDir" }
-      - name: Build
-        run: cargo build --release --locked -p larp --bin ${{ matrix.engine }}
+          $archive = 'VI-1.2.7.17-Windows-x64.zip'
+          gh release download v1.2.7.17 --pattern "$archive"
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '4e89227d89a226232dcd3d7ea5ec46047c0346ace255279fc4fe720e665ad0ea') { throw 'Runtime archive mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath base
+      - name: Assemble and verify package
+        run: python .github/package-full.py base/VI dist --built built
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.engine }}
+          name: VI-1.2.7.17-rebuilt
+          path: dist/*
           if-no-files-found: error
-          path: |
-            sources/1.2.7.15/${{ matrix.engine }}/target/release/${{ matrix.engine }}.exe
-            sources/1.2.7.15/${{ matrix.engine }}/target/release/shader-replace/**
-      - name: Compile GPU tests
-        run: cargo test --release --locked --no-run -p larp-gpu
-      - name: Test Tequila
-        if: matrix.engine == 'tequila'
-        run: cargo test --release --locked --no-fail-fast -p larp-hle -p larp-game -- --test-threads=1
-
-  launcher:
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Build launcher
-        shell: powershell
-        run: .\sources\1.2.7.15\launcher\launcher\Build-VI-Launchers.ps1 -Output "$env:GITHUB_WORKSPACE\launcher-out"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: launcher
-          path: launcher-out
-
-  release:
-    needs: [engine, launcher]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: v1.2.7.16-rc.5
-      PACKAGE: VI-1.2.7.16-rc.5-Windows-NVIDIA-OFFLINE.zip
-      OUTPUT: VI-Tequila-Preview.zip
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-      - name: Assemble
-        run: |
-          mv tequila -t "$(mkdir -p built && echo built)"
-          gh release download "$TAG" -p "$PACKAGE" -O base.zip
-          echo "d580c553270662df2abbcda134a520abef1e19d345efbb548354ea2229792d8e  base.zip" | sha256sum -c -
-          unzip -q base.zip -d pkg
-          test -f pkg/VI/bin/engines/tequila/tequila.exe
-          test -f built/tequila/shader-replace/"$(ls built/tequila/shader-replace | head -1)"
-          python3 .github/package-full.py
-          (cd pkg && zip -qr "../$OUTPUT" VI)
-          sha256sum "$OUTPUT" > "$OUTPUT.sha256"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: VI-offline-rebuild
-          if-no-files-found: error
-          path: |
-            VI-Tequila-Preview.zip
-            VI-Tequila-Preview.zip.sha256

@@ -1,3 +1,4 @@
 # Shader cache identities include source bytes. Preserve the verified line endings.
 engine/** -text
 launcher/** -text
+sources/1.2.7.17/** -text
