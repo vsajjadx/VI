@@ -1,9 +1,18 @@
-# VI 1.2.7.17
+# VI 1.2.7.18 for Windows x64
 
-One Windows x64 DirectX 12 runtime with VI settings, a separate real/output FPS monitor, full catalog precompilation, quiet in-game engine notifications and optional trainer support. FSR and Lemon frame generation were tested at 2×.
+- Lemon frame generation supports every multiplier from 2× through 6×, including 5×. F2 restores the last selected factor. Use SDR for Lemon.
+- The launcher exposes 135 settings in 10 groups, including monitor layout, menu scaling, stick response and controller shortcuts.
+- DualSense updates cover touchpad gestures, split click, speaker audio over Bluetooth, volume limiting and button prompts. VI respects custom and disabled trainer shortcuts.
+- The DirectX 12 runtime keeps startup precompilation, separate rendered and output FPS counters and quiet engine notifications during play.
 
-Download **VI-1.2.7.17-Windows-x64.zip** and extract it into a writable folder. Back up previous saves and settings. Open VI-Settings.exe, select your own compatible game folder and save. On a fresh install run VI-First-Run.cmd once, let the game world load and exit normally. Then use GTA-VI.exe. Leave an existing working cache-vi in place for upgrades.
+## Installation
 
-The package excludes the game, user data, GPU caches and optional third-party trainer. The tested game build was 1.0.2.1. Use F1 for settings, F2 for frame generation, F3 for the optional trainer, F6 for first person and F10 for monitoring.
+Download **VI-1.2.7.18-Windows-x64.zip** and extract the VI folder. Back up existing saves and settings before upgrading. Open VI-Settings.exe and select your own game folder. Run VI-First-Run.cmd once for a fresh installation. When the game world loads, exit normally. Keep a working cache-vi on upgrades. Start with GTA-VI.exe.
 
-[Build instructions and corresponding source](https://github.com/vsajjadx/VI/tree/v1.2.7.17/sources/1.2.7.17) · [Executable hashes](https://github.com/vsajjadx/VI/blob/v1.2.7.17/SOURCE-IDENTITY.json)
+The package excludes the game, saves, personal configurations, GPU caches and optional trainer.
+
+## Verification and limits
+
+Lemon 3× through 6× and F2 were tested with the same stationary save on game build 1.0.2.1. Controller tests used simulated input. Physical DualSense speaker, trigger and haptic behavior still needs device testing. On this game build keyboard driving, vehicle auto-centering, population density and the tree quality override are unavailable. The visible effects of desired FPS, graphics preset, texture quality and sharpening intensity are unverified.
+
+[Source and build instructions](https://github.com/vsajjadx/VI/tree/v1.2.7.18/sources/1.2.7.18) · [Executable hashes](https://github.com/vsajjadx/VI/blob/v1.2.7.18/SOURCE-IDENTITY.json)

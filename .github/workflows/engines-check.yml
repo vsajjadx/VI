@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - 'sources/1.2.7.17/**'
+      - 'sources/1.2.7.18/**'
       - '.github/workflows/engines-check.yml'
 
 permissions:
@@ -18,7 +18,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Build launchers
-        run: ./sources/1.2.7.17/launcher/launcher/Build-VI-Launchers.ps1 -Output "$env:RUNNER_TEMP/launcher"
+        run: ./sources/1.2.7.18/launcher/launcher/Build-VI-Launchers.ps1 -Output "$env:RUNNER_TEMP/launcher"
+      - name: Test launcher settings
+        run: ./sources/1.2.7.18/launcher/launcher/tests/Test-ViParity.ps1
       - name: Test game integration and UI
-        working-directory: sources/1.2.7.17/engine
-        run: cargo test --locked -p suspect-game -p suspect-ingame-ui --lib
+        working-directory: sources/1.2.7.18/engine
+        run: cargo test --locked -p suspect-game -p suspect-ingame-ui -p vi-opus --lib

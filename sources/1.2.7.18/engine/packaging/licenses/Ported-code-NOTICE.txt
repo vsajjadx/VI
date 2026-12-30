@@ -1,0 +1,73 @@
+Code of others that was ported into the source of suspect-classic.exe, with its notices
+=====================================================================================
+
+FFmpeg (https://ffmpeg.org) - LGPL-2.1-or-later, used here under GPL-3.0-or-later as that licence allows (see LICENSE)
+  The decoder of the game's XMA2 sound (crates/suspect-formats/src/xma.rs) follows libavcodec/wmaprodec.c, and its tables
+  (xma/tables.rs) are converted from libavcodec/wmaprodata.h. Changed for this program.
+    wmaprodec.c:  Copyright (c) 2007 Baptiste Coudurier, Benjamin Larsson, Ulion
+                  Copyright (c) 2008 - 2011 Sascha Sommer, Benjamin Larsson
+    wmaprodata.h: Copyright (c) 2007 Baptiste Coudurier, Benjamin Larsson, Ulion
+                  Copyright (c) 2008 - 2009 Sascha Sommer
+
+The next ones are under the MIT License. Its text is below, once, for all of them:
+
+  BCPack texture decoding (crates/suspect-formats/src/bcpack.rs, bcpack-tables.bin)
+    bcpack-rs (https://github.com/Ahmet-Dedeler/bcpack-rs):  Copyright (c) 2026 Ahmet Dedeler
+    fast-bcpack (https://github.com/SergeAx/fast-bcpack):    Copyright (c) 2026 Sergey Aksenov
+    rANS model tables of silicon-rans (https://github.com/microsoft/silicon-rans):  Copyright (c) Microsoft Corporation.
+
+  AMD's address library, addrlib, as shipped in Mesa (crates/suspect-formats/src/texture.rs)
+    Copyright (C) 2007-2026 Advanced Micro Devices, Inc. All rights reserved.
+
+  AMD FidelityFX Contrast Adaptive Sharpening and RCAS of FidelityFX Super Resolution 1, whose methods two of the
+  sharpening passes use (crates/suspect-gpu/src/cas/CAS_Main.hlsl and RCAS_Main.hlsl)
+    Copyright (c) 2017-2019 Advanced Micro Devices, Inc. All rights reserved.
+    Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+
+  NVIDIA RTX Remix, whose order of passes and way of giving the jitter and the lights DLSS 5 over the picture follows
+  (crates/suspect-gpu/src/nr/scale.hlsl, scale.rs and present.rs)
+    Copyright 2021-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Opcode names of Mesa's ACO compiler (crates/suspect-shader/src/gfx10/opcodes.rs, from src/amd/compiler/aco_opcodes.py)
+----------------------------------------------------------------------------------------------------------------------
+
+Copyright (c) 2018 Valve Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.

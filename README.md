@@ -1,6 +1,6 @@
-# VI 1.2.7.17
+# VI 1.2.7.18
 
-VI is a single-engine DirectX 12 runtime for Windows x64. [Download the Windows package](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.17) or read the [release notes](RELEASE-NOTES.md).
+VI is a single-engine DirectX 12 runtime for Windows x64. [Download the Windows package](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.18) or read the [release notes](RELEASE-NOTES.md).
 
 ## Install
 
@@ -21,8 +21,12 @@ The download excludes game files, saves, personal settings, the optional trainer
 | F6 | First-person view |
 | F10 | Cycle the performance monitor |
 
-The monitor shows the real frame rate and output rate separately. Select FSR or Lemon in the launcher to use the tested 2× modes.
+The monitor shows the real frame rate and output rate separately. In VI-Settings.exe, choose Lemon in SDR for 2×, 3×, 4×, 5× or 6×. F2 remembers the multiplier. The default stays at FSR 2×. Generated frames do not increase the simulation rate.
+
+With the default controller bindings use L2 + Create for settings, L1 + Create for the monitor and R1 + Create for first person. The frame generation shortcut starts disabled. Choose a combination in controller settings to enable it.
+
+The launcher provides 135 settings in 10 groups. Touchpad modes include map pan and pinch zoom, swipes and split click. See the release notes for hardware testing limits and game-specific options.
 
 ## Source
 
-The [current build](sources/1.2.7.17) includes the engine, launcher, settings catalogs and build instructions. See [source identity](SOURCE-IDENTITY.json) for official executable hashes, [license](sources/1.2.7.17/engine/LICENSE) and [credits](sources/1.2.7.17/engine/NOTICE.md) for upstream terms. Older source snapshots remain for reference.
+The [current build](sources/1.2.7.18) includes the engine, launcher, settings catalogs and build instructions. See [source identity](SOURCE-IDENTITY.json) for official executable hashes, [license](sources/1.2.7.18/engine/LICENSE) and [credits](sources/1.2.7.18/engine/NOTICE.md) for upstream terms. Older source snapshots remain for reference.
