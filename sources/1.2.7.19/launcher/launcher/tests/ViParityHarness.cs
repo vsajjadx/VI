@@ -1,0 +1,111 @@
+using System;
+using System.IO;
+using System.Reflection;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows.Forms;
+
+internal static class ViParityHarness {
+    static void Assert(bool ok,string label){ if(!ok)throw new Exception(label); }
+    [STAThread] static void Main(){
+        Application.EnableVisualStyles();
+        var schema=ViRuntime.LoadEngineSettingsSchema("vi");
+        var s=ViRuntime.Load();
+        Assert(ViRuntime.EffectiveEngineOptions(s)["rt_local_shadows"]=="low","fresh local shadows");
+        string title=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data","7952987A");
+        Directory.CreateDirectory(title);
+        File.WriteAllText(Path.Combine(title,"settings.ini"),"rt_local_shadows = high\nrt_dynamic_shadows = on\nlocal_shadow_quality = high\n");
+        var upgrade=ViRuntime.Load();
+        var effective=ViRuntime.EffectiveEngineOptions(upgrade);
+        Assert(upgrade.AdvancedOptions["VI_NATIVE_rt_local_shadows"]=="high","imported High");
+        Assert(effective["rt_local_shadows"]=="low" && effective["rt_dynamic_shadows"]=="on" &&
+               effective["local_shadow_quality"]=="high","street shadow profile");
+        upgrade.EngineSettings["vi"]["rt_local_shadows"]="ultra";
+        File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"vi-launcher.json"),
+            new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(upgrade));
+        Assert(ViRuntime.EffectiveEngineOptions(ViRuntime.Load())["rt_local_shadows"]=="ultra","explicit choice");
+        Console.WriteLine("PASS fresh, inherited and explicit local shadow settings");
+        File.WriteAllText(Path.Combine(title,"settings.ini"),"frame_generator = mvfg\nframe_generation = 5x\nhdr = off\n");
+        var menuSettings=ViRuntime.Load(true);
+        Assert(menuSettings.FramegenType=="lemon" && menuSettings.Framegen==5,"F1 Lemon 5x import");
+        var menuEnv=ViRuntime.StartInfo(menuSettings,new[]{"run"},true).EnvironmentVariables;
+        Assert(menuEnv["VI_LEMON_FG"]=="1" && menuEnv["VI_F1_FG_LIMITS"].EndsWith(",6"),"F1 Lemon launch");
+        Console.WriteLine("PASS F1 Lemon 5x restart");
+        var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        using(var form=(Form)Activator.CreateInstance(typeof(ViLauncher),flags,null,new object[]{false},null)){
+            var editors=(Dictionary<string,Control>)typeof(ViLauncher).GetField("engineOptionControls",flags).GetValue(form);
+            Assert(editors.Count==schema.settings.Length,"engine controls count");
+            int choices=0;
+            foreach(var opt in schema.settings){
+                var ctrl=editors["vi:"+opt.key] as ComboBox;
+                Assert(ctrl!=null && ctrl.Items.Count>1,opt.key+" has no choices");
+                for(int i=0;i<ctrl.Items.Count;i++) {
+                    ctrl.SelectedIndex=i;
+                    Assert(ctrl.SelectedIndex==i,opt.key+" selection");
+                    choices++;
+                }
+                ctrl.SelectedIndex=0;
+            }
+            Console.WriteLine("PASS {0} editors, {1} selections, {2} groups",editors.Count, choices,schema.settings.Select(a=>a.group).Distinct().Count());
+        }
+        // Simulate a portable upgrade over a previous launcher installation.
+        string root=AppDomain.CurrentDomain.BaseDirectory;
+        string legacy=Directory.CreateDirectory(Path.Combine(root,"bin","shader-replace")).FullName;
+        string local=Path.Combine(root,"bin","engines","vi","shader-replace");
+        foreach(string verb in new[]{"precompile","run"}){
+            var env=ViRuntime.StartInfo(s,new[]{verb},true).EnvironmentVariables;
+            Assert(Directory.Exists(local)&&local!=legacy&&env["SUSPECT_SHADER_REPLACE"]==local&&env["LARP_SHADER_REPLACE"]==local,
+                verb+" must not search for legacy shader overrides");
+        }
+        Console.WriteLine("PASS legacy shader override isolation for precompile and run");
+        s.EngineSettings["vi"]=new Dictionary<string,string>();
+        s.FramegenType="lemon";s.FramegenReady=true;s.AdvancedOptions["VI_HDR"]="0";
+        foreach(int n in new[]{2,3,4,5,6}){
+            s.Framegen=n;
+            var options=ViRuntime.EffectiveEngineOptions(s);
+            Assert(options["frame_generation"]==n+"x","factor "+n);
+            var env=ViRuntime.StartInfo(s,new string[]{"run"},true).EnvironmentVariables;
+            Assert(env["VI_FG_RESUME_MULTIPLIER"]==n.ToString() && env["VI_LEMON_FG"]=="1","resume "+n);
+        }
+        Console.WriteLine("PASS Lemon 2x through 6x, saved resume multiplier");
+        s.AdvancedOptions["VI_DS_SPEAKER_RADIO"]="0";s.AdvancedOptions["VI_DS_TOUCHPAD"]="0";s.FramegenReady=false;
+        var quiet=ViRuntime.StartInfo(s,new string[]{"run"},true).EnvironmentVariables;
+        Assert(quiet["SUSPECT_DS_POLICE_RADIO"]=="0"&&quiet["SUSPECT_DS_TOUCHPAD_MAP"]=="0"&&quiet["VI_F2_FG"]=="0","disabled switches");
+        s.AdvancedOptions["VI_DS_SPEAKER_RADIO"]="1";s.AdvancedOptions["VI_DS_TOUCHPAD"]="split";
+        var live=ViRuntime.StartInfo(s,new string[]{"run"},true).EnvironmentVariables;
+        Assert(live["SUSPECT_DS_POLICE_RADIO"]=="1"&&live["SUSPECT_DS_TOUCHPAD_MAP"]=="1"&&live["SUSPECT_DS_TOUCHPAD"]=="split","controller switches");
+        Console.WriteLine("PASS police radio, touchpad split and disable, F2 preference");
+        foreach(var style in new[]{"auto","keyboard","playstation","xbox"}){
+            s.AdvancedOptions["VI_PROMPTS"]=style;
+            var promptEnv=ViRuntime.StartInfo(s,new string[]{"run"},true).EnvironmentVariables;
+            string expected=style=="auto"?null:style=="keyboard"?"keys":style;
+            Assert(promptEnv["SUSPECT_PROMPTS"]==expected,style+" prompt selection");
+        }
+        Console.WriteLine("PASS auto, keyboard, PlayStation and Xbox prompts");
+        var advanced=new Dictionary<string,string>{
+            {"VI_MAP_MOUSE","wheel"},{"VI_NATIVE_hud_scale","125%"},
+            {"VI_NATIVE_hud_placement","screen edges"},{"VI_NATIVE_nvapi_cvv","on"}
+        };
+        foreach(var pair in advanced){
+            Assert(ViRuntime.NativeOptionSupported(pair.Key),pair.Key+" hidden");
+            s.AdvancedOptions[pair.Key]=pair.Value;
+        }
+        var selected=ViRuntime.StartInfo(s,new string[]{"run"},true).EnvironmentVariables;
+        foreach(var pair in advanced){
+            string key=ViRuntime.ViAdvancedLaunchOptions[pair.Key];
+            Assert(selected[key]==(pair.Key=="VI_NATIVE_nvapi_cvv"?"1":pair.Value),key+" not applied");
+            s.AdvancedOptions[pair.Key]="default";
+        }
+        var restored=ViRuntime.StartInfo(s,new string[]{"run"},true).EnvironmentVariables;
+        foreach(string key in ViRuntime.ViAdvancedLaunchOptions.Values)Assert(restored[key]==null,key+" default override");
+        Console.WriteLine("PASS map wheel, HUD scale and placement, NVAPI CVV and defaults");
+        foreach(var item in ViRuntime.ViLaunchOptions) {
+            var opt=schema.settings.Single(x=>x.key==item.Key);
+            var choice=opt.choices.First(v=>v!="default"&&v!=opt.@default);
+            s.EngineSettings["vi"][item.Key]=choice;
+            var env=ViRuntime.StartInfo(s,new string[]{"run"},true).EnvironmentVariables;
+            Assert(!string.IsNullOrEmpty(env[item.Value]),item.Key+" missing from launch");
+        }
+        Console.WriteLine("PASS {0} controller, monitor and graphics option routes",ViRuntime.ViLaunchOptions.Count);
+    }
+}

@@ -1,0 +1,457 @@
+[
+  {
+    "path": "COPYING-NOTICES.txt",
+    "size": 116781,
+    "sha256": "053a5b6b8b7a2db82e5f2f627e60fe483223700aa8f35e9f5a0137866a504a2a"
+  },
+  {
+    "path": "F1-NATIVE-CONTROLS.json",
+    "size": 9662,
+    "sha256": "18e99a961cbc370cee609be6386d1f5846e7bac2a67dedf3a272e2d31d6da994"
+  },
+  {
+    "path": "GTA-VI.exe",
+    "size": 2671104,
+    "sha256": "018297a2e2073c17769531241a0bb4a06a357bb9a870648f436e4bbc5fabe981"
+  },
+  {
+    "path": "LICENSE-D3D12-LICENSE-CODE.txt",
+    "size": 1093,
+    "sha256": "903df5512f7d02609fed0c780a9b704f5a3eeb6e4d84ebe42a29845c81899a3c"
+  },
+  {
+    "path": "LICENSE-D3D12-LICENSE.txt",
+    "size": 13152,
+    "sha256": "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af"
+  },
+  {
+    "path": "LICENSE-DLSS-LICENSE.txt",
+    "size": 26620,
+    "sha256": "d4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0"
+  },
+  {
+    "path": "LICENSE-FSR-LICENSE.md",
+    "size": 65770,
+    "sha256": "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb"
+  },
+  {
+    "path": "LICENSE-Opus.txt",
+    "size": 1945,
+    "sha256": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551"
+  },
+  {
+    "path": "LICENSE-SDL3.txt",
+    "size": 884,
+    "sha256": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd"
+  },
+  {
+    "path": "LICENSE-Streamline-3rd-party-licenses.md",
+    "size": 14682,
+    "sha256": "cb251639994465f31d2178c16acedf1ff4f9cef1c370a09782ed36d4c86c1dca"
+  },
+  {
+    "path": "LICENSE-VI-GPL-3.0.txt",
+    "size": 35823,
+    "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809"
+  },
+  {
+    "path": "LICENSE.txt",
+    "size": 35823,
+    "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809"
+  },
+  {
+    "path": "QUALITY-PRESETS.json",
+    "size": 35016,
+    "sha256": "bb94179ae9092e4e7401192d64de6fb65e9adc99f8b89004d0ba1d1e719119d4"
+  },
+  {
+    "path": "README.md",
+    "size": 2885,
+    "sha256": "93a9e14c07b77007f13e3d7d22152914cd278d6ba7b5b77da4d9a03517e3e8a4"
+  },
+  {
+    "path": "THIRD-PARTY-NOTICES.txt",
+    "size": 2803,
+    "sha256": "0fcdefc8b158cd10dcac1616a88c132fc6c20172a1e93364843d5e4e9c64d0c6"
+  },
+  {
+    "path": "VERSION.txt",
+    "size": 9,
+    "sha256": "08b760710fe52301d9d86dc2eeec16f9f0fb7997cf39c9c55a38693513716859"
+  },
+  {
+    "path": "VI-Configure.cmd",
+    "size": 44,
+    "sha256": "03c33a13215b50666bd0e2f5ef758afa95e7e739c98f8e0722f2e68de116efa9"
+  },
+  {
+    "path": "VI-First-Run.cmd",
+    "size": 2570,
+    "sha256": "70640e42994fc3d3bd6705b6bfadbe36f89c481df325ac02f6e21907721aa1d7"
+  },
+  {
+    "path": "VI-Native.json",
+    "size": 373,
+    "sha256": "af64dffcdc6c1edc0275bb296ef932e2d260d2473609c256875fd0877e1fb020"
+  },
+  {
+    "path": "VI-Optional-Addons.txt",
+    "size": 1445,
+    "sha256": "d8b28f7239a783d18f63044d8ea17f622c358f6af62d0eda362856610af2e89c"
+  },
+  {
+    "path": "VI-Selected-Profile.ini",
+    "size": 1831,
+    "sha256": "2176d6b338903588bc85461484c8c04479eb863088c098096f7c5ef6b1c4cdf5"
+  },
+  {
+    "path": "VI-Series-S.cmd",
+    "size": 44,
+    "sha256": "8a148ea55e35c81e46f5f4b2e8455ff4d854167b2c0b46f805dedb641415b91f"
+  },
+  {
+    "path": "VI-Series-X.cmd",
+    "size": 44,
+    "sha256": "bb0215bf32309250dfd542b4687bae7022c807e00ea73a94c7f4c1e2e0043fe8"
+  },
+  {
+    "path": "VI-Settings.exe",
+    "size": 2671104,
+    "sha256": "adcad0110db0e0fe38aabee37a1a7d86cf40bb2f018ce4b3e3d79abcf3004111"
+  },
+  {
+    "path": "bin/SDL3.dll",
+    "size": 2848768,
+    "sha256": "66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40"
+  },
+  {
+    "path": "bin/VI-Runner.exe",
+    "size": 116224,
+    "sha256": "b68ac3fb7a3906c6826f2236f93dd7f404bfb58f2cbe9b12de07ed3d1b04f8f2"
+  },
+  {
+    "path": "bin/bindings.ini",
+    "size": 1206,
+    "sha256": "6fcbaf438db2a63bf772677c24a2fb9374f1c32b861a3ae3291da8b8de739a99"
+  },
+  {
+    "path": "bin/dlss/nvngx_dlss.dll",
+    "size": 58956912,
+    "sha256": "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"
+  },
+  {
+    "path": "bin/dlss/nvngx_dlssd.dll",
+    "size": 48343664,
+    "sha256": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee"
+  },
+  {
+    "path": "bin/dlss/nvngx_dlssg.dll",
+    "size": 7506544,
+    "sha256": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7"
+  },
+  {
+    "path": "bin/engines/vi/D3D12/D3D12Core.dll",
+    "size": 4874024,
+    "sha256": "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0"
+  },
+  {
+    "path": "bin/engines/vi/LICENSE",
+    "size": 35149,
+    "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+  },
+  {
+    "path": "bin/engines/vi/NOTICE.md",
+    "size": 37527,
+    "sha256": "646f20ecf7e9ec3694087e43f3b365ee25878c009e220d045f63b96e807a65ee"
+  },
+  {
+    "path": "bin/engines/vi/README.md",
+    "size": 180,
+    "sha256": "b0ea0e9fba4624aaf6466102c473b9abea2c6569091f075b194345173f0171cf"
+  },
+  {
+    "path": "bin/engines/vi/SDL3.dll",
+    "size": 2876416,
+    "sha256": "6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1"
+  },
+  {
+    "path": "bin/engines/vi/SOURCE.txt",
+    "size": 192,
+    "sha256": "f8eacf031d8a128b300abd81c55590b83c3e9db26f19c7ed1a48b1c09bc4b222"
+  },
+  {
+    "path": "bin/engines/vi/VI-RenderDX12.exe",
+    "size": 48696320,
+    "sha256": "9bbc5ea26fdf2e5a34dd5b3d762bb7aa064b074b769590b89ab7357f4abfdf28"
+  },
+  {
+    "path": "bin/engines/vi/dlss/nvngx_dlss.dll",
+    "size": 58956912,
+    "sha256": "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"
+  },
+  {
+    "path": "bin/engines/vi/dlss/nvngx_dlss.license.txt",
+    "size": 26727,
+    "sha256": "3027f23ca5a46dd9cb8183fbd522983a86f64d7daac5982912bf9f214671f294"
+  },
+  {
+    "path": "bin/engines/vi/dlss/nvngx_dlssd.dll",
+    "size": 48343664,
+    "sha256": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee"
+  },
+  {
+    "path": "bin/engines/vi/fsr/amd_fidelityfx_framegeneration_dx12.dll",
+    "size": 29679376,
+    "sha256": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"
+  },
+  {
+    "path": "bin/engines/vi/fsr/amd_fidelityfx_loader_dx12.dll",
+    "size": 39184,
+    "sha256": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"
+  },
+  {
+    "path": "bin/engines/vi/fsr/amd_fidelityfx_upscaler_dx12.dll",
+    "size": 57664272,
+    "sha256": "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"
+  },
+  {
+    "path": "bin/engines/vi/licenses/AMD-FidelityFX-SDK-2.4.0-license.md",
+    "size": 65770,
+    "sha256": "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb"
+  },
+  {
+    "path": "bin/engines/vi/licenses/D3D12MemoryAllocator-LICENSE.txt",
+    "size": 1099,
+    "sha256": "5478a2f36b736e13dd3250b9c71a4ab521bc327fb9d112a92c647bf3e69ddb68"
+  },
+  {
+    "path": "bin/engines/vi/licenses/D3D12MemoryAllocator-NOTICE.txt",
+    "size": 2758,
+    "sha256": "962fb5693933cad9d22d2ef30a3e3aee0770421103cc01cdf68a6913f455898e"
+  },
+  {
+    "path": "bin/engines/vi/licenses/DirectX-Agility-SDK-LICENSE.txt",
+    "size": 12994,
+    "sha256": "1078bb11f0a92e2d3887cc2093fcc5e049f80b564fbff965bf390bebb0c55247"
+  },
+  {
+    "path": "bin/engines/vi/licenses/DirectX-Agility-SDK-distributable-files.txt",
+    "size": 88,
+    "sha256": "133ca866af6b6d1d549e3ec48dbe1d36fa3c40ccbb971c4d3b52480817c935e2"
+  },
+  {
+    "path": "bin/engines/vi/licenses/Intel-XeSS.txt",
+    "size": 4167,
+    "sha256": "e15ca2a10f34d836cfff59922c35dd9277ae8068353abb588c851f9d16d4737d"
+  },
+  {
+    "path": "bin/engines/vi/licenses/Inter-LICENSE.txt",
+    "size": 4380,
+    "sha256": "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a"
+  },
+  {
+    "path": "bin/engines/vi/licenses/NVIDIA-Image-Scaling-LICENSE.txt",
+    "size": 1119,
+    "sha256": "180f077f3448ba84b03edea5be905d5ed53e258aa98228242e0e2da07b18b5be"
+  },
+  {
+    "path": "bin/engines/vi/licenses/Opus-LICENSE.txt",
+    "size": 1945,
+    "sha256": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551"
+  },
+  {
+    "path": "bin/engines/vi/licenses/PREVIOUS-ENGINE-NOTICE.md",
+    "size": 51981,
+    "sha256": "cc5ce090926437f6e9791ea1cd0ea68f66670c74e780a8381fd7dc2f2a0c8417"
+  },
+  {
+    "path": "bin/engines/vi/licenses/Ported-code-NOTICE.txt",
+    "size": 4436,
+    "sha256": "8c674d51370e65f82a784f78c07af272c5f27845f30dae73634b717cac583c86"
+  },
+  {
+    "path": "bin/engines/vi/licenses/RenoDX-LICENSE.txt",
+    "size": 1073,
+    "sha256": "e9e2da3991a48d9c09b710c9ddbf5673275b6d569c976bcffab3111d0c509d51"
+  },
+  {
+    "path": "bin/engines/vi/licenses/SDL3-LICENSE.txt",
+    "size": 884,
+    "sha256": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd"
+  },
+  {
+    "path": "bin/engines/vi/licenses/THIRD-PARTY.txt",
+    "size": 4657,
+    "sha256": "18d0134727abd5685db2fea9066b5d17cb8e97004b04b7354fa3559b70ce0ac6"
+  },
+  {
+    "path": "bin/engines/vi/licenses/UPSTREAM-CREDITS.md",
+    "size": 6346,
+    "sha256": "a6f559741c2d9e9fb46cca9f7677f3de576b134555bbb99322952aaa834ccdc8"
+  },
+  {
+    "path": "bin/engines/vi/licenses/VCRedist-NOTICE.txt",
+    "size": 488,
+    "sha256": "538cd26136adfce556eae2a39f8f9692f474ffd443e24bcde3a2930b54f70567"
+  },
+  {
+    "path": "bin/engines/vi/licenses/VI-Ultrawide-LICENSE.txt",
+    "size": 1065,
+    "sha256": "aba37a408c78631f0fb8faab40191e05020b51a9e96445acca69a957c9fcfe04"
+  },
+  {
+    "path": "bin/engines/vi/licenses/libdeflate-LICENSE.txt",
+    "size": 1078,
+    "sha256": "4ad69099cb4374836fd27583d9991e2838cd86b6e4666ab26b2d32582c91e73a"
+  },
+  {
+    "path": "bin/engines/vi/licenses/openNR-LICENSE.txt",
+    "size": 1094,
+    "sha256": "1887c110cc0aa3d503f24188db8630b10ca2c2f59ae9d769f577bc30efbaa495"
+  },
+  {
+    "path": "bin/engines/vi/msvcp140.dll",
+    "size": 553552,
+    "sha256": "def46aa6a8f72f27bafac0c43334419486a4d1dcdb6c479a8ef7034b3e1fa4cb"
+  },
+  {
+    "path": "bin/engines/vi/settings-keys.json",
+    "size": 2673,
+    "sha256": "d5df468a28a9b2aebc79829e9bceb424860af600f9a6cdf6c31a941229d9a776"
+  },
+  {
+    "path": "bin/engines/vi/settings-schema.json",
+    "size": 65989,
+    "sha256": "9be491e80319d0779ec1e8ebe21c7bdade70f8839d500c63cda257afecc5c430"
+  },
+  {
+    "path": "bin/engines/vi/streamline/license.txt",
+    "size": 1591,
+    "sha256": "7b6f23e7d6f3ad6292f9308d2b42cdc3d82ae4e9b2abb55f230279d83bedd43d"
+  },
+  {
+    "path": "bin/engines/vi/streamline/nvngx_dlssg.dll",
+    "size": 7506544,
+    "sha256": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7"
+  },
+  {
+    "path": "bin/engines/vi/streamline/reflex.license.txt",
+    "size": 20504,
+    "sha256": "ebf83c07fb3b2939908c3795d887afde3161c89a28ba391724efc784ce1bdabe"
+  },
+  {
+    "path": "bin/engines/vi/streamline/sl.common.dll",
+    "size": 843904,
+    "sha256": "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75"
+  },
+  {
+    "path": "bin/engines/vi/streamline/sl.dlss.dll",
+    "size": 422016,
+    "sha256": "18871eea87c90345da97d8109faa81ea7d5840e8d99b51b55b0e46cfa177f84e"
+  },
+  {
+    "path": "bin/engines/vi/streamline/sl.dlss_g.dll",
+    "size": 637056,
+    "sha256": "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f"
+  },
+  {
+    "path": "bin/engines/vi/streamline/sl.interposer.dll",
+    "size": 652928,
+    "sha256": "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf"
+  },
+  {
+    "path": "bin/engines/vi/streamline/sl.pcl.dll",
+    "size": 360064,
+    "sha256": "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770"
+  },
+  {
+    "path": "bin/engines/vi/streamline/sl.reflex.dll",
+    "size": 388736,
+    "sha256": "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122"
+  },
+  {
+    "path": "bin/engines/vi/vcruntime140.dll",
+    "size": 123472,
+    "sha256": "184146852727a9db4eea06178716bec3cdbb1015c911f6b0f915b184ad7775b2"
+  },
+  {
+    "path": "bin/engines/vi/vcruntime140_1.dll",
+    "size": 47264,
+    "sha256": "e6bfb3662ab4b1969a73441dbe35c96d51441b6bff8cf1fe7430bd5b246ca605"
+  },
+  {
+    "path": "bin/engines/vi/xess/libxell.dll",
+    "size": 415368,
+    "sha256": "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7"
+  },
+  {
+    "path": "bin/engines/vi/xess/libxess.dll",
+    "size": 77795704,
+    "sha256": "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7"
+  },
+  {
+    "path": "bin/engines/vi/xess/libxess_fg.dll",
+    "size": 22957432,
+    "sha256": "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27"
+  },
+  {
+    "path": "bin/fsr/amd_fidelityfx_framegeneration_dx12.dll",
+    "size": 29679376,
+    "sha256": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"
+  },
+  {
+    "path": "bin/fsr/amd_fidelityfx_loader_dx12.dll",
+    "size": 39184,
+    "sha256": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"
+  },
+  {
+    "path": "bin/fsr/amd_fidelityfx_upscaler_dx12.dll",
+    "size": 57664272,
+    "sha256": "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"
+  },
+  {
+    "path": "bin/msvcp140.dll",
+    "size": 553552,
+    "sha256": "def46aa6a8f72f27bafac0c43334419486a4d1dcdb6c479a8ef7034b3e1fa4cb"
+  },
+  {
+    "path": "bin/vcruntime140.dll",
+    "size": 123472,
+    "sha256": "184146852727a9db4eea06178716bec3cdbb1015c911f6b0f915b184ad7775b2"
+  },
+  {
+    "path": "bin/vcruntime140_1.dll",
+    "size": 47264,
+    "sha256": "e6bfb3662ab4b1969a73441dbe35c96d51441b6bff8cf1fe7430bd5b246ca605"
+  },
+  {
+    "path": "bin/xess/LICENSE.txt",
+    "size": 4194,
+    "sha256": "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df"
+  },
+  {
+    "path": "bin/xess/libxell.dll",
+    "size": 415368,
+    "sha256": "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7"
+  },
+  {
+    "path": "bin/xess/libxess.dll",
+    "size": 77795704,
+    "sha256": "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7"
+  },
+  {
+    "path": "bin/xess/libxess_fg.dll",
+    "size": 22957432,
+    "sha256": "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27"
+  },
+  {
+    "path": "controls.example.ini",
+    "size": 4517,
+    "sha256": "cae31f292abd8a73751b6be6a82e82764c4980093e61607cb0d815e7173cf308"
+  },
+  {
+    "path": "engine-manifest.json",
+    "size": 270,
+    "sha256": "0ac831c3072cebadcf1500ffa928a8d430632049fb7cd19afc5a9d5da7f86ee6"
+  }
+]

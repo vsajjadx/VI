@@ -14,20 +14,20 @@ jobs:
         with:
           persist-credentials: false
       - name: Build VI executables and run tests
-        run: ./sources/1.2.7.18/Build-VI.ps1 -Output "$env:GITHUB_WORKSPACE/built"
+        run: ./sources/1.2.7.19/Build-VI.ps1 -Output "$env:GITHUB_WORKSPACE/built"
       - name: Retrieve the matching vendor runtimes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $archive = 'VI-1.2.7.18-Windows-x64.zip'
-          gh release download v1.2.7.18 --pattern "$archive"
+          $archive = 'VI-1.2.7.19-Windows-x64.zip'
+          gh release download v1.2.7.19 --pattern "$archive"
           if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '38ad5867cc5a275da8be1710855e3443c524d77caf8b2e4b73e515cb3412641c') { throw 'Runtime archive mismatch' }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'b53d828b91c960942949c3ce6aedec1876744fc03d337c4764b38d3fa34256d6') { throw 'Runtime archive mismatch' }
           Expand-Archive -LiteralPath $archive -DestinationPath base
       - name: Assemble and verify package
         run: python .github/package-full.py base/VI dist --built built
       - uses: actions/upload-artifact@v4
         with:
-          name: VI-1.2.7.18-rebuilt
+          name: VI-1.2.7.19-rebuilt
           path: dist/*
           if-no-files-found: error

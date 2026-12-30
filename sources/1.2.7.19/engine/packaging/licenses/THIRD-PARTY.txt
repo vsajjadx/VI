@@ -1,0 +1,65 @@
+Suspect - third-party files in this package
+==========================================
+
+The program (suspect-classic.exe) is GPL-3.0: see LICENSE, NOTICE.md, UPSTREAM-CREDITS.md and PREVIOUS-ENGINE-NOTICE.md
+(the GPL-3.0 programs it is based on and their authors).
+
+Files shipped as received from their makers (SHA-256 pinned in scripts\package-engine.ps1):
+
+Microsoft DirectX Agility SDK 1.620.2 - D3D12\D3D12Core.dll
+  Licence: DirectX-Agility-SDK-LICENSE.txt; distributable files: DirectX-Agility-SDK-distributable-files.txt.
+  Only D3D12Core.dll is shipped (not the debug layer d3d12SDKLayers.dll).
+
+AMD FidelityFX SDK 2.4.0 (FSR) - fsr\amd_fidelityfx_loader_dx12.dll, fsr\amd_fidelityfx_upscaler_dx12.dll,
+  fsr\amd_fidelityfx_framegeneration_dx12.dll (AMD's signed binaries): the upscaler of NVIDIA cards without
+  DLSS, and FSR frame generation (2x) where the player chooses it.
+  Licence: AMD-FidelityFX-SDK-2.4.0-license.md.
+
+NVIDIA Streamline SDK 2.14.16, with DLSS 310.9.16 (Super Resolution, Ray Reconstruction and Frame Generation) and
+  Reflex - the folders dlss\ and streamline\, when the package brings them (NVIDIA's signed binaries, unmodified; SHA-256
+  pinned in launcher\src-tauri\src\nvfiles.rs). Copyright (c) NVIDIA CORPORATION. They are not under the GPL: they are
+  separate files under NVIDIA's own licences, which come with them and which whoever uses them accepts:
+  dlss\nvngx_dlss.license.txt, streamline\license.txt and streamline\reflex.license.txt. For NVIDIA graphics cards only;
+  they may not be modified, taken apart, or passed on by themselves. The program runs without them (delete the
+  folders dlss, streamline and dlssnr), with FSR or XeSS. NVIDIA, GeForce RTX, DLSS and Reflex are trademarks of NVIDIA Corporation.
+
+NVIDIA DLSS 5 model 310.9.16 for RTX 50 - dlssnr\fp8\nvngx_dlssnr.dll, when the package brings it (NVIDIA's signed binary,
+  unmodified, the one of NVIDIA's RTX Remix 1.6.1 release, https://github.com/NVIDIAGameWorks/rtx-remix; same pin list).
+  Copyright (c) NVIDIA CORPORATION. Not under the GPL. RTX Remix has its DLSS and NGX parts under the NVIDIA RTX SDKs
+  License, the one in dlss\nvngx_dlss.license.txt. The openNR build for RTX 20, 30 and 40 is another file and is not included.
+
+The difference to the openNR build of that model - dlss-nr-compat\opennr-310.9.16.delta, when the package brings it: what
+  the build RTX 20, 30 and 40 need has and NVIDIA's model has not. The launcher makes the build from the two on the
+  player's PC and keeps it only with the SHA-256 the engine accepts (same pin list; scripts\make-opennr-delta.py).
+  The build was made with openNR (https://github.com/clshortfuse/openNR, MIT). Copyright (c) 2026 Carlos Lopez Jr.:
+  openNR-LICENSE.txt. openNR is not part of this project and does not endorse it. What the difference holds of NVIDIA's
+  model is NVIDIA's: Copyright (c) NVIDIA CORPORATION, not under the GPL, under the licence named above.
+
+Intel XeSS SDK 3.0.2 - xess\libxess.dll, xess\libxess_fg.dll, xess\libxell.dll (Intel's unmodified libraries)
+  Licence: Intel-XeSS.txt.
+
+SDL 3 - SDL3.dll (zlib licence)
+  Licence: SDL3-LICENSE.txt.
+
+Microsoft Visual C++ Redistributable - not included: see VCRedist-NOTICE.txt.
+
+Compiled into the program:
+
+- libdeflate 1.27: libdeflate-LICENSE.txt.
+- libopus 1.5.2: Opus-LICENSE.txt.
+- D3D12 Memory Allocator (AMD, MIT): D3D12MemoryAllocator-LICENSE.txt and D3D12MemoryAllocator-NOTICE.txt.
+- The tone mapping method and grading conventions of RenoDX (https://github.com/clshortfuse/renodx, MIT) with its shader
+  library, by Carlos Lopez (clshortfuse) and contributors. Copyright (c) 2025 Carlos Lopez Jr.: RenoDX-LICENSE.txt.
+- NVIDIA Image Scaling SDK 1.0.3 (MIT), the sharpening shader. Copyright (c) 2022 NVIDIA CORPORATION & AFFILIATES:
+  NVIDIA-Image-Scaling-LICENSE.txt.
+- The Inter typeface (SIL Open Font License 1.1), in the monitor and the menu. Copyright (c) 2016 The Inter Project
+  Authors (https://github.com/rsms/inter): Inter-LICENSE.txt.
+- Code ported from FFmpeg, bcpack-rs, fast-bcpack, silicon-rans, Mesa, AMD FidelityFX and NVIDIA RTX Remix:
+  Ported-code-NOTICE.txt.
+- The way of showing the loading pictures whole on wide screens, after VI-Ultrawide (MIT, Copyright (c) 2026 PicaroDL):
+  VI-Ultrawide-LICENSE.txt.
+- Rust libraries and the Rust standard library: their licences are in crates-engine.txt and rust-standard-library.html,
+  in the licences ZIP of each release (https://github.com/DKSus17/Suspect/releases).
+
+All trademarks belong to their owners. Suspect is not affiliated with or endorsed by any game
+publisher, NVIDIA, AMD, Intel or Microsoft. No game files are included.

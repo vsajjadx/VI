@@ -1,14 +1,14 @@
 {
-  "version": "1.2.7.18",
-  "tag": "v1.2.7.18",
+  "version": "1.2.7.19",
+  "tag": "v1.2.7.19",
   "platform": "Windows x64",
   "render_api": "DirectX 12",
-  "source": "sources/1.2.7.18",
-  "installed_manifest": "sources/1.2.7.18/release/installed-files.json",
+  "source": "sources/1.2.7.19",
+  "installed_manifest": "sources/1.2.7.19/release/installed-files.json",
   "executable_sha256": {
-    "GTA-VI.exe": "5039af6c62c2f6f3f38d5d58ce2ee7ef2ac06de0a6cb04ba13fe713ae2ffcccc",
-    "VI-Settings.exe": "dc1efdc5d20e23673566ff04ec4818a98eb82b57919cba3df5e48766b70f89c1",
-    "bin/VI-Runner.exe": "28160d43ed9e6a0361774480842ef3edb16fb8601bc591ad7cca3ca1641799dc",
-    "bin/engines/vi/VI-RenderDX12.exe": "7383c4a67afbd5fd57844e825a05d64f2fe61f0be6f5d0f013b14548c902fa69"
+    "GTA-VI.exe": "018297a2e2073c17769531241a0bb4a06a357bb9a870648f436e4bbc5fabe981",
+    "VI-Settings.exe": "adcad0110db0e0fe38aabee37a1a7d86cf40bb2f018ce4b3e3d79abcf3004111",
+    "bin/VI-Runner.exe": "b68ac3fb7a3906c6826f2236f93dd7f404bfb58f2cbe9b12de07ed3d1b04f8f2",
+    "bin/engines/vi/VI-RenderDX12.exe": "9bbc5ea26fdf2e5a34dd5b3d762bb7aa064b074b769590b89ab7357f4abfdf28"
   }
 }
