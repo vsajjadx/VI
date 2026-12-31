@@ -15,5 +15,5 @@ Official archive SHA-256
 620e80f544ad0fcfaa282d35f8e83b953d7e61d698a405ad602a62ecbeba3722
 
 
-VI 96 optional mod routes
-Open Mods > Download / Offline Mods... (Python 3.11+ with Tkinter). Automatic downloads support 84 routes including Trainer 4.3.2; 12 verified local/offline routes (13,21,22,55,58,65,73,74,78,81,91,92) support private pack import/export. Prior 84-route packs remain compatible. See MODS.md. Do not enable unprepared options. No third-party binaries or game-derived assets are publicly packaged.
+VI 108 optional mod routes
+Open Mods > Download / Offline Mods... (Python 3.11+ with Tkinter). Automatic downloads support 93 routes including Trainer 4.3.2; 15 verified local/offline routes (13,21,22,55,58,65,73,74,78,81,91,92,101,102,106) support private pack import/export. Prior .23 and .24 packs remain compatible. See MODS.md. Do not enable unprepared options. No third-party binaries or game-derived assets are publicly packaged.
