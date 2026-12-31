@@ -55,6 +55,7 @@ internal static class ViRunner
                 };
                 using (var engine = new Process { StartInfo = info })
                 {
+                    var pad=new ModPad(engine);
                     bool titleStarted = false, acknowledged = false;
                     var restart = new ViRestart();
                     Action<string, bool> line = (data, stdout) =>
@@ -63,6 +64,7 @@ internal static class ViRunner
                         lock (writer)
                         {
                             writer.WriteLine(data);
+                            if(!stdout && data.StartsWith("VI_PAD_MOD ",StringComparison.Ordinal))pad.Handle(data,writer);
                             if (data == "VI_TITLE_STARTED") titleStarted = true;
                             if (data == "VI_PRESTART_UI_ACKNOWLEDGED") acknowledged = true;
                             if (stdout) restart.ObserveStdout(data);
@@ -74,6 +76,7 @@ internal static class ViRunner
                     engine.BeginOutputReadLine();
                     engine.BeginErrorReadLine();
                     engine.WaitForExit();
+                    pad.Release();
                     int code = engine.ExitCode;
                     uint raw = unchecked((uint)code);
                     writer.WriteLine("VI exit: " + code + " (0x" + raw.ToString("X8") + ")" +
@@ -114,3 +117,52 @@ internal static class ViRunner
         }
     }
 }
+
+#if VI_RUNNER
+// Only accept the fixed set of mod actions from this runner's foreground game.
+internal sealed class ModPad {
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window,out uint pid);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern void keybd_event(byte vk,byte scan,uint flags,UIntPtr extra);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint MapVirtualKey(uint key,uint kind);
+    private readonly Process game;
+    private readonly string active=Environment.GetEnvironmentVariable("VI_MOD_ACTIVE")??"";
+    private static readonly byte[] key={0,0,0x13,0x7a,0,0,0x22,0x4e,0,0,0x76,0x7a,0x7b};
+    private bool rewind;
+    internal ModPad(Process p){game=p;}
+    private bool Focused(){
+        uint pid;
+        return !game.HasExited && GetWindowThreadProcessId(GetForegroundWindow(),out pid)!=0 && pid==game.Id;
+    }
+    private static void Key(byte v,bool down){
+        uint flags=v==0x22?1u:0u;
+        keybd_event(v,(byte)MapVirtualKey(v,0),down?flags:flags|2u,UIntPtr.Zero);
+    }
+    internal void Release(){
+        if(rewind){Key(0x22,false);rewind=false;}
+    }
+    internal void Handle(string message,TextWriter log){
+        try {
+            string[] parts=message.Split(' ');
+            int id;
+            if(parts.Length!=3 || !Int32.TryParse(parts[1],out id) || id<1 || id>12 || id==4 || active.Length!=12)return;
+            if(parts[2]=="0"){if(id==6)Release();return;}
+            if(parts[2]!="1"||!Focused())return;
+            byte vk=key[id];
+            if(vk==0){
+                string dir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"VI-Mods","pending");
+                Directory.CreateDirectory(dir);
+                string path=Path.Combine(dir,id.ToString("00",System.Globalization.CultureInfo.InvariantCulture)+".txt");
+                bool was=File.Exists(path)?File.ReadAllText(path).Trim()=="1":active[id-1]=='1';
+                File.WriteAllText(path,was?"0":"1");
+                log.WriteLine("VI mod "+id+" next launch: "+(!was));
+                return;
+            }
+            if(active[id-1]!='1')return;
+            if(id==6){if(!rewind){Key(vk,true);rewind=true;}return;}
+            Key(vk,true);
+            try {System.Threading.Thread.Sleep(110);} finally {Key(vk,false);}
+        }catch(Exception e){log.WriteLine("Controller action failed: "+e.Message);}
+    }
+}
+#endif

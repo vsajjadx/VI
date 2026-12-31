@@ -253,11 +253,12 @@ internal sealed partial class ViLauncher : Form
         soundTab.Click += (sender,args) => SelectPage(LauncherPage.Audio);
         gameTab.Click += (sender,args) => SelectPage(LauncherPage.Gameplay);
         monitorTab.Click += (sender,args) => SelectPage(LauncherPage.Monitoring);
+        modsTab.Click += (sender,args) => SelectPage(LauncherPage.Mods);
         trainerTab.Click += (sender, args) => SelectPage(LauncherPage.Trainer);
         savesTab.Click += (sender, args) => SelectPage(LauncherPage.Saves);
-        foreach(var tab in new[]{debugTab,graphicsTab,mouseTab,soundTab,gameTab,monitorTab,trainerTab,savesTab})tabs.Controls.Add(tab);
+        foreach(var tab in new[]{debugTab,graphicsTab,mouseTab,soundTab,gameTab,monitorTab,modsTab,trainerTab,savesTab})tabs.Controls.Add(tab);
         tabs.WrapContents=true;
-        foreach(var page in new[]{debugPage,graphicsWorkspace,mousePage,soundPage,gameplayPage,monitorPage,trainerPage,savesPage})pages.Controls.Add(page);
+        foreach(var page in new[]{debugPage,graphicsWorkspace,mousePage,soundPage,gameplayPage,monitorPage,modsPage,trainerPage,savesPage})pages.Controls.Add(page);
         content.Controls.Add(pages);
         content.Controls.Add(tabs);
         content.Controls.Add(header);
@@ -269,6 +270,7 @@ internal sealed partial class ViLauncher : Form
         BuildMousePage();
         BuildControlPreferences();
         BuildTrainerPage();
+        BuildModsPage(settings);
         BuildSavesPage();
         BuildDebugPage();
         BuildTopicSettings(settings);
@@ -516,7 +518,7 @@ internal sealed partial class ViLauncher : Form
         outer.Controls.Add(gen,0,0);
         optionAreas["Frame generation"]=outer;
     }
-    private enum LauncherPage{System,Graphics,Mouse,Audio,Gameplay,Monitoring,Saves,Trainer}
+    private enum LauncherPage{System,Graphics,Mouse,Audio,Gameplay,Monitoring,Mods,Saves,Trainer}
     private void SelectPage(LauncherPage page){
         graphicsWorkspace.Visible=page==LauncherPage.Graphics;
         mousePage.Visible=page==LauncherPage.Mouse;
@@ -529,6 +531,8 @@ internal sealed partial class ViLauncher : Form
         SelectTab(soundTab,page==LauncherPage.Audio);
         SelectTab(gameTab,page==LauncherPage.Gameplay);
         SelectTab(monitorTab,page==LauncherPage.Monitoring);
+        modsPage.Visible=page==LauncherPage.Mods;
+        SelectTab(modsTab,page==LauncherPage.Mods);
         SelectTab(trainerTab,page==LauncherPage.Trainer);
         if(page==LauncherPage.Trainer)RefreshTrainer();
         SelectTab(graphicsTab,page==LauncherPage.Graphics);
@@ -1969,6 +1973,8 @@ internal sealed partial class ViLauncher : Form
             FocusPlayOnStart = focusPlay.Checked,
             FramegenReady = framegenReady.Checked && (ViRuntime.NativeV2 || ViRuntime.SupportsFramegen(Value(resolution),Value(dlss))),
             MenyooEnabled = trainerEnabled.Checked,
+            Mods = modChecks.ToDictionary(x=>x.Key,x=>x.Value.Checked),
+            ModChords = modChords.ToDictionary(x=>x.Key,x=>Value(x.Value)),
             MouseKeyboard = mouseKeyboard.Checked,
             MouseBindings = mouseBindings,
             NativeBindings = nativeBindings,
@@ -1991,6 +1997,7 @@ internal sealed partial class ViLauncher : Form
         var draft=ReadSettings();
         var merged=openedSettings==null?draft:ViRuntime.MergeLiveSettings(openedSettings,draft,ViRuntime.Load());
         if(nativePresetChanged)merged.NativeBindings=ViNativeControls.Copy(draft.NativeBindings);
+        ViRuntime.ValidateMods(merged);
         return merged;
     }
     private void ApplySavedLiveSettings(ViSettings s){
@@ -2014,6 +2021,7 @@ internal sealed partial class ViLauncher : Form
             nativeBindings=ViNativeControls.Copy(s.NativeBindings);RefreshNativeBindings();
         }finally{updatingQuality=false;syncingSettings=false;}
         LoadEngineOptionDrafts(s);
+        LoadMods(s);
         UpdateFramegenChoices();UpdateQualityPreset();
         openedSettings=ViRuntime.CopySettings(ReadSettings());
         if (trainerPage.Visible) RefreshTrainer();
@@ -2035,8 +2043,9 @@ internal sealed partial class ViLauncher : Form
     {
         if (busy) return;
 
-        ViSettings settings = SettingsForSave();
+        ViSettings settings;
         try {
+            settings = SettingsForSave();
             ViRuntime.Save(settings);
             nativePresetChanged=false;
             ApplySavedLiveSettings(settings);

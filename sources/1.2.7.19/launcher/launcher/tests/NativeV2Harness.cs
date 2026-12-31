@@ -42,6 +42,36 @@ internal static class NativeV2Harness
             Check(!ViRuntime.CopySettings(menuOff).MenyooEnabled, "Trainer preference survives serialization");
             Check(!ViRuntime.MergeLiveSettings(originalMenu,menuOff,originalMenu).MenyooEnabled, "Trainer edits survive F1 merge");
             Check(!ViRuntime.MergeLiveSettings(originalMenu,originalMenu,menuOff).MenyooEnabled, "Preserve trainer changes from another launcher");
+            var mods=ViRuntime.CopySettings(originalMenu);
+            mods.Mods=new Dictionary<string,bool>();
+            mods.ModChords=new Dictionary<string,string>();
+            for(int id=1;id<=12;id++){
+                string key=ViRuntime.ModCode(id);
+                mods.Mods[key]=true;
+                if(id==4)mods.MenyooEnabled=true;
+                ViRuntime.ValidateMods(mods);
+                Check(ViRuntime.ModOn(ViRuntime.CopySettings(mods),id),"Independent mod "+key);
+                mods.Mods[key]=false;
+            }
+            mods.ModChords["04"]=ViRuntime.ModPad(mods,1);
+            bool duplicate=false;
+            try{ViRuntime.ValidateMods(mods);}catch(InvalidOperationException){duplicate=true;}
+            Check(duplicate,"Reject duplicate trainer binding");
+            mods.ModChords.Clear();
+            var liveMods=ViRuntime.CopySettings(mods);
+            liveMods.Mods["09"]=true;
+            Check(ViRuntime.ModOn(ViRuntime.MergeLiveSettings(mods,ViRuntime.CopySettings(mods),liveMods),9),"Keep pending mod change");
+            mods.Mods["03"]=mods.Mods["11"]=true;
+            bool conflict=false;
+            try{ViRuntime.ValidateMods(mods);}catch(InvalidOperationException){conflict=true;}
+            Check(conflict,"Protect shared F11 binding");
+            foreach(string other in new[]{"03","11"}){
+                mods.Mods.Clear();
+                mods.Mods["10"]=mods.Mods[other]=true;
+                conflict=false;
+                try{ViRuntime.ValidateMods(mods);}catch(InvalidOperationException){conflict=true;}
+                Check(conflict,"Prevent accidental noclip with mod "+other);
+            }
             Check(ViRuntime.TrainerProblem(Path.Combine(root,"no-trainer"))!=null, "Uninstalled trainer is unavailable");
         }
         TestForegroundHandoff(root);

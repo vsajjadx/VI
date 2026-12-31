@@ -46,8 +46,10 @@ internal static partial class ViRuntime
             if (!File.Exists(LocalPath(Path.Combine(data, "menyooConfig.ini"))) ||
                 !File.Exists(LocalPath(Path.Combine(data, "languages", "en-US.json"))))
                 return "VI Trainer settings or language files are missing.";
-            if (!String.Equals(Hash(dll),TrainerHash,StringComparison.OrdinalIgnoreCase))
-                return "VI Trainer verification failed. Use the supported Menyoo DX12 4.1.0 package.";
+            string installedHash=Hash(dll);
+            if (!String.Equals(installedHash,TrainerHash,StringComparison.OrdinalIgnoreCase) &&
+                !String.Equals(installedHash,"CD62B47C3F780329649FC045089AF793B22B687EBE02BD535E86F60348B6CC45",StringComparison.OrdinalIgnoreCase))
+                return "VI Trainer verification failed. Use the single-player 4.3.2 or 4.1.0 trainer.";
             return null;
         } catch (IOException) { return "Could not verify the local trainer files."; }
           catch (UnauthorizedAccessException) { return "Cannot read the local trainer files."; }
@@ -321,7 +323,7 @@ internal static partial class ViRuntime
             catch(UnauthorizedAccessException) { problem="VI Trainer enabled. Trainer controls are read-only."; }
             catch(DecoderFallbackException) { problem="VI Trainer enabled. Original trainer controls preserved."; }
         }
-        if (report!=null) report(problem ?? "VI Trainer enabled for "+(env["LARP_TRAINER_TOGGLE"]=="1"?"F3 and Share + Circle":"F3")+" in this engine.");
+        if (report!=null) report(problem ?? "VI Trainer enabled for "+(env["LARP_TRAINER_TOGGLE"]=="1"?"F3 and configured shortcut":"F3")+" in this engine.");
     }
 
     internal static bool CanInstallTrainer()
@@ -460,7 +462,7 @@ internal sealed partial class ViLauncher
         row.Controls.Add(trainerEnabled);
         row.Controls.Add(trainerState);
         box.Controls.Add(row,0,1);
-        var note=Caption("Single player only. F3 or Share + Circle opens VI Trainer on PlayStation controllers; F3 or View + B works on Xbox controllers. Choose Save or Play to apply this setting.");
+        var note=Caption("Single player only. F3 opens VI Trainer. Assign the controller shortcut under Mods and choose Save or Play.");
         note.Margin=new Padding(0,0,0,12);
         box.Controls.Add(note,0,2);
         var tools=ButtonRow();
@@ -489,7 +491,7 @@ internal sealed partial class ViLauncher
         foreach(float width in new float[]{24,22,29,25}) keys.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,width));
         var rows=new string[][] {
             new[]{"Action","Keyboard","PlayStation","Xbox"},
-            new[]{"Open / close","F3","Share + Circle","View + B"},
+            new[]{"Open / close","F3","See Mods","See Mods"},
             new[]{"Navigate","Arrow keys","D-pad","D-pad"},
             new[]{"Select","Enter","Cross  \u00d7","A"},
             new[]{"Back","Backspace","Circle  \u25cb","B"}

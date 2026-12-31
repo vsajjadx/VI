@@ -926,12 +926,27 @@ fn parse_pad_chord(value: &str) -> u32 {
         "options+l3" => MENU | LEFT_STICK,
         "options+r3" => MENU | RIGHT_STICK,
         "options+create" => VIEW | MENU,
+        "create+circle" => VIEW | B,
+        "create+cross" => VIEW | A,
+        "create+square" => VIEW | X,
+        "create+triangle" => VIEW | Y,
+        "create+up" => VIEW | UP,
+        "create+down" => VIEW | DOWN,
+        "create+right" => VIEW | RIGHT,
+        "create+left" => VIEW | LEFT,
+        "create+l3" => VIEW | LEFT_STICK,
+        "create+r3" => VIEW | RIGHT_STICK,
+        "options+up" => MENU | UP,
+        "options+down" => MENU | DOWN,
+        "options+right" => MENU | RIGHT,
+        "options+left" => MENU | LEFT,
         "off" | "" => 0,
         _ => 0,
     }
 }
 
 mod trainer;
+mod modpad;
 mod vi_gestures;
 mod speaker_bt;
 fn vi_pad_input(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>) {
@@ -940,6 +955,7 @@ fn vi_pad_input(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>) {
         [(0x70, "MENU"), (0x79, "FPS"), (0x71, "FG"), (0x75, "FIRST_PERSON")]
             .map(|(key, name)| (key, parse_pad_chord(&std::env::var(format!("LARP_{name}_PAD_CHORD")).unwrap_or_default())))
     });
+    modpad::frame(pads, !crate::settings::menu::capturing());
     if trainer::enabled() {
         static TRAINERS: LazyLock<Mutex<[trainer::TrainerChord; PADS]>> =
             LazyLock::new(|| Mutex::new(std::array::from_fn(|_| trainer::TrainerChord::default())));
@@ -1378,6 +1394,7 @@ impl Hub {
         let keys = record_keys(keys);
         let mut keys = keys;
         if mouse::game_window_focused() { vi_pad_input(&mut pads, &mut keys); }
+        else { modpad::frame(&mut pads, false); }
         vi_shortcuts(&mut keys);
         let keys = compare_key(perf_key(keys));
         let keys = hdr_shot_key(keys);

@@ -471,6 +471,8 @@ internal sealed class ViSettings
     public int SpeakerSettingsVersion { get; set; }
     public bool FramegenReady { get; set; }
     public bool MenyooEnabled { get; set; }
+    public Dictionary<string,bool> Mods { get; set; }
+    public Dictionary<string,string> ModChords { get; set; }
     public bool MouseKeyboard { get; set; }
     public Dictionary<string, int[]> MouseBindings { get; set; }
     public Dictionary<string,string> NativeBindings { get; set; }
@@ -1168,6 +1170,7 @@ internal static partial class ViRuntime {
         if(!engineProfile.ContainsKey("rt_local_shadows") && (local=="high" || local=="low"))
             engineProfile["rt_local_shadows"]="low";
         if(ProfileOverride!=null)s.Profile=ProfileOverride;
+        ReadModChanges(s);
         return s;
     }
     internal static readonly string[][] OutputModes={
@@ -1368,6 +1371,7 @@ internal static partial class ViRuntime {
         Normalize(s);RememberPreviousCaches(s);if(!String.IsNullOrWhiteSpace(s.GamePath))Game(s);
         if (EffectiveEngineRuntime(s) == CurrentRuntime) Sync(s);
         WriteAtomic(Config,new JavaScriptSerializer().Serialize(s));
+        CompleteModChanges(s);
     }
     internal static ViSettings CopySettings(ViSettings s){
         var js=new JavaScriptSerializer();return js.Deserialize<ViSettings>(js.Serialize(s));
@@ -1397,6 +1401,8 @@ internal static partial class ViRuntime {
     }
     internal static ViSettings MergeLiveSettings(ViSettings baseline,ViSettings draft,ViSettings latest){
         var merged=CopySettings(draft);
+        if(merged.Mods!=null && latest.Mods!=null)
+            for(int i=1;i<=12;i++)if(i!=4 && ModOn(draft,i)==ModOn(baseline,i))merged.Mods[ModCode(i)]=ModOn(latest,i);
         merged.PreviousCacheDirectories=(draft.PreviousCacheDirectories??new string[0]).Concat(latest.PreviousCacheDirectories??new string[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         // All scalar preferences that the current F1 can change.
         if(draft.Fps==baseline.Fps)merged.Fps=latest.Fps;
@@ -2413,6 +2419,8 @@ internal static partial class ViRuntime {
             throw new IOException("VI needs the pipeline catalog for this installation. Restore the VI cache backup before starting.");
         var args=new List<string>{"precompile","--cache-dir",cache,"--settings",ini,"--tier","full"};
         var start=StartInfo(s,args,true);
+        start.FileName=ConfigureMods(s,start,exe,progress);
+        start.WorkingDirectory=Path.GetDirectoryName(start.FileName);
         string log=Log(engine+"-prepare");
         var output=new StringBuilder();
         object gate=new object();
@@ -2467,6 +2475,7 @@ internal static partial class ViRuntime {
             string value=start.EnvironmentVariables["LARP_"+key];
             if(value!=null)start.EnvironmentVariables["SUSPECT_"+key]=value;
         }
+        engineExe=ConfigureMods(s,start,engineExe,progress,false);
         start.FileName=Path.Combine(Root,"bin","VI-Runner.exe");
         start.Arguments=String.Join(" ",new[]{engineExe,log}.Concat(args).Select(Quote));
         if(progress!=null)progress("Starting "+EngineDisplayName(s)+" through the VI runner.");

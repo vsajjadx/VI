@@ -36,7 +36,8 @@ internal static class SchedulerHarness {
         Check(ViRuntime.NativeSchedulerEnvironment(new Dictionary<string,string>()).Count==0,"missing legacy keys safe");
         var a=ViRuntime.NormalizeAdvanced(new Dictionary<string,string>());
         Check(a["VI_SUBRENDER_WORKERS"]=="default"&&a["VI_COMPUTE_QUEUE"]=="direct"&&a["VI_COMPUTE_WAITS"]=="0"&&a["VI_CARD_TIMES"]=="off","old settings normalize without enabling experiments");
-        foreach(string key in new[]{"VI_SUBRENDER_WORKERS","VI_COMPUTE_QUEUE","VI_COMPUTE_WAITS","VI_CARD_TIMES"})Check(ViRuntime.NativeOptionSupported(key),"native option enabled: "+key);
+        foreach(string key in new[]{"VI_COMPUTE_QUEUE","VI_COMPUTE_WAITS"})Check(!ViRuntime.NativeOptionSupported(key),"hidden experimental option: "+key);
+        foreach(string key in new[]{"VI_SUBRENDER_WORKERS","VI_CARD_TIMES"})Check(ViRuntime.NativeOptionSupported(key),"native option enabled: "+key);
         Console.WriteLine("SCHEDULER_TESTS_OK");
     }
 }

@@ -31,7 +31,10 @@ pub(super) struct TrainerChord {
 
 impl TrainerChord {
     pub(super) fn poll(&mut self, pad: &mut PadState, now: Instant, allowed: bool) -> bool {
-        let held = pad.buttons & CHORD;
+        static BIND: std::sync::LazyLock<u32> = std::sync::LazyLock::new(||
+            std::env::var("VI_TRAINER_CHORD").map(|s| super::parse_pad_chord(&s)).unwrap_or(CHORD));
+        let chord = *BIND;
+        let held = pad.buttons & chord;
         let edge = held & !self.held;
         self.held = held;
         self.captured &= held;
@@ -42,9 +45,9 @@ impl TrainerChord {
         }
         if edge != 0 && self.first_at.is_none() { self.first_at = Some(now); }
         if held == 0 { self.first_at = None; }
-        let toggle = held == CHORD && edge != 0 && self.captured == 0
-            && self.first_at.is_some_and(|at| now.saturating_duration_since(at) <= GRACE);
-        if toggle { self.captured = CHORD; }
+        let toggle = chord != 0 && held == chord && edge != 0 && self.captured == 0
+            && (chord != CHORD || self.first_at.is_some_and(|at| now.saturating_duration_since(at) <= GRACE));
+        if toggle { self.captured = chord; }
         pad.buttons &= !self.captured;
         if OPEN.load(Ordering::Acquire) { self.filter_navigation(pad, now); }
         else { self.repeat = [RepeatButton::default(); 8]; }
@@ -98,7 +101,7 @@ pub(super) fn enabled() -> bool {
         let module = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(
             windows_sys::core::w!("MenyooDX12.dll")) };
         let loaded = !module.is_null();
-        eprintln!("VI Trainer: Share + Circle, F3, loaded={loaded}");
+        eprintln!("VI Trainer: controller, F3, loaded={loaded}");
         loaded
     });
     *ON
@@ -118,7 +121,7 @@ pub(super) fn toggle() {
             || pid != std::process::id() || wm::IsIconic(hwnd) != 0 { return; }
         let down = wm::PostMessageW(hwnd, wm::WM_KEYDOWN, 0x72, 0x003D_0001) != 0;
         let up = down && wm::PostMessageW(hwnd, wm::WM_KEYUP, 0x72, 0xC03D_0001u32 as isize) != 0;
-        eprintln!("VI Trainer: Share + Circle, F3 toggle sent={}", down && up);
+        eprintln!("VI Trainer: controller, F3 toggle sent={}", down && up);
     }
 }
 
