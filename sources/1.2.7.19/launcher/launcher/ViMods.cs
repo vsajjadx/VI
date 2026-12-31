@@ -86,7 +86,7 @@ internal static partial class ViRuntime {
         if(ModOn(s,19))env["VI_F2_FG"]="0";
         string library=LocalPath(Path.Combine(ModHome,"library"));
         string catalog=LocalPath(Path.Combine(ModHome,"catalog.txt"));
-        if(!File.Exists(catalog)||!String.Equals(Hash(catalog),"0844A5DD5DD62FDE9E5D6CAA2A86173A0ED73991F2DB18A64D6E67F6FC3DD127",StringComparison.OrdinalIgnoreCase))
+        if(!File.Exists(catalog)||!String.Equals(Hash(catalog),"8BCA3A7ECB02B4333CD66F8C0BBDEA21534510D4C328080334D59F5E0CBDB4E8",StringComparison.OrdinalIgnoreCase))
             throw new IOException("This VI Mods library is missing or outdated.");
         // Precompile and play must use the same application path for the driver cache.
         string run=LocalPath(Path.Combine(ModHome,vehicles?"vehicles":police?"police":"play"));
