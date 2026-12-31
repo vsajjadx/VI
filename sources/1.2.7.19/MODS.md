@@ -69,3 +69,26 @@ Use the 25 - 36 page in Mods. Every mod is independently enabled. Its default na
 CanvasAPI shares F11 with Driving Overhaul, Friendzone and VItals. The launcher rejects those simultaneous selections. Enhanced Save Manager defaults to Insert and timed autosaving is off until explicitly enabled; disabling it removes its generated autosave companion script from the active folder while preserving a backup. Agii Euphoria defaults to F8 using the mod's own VISE preferences, preserving F1. ViceCrash's D3D debug capture is off. ExtendedShops opens its first-run style wizard and requires the user to choose a profile. Real Garages and existing phone apps are grouped through VISE Apps Folder. Local-only payloads remain separate; do not redistribute mods whose licenses prohibit redistribution.
 
 The 36-mod engine and launcher test suites passed. All 12 new mods initialized together and reached gameplay with FSR 2x on a copy of the current save. CanvasAPI, Save Manager, Euphoria, GyroAim and ExtendedShops menus opened; the actual virtual controller displayed the MODS and PETS tabs. Physical gyro sensors, deliberate crashes and all long-duration gameplay actions were not tested.
+
+## Fourth page — local 48-mod development
+
+Use the 37–48 page for the next twelve optional mods. The public 1.2.7.20 release is the earlier 36-mod build. The current local source is a separate working preview; it has not been pushed/released.
+
+| ID | Source | Action |
+|---|---|---|
+| 37 | [x3GPS v0.5.0](https://github.com/Alexr03/x3GPS/releases/tag/v0.5.0) | L1+D-pad Up: F9 GPS menu |
+| 38 | [VI Interiors v0.7.1-win.18](https://github.com/CrumbleCode/vi-interiors-win/releases/tag/v0.7.1-win.18) | Next launch; local interior generation |
+| 39 | [HelpMe v1.1.0](https://github.com/keiranross/HelpMe/releases/tag/v1.1.0) | Next launch; 911 and tow contact in phone |
+| 40 | [Vehicle Missions v1.74-runner.1](https://github.com/KingofKFCJamal/Vehicle-Missions-GTA6/releases/tag/v1.74-runner.1) | M in a service vehicle; selectable controller chord |
+| 41 | [Immersive Camping v1.1.0](https://github.com/Zlizz3R/Immersive-Camping/releases/tag/v1.1.0) | Next launch; native camper interaction |
+| 42 | [Honest Races v1.0.0](https://github.com/utachiwana/gta6-honest-races/releases/tag/v1.0.0) | Next launch; fair races |
+| 43 | [Smart Trunk v1.3.0](https://github.com/jnsdias/smart-trunk/releases/tag/v1.3.0) | Next launch; rear trunk interaction |
+| 44 | [Clear Water v1.0](https://github.com/nilszh/clear-water/releases/tag/v1.0) | R1+D-pad Right: U toggle |
+| 45 | [Better ATMs v1.2.3](https://github.com/clock-worked/better-atms/releases/tag/v1.2.3) | Next launch; native ATM, PgDn toggle |
+| 46 | [SafeExit v1.0.1](https://github.com/hamzahadu/SafeExit/releases/tag/v1.0.1) | Next launch; intercept Alt+F4/close |
+| 47 | [x3Console v0.1.1](https://github.com/Alexr03/x3Console/releases/tag/v0.1.1) | L1+Square: F12 console |
+| 48 | [ImpulseTriggersVI v0.3.0](https://github.com/okone1995/ImpulseTriggersVI/releases/tag/v0.3.0) | Next launch; Xbox-compatible trigger hardware |
+
+GPS and Console settings use the upstream INI sections so F9/F12 actually work. The launcher rejects x3Console with ViceUnleashed (shared F12) and Better ATMs with Tenet (shared Page Down). The VI Interiors pack loader generates user-local packs from the installed game, then requires a restart; those generated files must not be distributed. HelpMe and Immersive Camping were prepared without external audio/dialogue assets; Camping's optional updater is not included. Text and gameplay logic initialize without those recordings. ImpulseTriggersVI requires a compatible Xbox device; this machine's actual trigger hardware was not tested.
+
+Testing: 315 engine input tests and three launcher suites passed. The 48 launcher toggles and 48 shortcut selectors were checked. The Clear Water settings cycled off/far/full/off; GPS and Console opened after remapping. HelpMe registered its phone app and tow contact; Camping registered its phone app; Smart Trunk and Vehicle Missions entered their script routines; Honest Races and ImpulseTriggersVI initialized. VI Interiors generated 37 packs and registered the interiors in the second instance on a copied save. All twelve new mods were loaded together with zero loader failures and reached gameplay with FSR 2x. SafeExit intercepted normal close and canceled correctly; Save & Exit was blocked by the game's own save lock during the selected scene. The isolated test process was stopped afterward. No assertion is made about every mission, race, purchase, physical trigger, or long-duration gameplay action.

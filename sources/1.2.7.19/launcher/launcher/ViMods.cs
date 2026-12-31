@@ -14,16 +14,19 @@ internal static partial class ViRuntime {
         "Real Vehicles Pack","Vice Living","Coil FSD","Fight Club VI","LPDFR","Speedometer km/h",
         "GTA6 Director","VI Emotes","Mission Replay","Leonida Collectibles","Rent Mod","Local Radio",
         "Immersive Mod Wheel","VISE Apps Folder","CanvasAPI","ViceCrash","Enhanced Save Manager","gVIro Aim",
-        "ViceFixes","Agii Euphoria","Variable Weather","Real Garages VI","TAMED","ExtendedShops"
+        "ViceFixes","Agii Euphoria","Variable Weather","Real Garages VI","TAMED","ExtendedShops",
+        "x3GPS","VI Interiors","HelpMe","Vehicle Missions","Immersive Camping","Honest Races",
+        "Smart Trunk","Clear Water","Better ATMs","SafeExit","x3Console","ImpulseTriggersVI"
     };
     internal static readonly string[] ModDefaults={
         "create+up","create+triangle","options+square","create+circle","create+down",
         "create+cross","options+up","create+l3","create+r3","options+l3","options+right","options+left",
         "create+left","create+right","options+down","create+square","options+circle","options+cross",
         "options+triangle","options+l1","options+r1","options+r3","options+create","r1+dpad-down",
-        "off","off","l1+dpad-right","off","l1+dpad-down","l1+dpad-left","off","r1+dpad-up","off","off","off","r1+dpad-left"
+        "off","off","l1+dpad-right","off","l1+dpad-down","l1+dpad-left","off","r1+dpad-up","off","off","off","r1+dpad-left",
+        "l1+dpad-up","off","off","off","off","off","off","r1+dpad-right","off","off","l1+square","off"
     };
-    internal static readonly string[] ModBindings=("off create+up create+down create+left create+right create+triangle create+square create+circle create+cross create+l3 create+r3 options+up options+down options+left options+right options+circle options+square options+cross options+triangle options+l1 options+r1 options+l3 options+r3 options+create r1+dpad-down l1+dpad-up l1+dpad-down l1+dpad-left l1+dpad-right r1+dpad-up r1+dpad-left r1+dpad-right l1+triangle l1+square l1+circle l1+cross r1+triangle").Split(' ');
+    internal static readonly string[] ModBindings=("off create+up create+down create+left create+right create+triangle create+square create+circle create+cross create+l3 create+r3 options+up options+down options+left options+right options+circle options+square options+cross options+triangle options+l1 options+r1 options+l3 options+r3 options+create r1+dpad-down l1+dpad-up l1+dpad-down l1+dpad-left l1+dpad-right r1+dpad-up r1+dpad-left r1+dpad-right l1+triangle l1+square l1+circle l1+cross r1+triangle r1+square r1+circle r1+cross l3+dpad-up l3+dpad-down l3+dpad-left l3+dpad-right r3+dpad-up r3+dpad-down r3+dpad-left r3+dpad-right").Split(' ');
     internal static string ModCode(int id){return id.ToString("00",System.Globalization.CultureInfo.InvariantCulture);}
     internal static string ModPad(ViSettings s,int id){
         string v;
@@ -66,21 +69,21 @@ internal static partial class ViRuntime {
             throw new InvalidOperationException("Real Vehicles uses OpenSix. Switch off the other mods except VI Trainer.");
         if(ModOn(s,17) && Enumerable.Range(1,ModNames.Length).Any(i=>i!=4 && i!=17 && ModOn(s,i)))
             throw new InvalidOperationException("LPDFR uses its own ViceHook session. Switch off the other mods except VI Trainer.");
-        foreach(var pair in new[]{new[]{3,10},new[]{3,11},new[]{3,12},new[]{6,12},new[]{10,11},new[]{10,21},new[]{12,19},new[]{17,20},new[]{3,27},new[]{10,27},new[]{11,27}}){
+        foreach(var pair in new[]{new[]{3,10},new[]{3,11},new[]{3,12},new[]{6,12},new[]{10,11},new[]{10,21},new[]{12,19},new[]{17,20},new[]{3,27},new[]{10,27},new[]{11,27},new[]{12,47},new[]{6,45}}){
             if(ModOn(s,pair[0]) && ModOn(s,pair[1]))
                 throw new InvalidOperationException(ModNames[pair[0]-1]+" conflicts with "+ModNames[pair[1]-1]+". Enable only one for this session.");
         }
     }
     // Configuration files installed as defaults are mutable, unlike scripts and binaries.
     private static bool MutableModConfig(string path){
-        return new[]{"plugins/GTA6SaveManager.ini","plugins/GyroAim.ini","plugins/VarIableWeather.ini","plugins/mods-tab.ini","plugins/ViceCrash.ini","plugins/real-garages-vi.ini"}.Contains(path.Replace('\\','/'),StringComparer.OrdinalIgnoreCase);
+        return new[]{"plugins/GTA6SaveManager.ini","plugins/GyroAim.ini","plugins/VarIableWeather.ini","plugins/mods-tab.ini","plugins/ViceCrash.ini","plugins/real-garages-vi.ini","plugins/x3gps.ini","plugins/x3console.ini"}.Contains(path.Replace('\\','/'),StringComparer.OrdinalIgnoreCase);
     }
     private static string ConfigureMods(ViSettings s,ProcessStartInfo start,string original,Action<string> progress,bool stage=true){
         ValidateMods(s);
         var env=start.EnvironmentVariables;
         var ids=Enumerable.Range(1,ModNames.Length).ToArray();
         // Only next-launch switches should consume input when their mod is inactive.
-        var switches=new[]{1,5,8,9,13,14,16,18,23,24,25,26,28,31,33,34,35};
+        var switches=new[]{1,5,8,9,13,14,16,18,23,24,25,26,28,31,33,34,35,38,39,41,42,43,45,46,48};
         env["VI_MOD_CHORDS"]=String.Join(",",ids.Select(i=>ModOn(s,i)||switches.Contains(i)?ModPad(s,i):"off"));
         env["VI_MOD_ACTIVE"]=String.Concat(ids.Select(i=>ModOn(s,i)?"1":"0"));
         env["VI_TRAINER_CHORD"]=ModPad(s,4);
@@ -93,7 +96,7 @@ internal static partial class ViRuntime {
         if(ModOn(s,19))env["VI_F2_FG"]="0";
         string library=LocalPath(Path.Combine(ModHome,"library"));
         string catalog=LocalPath(Path.Combine(ModHome,"catalog.txt"));
-        if(!File.Exists(catalog)||!String.Equals(Hash(catalog),"CF3752BB1C5AE13407B42ACAD568A16FE5C97D5F44FCE99350A3D46D3B5AFB35",StringComparison.OrdinalIgnoreCase))
+        if(!File.Exists(catalog)||!String.Equals(Hash(catalog),"B75856CEAA88E0934E2DF1A4CDF242FE327AECDBFFE27353102612C30629108D",StringComparison.OrdinalIgnoreCase))
             throw new IOException("This VI Mods library is missing or outdated.");
         // Precompile and play must use the same application path for the driver cache.
         string run=LocalPath(Path.Combine(ModHome,vehicles?"vehicles":police?"police":"play"));
@@ -216,18 +219,22 @@ internal sealed partial class ViLauncher {
             "Next launch","Next launch","FSD panel","Next launch","Police menu","Next launch",
             "Director editor","Hold for wheel","Mission list","Collectibles","Next launch","Next launch",
             "Next launch","Next launch","HUD layout (F11)","Next launch","Save manager (Insert)","Gyro settings (F4)",
-            "Next launch","Euphoria menu (F8)","Next launch","Next launch","Next launch","Style menu (Ctrl+M)"};
+            "Next launch","Euphoria menu (F8)","Next launch","Next launch","Next launch","Style menu (Ctrl+M)",
+            "GPS menu (F9)","Next launch","Next launch","Jobs menu (M)","Next launch","Next launch",
+            "Next launch","Toggle water (U)","Next launch","Next launch","Console (F12)","Next launch"};
         string[] notes={"Skips the intro and camera flight.","Adaptive draw distance and detail.","Uses F11. Conflicts with Friendzone, VItals and ViceUnleashed.","Same switch as VI Trainer. F3 opens the trainer.","Real names, signs and textures. Adds loading time.","Hold the shortcut. Uses the ViceUnleashed downshift key.","Equipment, inventory and outfits.","Automatic HUD follows the radar.","Fair Cops, Motel Sleep, World Seating, Partner Hurry and Snappy Menus.","Local co-op needs a second controller. F11 conflicts with Driving Overhaul and VItals.","F11 opens the benchmark. Conflicts with Driving Overhaul and Friendzone.","Manual shifting and rally. Conflicts with Driving Overhaul and Tenet.",
             "OpenSix session. Only VI Trainer can be combined with this pack.","Use the in-game phone for homes and businesses.","Home opens FSD settings. Numpad 1 starts driving with a waypoint.","Visit the club markers at night.","M opens the police menu. Only VI Trainer can be combined with LPDFR.","Speed and speed limit in km/h near the radar.",
             "F2 opens the editor instead of changing frame generation. Disable VI Trainer for F3 playback.","Hold B for the wheel. Release to play. Animation only.","F5 opens mission replay. Avoid Friendzone.","End opens lists and map markers.","Use the Properties phone app.","Add local files in subfolders using Radio folder.",
-            "Native MODS tab in the L1 wheel. Only enabled mod actions are shown.","Mod apps folder on the phone.","HUD arrangement. Shares F11 with Driving, Co-op and VItals.","Crash reports remain local; D3D debug layer off.","Save manager. Automatic saving disabled by default; choose your own interval.","Motion controller gyro and tilt; actual sensor testing needs a controller.","Eleven optional corrections in native Settings.","Ragdoll physics. Menu moved to F8; protection for missions remains on.","Dynamic weather; applies on the next launch.","Sunshine vehicle registry and garage app.","PETS tab in the L1 wheel.","New shop styles; remove mod styles before uninstalling. Menu Ctrl+M."};
+            "Native MODS tab in the L1 wheel. Only enabled mod actions are shown.","Mod apps folder on the phone.","HUD arrangement. Shares F11 with Driving, Co-op and VItals.","Crash reports remain local; D3D debug layer off.","Save manager. Automatic saving disabled by default; choose your own interval.","Motion controller gyro and tilt; actual sensor testing needs a controller.","Eleven optional corrections in native Settings.","Ragdoll physics. Menu moved to F8; protection for missions remains on.","Dynamic weather; applies on the next launch.","Sunshine vehicle registry and garage app.","PETS tab in the L1 wheel.","New shop styles; remove mod styles before uninstalling. Menu Ctrl+M.",
+            "Multi-stop GPS, route arrows and intersection assistance; F9.","Generates local interior packs from the user game; first start and restart may be required.","Emergency services from the phone.","Vehicle jobs in free roam; M while driving.","Camping and RV interaction using native game controls.","Fair race opponent speeds; operates during races.","Native trunk interaction; automatic mode optional.","U cycles clarity modes.","Native ATM interaction. Shares Page Down with Tenet.","Protects accidental window close; confirmation may be needed to exit.","In-game log and diagnostics; F12, conflicts with ViceUnleashed.","Xbox impulse-trigger haptics; actual compatible hardware required."};
         var outer=PageList(modsPage);
         var body=Section("Single-player mods");
         body.Controls.Add(Caption("Save or Play applies changes on the next launch. Create = Xbox View. Configure F1 under Controls > Shortcuts."),0,1);
         var first=Grid(3);
         var second=Grid(3);
         var third=Grid(3);
-        foreach(var grid in new[]{first,second,third}){
+        var fourth=Grid(3);
+        foreach(var grid in new[]{first,second,third,fourth}){
         foreach(float w in new[]{38f,28f,34f})grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,w));
         grid.Controls.Add(Caption("Enabled"),0,0);
         grid.Controls.Add(Caption("Shortcut action"),1,0);
@@ -235,7 +242,7 @@ internal sealed partial class ViLauncher {
         }
         for(int i=1;i<=ViRuntime.ModNames.Length;i++){
             string k=ViRuntime.ModCode(i);
-            var grid=i<=12?first:i<=24?second:third;
+            var grid=i<=12?first:i<=24?second:i<=36?third:fourth;
             int line=(i-1)%12+1;
             var enabled=Toggle(k+"   "+ViRuntime.ModNames[i-1]);
             enabled.Name="Mod"+k;
@@ -267,11 +274,13 @@ internal sealed partial class ViLauncher {
         body.Controls.Add(first,0,2);
         body.Controls.Add(second,0,3);
         body.Controls.Add(third,0,4);
-        second.Visible=false;third.Visible=false;
+        body.Controls.Add(fourth,0,5);
+        second.Visible=false;third.Visible=false;fourth.Visible=false;
         var row=ButtonRow();
-        AddAction(row,"01 - 12",()=>{second.Visible=false;third.Visible=false;first.Visible=true;});
-        AddAction(row,"13 - 24",()=>{first.Visible=false;third.Visible=false;second.Visible=true;});
-        AddAction(row,"25 - 36",()=>{first.Visible=false;second.Visible=false;third.Visible=true;});
+        AddAction(row,"01 - 12",()=>{second.Visible=false;third.Visible=false;fourth.Visible=false;first.Visible=true;});
+        AddAction(row,"13 - 24",()=>{first.Visible=false;third.Visible=false;fourth.Visible=false;second.Visible=true;});
+        AddAction(row,"25 - 36",()=>{first.Visible=false;second.Visible=false;fourth.Visible=false;third.Visible=true;});
+        AddAction(row,"37 - 48",()=>{first.Visible=false;second.Visible=false;third.Visible=false;fourth.Visible=true;});
         AddAction(row,"Radio folder",()=>{
             var dir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"bin","VI-Mods","play","plugins","stations");
             Directory.CreateDirectory(dir);
@@ -279,8 +288,8 @@ internal sealed partial class ViLauncher {
         });
         AddAction(row,"All off",()=>{foreach(var box in modChecks.Values)box.Checked=false;});
         AddAction(row,"Reset shortcuts",()=>{for(int i=1;i<=ViRuntime.ModNames.Length;i++)SelectValue(modChords[ViRuntime.ModCode(i)],ViRuntime.ModDefaults[i-1]);});
-        body.Controls.Add(row,0,5);
-        body.Controls.Add(Caption("Next launch shortcuts toggle that mod for the next run. Menu shortcuts require the mod to be enabled."),0,6);
+        body.Controls.Add(row,0,6);
+        body.Controls.Add(Caption("Next launch shortcuts toggle that mod for the next run. Menu shortcuts require the mod to be enabled."),0,7);
         outer.Controls.Add(body,0,0);
         modChecks["04"].CheckedChanged+=(o,e)=>trainerEnabled.Checked=modChecks["04"].Checked;
         trainerEnabled.CheckedChanged+=(o,e)=>modChecks["04"].Checked=trainerEnabled.Checked;
