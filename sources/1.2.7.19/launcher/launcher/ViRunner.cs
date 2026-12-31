@@ -127,7 +127,7 @@ internal sealed class ModPad {
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint MapVirtualKey(uint key,uint kind);
     private readonly Process game;
     private readonly string active=Environment.GetEnvironmentVariable("VI_MOD_ACTIVE")??"";
-    private static readonly byte[] key={0,0,0x13,0x7a,0,0,0x22,0x4e,0,0,0x76,0x7a,0x7b,0,0,0x24,0,0x4d,0,0x71,0x42,0x74,0x23,0,0};
+    private static readonly byte[] key={0,0,0x13,0x7a,0,0,0x22,0x4e,0,0,0x76,0x7a,0x7b,0,0,0x24,0,0x4d,0,0x71,0x42,0x74,0x23,0,0,0,0,0x7a,0,0x2d,0x73,0,0x77,0,0,0,0x4d};
     private bool rewind,wheel;
     internal ModPad(Process p){game=p;}
     private bool Focused(){
@@ -135,7 +135,7 @@ internal sealed class ModPad {
         return !game.HasExited && GetWindowThreadProcessId(GetForegroundWindow(),out pid)!=0 && pid==game.Id;
     }
     private static void Key(byte v,bool down){
-        uint flags=v==0x22||v==0x23||v==0x24?1u:0u;
+        uint flags=v==0x22||v==0x23||v==0x24||v==0x2d?1u:0u;
         keybd_event(v,(byte)MapVirtualKey(v,0),down?flags:flags|2u,UIntPtr.Zero);
     }
     internal void Release(){
@@ -146,7 +146,7 @@ internal sealed class ModPad {
         try {
             string[] parts=message.Split(' ');
             int id;
-            if(parts.Length!=3 || !Int32.TryParse(parts[1],out id) || id<1 || id>24 || id==4 || active.Length!=24)return;
+            if(parts.Length!=3 || !Int32.TryParse(parts[1],out id) || id<1 || id>36 || id==4 || active.Length!=36)return;
             if(parts[2]=="0"){if(id==6||id==20)Release();return;}
             if(parts[2]!="1"||!Focused())return;
             byte vk=key[id];
@@ -162,8 +162,10 @@ internal sealed class ModPad {
             if(active[id-1]!='1')return;
             if(id==20){if(!wheel){Key(vk,true);wheel=true;}return;}
             if(id==6){if(!rewind){Key(vk,true);rewind=true;}return;}
+            bool ctrl=id==36;
+            if(ctrl)Key(0x11,true);
             Key(vk,true);
-            try {System.Threading.Thread.Sleep(110);} finally {Key(vk,false);}
+            try {System.Threading.Thread.Sleep(110);} finally {Key(vk,false);if(ctrl)Key(0x11,false);}
         }catch(Exception e){log.WriteLine("Controller action failed: "+e.Message);}
     }
 }

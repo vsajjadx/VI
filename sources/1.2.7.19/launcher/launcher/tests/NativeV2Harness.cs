@@ -45,7 +45,7 @@ internal static class NativeV2Harness
             var mods=ViRuntime.CopySettings(originalMenu);
             mods.Mods=new Dictionary<string,bool>();
             mods.ModChords=new Dictionary<string,string>();
-            for(int id=1;id<=24;id++){
+            for(int id=1;id<=ViRuntime.ModNames.Length;id++){
                 string key=ViRuntime.ModCode(id);
                 mods.Mods[key]=true;
                 if(id==4)mods.MenyooEnabled=true;

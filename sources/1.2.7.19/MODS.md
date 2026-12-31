@@ -46,3 +46,26 @@ Real Vehicles Pack uses a separate renderer path under bin/VI-Mods/vehicles. The
 LPDFR uses a dedicated bin/VI-Mods/police session with ViceHook 0.38.1. Only VI Trainer can be selected alongside LPDFR. The default police configuration disables the player count, Discord presence and update checks. The Director takes over F2 from frame generation. Turn off the trainer when using F3 for playback. The launcher checks for conflicting shortcuts and combinations, including Friendzone with Mission Replay and Director with ViceUnleashed.
 
 For the normal VISE session, the tested local mod library uses `frame_gen_compat=off` in `core/vise.ini` so the native DX12 overlay remains available with FSR 2x. This restores the Coil FSD, Mission Replay and Leonida Collectibles panels. Keep this configuration paired with the verified catalog; the isolated OpenSix and police sessions remain unchanged. Physical controller, long-duration gameplay and all individual mod actions still require separate validation.
+
+## Third page
+
+Use the 25 - 36 page in Mods. Every mod is independently enabled. Its default native action or configurable controller shortcut is shown. Next-launch-only mods have shortcut Off until explicitly assigned, avoiding interference with normal game controls. The native MODS/PETS wheel works with a controller; the MODS wheel shows the selected mod's supported actions and VI settings/FPS.
+
+| ID | Source | Action |
+|---|---|---|
+| 25 | [Immersive Mod Wheel v0.3.0](https://github.com/MasterRoshiHehe/Immersive-Mod-Wheel/releases/tag/v0.3.0) | Next launch; native MODS wheel |
+| 26 | [VISE Apps Folder v0.2.0](https://github.com/bagelshootingvertigo/vise-apps/releases/tag/v0.2.0) | Next launch; phone folder |
+| 27 | [CanvasAPI v1.2.0](https://github.com/nfmous/CanvasAPI/releases/tag/v1.2.0) | L1 + D-pad right: F11 layout |
+| 28 | [ViceCrash v1.2.1](https://github.com/PEVsufferer/ViceCrash/releases/tag/v1.2.1) | Next launch; local crash reports |
+| 29 | [Enhanced Save Manager v4.3.0](https://github.com/Observe-1/gta6-auto-n-save-manager/releases/tag/v4.3.0) | L1 + D-pad down: Insert menu |
+| 30 | [gVIro Aim v0.5.0](https://github.com/SixEyedVixen/gVIro-Aim/releases/tag/v0.5.0) | L1 + D-pad left: F4 settings |
+| 31 | [ViceFixes v0.1.0](https://github.com/ttolerantss/ViceFixes/releases/tag/v0.1.0) | Next launch; native Settings |
+| 32 | [Agii Euphoria v7.6.4](https://github.com/Agnaren/agiis-euphoria/releases/tag/v7.6.4) | R1 + D-pad up: F8 menu |
+| 33 | [Variable Weather v0.2.4](https://github.com/Adstar123/VarIable-Weather-Everywhere/releases/tag/v0.2.4) | Next launch; dynamic weather |
+| 34 | [Real Garages VI v0.34.0](https://github.com/korpsicle/real-garages-vi/releases/tag/v0.34.0) | Next launch; Sunshine phone app |
+| 35 | [TAMED 0.7.54-beta](https://github.com/eyedeuh/TAMED/releases/tag/0.7.54-beta) | Next launch; native PETS wheel |
+| 36 | [ExtendedShops v1.3.5](https://github.com/iMex6K/ExtendedShops/releases/tag/v1.3.5) | R1 + D-pad left: Ctrl+M style menu |
+
+CanvasAPI shares F11 with Driving Overhaul, Friendzone and VItals. The launcher rejects those simultaneous selections. Enhanced Save Manager defaults to Insert and timed autosaving is off until explicitly enabled; disabling it removes its generated autosave companion script from the active folder while preserving a backup. Agii Euphoria defaults to F8 using the mod's own VISE preferences, preserving F1. ViceCrash's D3D debug capture is off. ExtendedShops opens its first-run style wizard and requires the user to choose a profile. Real Garages and existing phone apps are grouped through VISE Apps Folder. Local-only payloads remain separate; do not redistribute mods whose licenses prohibit redistribution.
+
+The 36-mod engine and launcher test suites passed. All 12 new mods initialized together and reached gameplay with FSR 2x on a copy of the current save. CanvasAPI, Save Manager, Euphoria, GyroAim and ExtendedShops menus opened; the actual virtual controller displayed the MODS and PETS tabs. Physical gyro sensors, deliberate crashes and all long-duration gameplay actions were not tested.
