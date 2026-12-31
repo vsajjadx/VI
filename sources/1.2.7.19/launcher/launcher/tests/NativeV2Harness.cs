@@ -45,13 +45,21 @@ internal static class NativeV2Harness
             var mods=ViRuntime.CopySettings(originalMenu);
             mods.Mods=new Dictionary<string,bool>();
             mods.ModChords=new Dictionary<string,string>();
-            for(int id=1;id<=12;id++){
+            for(int id=1;id<=24;id++){
                 string key=ViRuntime.ModCode(id);
                 mods.Mods[key]=true;
                 if(id==4)mods.MenyooEnabled=true;
                 ViRuntime.ValidateMods(mods);
                 Check(ViRuntime.ModOn(ViRuntime.CopySettings(mods),id),"Independent mod "+key);
                 mods.Mods[key]=false;
+            }
+            foreach(string standalone in new[]{"13","17"}){
+                mods.Mods[standalone]=true;
+                mods.Mods["01"]=true;
+                bool rejected=false;
+                try{ViRuntime.ValidateMods(mods);}catch(InvalidOperationException){rejected=true;}
+                Check(rejected,"Isolate loader for mod "+standalone);
+                mods.Mods["01"]=mods.Mods[standalone]=false;
             }
             mods.ModChords["04"]=ViRuntime.ModPad(mods,1);
             bool duplicate=false;

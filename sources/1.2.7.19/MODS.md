@@ -2,7 +2,7 @@
 
 Use Mods in VI Settings to switch each mod on or off, assign a chord or choose Off. Save applies changes on the next launch. Controls > Shortcuts includes the F1 menu, which defaults to L2 + Create. On Xbox, View and Menu correspond to Create and Options.
 
-The four next-launch shortcuts write a pending preference. Other actions require the mod to be enabled. All off includes the trainer. The trainer tab shares the same preference.
+The next-launch shortcuts write a pending preference. Other actions require the mod to be enabled. All off includes the trainer. The trainer tab shares the same preference.
 
 | ID | Source | Default | Action |
 |---|---|---|---|
@@ -18,9 +18,29 @@ The four next-launch shortcuts write a pending preference. Other actions require
 | 10 | [Friendzone v1.3.6](https://github.com/Galacticlink/Friendzone/releases/tag/v1.3.6) | Options + L3 | Local co-op menu (F7) |
 | 11 | [VItals v0.3.4](https://github.com/MistaOmega/VItals/releases/tag/v0.3.4) | Options + Right | Check-up menu (F11) |
 | 12 | [ViceUnleashed v1.6.0](https://github.com/Claus-GS/ViceUnleashed/releases/tag/v1.6.0) | Options + Left | Vehicle menu (F12) |
+| 13 | [Real Vehicles Pack v1.0.0-wip](https://github.com/Politohh/gta6-real-vehicles-pack/releases/tag/v1.0.0-wip) | Create + Left | Next launch, separate OpenSix profile |
+| 14 | [Vice Living v1.28](https://github.com/pictoe/vice-living/releases/tag/v1.28) | Create + Right | Next launch, phone apps |
+| 15 | [Coil FSD v2.4.0](https://github.com/sephirods/coil-fsd/releases/tag/v2.4.0) | Options + Down | Settings (Home) |
+| 16 | [Fight Club VI 0.6.0-beta](https://github.com/eyedeuh/Fight-Club-VI/releases/tag/0.6.0-beta) | Create + Square | Next launch, map markers |
+| 17 | [LPDFR v0.9.13](https://github.com/LPDFRMOD/LPDFR/releases/tag/v0.9.13) | Options + Circle | Police menu (M) |
+| 18 | [Speedometer v0.6.0](https://github.com/UriFuentes/gta6-speedometer/releases/tag/v0.6.0) | Options + Cross | Next launch, km/h and limit |
+| 19 | [GTA6 Director v0.3.0](https://github.com/Marayco/GTA6-Director/releases/tag/v0.3.0) | Options + Triangle | Editor (F2) |
+| 20 | [VI Emotes v2.0.1](https://github.com/skicarver522/VI-Emotes/releases/tag/v2.0.1) | Options + L1 | Hold for wheel (B), no songs |
+| 21 | [Mission Replay v1.8.1](https://github.com/bwcon/vice-mission-replay/releases/tag/v1.8.1) | Options + R1 | Replay menu (F5) |
+| 22 | [Leonida Collectibles v1.4.0](https://github.com/GiggleX/LeonidaCollectibles/releases/tag/v1.4.0) | Options + R3 | Lists and map markers (End) |
+| 23 | [Rent Mod v1.0](https://github.com/extralifemike/gta6-rent-mod/releases/tag/v1.0) | Options + Create | Next launch, Properties app |
+| 24 | [Local Radio v1.3.0](https://github.com/hech765/GTA6-Local-Radio-Mod/releases/tag/v1.3.0) | R1 + D-pad Down | Next launch, local files only |
 
 Driving Overhaul, Friendzone and VItals share F11. Choose at most one. ViceUnleashed conflicts with both Driving Overhaul and Tenet. The launcher rejects conflicting combinations before starting.
 
 The immersion selection includes Fair Cops, World Seating, Partner Hurry, Motel Sleep and Snappy Menus. Friendzone uses its local plug-in and requires a second controller for two players.
 
 The local library is separate from the engine build. Keep bin/VI-Mods/catalog.txt and bin/VI-Mods/library together, including notices. The launcher checks the catalog SHA-256 and stages the selected files plus VISE 1.2.2 into bin/VI-Mods/play. Both preparation and play use that path. The trainer uses bin/mods and bin/menyooStuff. Keep the original game and save files outside the library.
+
+## Second page
+
+Use the 13 - 24 button on the Mods page. Copy local tracks into a separate subfolder per station under Radio folder before launch. No online radio downloader is installed.
+
+Real Vehicles Pack uses a separate renderer path under bin/VI-Mods/vehicles. The OpenSix loader reads the local overlay under the game folder's mods directory. Keep the two original game archives unchanged. The trainer can run with this profile. Other entries use the VISE profile. The local Mission Replay and Collectibles datasets are generated from the installed game and are not release assets.
+
+LPDFR uses a dedicated bin/VI-Mods/police session with ViceHook 0.38.1. Only VI Trainer can be selected alongside LPDFR. The default police configuration disables the player count, Discord presence and update checks. The Director takes over F2 from frame generation. Turn off the trainer when using F3 for playback. The launcher checks for conflicting shortcuts and combinations, including Friendzone with Mission Replay and Director with ViceUnleashed.

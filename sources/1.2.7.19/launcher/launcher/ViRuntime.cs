@@ -1402,7 +1402,7 @@ internal static partial class ViRuntime {
     internal static ViSettings MergeLiveSettings(ViSettings baseline,ViSettings draft,ViSettings latest){
         var merged=CopySettings(draft);
         if(merged.Mods!=null && latest.Mods!=null)
-            for(int i=1;i<=12;i++)if(i!=4 && ModOn(draft,i)==ModOn(baseline,i))merged.Mods[ModCode(i)]=ModOn(latest,i);
+            for(int i=1;i<=24;i++)if(i!=4 && ModOn(draft,i)==ModOn(baseline,i))merged.Mods[ModCode(i)]=ModOn(latest,i);
         merged.PreviousCacheDirectories=(draft.PreviousCacheDirectories??new string[0]).Concat(latest.PreviousCacheDirectories??new string[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         // All scalar preferences that the current F1 can change.
         if(draft.Fps==baseline.Fps)merged.Fps=latest.Fps;
