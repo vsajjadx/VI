@@ -29,6 +29,63 @@ internal static class ViRunner
             || !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("LARP_VI_" + suffix));
     }
 
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    private struct ProcessEntry {
+        public uint size, usage, pid;
+        public UIntPtr heap;
+        public uint module, threads, parent;
+        public int priority;
+        public uint flags;
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr,SizeConst=260)] public string exe;
+    }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",SetLastError=true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint flags,uint pid);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)]
+    private static extern bool Process32FirstW(IntPtr snapshot,ref ProcessEntry entry);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)]
+    private static extern bool Process32NextW(IntPtr snapshot,ref ProcessEntry entry);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+    private static System.Collections.Generic.Dictionary<int,int> ProcessParents() {
+        var parents=new System.Collections.Generic.Dictionary<int,int>();
+        IntPtr handle=CreateToolhelp32Snapshot(2,0);
+        if(handle==new IntPtr(-1))return parents;
+        try {
+            var entry=new ProcessEntry{size=(uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(ProcessEntry))};
+            if(Process32FirstW(handle,ref entry))do { parents[(int)entry.pid]=(int)entry.parent; }while(Process32NextW(handle,ref entry));
+        }finally{CloseHandle(handle);}
+        return parents;
+    }
+    private static bool GlassSelected() {
+        string active=Environment.GetEnvironmentVariable("VI_MOD_ACTIVE")??"";
+        return active.Length==120 && active[112]=='1';
+    }
+    internal static void CloseGlassScreen(Process engine,string enginePath,DateTime launched,TextWriter log) {
+        string expected=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(enginePath),"car-screen","car-screen.exe"));
+        var parents=ProcessParents();
+        foreach(var candidate in Process.GetProcessesByName("car-screen"))using(candidate) {
+            try {
+                int parent;
+                if(!parents.TryGetValue(candidate.Id,out parent)||parent!=engine.Id||candidate.StartTime<launched||
+                    !String.Equals(Path.GetFullPath(candidate.MainModule.FileName),expected,StringComparison.OrdinalIgnoreCase))continue;
+                // The author helper has its own browser profile; only browser processes descended from this exact helper are owned by this game.
+                var tree=new System.Collections.Generic.List<int>{candidate.Id};
+                for(int i=0;i<tree.Count && tree.Count<512;i++)foreach(var pair in parents)if(pair.Value==tree[i]&&!tree.Contains(pair.Key))tree.Add(pair.Key);
+                DateTime began=candidate.StartTime;
+                candidate.CloseMainWindow();
+                if(candidate.WaitForExit(1200)){lock(log)log.WriteLine("VI Glass Car Screen: helper closed after game exit.");continue;}
+                for(int i=tree.Count-1;i>0;i--)try{
+                    using(var child=Process.GetProcessById(tree[i])){
+                        string name=child.ProcessName.ToLowerInvariant();
+                        if(child.StartTime>=began && (name=="chrome"||name=="msedge"||name=="msedgewebview2"||name=="brave"||name=="vivaldi"||name=="opera"||name=="chromium"))child.Kill();
+                    }
+                }catch(ArgumentException){}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+                if(!candidate.HasExited){candidate.Kill();candidate.WaitForExit(2000);}
+                lock(log)log.WriteLine("VI Glass Car Screen: closed this game's helper process after exit.");
+            }catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception error){lock(log)log.WriteLine("VI Glass Car Screen cleanup: "+error.Message);}catch(ArgumentException){}
+        }
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -58,9 +115,11 @@ internal static class ViRunner
                     var pad=new ModPad(engine);
                     bool titleStarted = false, acknowledged = false;
                     var restart = new ViRestart();
+                    var stdoutDone=new System.Threading.ManualResetEventSlim(false);
+                    var stderrDone=new System.Threading.ManualResetEventSlim(false);
                     Action<string, bool> line = (data, stdout) =>
                     {
-                        if (data == null) return;
+                        if (data == null) { if(stdout)stdoutDone.Set();else stderrDone.Set();return; }
                         lock (writer)
                         {
                             writer.WriteLine(data);
@@ -73,9 +132,16 @@ internal static class ViRunner
                     engine.OutputDataReceived += (sender, e) => line(e.Data, true);
                     engine.ErrorDataReceived += (sender, e) => line(e.Data, false);
                     engine.Start();
+                    DateTime launched=engine.StartTime;
                     engine.BeginOutputReadLine();
                     engine.BeginErrorReadLine();
-                    engine.WaitForExit();
+                    if(GlassSelected()) {
+                        // A child helper can inherit both redirected pipes. Wait for the actual engine, not for the children's EOF.
+                        while(!engine.WaitForExit(1000)){}
+                        CloseGlassScreen(engine,args[0],launched,writer);
+                        if(!stdoutDone.Wait(3000)) { engine.CancelOutputRead(); lock(writer)writer.WriteLine("VI runner: bounded stdout drain after Glass Car Screen exit."); }
+                        if(!stderrDone.Wait(3000)) { engine.CancelErrorRead(); lock(writer)writer.WriteLine("VI runner: bounded stderr drain after Glass Car Screen exit."); }
+                    } else engine.WaitForExit();
                     pad.Release();
                     int code = engine.ExitCode;
                     uint raw = unchecked((uint)code);
@@ -127,7 +193,7 @@ internal sealed class ModPad {
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint MapVirtualKey(uint key,uint kind);
     private readonly Process game;
     private readonly string active=Environment.GetEnvironmentVariable("VI_MOD_ACTIVE")??"";
-    private static readonly byte[] key={0,0,0x13,0x7a,0,0,0x22,0x4e,0,0,0x76,0x7a,0x7b,0,0,0x24,0,0x4d,0,0x71,0x42,0x74,0x23,0,0,0,0,0x7a,0,0x2d,0x73,0,0x77,0,0,0,0x4d,0x78,0,0,0x4d,0,0,0,0x55,0,0,0x7b,0,0,0,0,0,0x76,0,0,0x21,0,0,0,0x4c,0,0,0x42,0,0,0,0,0,0,0,0x4a,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+    private static readonly byte[] key={0,0,0x13,0x7a,0,0,0x22,0x4e,0,0,0x76,0x7a,0x7b,0,0,0x24,0,0x4d,0,0x71,0x42,0x74,0x23,0,0,0,0,0x7a,0,0x2d,0x73,0,0x77,0,0,0,0x4d,0x78,0,0,0x4d,0,0,0,0x55,0,0,0x7b,0,0,0,0,0,0x76,0,0,0x21,0,0,0,0x4c,0,0,0x42,0,0,0,0,0,0,0,0x4a,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
     private bool rewind,wheel,hudChord;
     internal ModPad(Process p){game=p;}
     private bool Focused(){
@@ -146,7 +212,7 @@ internal sealed class ModPad {
         try {
             string[] parts=message.Split(' ');
             int id;
-            if(parts.Length!=3 || !Int32.TryParse(parts[1],out id) || id<1 || id>108 || id==4 || active.Length!=108)return;
+            if(parts.Length!=3 || !Int32.TryParse(parts[1],out id) || id<1 || id>120 || id==4 || active.Length!=120)return;
             if(id==53){
                 if(parts[2]=="1"){hudChord=Focused() && active[id-1]=='1';return;}
                 if(parts[2]!="0" || !hudChord)return;
