@@ -1,16 +1,16 @@
-# VI 1.2.7.25
+# VI 1.2.7.26
 
-VI is a single-engine DirectX 12 runtime for Windows x64. [Download the Windows package](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.25) or read the [release notes](RELEASE-NOTES.md).
+VI is a single-engine DirectX 12 runtime for Windows x64. [Download the Windows package](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.26) or read the [release notes](RELEASE-NOTES.md).
 
-## What is new in VI 1.2.7.25
+## What is new in VI 1.2.7.26
 
-- Nine Mods pages with **108 independently selectable optional routes**, controller shortcuts, conflict guards and isolated VISE 0.7.1 / 1.2.2 sessions.
-- 24 new routes since 1.2.7.22: boats, scooter jobs, subtitles, burnout smoke, wardrobe, camera, golf, yachts, waiting, tattoo studios, fuel, trunk storage, traffic, trailer storage, bag merging, food delivery, mobile mechanic, vehicle sales, doors, shopping, driver jobs, photo studio, accessories and aircraft hangars.
-- Mod Manager in VI Settings > Mods > Download / Offline Mods; 93 direct author-source routes, including Trainer 4.3.2, and 15 private offline routes. Verified earlier catalogs and private packs can be upgraded or imported with exact member hashes.
-- Actual gameplay QA across compatible groups; 317 engine input tests, all three launcher suites, 108 switches/108 bindings, and 14 Photo Studio source tests passed. Full activity-specific behavior has not been exhaustively verified; see MODS.md.
-- Exact tested VI engine and launcher binaries; distribution 1.2.7.25, engine component 1.2.7.19.
+- Ten Mods pages with **120 independently selectable optional routes**, controller shortcuts, conflict guards and isolated VISE 0.7.1 / 1.2.2 sessions.
+- 12 new routes since 1.2.7.25: Brian's Boatworks, Lively NPCs, Nearby Secrets, Side Mission Markers, Glass Car Screen, DriveView, Persistent Makeup, Wearable Gloves, Mirror Styles, Hair Control, AFK Screen and No Star Glare.
+- Mod Manager in VI Settings > Mods > Download / Offline Mods; 105 direct author-source routes, including Trainer 4.3.2, and 15 private offline routes. Verified earlier catalogs and private packs can be upgraded or imported with exact member hashes.
+- Actual gameplay QA across compatible groups; 317 engine input tests, all three launcher suites, 120 switches/120 bindings, all 12 latest installation routes and compatibility checks for three previous private packs passed. Full activity-specific behavior has not been exhaustively verified; see MODS.md.
+- Exact tested VI engine and launcher binaries; distribution 1.2.7.26, engine component 1.2.7.19.
 
-**Optional third-party mods are not redistributed with VI.** Python 3.11+: use the Mod Manager or run **py -3 VI-Install-Mods.py --ids 97-108** for newer routes (offline routes require matching private packs), or **py -3 VI-Install-Mods.py --ids all** to select all routes. The installer checks authors' pinned archives and individual member hashes. Private offline routes: 13, 21, 22, 55, 58, 65, 73, 74, 78, 81, 91, 92, 101, 102, 106. No private mod packs are included. Back up your installation before upgrading the mod library. [Mod list, sources and compatibility limits](sources/1.2.7.19/MODS.md).
+**Optional third-party mods are not redistributed with VI.** Python 3.11+: use the Mod Manager or run **py -3 VI-Install-Mods.py --ids 109-120** for newer routes (offline routes require matching private packs), or **py -3 VI-Install-Mods.py --ids all** to select all routes. The installer checks authors' pinned archives and individual member hashes. Private offline routes: 13, 21, 22, 55, 58, 65, 73, 74, 78, 81, 91, 92, 101, 102, 106. No private mod packs are included. Back up your installation before upgrading the mod library. [Mod list, sources and compatibility limits](sources/1.2.7.19/MODS.md).
 
 ## Rendering fixes
 
