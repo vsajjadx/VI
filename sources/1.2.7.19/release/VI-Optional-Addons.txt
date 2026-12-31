@@ -13,3 +13,7 @@ Open VI-Settings.exe → VI Trainer in Current VI. To use the optional single-pl
 
 Official archive SHA-256
 c9b9ace451625317c0c6f562290246f4b72b9cb0573e951f7cec2da9895d0c1f
+
+
+VI 36 optional mods
+No third-party mods are packaged. Python 3.11+: run py -3 VI-Install-Mods.py --ids 25-36 to fetch only the verified newest add-ons, or --ids all for the supported automatic subset. Use MODS.md for manual-only options and compatibility notes.

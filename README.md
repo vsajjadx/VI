@@ -1,6 +1,14 @@
-# VI 1.2.7.19
+# VI 1.2.7.20
 
-VI is a single-engine DirectX 12 runtime for Windows x64. [Download the Windows package](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.19) or read the [release notes](RELEASE-NOTES.md).
+VI is a single-engine DirectX 12 runtime for Windows x64. [Download the Windows package](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.20) or read the [release notes](RELEASE-NOTES.md).
+
+## What is new in VI 1.2.7.20
+
+- Three pages in the launcher for 36 independently selectable optional mods, plus configurable controller shortcuts and conflict checks.
+- Native MODS and PETS wheel support, optional HUD arrangement, phone app folder, enhanced save handling, weather, gyro settings and styling mods; FSR 2x worked with all 12 new mods running on a copied save.
+- The release contains the exact tested VI engine and launcher binaries. The distribution is 1.2.7.20; the engine component retains its 1.2.7.19 identity.
+
+**Optional mods are not redistributed.** The verified source installer can prepare 30 of the 36 options using the authors' original archives, with SHA-256 verification and local compatibility settings. Install Python 3.11+ and, from the extracted VI folder, run `py -3 VI-Install-Mods.py --ids 25-36` for the 12 newest mods or `py -3 VI-Install-Mods.py --ids all` for all automatically supported options. Manual-only mods 04, 12, 13, 20, 21 and 22 require their own author/local installation steps (including data generated from the player's own game where required). Do not enable an option until its full library is available. Existing installations with the complete locally prepared 36-mod library remain compatible. [Mod list, sources and limitations](sources/1.2.7.19/MODS.md).
 
 ## Rendering fixes
 

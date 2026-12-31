@@ -1,25 +1,19 @@
-# VI 1.2.7.19 for Windows x64
+# VI 1.2.7.20 for Windows x64
 
-## FPS and F1 settings
+## Launcher and optional mods
 
-- The compact FPS counter sits at the top center, flush with the upper edge. It shows one measured value. With frame generation active it uses the output count, including generated frames. A dash means the count is unavailable. Advanced and developer views remain optional.
-- In F1, choose a frame generator and a supported multiplier, then apply the changes. Restart VI after changing generators. Lemon supports 2× through 6× in SDR. FSR supports 2×. DLSS and XeSS availability depends on hardware and installed libraries.
-- The portable F1 menu writes compatible settings to the native settings file. It omits unavailable entries, including keyboard driving, vehicle auto-centering, tree quality overrides and population density controls on this build.
+- Three Mods pages covering 36 independent selections, with per-mod controller chord configuration and incompatible session/shortcut protection.
+- 12 new add-ons: Immersive Mod Wheel, VISE Apps Folder, CanvasAPI, ViceCrash, Enhanced Save Manager, gVIro Aim, ViceFixes, Agii Euphoria, Variable Weather, Real Garages VI, TAMED and ExtendedShops.
+- The MODS/PETS tabs and CanvasAPI shortcut were exercised with a virtual controller; HUD/menu and gameplay startup were checked separately. The whole 12-mod group reached gameplay with FSR 2x and exited normally using a copy of the user's save. Physical motion sensors, deliberate crashes, every quest/activity and long-duration stability were not verified.
+- 315 controller/input engine tests passed (2 ignored); launcher native, scheduler and parity tests passed, including 36 toggles and bindings. Disabling the Save Manager removes the generated autosave companion from the active script folder.
+- Existing F1, output FPS monitor, frame generation and rendering fixes are retained.
 
-## Rendering fixes
+## Public package contents
 
-- VI now looks for custom shaders only in the active engine's own folder during first run, precompilation and play. Old files in “bin/shader-replace” could corrupt the lower half of the picture. You can leave that folder in place.
-- To reduce flashes under moving cars at night, VI uses Low for ray-traced local shadows when a profile inherits High or Low without an explicit engine preference. This can reduce local shadow detail. Dynamic shadows, regular local shadow quality and frame generation retain their own settings.
-- To change this preference, open VI-Settings.exe and select Rt Local Shadows under Shadows & ray tracing in the engine settings. Existing explicit engine choices are preserved.
+The runtime ZIP contains the tested VI executable set and previously included vendor runtime libraries, with notices. Distribution version 1.2.7.20; engine component 1.2.7.19. It contains no game files, proprietary game-derived assets, mod binaries, sound recordings, saves, custom settings, or machine-specific caches.
 
-## Installation
+The optional installer downloads pinned original archives only when the player explicitly runs it, verifies their SHA-256 hashes and prepares the catalog locally. 30 options are automatically reproducible; six are manual-only (04, 12, 13, 20, 21, 22). In particular vehicle overlays, mission and collectibles data must be constructed from the player's own game. Optional assets with restrictive licenses stay in their original author distribution. The launcher can work with an existing complete local 36-mod library.
 
-Download **VI-1.2.7.19-Windows-x64.zip** and extract the VI folder. Back up saves and settings before upgrading. Keep your working cache-vi folder. Open VI-Settings.exe and select your own game folder. On a fresh installation, run VI-First-Run.cmd once, wait for the world to load and exit normally. Use GTA-VI.exe for regular play.
+Download **VI-1.2.7.20-Windows-x64.zip**. Back up and extract VI to a writable folder, set your compatible 1.0.2.1 game folder in VI-Settings, and run VI-First-Run.cmd once if using a fresh cache. Use GTA-VI.exe to play. For optional mods, run `py -3 VI-Install-Mods.py --ids 25-36` after installing Python 3.11+, or `--ids all` for the automatic subset. Manual-only and hardware limits are detailed in MODS.md. Enable only the desired installed options.
 
-The archive excludes the game, saves, personal settings, GPU caches and optional trainer.
-
-## Verification
-
-On game build 1.0.2.1 the damaged image cleared after excluding legacy shaders. Two night traffic samples with the same save and FSR 2× showed no severe under-car flashes with the Low setting. Other scenes and lighting conditions may differ.
-
-[Source and build instructions](https://github.com/vsajjadx/VI/tree/v1.2.7.19/sources/1.2.7.19) · [Executable hashes](https://github.com/vsajjadx/VI/blob/v1.2.7.19/SOURCE-IDENTITY.json)
+[Source & build instructions](https://github.com/vsajjadx/VI/tree/v1.2.7.20/sources/1.2.7.19) | [Executable hashes](https://github.com/vsajjadx/VI/blob/v1.2.7.20/SOURCE-IDENTITY.json)

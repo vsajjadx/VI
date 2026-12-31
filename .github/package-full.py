@@ -62,7 +62,7 @@ def assemble(installation, output, built=None):
                 raise ValueError(key)
     payload[PREFIX + "SOURCE.txt"] = (
         f"VI {VERSION} for Windows x64, GPL-3.0-or-later\n"
-        f"Source https://github.com/vsajjadx/VI/tree/v{VERSION}/sources/{VERSION}\n"
+        f"Source https://github.com/vsajjadx/VI/tree/v{VERSION}/{IDENTITY['source']}\n"
         "Based on Suspect Classic 3.0.0, commit 06d2d9e2. See NOTICE.md and LICENSE.\n"
     ).encode()
     payload["VI-First-Run.cmd"] = (SOURCE / "release/VI-First-Run.cmd").read_bytes()

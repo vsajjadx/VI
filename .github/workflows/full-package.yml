@@ -19,15 +19,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $archive = 'VI-1.2.7.19-Windows-x64.zip'
-          gh release download v1.2.7.19 --pattern "$archive"
+          $archive = 'VI-1.2.7.20-Windows-x64.zip'
+          gh release download v1.2.7.20 --pattern "$archive"
           if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'b53d828b91c960942949c3ce6aedec1876744fc03d337c4764b38d3fa34256d6') { throw 'Runtime archive mismatch' }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '938ea06ba7d34ecbc0e1a92ba1c44c2f24a1eba63e5686d854ab0332178418c9') { throw 'Runtime archive mismatch' }
           Expand-Archive -LiteralPath $archive -DestinationPath base
       - name: Assemble and verify package
         run: python .github/package-full.py base/VI dist --built built
       - uses: actions/upload-artifact@v4
         with:
-          name: VI-1.2.7.19-rebuilt
+          name: VI-1.2.7.20-rebuilt
           path: dist/*
           if-no-files-found: error
