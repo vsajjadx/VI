@@ -104,12 +104,16 @@ internal sealed partial class ViLauncher : Form
     private bool boosterBrowsers, boosterMedia, boosterLaunchers;
     private readonly CheckBox mouseKeyboard = Toggle("Enable mouse and keyboard");
     private readonly Button graphicsTab = MenuTab("Graphics");
-    private readonly Button displayTab = MenuTab("Display & upscaling");
+    private readonly Button displayTab = MenuTab("Display");
     private readonly Button advancedTab = MenuTab("Quality");
     private readonly Button framesTab = MenuTab("Frame generation");
     private readonly Button mouseTab = MenuTab("Controls");
     private readonly Button debugTab = MenuTab("System");
-    private readonly Button engineTab = MenuTab("Engine settings");
+    private readonly Button soundTab = MenuTab("Audio");
+    private readonly Button gameTab = MenuTab("Gameplay");
+    private readonly Button monitorTab = MenuTab("Monitoring");
+    private readonly Button upscaleTab = MenuTab("Upscaling");
+    private readonly Button performanceTab = MenuTab("Performance");
     private readonly Button savesTab = MenuTab("Saves");
     private readonly Panel graphicsWorkspace = new Panel { Dock = DockStyle.Fill };
     private readonly Panel framesPage = new Panel{Dock=DockStyle.Fill,AutoScroll=true,Visible=false};
@@ -129,11 +133,16 @@ internal sealed partial class ViLauncher : Form
     private readonly Panel graphicsPage = new Panel { Dock = DockStyle.Fill, BackColor = Background };
     private readonly Panel mousePage = new Panel { Dock = DockStyle.Fill, BackColor = Background, Visible = false };
     private readonly Panel debugPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, Visible = false };
-    private readonly Panel engineOptionsPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, Visible = false, AutoScroll = true };
+    private static Panel SettingsPage(){
+        return new Panel { Dock=DockStyle.Fill, Visible=false, AutoScroll=true, BackColor=Color.Transparent };
+    }
+    private readonly Panel soundPage=SettingsPage(), gameplayPage=SettingsPage(), monitorPage=SettingsPage();
+    private readonly Panel upscalePage=SettingsPage(), performancePage=SettingsPage();
+    private readonly Panel controllerPage=SettingsPage(), shortcutsPage=SettingsPage();
+    private readonly Dictionary<string,TableLayoutPanel> optionAreas=new Dictionary<string,TableLayoutPanel>();
     private readonly Dictionary<string, Control> engineOptionControls = new Dictionary<string, Control>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Dictionary<string, string>> engineOptionDrafts = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EngineSettingsSchema> engineOptionSchemas = new Dictionary<string, EngineSettingsSchema>(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Panel> engineOptionsPanels = new Dictionary<string, Panel>(StringComparer.OrdinalIgnoreCase);
     private string engineOptionsActiveEngine;
     private readonly TrackBar lookSlider = SensitivitySlider(25, 650, 100);
     private readonly TrackBar aimSlider = SensitivitySlider(10, 200, 70);
@@ -241,12 +250,14 @@ internal sealed partial class ViLauncher : Form
         graphicsTab.Click += (sender, args) => SelectPage(LauncherPage.Graphics);
         mouseTab.Click += (sender, args) => SelectPage(LauncherPage.Mouse);
         debugTab.Click += (sender, args) => SelectPage(LauncherPage.System);
-        engineTab.Click += (sender, args) => { CaptureEngineOptionDrafts(engineOptionsActiveEngine); LoadEngineOptionDrafts(SelectedLarpEngine()); SelectPage(LauncherPage.EngineOptions); };
+        soundTab.Click += (sender,args) => SelectPage(LauncherPage.Audio);
+        gameTab.Click += (sender,args) => SelectPage(LauncherPage.Gameplay);
+        monitorTab.Click += (sender,args) => SelectPage(LauncherPage.Monitoring);
         trainerTab.Click += (sender, args) => SelectPage(LauncherPage.Trainer);
         savesTab.Click += (sender, args) => SelectPage(LauncherPage.Saves);
-        foreach(var tab in new[]{debugTab,graphicsTab,mouseTab,trainerTab,savesTab,engineTab})tabs.Controls.Add(tab);
+        foreach(var tab in new[]{debugTab,graphicsTab,mouseTab,soundTab,gameTab,monitorTab,trainerTab,savesTab})tabs.Controls.Add(tab);
         tabs.WrapContents=true;
-        foreach(var page in new[]{debugPage,graphicsWorkspace,mousePage,trainerPage,savesPage,engineOptionsPage})pages.Controls.Add(page);
+        foreach(var page in new[]{debugPage,graphicsWorkspace,mousePage,soundPage,gameplayPage,monitorPage,trainerPage,savesPage})pages.Controls.Add(page);
         content.Controls.Add(pages);
         content.Controls.Add(tabs);
         content.Controls.Add(header);
@@ -260,7 +271,7 @@ internal sealed partial class ViLauncher : Form
         BuildTrainerPage();
         BuildSavesPage();
         BuildDebugPage();
-        BuildEngineOptionsPage(settings);
+        BuildTopicSettings(settings);
         SelectPage(LauncherPage.System);
         BuildFooter();
         ResumeLayout(true);
@@ -437,8 +448,8 @@ internal sealed partial class ViLauncher : Form
     private void BuildGraphicsWorkspace(){
         var tabs=ButtonRow();
         tabs.Padding=new Padding(18,3,18,0);tabs.WrapContents=true;
-        var buttons=new[]{displayTab,advancedTab,framesTab};
-        var panes=new[]{graphicsPage,advancedPage,framesPage};
+        var buttons=new[]{displayTab,upscaleTab,advancedTab,framesTab,performanceTab};
+        var panes=new[]{graphicsPage,upscalePage,advancedPage,framesPage,performancePage};
         var body=new Panel{Dock=DockStyle.Fill,BackColor=Color.Transparent};
         for(int i=0;i<panes.Length;i++){
             int current=i;
@@ -471,6 +482,8 @@ internal sealed partial class ViLauncher : Form
         graphics.Controls.Add(options,0,1);
         outer.Controls.Add(graphics,0,0);
 
+        AddGroup(outer,1,"Brightness & HDR","VI_NATIVE_gamma","VI_EXPOSURE","VI_HDR","VI_HDR_PAPER_WHITE","VI_HDR_MAX_NITS");
+        optionAreas["Display"]=outer;
         var card=Section("Upscaling & anti-aliasing");
         var list=SettingsList();
         ListRow(list,0,"Upscaler",dlss,"Native and DLAA modes render at output resolution. Other modes use a lower render resolution.");
@@ -479,13 +492,13 @@ internal sealed partial class ViLauncher : Form
         ListExtra(list,3,"VI_NATIVE_scaling_mode");
         ListExtra(list,4,"VI_NATIVE_taa");
         if(ViRuntime.HasRtx&&ViRuntime.HasRayReconstruction)ListExtra(list,5,"VI_DLSS_RR");
-        card.Controls.Add(list,0,1);outer.Controls.Add(card,0,1);
-        AddGroup(outer,2,"Brightness & HDR","VI_NATIVE_gamma","VI_EXPOSURE","VI_HDR","VI_HDR_PAPER_WHITE","VI_HDR_MAX_NITS");
-        if(ViRuntime.NativeV2){
-            AddGroup(outer,3,"FPS overlay","VI_PERF_SIZE");
-            AddGroup(outer,4,"World detail","VI_NATIVE_draw_scale");
-        }
-        else AddGroup(outer,3,"FPS overlay","VI_PERF_SIZE","VI_PANEL_CORNER","VI_PANEL_SCALE","VI_PANEL_OPACITY","VI_PANEL_COLOR","VI_PANEL_SMALL_DETAIL");
+        card.Controls.Add(list,0,1);
+        var scale=PageList(upscalePage);
+        scale.Controls.Add(card,0,0);
+        optionAreas["Upscaling"]=scale;
+        var perf=PageList(performancePage);
+        optionAreas["Performance"]=perf;
+        AddGroup(perf,0,"Rendering","VI_NATIVE_vrs_enabled","VI_NATIVE_async_compute_enabled","VI_NATIVE_transfer_queues_enabled");
     }
     private void BuildFramesPage(){
         var outer=PageList(framesPage);
@@ -501,18 +514,21 @@ internal sealed partial class ViLauncher : Form
         framegenHotkeyPanel.Controls.Add(framegenReady);gen.Controls.Add(framegenHotkeyPanel,0,2);
         fgUnavailable=Caption("");fgUnavailable.Visible=false;gen.Controls.Add(fgUnavailable,0,3);
         outer.Controls.Add(gen,0,0);
-        if(ViRuntime.NativeV2)
-            AddGroup(outer,1,"DualSense speaker","VI_DS_SPEAKER","VI_DS_SPEAKER_GAIN_DB","VI_DS_SPEAKER_RADIO");
+        optionAreas["Frame generation"]=outer;
     }
-    private enum LauncherPage{System,Graphics,Mouse,Saves,Trainer,EngineOptions}
+    private enum LauncherPage{System,Graphics,Mouse,Audio,Gameplay,Monitoring,Saves,Trainer}
     private void SelectPage(LauncherPage page){
         graphicsWorkspace.Visible=page==LauncherPage.Graphics;
         mousePage.Visible=page==LauncherPage.Mouse;
         debugPage.Visible=page==LauncherPage.System;
         savesPage.Visible=page==LauncherPage.Saves;
         trainerPage.Visible=page==LauncherPage.Trainer;
-        engineOptionsPage.Visible=page==LauncherPage.EngineOptions;
-        SelectTab(engineTab,page==LauncherPage.EngineOptions&&SelectedLarpEngine()!=null);
+        soundPage.Visible=page==LauncherPage.Audio;
+        gameplayPage.Visible=page==LauncherPage.Gameplay;
+        monitorPage.Visible=page==LauncherPage.Monitoring;
+        SelectTab(soundTab,page==LauncherPage.Audio);
+        SelectTab(gameTab,page==LauncherPage.Gameplay);
+        SelectTab(monitorTab,page==LauncherPage.Monitoring);
         SelectTab(trainerTab,page==LauncherPage.Trainer);
         if(page==LauncherPage.Trainer)RefreshTrainer();
         SelectTab(graphicsTab,page==LauncherPage.Graphics);
@@ -1260,9 +1276,10 @@ internal sealed partial class ViLauncher : Form
             var page=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Visible=false,BackColor=Color.Transparent};
             qualityGroups.Add(group,page);qualityPages.Controls.Add(page);
             var outer=PageList(page);var grid=SettingsList();int row=0;
+            optionAreas[group]=outer;
             var extra=SettingsList();int detailRow=0;
             foreach(var q in ViQuality.Rows){
-                if(q.Group!=group)continue;
+                if(q.Group!=group || q.Key=="VI_NATIVE_vrs_enabled")continue;
                 if(ShowQualityField(q.Key)){
                     if(ListExtra(grid,row,q.Key))row++;
                 }else if(ListExtra(extra,detailRow,q.Key))detailRow++;
@@ -1275,6 +1292,7 @@ internal sealed partial class ViLauncher : Form
             }
             if(group=="Textures & streaming")ListExtra(grid,row++,"VI_NATIVE_texture_level_bias");
             outer.Controls.Add(grid,0,0);
+            if(group=="Geometry & detail" && ViRuntime.NativeV2)AddGroup(outer,2,"World detail","VI_NATIVE_draw_scale");
             if(extra.Controls.Count>0)AddDetailedSettings(outer,1,extra,"Advanced quality");
             else extra.Dispose();
         }
@@ -1331,13 +1349,14 @@ internal sealed partial class ViLauncher : Form
         }finally{updatingQuality=false;}
     }
 
-    private static void AddDetailedSettings(TableLayoutPanel outer,int row,Control settings,string title){
+    private static CheckBox AddDetailedSettings(TableLayoutPanel outer,int row,Control settings,string title){
         var section=Grid(1);section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         var toggle=Toggle(title);
         settings.Visible=false;
         toggle.CheckedChanged+=(o,e)=>settings.Visible=toggle.Checked;
         section.Controls.Add(toggle,0,0);section.Controls.Add(settings,0,1);
         outer.Controls.Add(section,0,row);
+        return toggle;
     }
     private void BuildControlPreferences(){
         var top=Grid(1);
@@ -1347,15 +1366,21 @@ internal sealed partial class ViLauncher : Form
         ListExtra(activeLayout,0,"VI_CONTROL_LAYOUT");
         top.Controls.Add(activeLayout,0,0);
         var tabs=ButtonRow();tabs.WrapContents=true;
-        var mapping=MenuTab("VI KEY MAP");var input=MenuTab("MOUSE & CONTROLLER");var native=MenuTab("NATIVE KEY MAP");
-        mapping.AccessibleRole=input.AccessibleRole=native.AccessibleRole=AccessibleRole.PageTab;
-        tabs.Controls.Add(mapping);tabs.Controls.Add(input);tabs.Controls.Add(native);
-        top.Controls.Add(tabs,0,1);
+        var buttons=new[]{MenuTab("VI key map"),MenuTab("Mouse & keyboard"),MenuTab("Controller"),MenuTab("Shortcuts"),MenuTab("Native key map")};
+        var panes=new[]{mappingPage,inputPage,controllerPage,shortcutsPage,nativeBindingsPage};
         Action<int> select=page=>{
-            mappingPage.Visible=page==0;inputPage.Visible=page==1;nativeBindingsPage.Visible=page==2;
-            SelectTab(mapping,page==0);SelectTab(input,page==1);SelectTab(native,page==2);
+            for(int i=0;i<panes.Length;i++){
+                panes[i].Visible=i==page;
+                SelectTab(buttons[i],i==page);
+            }
         };
-        mapping.Click+=(o,e)=>select(0);input.Click+=(o,e)=>select(1);native.Click+=(o,e)=>select(2);
+        for(int i=0;i<buttons.Length;i++){
+            int current=i;
+            buttons[i].Click+=(o,e)=>select(current);
+            tabs.Controls.Add(buttons[i]);
+            mousePage.Controls.Add(panes[i]);
+        }
+        top.Controls.Add(tabs,0,1);
         var outer=PageList(inputPage);
         var mouse=Section("MOUSE & KEYBOARD");
         mouse.Controls.Add(mouseKeyboard,0,1);
@@ -1374,12 +1399,15 @@ internal sealed partial class ViLauncher : Form
         mouse.Controls.Add(SensitivityControl("Look sensitivity",lookSlider),0,3);
         mouse.Controls.Add(SensitivityControl("Aim sensitivity",aimSlider),0,4);
         outer.Controls.Add(mouse,0,0);
-        AddGroup(outer,1,"CAMERA","VI_NATIVE_first_person");
-        AddGroup(outer,2,"CONTROLLER","VI_PROMPTS","VI_DS_TRIGGERS","VI_DS_TRIGGER_STRENGTH","VI_DS_LIGHTBAR",
+        optionAreas["Mouse & keyboard"]=outer;
+        var pad=PageList(controllerPage);
+        optionAreas["Controller"]=pad;
+        optionAreas["Shortcuts"]=PageList(shortcutsPage);
+        AddGroup(pad,0,"Controller","VI_PROMPTS","VI_DS_TRIGGERS","VI_DS_TRIGGER_STRENGTH","VI_DS_LIGHTBAR",
             "VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_DS_TOUCHPAD");
         BuildNativeBindingsPage();
-        mousePage.Controls.Add(inputPage);mousePage.Controls.Add(mappingPage);mousePage.Controls.Add(nativeBindingsPage);mousePage.Controls.Add(top);
-        select(SelectedOption("VI_CONTROL_LAYOUT")=="native"?2:0);
+        mousePage.Controls.Add(top);
+        select(SelectedOption("VI_CONTROL_LAYOUT")=="native"?4:0);
     }
     private void BuildNativeBindingsPage(){
         var outer=PageList(nativeBindingsPage);
@@ -1514,37 +1542,143 @@ internal sealed partial class ViLauncher : Form
         }
         return true;
     }
-    private void BuildEngineOptionsPage(ViSettings settings){
-        foreach(string engine in new[]{"vi"}){
-            var schema=ViRuntime.LoadEngineSettingsSchema(engine);engineOptionSchemas[engine]=schema;
-            engineOptionDrafts[engine]=ViRuntime.EngineSettingsFor(settings,engine);
-            var panel=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Visible=false,BackColor=Color.Transparent};
-            engineOptionsPanels[engine]=panel;engineOptionsPage.Controls.Add(panel);
-            var outer=PageList(panel);
-            var intro=Section("VI engine settings");
-            var note=Caption("Changes apply on the next launch. Choose the frame generator in Graphics > Frame generation.");
-            intro.Controls.Add(note,0,1);outer.Controls.Add(intro,0,0);
-            int groupRow=1;
-            foreach(var group in schema.settings.Where(VisibleEngineOption).GroupBy(option=>String.IsNullOrWhiteSpace(option.group)?"General":option.group)){
-                var card=Section(group.Key);var grid=SettingsList();int row=0;
-                foreach(var option in group){
-                    string controlKey=engine+":"+option.key;Control editor;
-                    string description=String.IsNullOrWhiteSpace(option.about)?"Engine setting: "+option.key:option.about;
-                    if(option.choices!=null&&option.choices.Length>0){
-                        var choices=new List<Option>{new Option("Engine default","default")};
-                        foreach(string value in option.choices.Distinct(StringComparer.OrdinalIgnoreCase))if(!String.IsNullOrWhiteSpace(value)&&value!="default")choices.Add(new Option(value,value));
-                        var box=Choice(choices.ToArray());ListRow(grid,row,option.label,box,description);editor=box;
-                    }else{
-                        var label=new Label{Text=option.label,AutoEllipsis=true,Height=30,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Foreground,Padding=new Padding(4,0,0,0),Margin=new Padding(0,1,0,1)};
-                        var input=new TextBox{Dock=DockStyle.Fill,BackColor=Field,ForeColor=Foreground,BorderStyle=BorderStyle.FixedSingle,MaxLength=128,Margin=new Padding(4,3,0,3),AccessibleName=option.label,AccessibleDescription=description};
-                        while(grid.RowStyles.Count<=row)grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                        grid.Controls.Add(label,0,row);grid.Controls.Add(input,1,row);help.SetToolTip(label,description);help.SetToolTip(input,description);editor=input;
+    // The catalog's group describes where a key came from, not where a player looks for it.
+    internal static string OptionArea(EngineSettingDefinition option){
+        if(option.key=="vrs_enabled")return "Performance";
+        string native="VI_NATIVE_"+option.key;
+        var preset=Array.Find(ViQuality.Rows,q=>q.Key==native);
+        if(preset!=null)return preset.Group;
+        switch(option.key){
+            case "audio_output": return "Audio";
+            case "menu_scale": case "panel_position": case "panel_scale":
+            case "panel_opacity": case "perf_alerts": return "Monitoring";
+            case "vi_menu_pad_chord": case "vi_fg_pad_chord": case "vi_first_person_pad_chord":
+            case "vi_fps_pad_chord": return "Shortcuts";
+            case "ds_effects": case "ds_ps5_feel": return "Controller";
+            case "mixed_input": case "native_actions": return "Mouse & keyboard";
+            case "first_person": case "first_person_fov": case "weather_fix":
+            case "rain_fix": case "aim_vignette": return "Gameplay";
+            case "fg_camera": case "frame_generation": case "frame_generator":
+            case "reflex": case "frame_warp": case "frame_warp_reach": return "Frame generation";
+            case "rr_preset": case "rr_mode": case "scaling_mode":
+            case "neural_rendering_route": case "neural_rendering_place": return "Upscaling";
+            case "fps_mode": case "kept_textures_mb": case "inflate_cache_mb": case "nvapi_cvv":
+            case "async_compute_enabled": case "transfer_queues_enabled":
+            case "vi_card_budget_mb": case "vi_stream_budget_mb": return "Performance";
+            case "frame_rate": case "ultrawide": case "hdr_with_windows": case "vi_picture_mode": return "Display";
+            case "ray_tracing": case "host_ray_tracing": case "rt_ultra": case "rt_gi_ultra": return "Shadows & ray tracing";
+            case "mirror_quality": case "reflection_quality": case "lighting_quality":
+            case "global_illumination_quality": case "alpha_transmission": case "ssro_sample_count":
+            case "subsurface_scatter_quality": return "Lighting & reflections";
+            case "anisotropy": case "max_tex_upgrades_per_frame": case "decal_quality":
+            case "manual_mip_bias": case "hair_gpu_memory_budget": return "Textures & streaming";
+            case "damage_models_enabled": case "small_cull_threshold": case "decoration_resolution_shift":
+            case "fur_display_quality": case "draw_scale": return "Geometry & detail";
+            case "water_tessellation_quality": case "water_reflection_res_x": case "water_reflection_res_y":
+            case "water_reflection_ssr": case "volumetrics_raymarch_resolution_unclamped":
+            case "lens_flares_screen_res_div_exponent": case "timecycle_quality": case "map_msaa":
+            case "deepsurface_quality": case "vignette": case "dark_edges": return "Water & effects";
+        }
+        switch(option.group){
+            case "Controller & input": return "Controller";
+            case "Display & HDR": return "Display";
+            case "Upscaling & frame generation": return "Upscaling";
+            case "Effects": return "Water & effects";
+            case "Shadows & ray tracing": return "Shadows & ray tracing";
+            case "Textures & geometry":
+                return option.key.Contains("tex") ? "Textures & streaming" : "Geometry & detail";
+            default: return "Performance";
+        }
+    }
+
+    private Control MainEditor(string key){
+        switch(key){
+            case "resolution": return resolution;
+            case "frame_rate": return fps;
+            case "frame_generator": return framegenType;
+            case "frame_generation": return framegen;
+            case "upscaler": case "upscaler_mode": return dlss;
+            case "display_mode": key="VI_FULLSCREEN";break;
+            case "ray_reconstruction": key="VI_DLSS_RR";break;
+            case "hdr": key="VI_HDR";break;
+            case "reflex": key="VI_REFLEX";break;
+            case "texture_detail": key="VI_TEXTURE_DETAIL";break;
+            default: key="VI_NATIVE_"+key;break;
+        }
+        ComboBox main;
+        return advancedChoices.TryGetValue(key,out main) ? main : null;
+    }
+
+    private void BuildTopicSettings(ViSettings settings){
+        var audio=PageList(soundPage);
+        var gameOptions=PageList(gameplayPage);
+        var monitor=PageList(monitorPage);
+        optionAreas["Audio"]=audio;
+        optionAreas["Gameplay"]=gameOptions;
+        optionAreas["Monitoring"]=monitor;
+        AddGroup(gameOptions,0,"Camera","VI_NATIVE_first_person");
+        if(ViRuntime.NativeV2)AddGroup(monitor,0,"FPS overlay","VI_PERF_SIZE");
+        else AddGroup(monitor,0,"FPS overlay","VI_PERF_SIZE","VI_PANEL_CORNER","VI_PANEL_SCALE","VI_PANEL_OPACITY","VI_PANEL_COLOR","VI_PANEL_SMALL_DETAIL");
+
+        const string engine="vi";
+        var schema=ViRuntime.LoadEngineSettingsSchema(engine);
+        engineOptionSchemas[engine]=schema;
+        engineOptionDrafts[engine]=ViRuntime.EngineSettingsFor(settings,engine);
+        foreach(var area in schema.settings.Where(VisibleEngineOption).GroupBy(OptionArea)){
+            var outer=optionAreas[area.Key];
+            int at=outer.Controls.Cast<Control>().Select(c=>outer.GetRow(c)+1).DefaultIfEmpty(0).Max();
+            foreach(bool overrides in new[]{false,true}){
+                var options=area.Where(o=>(MainEditor(o.key)!=null)==overrides).ToArray();
+                if(options.Length==0)continue;
+                var grid=SettingsList();
+                int row=0;
+                foreach(var option in options){
+                    string description=String.IsNullOrWhiteSpace(option.about)?option.label:option.about;
+                    var choices=new List<Option>{new Option(overrides?"Use selection above":"Engine default","default")};
+                    foreach(string value in option.choices)if(value!="default")choices.Add(new Option(value,value));
+                    var box=Choice(choices.ToArray());
+                    box.AccessibleName=option.label;
+                    box.Tag=option.key;
+                    box.Name="vi:"+option.key;
+                    engineOptionControls[box.Name]=box;
+                    ListRow(grid,row++,option.label,box,description);
+                    var main=MainEditor(option.key) as ComboBox;
+                    if(main!=null){
+                        main.SelectionChangeCommitted+=(o,e)=>SelectValue(box,"default");
+                        if(ViQuality.Rows.Any(q=>q.Key==main.Name))
+                            quality.SelectionChangeCommitted+=(o,e)=>{if(Value(quality)!="custom")SelectValue(box,"default");};
                     }
-                    editor.AccessibleName=option.label;editor.Tag=option.key;engineOptionControls[controlKey]=editor;row++;
                 }
-                if(row>0){card.Controls.Add(grid,0,1);outer.Controls.Add(card,0,groupRow++);}
+                if(overrides){
+                    var toggle=AddDetailedSettings(outer,at++,grid,"Advanced overrides");
+                    var boxes=grid.Controls.OfType<ComboBox>().ToArray();
+                    Action update=()=>{
+                        int active=boxes.Count(b=>b.SelectedIndex>0);
+                        toggle.Text=active==0?"Advanced overrides":"Advanced overrides ("+active+" active)";
+                    };
+                    foreach(var b in boxes)b.SelectedIndexChanged+=(o,e)=>update();
+                }else{
+                    string title=area.Key;
+                    switch(area.Key){
+                        case "Gameplay": title="View & weather";break;
+                        case "Monitoring": title="Menu & performance panel";break;
+                        case "Display": title="Picture mode & HDR";break;
+                        case "Performance": title="Performance & memory";break;
+                        case "Frame generation": title="Camera & latency";break;
+                        case "Upscaling": title="Reconstruction & sharpening";break;
+                        case "Controller": title="DualSense & analog sticks";break;
+                        case "Mouse & keyboard": title="Input modes";break;
+                        case "Shortcuts": title="Controller shortcuts";break;
+                        case "Shadows & ray tracing": title="Ray tracing";break;
+                        case "Textures & streaming": title="Texture detail & filtering";break;
+                    }
+                    var card=Section(title);
+                    card.Controls.Add(grid,0,1);
+                    outer.Controls.Add(card,0,at++);
+                }
             }
         }
+        if(ViRuntime.NativeV2)AddGroup(audio,1,"DualSense speaker","VI_DS_SPEAKER","VI_DS_SPEAKER_GAIN_DB","VI_DS_SPEAKER_RADIO");
         LoadEngineOptionDrafts(settings);
     }
     private void CaptureEngineOptionDrafts(string engine){
@@ -1567,7 +1701,6 @@ internal sealed partial class ViLauncher : Form
     }
     private void LoadEngineOptionDrafts(string engine){
         engineOptionsActiveEngine=engine;
-        foreach(var panel in engineOptionsPanels)panel.Value.Visible=panel.Key==engine;
         if(String.IsNullOrEmpty(engine)||!engineOptionSchemas.ContainsKey(engine))return;
         var map=engineOptionDrafts[engine];
         foreach(var option in engineOptionSchemas[engine].settings){
@@ -1621,7 +1754,7 @@ internal sealed partial class ViLauncher : Form
             ?new[]{"VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB",ViOptionSpec.KeptMips.Key}
             :new[]{"VI_STREAM_BUDGET_MB","VI_CARD_BUDGET_MB"};
         AddGroup(tuning,0,"Memory",memoryOptions);
-        AddGroup(tuning,1,"Scheduling","VI_SUBRENDER_WORKERS","VI_NATIVE_async_compute_enabled","VI_NATIVE_transfer_queues_enabled");
+        AddGroup(tuning,1,"Scheduling","VI_SUBRENDER_WORKERS");
         if(ViRuntime.NativeV2)AddGroup(tuning,2,"Language","VI_GAME_LANGUAGE");
         AddDetailedSettings(outer,4,tuning,"Advanced engine settings");
         var tuningSection=tuning.Parent;
@@ -1633,9 +1766,6 @@ internal sealed partial class ViLauncher : Form
             profile.Enabled=false;
             SelectValue(profile,"series-x");
             cacheLocation.Visible=sync.Visible=tuningSection.Visible=false;
-            graphicsTab.Visible=mouseTab.Visible=trainerTab.Visible=engineTab.Visible=true;
-            string engineTabText="VI Settings";
-            engineTab.Text=engineTabText;engineTab.AccessibleName=engineTabText;
             LoadEngineOptionDrafts(selection);
         };
         runtime.SelectedIndexChanged+=(o,e)=>{CaptureEngineOptionDrafts(engineOptionsActiveEngine);updateEngine();};
@@ -1771,9 +1901,9 @@ internal sealed partial class ViLauncher : Form
             ShowRow(framegen,supported);ShowRow(framegenType,supported||lemonAvailable);
             if(framegenHotkeyPanel!=null)framegenHotkeyPanel.Visible=supported&&!xess;
             if(fgUnavailable!=null){
-                fgUnavailable.Text=lemonHdr?"Turn off HDR10 in Display & upscaling to use Lemon FG.":
+                fgUnavailable.Text=lemonHdr?"Turn off HDR10 in Display to use Lemon FG.":
                     externalUpscaler?"Frame generation is unavailable on this system.":
-                    lemonAvailable?"Choose Lemon FG or enable an external upscaler.":"Select an external upscaler in Display & upscaling.";
+                    lemonAvailable?"Choose Lemon FG or enable an external upscaler.":"Select an external upscaler in Upscaling.";
                 if(xess&&supported)fgUnavailable.Text="XeSS Frame Generation changes take effect at the next launch.";
                 fgUnavailable.Visible=!supported||lemonHdr||xess;
             }

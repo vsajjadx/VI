@@ -38,6 +38,21 @@ internal static class ViParityHarness {
             Assert(editors.Count==visible.Length,"visible engine controls count");
             Assert(!schema.settings.Any(o=>ViRuntime.RetiredOption(o.key)), "retired settings");
             Assert(visible.Any(o=>o.key=="fg_camera") && visible.Any(o=>o.key=="audio_output"),"launcher-only controls");
+            var areas=(Dictionary<string,TableLayoutPanel>)typeof(ViLauncher).GetField("optionAreas",flags).GetValue(form);
+            foreach(var opt in visible){
+                var parent=areas[ViLauncher.OptionArea(opt)];
+                Assert(parent.Contains(editors["vi:"+opt.key]),opt.key+" is outside its tab");
+            }
+            foreach(var key in new[]{"VI_DS_SPEAKER","VI_DS_SPEAKER_GAIN_DB","VI_DS_SPEAKER_RADIO"})
+                Assert(areas["Audio"].Controls.Find(key,true).Length==1,"audio "+key);
+            foreach(var pair in new Dictionary<string,string>{
+                {"frame_generator","Frame generation"},{"fg_camera","Frame generation"},{"audio_output","Audio"},
+                {"ray_tracing","Shadows & ray tracing"},{"vi_picture_mode","Display"},{"upscaler","Upscaling"},
+                {"ds_effects","Controller"},{"vi_menu_pad_chord","Shortcuts"},{"panel_scale","Monitoring"},
+                {"first_person_fov","Gameplay"},{"vi_card_budget_mb","Performance"},{"mixed_input","Mouse & keyboard"}})
+                Assert(editors.ContainsKey("vi:"+pair.Key) && areas[pair.Value].Contains(editors["vi:"+pair.Key]),"tab for "+pair.Key);
+            Assert(ViLauncher.OptionArea(schema.settings.Single(o=>o.key=="rr_mode"))=="Upscaling","RR mode for supported devices");
+            Console.WriteLine("PASS topic routing and DualSense speaker placement");
             int choices=0;
             foreach(var opt in visible){
                 var ctrl=editors["vi:"+opt.key] as ComboBox;

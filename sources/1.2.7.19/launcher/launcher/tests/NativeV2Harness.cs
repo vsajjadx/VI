@@ -653,7 +653,7 @@ internal static class NativeV2Harness
         var labels=new[]{"Auto","PlayStation","Xbox","Keyboard"};
         string saved=Path.Combine(root,"vi-launcher.json");
         var constructor=typeof(ViLauncher).GetConstructor(BindingFlags.Instance|BindingFlags.NonPublic,null,new[]{typeof(bool)},null);
-        var controlsPage=typeof(ViLauncher).GetField("inputPage",BindingFlags.Instance|BindingFlags.NonPublic);
+        var controlsPage=typeof(ViLauncher).GetField("controllerPage",BindingFlags.Instance|BindingFlags.NonPublic);
         var settingsForSave=typeof(ViLauncher).GetMethod("SettingsForSave",BindingFlags.Instance|BindingFlags.NonPublic);
         var start=new ProcessStartInfo(ViRuntime.EnginePath){UseShellExecute=false};
         const string extraBinding="LookLeft = J";
@@ -666,7 +666,7 @@ internal static class NativeV2Harness
                 var input=(Control)controlsPage.GetValue(form);
                 var found=input.Controls.Find(key,true);
                 Check(!form.Visible && found.Length==1 && found[0] is ComboBox,
-                    "the unshown launcher has a Button prompts dropdown on Mouse & Controller");
+                    "the unshown launcher has a Button prompts dropdown on Controls > Controller");
                 var box=(ComboBox)found[0];
                 Check(box.Items.Count==choices.Length && box.GetItemText(box.Items[i])==labels[i] && box.SelectedIndex==prior,
                     "the launcher dropdown offers " + labels[i] + " and loads the latest F1 choice");

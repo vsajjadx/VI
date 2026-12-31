@@ -6,7 +6,7 @@ Build the replacement binaries with PowerShell 7 using ./Build-VI.ps1. Install t
 
 ## Release components
 
-The launcher and distribution are 1.2.7.19. The matching DX12 renderer adds a single measured FPS readout and native F1 settings for the portable launcher. Choose the generator in Graphics > Frame generation before launching VI. Use F1 to select a compatible live multiplier. Find other startup settings in VI Settings > On next launch. The launcher and first-run helper isolate shader overrides by engine. The launcher seeds a Low local RT shadow preference for inherited High or Low settings. Run launcher/launcher/tests/Test-ViParity.ps1 and launcher/launcher/tests/Test-NativeV2.ps1 to verify launcher behavior.
+The launcher and distribution are 1.2.7.19. The matching DX12 renderer adds a single measured FPS readout and native F1 settings for the portable launcher. Choose the generator in Graphics > Frame generation before launching VI. Use F1 to select a compatible live multiplier. Startup settings are grouped under Graphics, Controls, Audio, Gameplay and Monitoring. Advanced overrides take precedence over the controls above them. The launcher and first-run helper isolate shader overrides by engine. The launcher seeds a Low local RT shadow preference for inherited High or Low settings. Run launcher/launcher/tests/Test-ViParity.ps1 and launcher/launcher/tests/Test-NativeV2.ps1 to verify launcher behavior.
 
 ## Changes on 2026-12-30
 
