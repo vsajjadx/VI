@@ -29,9 +29,65 @@ def fetch(url, path, expected, offline):
     if filehash(temp)!=expected:raise ValueError('Download hash mismatch: '+url)
     temp.replace(path)
     return path
+class RangeReader(io.RawIOBase):
+    """Fetch only ZIP index and requested compressed members. Never fall back to a full download."""
+    def __init__(self, asset, cache, offline):
+        if not asset['url'].startswith('https://github.com/'):raise ValueError('Untrusted range source')
+        self.asset=asset;self.cache=cache;self.offline=offline;self.pos=0;self.ranges=[]
+    def seekable(self):return True
+    def readable(self):return True
+    def tell(self):return self.pos
+    def seek(self,offset,whence=0):
+        self.pos=[0,self.pos,self.asset['size']][whence]+offset
+        if self.pos<0:raise ValueError('Negative offset')
+        return self.pos
+    def get(self,start,end):
+        if not 0<=start<=end<=self.asset['size']:raise ValueError('Bad archive span')
+        if start==end:return b''
+        for a,b in self.ranges:
+            if a<=start<=end<=a+len(b):return b[start-a:end-a]
+        p=self.cache/f'{start}-{end}.part'
+        if p.is_file():
+            b=p.read_bytes()
+        else:
+            if self.offline:raise FileNotFoundError(p)
+            print('Downloading selected bytes:',self.asset['filename'],start,end,flush=True)
+            req=urllib.request.Request(self.asset['url'],headers={'User-Agent':'VI verified optional addons','Range':f'bytes={start}-{end-1}'})
+            with urllib.request.urlopen(req,timeout=90) as response:
+                if response.status!=206 or response.headers.get('Content-Range')!=f"bytes {start}-{end-1}/{self.asset['size']}":
+                    raise ValueError('Server did not honor range; refusing full archive download')
+                b=response.read(end-start+1)
+            if len(b)!=end-start:raise ValueError('Incomplete ZIP span')
+            p.parent.mkdir(parents=True,exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=p.parent,delete=False) as f:
+                f.write(b);tmp=Path(f.name)
+            tmp.replace(p)
+        if len(b)!=end-start:raise ValueError('Invalid cached ZIP span')
+        self.ranges.append((start,b));return b
+    def read(self,n=-1):
+        end=self.asset['size'] if n<0 else min(self.pos+n,self.asset['size'])
+        if end<=self.pos:return b''
+        b=self.get(self.pos,end);self.pos=end;return b
+    def prefetch(self,z,selected):
+        # Only coalesce truly adjacent selected ZIP entries: never request omitted audio members.
+        entries=sorted(z.infolist(),key=lambda f:f.header_offset)
+        spans=[]
+        for i,f in enumerate(entries):
+            if f.filename not in selected:continue
+            if f.is_dir() or Path(f.filename).suffix.lower() in AUDIO:raise ValueError('Excluded ZIP member')
+            end=entries[i+1].header_offset if i+1<len(entries) else z.start_dir
+            if spans and spans[-1][1]==f.header_offset:spans[-1]=(spans[-1][0],end)
+            else:spans.append((f.header_offset,end))
+        if set(f.filename for f in entries if f.filename in selected)!=selected:raise ValueError('Missing archive member')
+        for start,end in spans:self.get(start,end)
+
 def transform(data, kind):
     if kind=='dynamic':return data.replace(b'hud_key: string = "F1"',b'hud_key: string = "PAUSE"').replace(b'menu_key: string = "F3"',b'menu_key: string = "Z"')
     if kind=='fsd':return data.replace(b'load_num("menu_vk", 0x70',b'load_num("menu_vk", 0x24')
+    if kind=='smoke-low':
+        t=data.decode().replace('\r\n','\n')
+        for key,value in [('OtherVehicles',0),('PerformancePreset',4),('EnleverFumeeOrigine',0)]:t=re.sub(r'(?m)^'+key+r' = \d+',f'{key} = {value}',t)
+        return t.replace('\n','\r\n').encode()
     if kind=='gyro':return data.decode().replace('check_updates = true','check_updates = false').encode('utf8')
     if kind=='wheel':
         s=data.decode('utf8');start=s.index('local ACTIONS = {');end=s.index('\n}',start)+2
@@ -43,7 +99,7 @@ def transform(data, kind):
     raise ValueError(kind)
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--ids',default='25-36',help='Comma-separated numbers/ranges, or all (verified automatic subset)')
+    ap.add_argument('--ids',default='37-60',help='Comma-separated numbers/ranges, or all (verified automatic subset)')
     ap.add_argument('--cache',type=Path,default=HERE/'VI-Mods-Downloads')
     ap.add_argument('--target',type=Path,default=HERE,help='Folder containing VI-Settings.exe')
     ap.add_argument('--offline',action='store_true',help='Only use previously downloaded verified archives')
@@ -53,7 +109,7 @@ def main():
     recipe=json.loads((HERE/'VI-Mods-Sources.json').read_bytes())
     if sha(catalog)!=recipe['catalog_sha256']:raise ValueError('Catalog mismatch')
     expected={p:h for h,p in (line.split(' ',1) for line in catalog.decode().splitlines())}
-    if args.ids=='all':ids=set(recipe['supported'])
+    if args.ids=='all':ids=set(recipe['supported'])|set(recipe['manual'])
     else:
         ids=set()
         for word in args.ids.split(','):
@@ -64,14 +120,24 @@ def main():
     manual=ids-set(recipe['supported'])
     for mod in sorted(manual):print(f'{mod}: manual only: {recipe["manual"].get(mod,"not supported")}')
     ids &= set(recipe['supported']);ids.add('core')
+    if any(m.isdigit() and int(m)>=49 for m in ids):ids.add('core2')
     mods=target/'bin/VI-Mods'; library=mods/'library'
     old=mods/'catalog.txt'
-    if old.exists() and old.read_bytes()!=catalog:
-        raise SystemExit('Existing library catalog differs. Back it up and install the matching VI update first.')
+    prior=old.read_bytes() if old.exists() else None
+    if prior is not None and prior!=catalog:
+        known={'cf3752bb1c5ae13407b42acad568a16fe5c97d5f44fce99350a3d46d3b5afb35','b75856ceaa88e0934e2df1a4cdf242fe327aecdbffe27353102612c30629108d'}
+        if sha(prior) not in known or not catalog.startswith(prior):raise SystemExit('Existing library catalog differs. Back it up before installing this VI update.')
     staged=Path(tempfile.mkdtemp(prefix='vi-mods-stage-',dir=target))
     try:
         with ExitStack() as stack:
             zips={}; nested={}
+            selections={}
+            for mod in ids:
+                for rel in recipe['supported'][mod]:
+                    item=recipe['files'][rel]
+                    if 'archive' in item and recipe['assets'][item['archive']].get('range'):
+                        if item['nested']:raise ValueError('Nested selective archive unsupported')
+                        selections.setdefault(item['archive'],set()).add(item['member'])
             for mod in sorted(ids):
                 paths=recipe['supported'][mod]
                 for rel in paths:
@@ -87,10 +153,15 @@ def main():
                     else:
                         key=item['archive'];asset=recipe['assets'][key]
                         if key not in zips:
-                            local=cache/key
-                            if not local.is_file():local=cache/(asset['sha256'][:12]+'-'+asset['filename'])
-                            path=fetch(asset['url'],local,asset['sha256'],args.offline)
-                            zips[key]=stack.enter_context(zipfile.ZipFile(path))
+                            if asset.get('range'):
+                                reader=stack.enter_context(RangeReader(asset,cache/key,args.offline))
+                                zips[key]=stack.enter_context(zipfile.ZipFile(reader))
+                                reader.prefetch(zips[key],selections[key])
+                            else:
+                                local=cache/key
+                                if not local.is_file():local=cache/(asset['sha256'][:12]+'-'+asset['filename'])
+                                path=fetch(asset['url'],local,asset['sha256'],args.offline)
+                                zips[key]=stack.enter_context(zipfile.ZipFile(path))
                         z=zips[key]
                         if item['nested']:
                             pair=(key,item['nested'])
@@ -111,7 +182,14 @@ def main():
                     dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(src,dest)
                 if not dest.is_file() or filehash(dest)!=expected[rel]:raise ValueError(rel)
         mods.mkdir(parents=True,exist_ok=True)
-        if not old.exists():old.write_bytes(catalog)
+        if prior!=catalog:
+            if old.exists() and old.read_bytes()!=prior:raise ValueError('Catalog changed while staging')
+            if prior is not None:
+                backup=mods/('catalog-'+sha(prior)[:12]+'.txt')
+                if not backup.exists():backup.write_bytes(prior)
+            with tempfile.NamedTemporaryFile(dir=mods,delete=False) as f:
+                f.write(catalog);tmp=Path(f.name)
+            tmp.replace(old)
         print('Ready. Select the installed optional mods in VI Settings. Manual-only mods need the author/local instructions.')
     finally:
         # Removed only the newly created staging directory, never the installed game or user data.

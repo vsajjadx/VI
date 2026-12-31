@@ -72,7 +72,7 @@ The 36-mod engine and launcher test suites passed. All 12 new mods initialized t
 
 ## Fourth page — local 48-mod development
 
-Use the 37–48 page for the next twelve optional mods. The public 1.2.7.20 release is the earlier 36-mod build. The current local source is a separate working preview; it has not been pushed/released.
+Use the 37–48 page for the next twelve optional mods. The 1.2.7.21 release includes routes 37-48.
 
 | ID | Source | Action |
 |---|---|---|
@@ -95,7 +95,7 @@ Testing: 315 engine input tests and three launcher suites passed. The 48 launche
 
 ## Fifth page - local 60-mod preview
 
-The public release remains 1.2.7.20 (36 mods). This local preview adds IDs 49–60; all switches and controller bindings are independently configurable. Newly added entries are off by default.
+The public 1.2.7.21 release adds IDs 49–60; all switches and controller bindings are independently configurable. Newly added entries are off by default.
 
 | ID | Official upstream | Action |
 |---|---|---|

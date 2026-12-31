@@ -1,19 +1,19 @@
-# VI 1.2.7.20 for Windows x64
+# VI 1.2.7.21 for Windows x64
 
 ## Launcher and optional mods
 
-- Three Mods pages covering 36 independent selections, with per-mod controller chord configuration and incompatible session/shortcut protection.
-- 12 new add-ons: Immersive Mod Wheel, VISE Apps Folder, CanvasAPI, ViceCrash, Enhanced Save Manager, gVIro Aim, ViceFixes, Agii Euphoria, Variable Weather, Real Garages VI, TAMED and ExtendedShops.
-- The MODS/PETS tabs and CanvasAPI shortcut were exercised with a virtual controller; HUD/menu and gameplay startup were checked separately. The whole 12-mod group reached gameplay with FSR 2x and exited normally using a copy of the user's save. Physical motion sensors, deliberate crashes, every quest/activity and long-duration stability were not verified.
-- 315 controller/input engine tests passed (2 ignored); launcher native, scheduler and parity tests passed, including 36 toggles and bindings. Disabling the Save Manager removes the generated autosave companion from the active script folder.
-- Existing F1, output FPS monitor, frame generation and rendering fixes are retained.
+- Five Mods pages covering **60 independently selectable options**, with per-mod controller chord configuration and incompatible session/shortcut protection. Newly added routes remain off until selected.
+- 24 additional routes since 1.2.7.20: x3GPS, VI Interiors, HelpMe, Vehicle Missions, Immersive Camping, Honest Races, Smart Trunk, Clear Water, Better ATMs, SafeExit, x3Console, ImpulseTriggersVI, Ober Eats, Physique Levels, Show Me The Logos, Better Preview, KeepMyHUD, Retrace, Gallery Exporter, Time Control, No Man's Sea, Native Settings, Fluid Smoke Dynamics and Better Exhaust Flames.
+- The new VISE 1.2.2 session is isolated from the previous 0.7.1 session. Legacy VISE, F1, compact FPS monitoring, frame generation and renderer enhancements remain.
+- The Ctrl+F7 HUD/camera conflict and duplicate controller edge issue were fixed. Controller input tests: **317 passed, 2 ignored**; all three launcher suites passed. All 12 newest mods loaded together without initialization failures. Actual gameplay testing included tire smoke (123 frames), exhaust (15 bursts), phone order purchase/acceptance/pickup, HUD on/off, time stop/restore, and route history. Full final delivery, offshore travel, wardrobe preview use and physical trigger motors were not exhaustively checked.
+- Fluid Smoke needs DLSS Ray Reconstruction to render its 3D effect; stock smoke is retained in its low-cost default configuration. The graphical mods remain optional.
 
-## Public package contents
+## Public package contents and installation
 
-The runtime ZIP contains the tested VI executable set and previously included vendor runtime libraries, with notices. Distribution version 1.2.7.20; engine component 1.2.7.19. It contains no game files, proprietary game-derived assets, mod binaries, sound recordings, saves, custom settings, or machine-specific caches.
+Download **VI-1.2.7.21-Windows-x64.zip**. Back up and extract VI to a writable folder, point VI-Settings at your compatible 1.0.2.1 game folder, and run VI-First-Run.cmd once if using a fresh cache. Use GTA-VI.exe to play.
 
-The optional installer downloads pinned original archives only when the player explicitly runs it, verifies their SHA-256 hashes and prepares the catalog locally. 30 options are automatically reproducible; six are manual-only (04, 12, 13, 20, 21, 22). In particular vehicle overlays, mission and collectibles data must be constructed from the player's own game. Optional assets with restrictive licenses stay in their original author distribution. The launcher can work with an existing complete local 36-mod library.
+The runtime ZIP contains the tested VI executable set and previously included vendor runtime libraries, with notices. Distribution version 1.2.7.21; engine component 1.2.7.19. It contains **no game files, mod binaries, song/audio recordings, saves, custom settings, or machine-specific caches**.
 
-Download **VI-1.2.7.20-Windows-x64.zip**. Back up and extract VI to a writable folder, set your compatible 1.0.2.1 game folder in VI-Settings, and run VI-First-Run.cmd once if using a fresh cache. Use GTA-VI.exe to play. For optional mods, run `py -3 VI-Install-Mods.py --ids 25-36` after installing Python 3.11+, or `--ids all` for the automatic subset. Manual-only and hardware limits are detailed in MODS.md. Enable only the desired installed options.
+Install optional mods only if desired: Python 3.11+, **py -3 VI-Install-Mods.py --ids 37-60** or **py -3 VI-Install-Mods.py --ids all**. The author-source installer verifies 52 automatically reproducible options, plus the two VISE framework variants. Selective ZIP members from audio-containing packages are fetched by verified byte ranges, not full archives. Six manual-only options (04, 12, 13, 20, 21, 22) require author/local installation steps. Two locally adapted builds (55 Gallery Exporter and 58 Native Settings) are selectable routes but not reproduced in this public package. No local game-derived content is redistributed. Do not select unprepared options. See MODS.md.
 
-[Source & build instructions](https://github.com/vsajjadx/VI/tree/v1.2.7.20/sources/1.2.7.19) | [Executable hashes](https://github.com/vsajjadx/VI/blob/v1.2.7.20/SOURCE-IDENTITY.json)
+[Source & build instructions](https://github.com/vsajjadx/VI/tree/v1.2.7.21/sources/1.2.7.19) | [Executable hashes](https://github.com/vsajjadx/VI/blob/v1.2.7.21/SOURCE-IDENTITY.json)
