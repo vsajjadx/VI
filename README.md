@@ -1,15 +1,16 @@
-# VI 1.2.7.21
+# VI 1.2.7.22
 
-VI is a single-engine DirectX 12 runtime for Windows x64. [Download the Windows package](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.21) or read the [release notes](RELEASE-NOTES.md).
+VI is a single-engine DirectX 12 runtime for Windows x64. [Download the Windows package](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.22) or read the [release notes](RELEASE-NOTES.md).
 
-## What is new in VI 1.2.7.21
+## What is new in VI 1.2.7.22
 
-- Five pages in VI Settings for 60 independently selectable optional mods, with configurable controller shortcuts, conflict guards, and isolated VISE 0.7.1 / 1.2.2 sessions.
-- 24 additional mod routes since the 36-option release: GPS, interiors, jobs, camping, races, trunk, water, ATMs, console, impulse triggers, delivery, physique, district logos, outfit preview, HUD, route history, photo export, clock, offshore exploration, native settings, smoke and exhaust.
-- Extended live QA: all twelve fifth-page mods loaded together with zero initialization failures; tested actual tire smoke, exhaust flames, in-game delivery pickup, route history, HUD and clock. Fixed the Ctrl+F7 camera conflict and repeated controller chord edges. All 317 engine input tests and the three launcher suites passed; actual physical Xbox trigger motors and every extended activity were not exhaustively verified.
-- The release includes the exact tested engine and launcher binaries. The distribution is 1.2.7.21; the engine component retains its 1.2.7.19 identity.
+- Seven pages in VI Settings: **84 independently selectable optional mod routes**, configurable controller shortcuts, conflict guards, and isolated VISE 0.7.1 / 1.2.2 sessions.
+- 24 new routes since the 60-option release, including tennis, pool, fast travel, animal rescue, fishing, Snake, disc golf, surfing, story companions, storm chasing, aircraft controls, license plates, persistent cars, car sleep, hotel travel, wallpapers, vehicle tuning and achievements.
+- Actual gameplay QA across separate mod groups: tennis serve and score, cooler/menu, Snake, Crew recruitment, Disc Golf bag and round, storm start/end, custom phone wallpaper, achievement hub and unlock, surfboard launch and paddling. All 317 engine input tests, all three launcher suites and 84 options/84 shortcuts passed. Full activity-specific behavior has not been exhaustively verified; see MODS.md.
+- Storm Chaser requires Frame Generation Off and is incompatible with Surfnida. Surfnida's local-tested Num4 menu and Persistent Cars' Num0 shortcut avoid engine keyboard shortcut conflicts. Maze Speedworks automatic update checks are off by default.
+- Exact tested VI engine and launcher binaries; distribution 1.2.7.22, engine component 1.2.7.19.
 
-**Optional third-party mods are not redistributed with VI.** Python 3.11+: run **py -3 VI-Install-Mods.py --ids 37-60** for the newer supported options or **py -3 VI-Install-Mods.py --ids all** for all 52 automatically reproducible options. The installer checks the authors' pinned archives or selected member hashes and does not download omitted audio members from selective archives. Six earlier options require external/manual preparation (04, 12, 13, 20, 21, 22); two local-only adapted builds (55 and 58) are not reproduced by the public installer. Do not enable options until their verified local library is available. Existing verified 36- and 48-option catalogs can be upgraded safely; back up your installation first. [Mod list, sources and compatibility limits](sources/1.2.7.19/MODS.md).
+**Optional third-party mods are not redistributed with VI.** Python 3.11+: run **py -3 VI-Install-Mods.py --ids 61-84** for the newer supported options, or **py -3 VI-Install-Mods.py --ids all** for all 71 automatically reproducible options. The installer checks authors' pinned archives or member hashes and never downloads omitted audio members from selective ZIPs. Manual/local-preparation routes: 04, 12, 13, 20, 21, 22, 55, 58, 65, 73, 74, 78, 81. Existing verified 36-, 48-, 60- and 72-route catalogs are supported for safe prefix upgrades. Back up your installation before changing the mod library. [Mod list, sources and compatibility limits](sources/1.2.7.19/MODS.md).
 
 ## Rendering fixes
 

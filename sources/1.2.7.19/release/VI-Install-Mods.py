@@ -7,7 +7,7 @@ import argparse, hashlib, io, json, os, re, shutil, tempfile, urllib.request, zi
 from pathlib import Path, PurePosixPath
 from contextlib import ExitStack
 HERE = Path(__file__).resolve().parent
-AUDIO = {'.mp3','.wav','.ogg','.flac','.bank','.opus','.m4a','.aac','.wem','.xma','.awc'}
+AUDIO = {'.mp3','.wav','.ogg','.flac','.bank','.opus','.m4a','.aac','.wem','.xma','.awc','.mp4','.webm','.avi','.mov','.wma','.mid','.midi'}
 def sha(data): return hashlib.sha256(data).hexdigest()
 def filehash(p):
     with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -16,7 +16,7 @@ def safe(root, rel):
     if not p.is_relative_to(root.resolve()) or PurePosixPath(rel).is_absolute() or '..' in PurePosixPath(rel).parts or ':' in rel or '\\' in rel:raise ValueError(rel)
     return p
 def fetch(url, path, expected, offline):
-    if not url.startswith(('https://github.com/','https://raw.githubusercontent.com/')):raise ValueError('Untrusted source')
+    if not url.startswith(('https://github.com/','https://raw.githubusercontent.com/','https://git.gtahub.st/')):raise ValueError('Untrusted source')
     if path.is_file():
         if filehash(path)!=expected:raise ValueError('Bad cached file: '+str(path))
         return path
@@ -32,7 +32,7 @@ def fetch(url, path, expected, offline):
 class RangeReader(io.RawIOBase):
     """Fetch only ZIP index and requested compressed members. Never fall back to a full download."""
     def __init__(self, asset, cache, offline):
-        if not asset['url'].startswith('https://github.com/'):raise ValueError('Untrusted range source')
+        if not asset['url'].startswith(('https://github.com/','https://raw.githubusercontent.com/')):raise ValueError('Untrusted range source')
         self.asset=asset;self.cache=cache;self.offline=offline;self.pos=0;self.ranges=[]
     def seekable(self):return True
     def readable(self):return True
@@ -82,6 +82,10 @@ class RangeReader(io.RawIOBase):
         for start,end in spans:self.get(start,end)
 
 def transform(data, kind):
+    if kind=='fish-keys':
+        for old,new in [(b'KEY_BASKET = "PAGEDOWN"',b'KEY_BASKET = "J"'),(b'KEY_EAT = "PAGEUP"',b'KEY_EAT = "O"'),(b'{ "Page Down" }, "h_menu"',b'{ "J" }, "h_menu"'),(b'{ "Page Up" }, "h_eat"',b'{ "O" }, "h_eat"'),(b'{ "Shift", "Page Down" }, "h_own"',b'{ "Shift", "J" }, "h_own"')]:
+            data=data.replace(old,new)
+        return data
     if kind=='dynamic':return data.replace(b'hud_key: string = "F1"',b'hud_key: string = "PAUSE"').replace(b'menu_key: string = "F3"',b'menu_key: string = "Z"')
     if kind=='fsd':return data.replace(b'load_num("menu_vk", 0x70',b'load_num("menu_vk", 0x24')
     if kind=='smoke-low':
@@ -99,7 +103,7 @@ def transform(data, kind):
     raise ValueError(kind)
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--ids',default='37-60',help='Comma-separated numbers/ranges, or all (verified automatic subset)')
+    ap.add_argument('--ids',default='61-84',help='Comma-separated numbers/ranges, or all (verified automatic subset)')
     ap.add_argument('--cache',type=Path,default=HERE/'VI-Mods-Downloads')
     ap.add_argument('--target',type=Path,default=HERE,help='Folder containing VI-Settings.exe')
     ap.add_argument('--offline',action='store_true',help='Only use previously downloaded verified archives')
@@ -125,7 +129,7 @@ def main():
     old=mods/'catalog.txt'
     prior=old.read_bytes() if old.exists() else None
     if prior is not None and prior!=catalog:
-        known={'cf3752bb1c5ae13407b42acad568a16fe5c97d5f44fce99350a3d46d3b5afb35','b75856ceaa88e0934e2df1a4cdf242fe327aecdbffe27353102612c30629108d'}
+        known={'cf3752bb1c5ae13407b42acad568a16fe5c97d5f44fce99350a3d46d3b5afb35','b75856ceaa88e0934e2df1a4cdf242fe327aecdbffe27353102612c30629108d','f2227ee66f252ad0f154dc0707cb8435f6c068eae824447e98235135fe86f2a9','a0899316fc7e2c9b7cfa8caba48e52b762fe2db18cfc40df548083fff73718d4'}
         if sha(prior) not in known or not catalog.startswith(prior):raise SystemExit('Existing library catalog differs. Back it up before installing this VI update.')
     staged=Path(tempfile.mkdtemp(prefix='vi-mods-stage-',dir=target))
     try:
