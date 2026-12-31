@@ -7,6 +7,18 @@ using System.Linq;
 using System.Windows.Forms;
 
 internal static partial class ViRuntime {
+    internal static Process OpenModManager(){
+        string root=AppDomain.CurrentDomain.BaseDirectory;
+        string script=LocalPath(Path.Combine(root,"VI-Install-Mods.py"));
+        if(!File.Exists(script)||!File.Exists(Path.Combine(root,"VI-Mods-Catalog.txt"))||!File.Exists(Path.Combine(root,"VI-Mods-Sources.json")))
+            throw new IOException("Install the mod manager files from the current VI release first.");
+        string args=Quote(script)+" --gui --target "+Quote(root);
+        try { return Process.Start(new ProcessStartInfo("py.exe","-3 "+args){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true}); }
+        catch(System.ComponentModel.Win32Exception){
+            try { return Process.Start(new ProcessStartInfo("python.exe",args){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true}); }
+            catch(System.ComponentModel.Win32Exception){ throw new IOException("Python 3.11 or newer with Tkinter is required to manage optional mod files."); }
+        }
+    }
     internal static readonly string[] ModNames={
         "Faster Startup","DynamicFPS-VI","Driving Overhaul","VI Trainer 4.3.2",
         "Real Florida Overhaul Lite","Tenet VI","DeepPockets","Better Vitals",
@@ -322,7 +334,18 @@ internal sealed partial class ViLauncher {
         AddAction(row,"All off",()=>{foreach(var box in modChecks.Values)box.Checked=false;});
         AddAction(row,"Reset shortcuts",()=>{for(int i=1;i<=ViRuntime.ModNames.Length;i++)SelectValue(modChords[ViRuntime.ModCode(i)],ViRuntime.ModDefaults[i-1]);});
         body.Controls.Add(row,0,9);
-        body.Controls.Add(Caption("Next launch shortcuts toggle that mod for the next run. Menu shortcuts require the mod to be enabled."),0,10);
+        var installRow=ButtonRow();
+        AddAction(installRow,"Download / Offline Mods...",()=>{
+            try {
+                var manager=ViRuntime.OpenModManager();
+                if(manager!=null){
+                    manager.EnableRaisingEvents=true;
+                    manager.Exited+=(o,e)=>{try{BeginInvoke(new Action(()=>{RefreshTrainer();status.Text="Mod manager closed. Select only verified installed mods.";}));}catch(InvalidOperationException){}finally{manager.Dispose();}};
+                }
+            }catch(Exception e){ShowError(e);}
+        });
+        body.Controls.Add(installRow,0,10);
+        body.Controls.Add(Caption("Next launch shortcuts toggle that mod for the next run. Menu shortcuts require the mod to be enabled."),0,11);
         outer.Controls.Add(body,0,0);
         modChecks["04"].CheckedChanged+=(o,e)=>trainerEnabled.Checked=modChecks["04"].Checked;
         trainerEnabled.CheckedChanged+=(o,e)=>modChecks["04"].Checked=trainerEnabled.Checked;

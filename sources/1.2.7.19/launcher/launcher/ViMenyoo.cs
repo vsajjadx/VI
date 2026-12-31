@@ -14,7 +14,9 @@ using System.Windows.Forms;
 
 internal static partial class ViRuntime
 {
-    internal const string TrainerZip = "Menyoo-DX12-v4.1.0-Windows-x64.zip";
+    internal const string TrainerZip = "Menyoo-DX12-v4.3.2-Windows-x64.zip";
+    private const string LegacyTrainerZip = "Menyoo-DX12-v4.1.0-Windows-x64.zip";
+    private const string CurrentArchiveHash = "620E80F544AD0FCFAA282D35F8E83B953D7E61D698A405AD602A62ECBEBA3722";
     private const string ArchiveHash = "C9B9ACE451625317C0C6F562290246F4B72B9CB0573E951F7CEC2DA9895D0C1F";
     private const string TrainerHash = "FDE476720C90C421AC1342ECB3A1AB72DC751954452EBAD1DF3F71E6ED6E2086";
     internal static string TrainerBin { get { return Path.Combine(Root, "bin"); } }
@@ -39,7 +41,7 @@ internal static partial class ViRuntime
             var dll=LocalPath(TrainerPath(bin));
             if (MixedMods(mods)) return "Other plug-ins detected in bin\\mods. VI Trainer will stay off.";
             if (File.Exists(Path.Combine(data, "disabled.flag"))) return "VI Trainer is disabled by menyooStuff\\disabled.flag.";
-            if (!File.Exists(dll)) return "Import the official Menyoo DX12 4.1.0 ZIP to enable VI Trainer.";
+            if (!File.Exists(dll)) return "Import the official Menyoo DX12 4.3.2 ZIP to enable VI Trainer.";
             var mode=LocalPath(Path.Combine(data, "install_mode.txt"));
             if (!File.Exists(mode) || File.ReadAllText(mode).Trim() != "trainer")
                 return "This build requires the single-player Trainer edition.";
@@ -341,15 +343,19 @@ internal static partial class ViRuntime
         if (!CanInstallTrainer() || MixedMods(mods)) throw new IOException("The trainer folders are already in use.");
         string temp=Path.Combine(bin,"vi-trainer-"+Guid.NewGuid().ToString("N"));
         string sub=Path.Combine(temp,"menyooStuff");
-        string prefix=Path.GetFileNameWithoutExtension(TrainerZip)+"/";
-        string assets=prefix+"menyooStuff/";
+
         bool movedData=false, madeMods=false;
         Directory.CreateDirectory(sub);
         try {
             using (var f=File.OpenRead(LocalPath(archive))) {
-                using (var sha=SHA256.Create())
-                    if (f.Length!=86097257L || BitConverter.ToString(sha.ComputeHash(f)).Replace("-","")!=ArchiveHash)
-                        throw new IOException("Select the original "+TrainerZip+" release archive.");
+                string hash;
+                using (var sha=SHA256.Create()) hash=BitConverter.ToString(sha.ComputeHash(f)).Replace("-","");
+                string verifiedZip;
+                if(f.Length==92781884L && hash==CurrentArchiveHash)verifiedZip=TrainerZip;
+                else if(f.Length==86097257L && hash==ArchiveHash)verifiedZip=LegacyTrainerZip;
+                else throw new IOException("Select the original "+TrainerZip+" or "+LegacyTrainerZip+" release archive.");
+                string prefix=Path.GetFileNameWithoutExtension(verifiedZip)+"/";
+                string assets=prefix+"menyooStuff/";
                 f.Position=0;
                 using(var zip=new ZipArchive(f,ZipArchiveMode.Read)) {
                     Directory.CreateDirectory(Path.Combine(temp,"mods"));
@@ -366,6 +372,8 @@ internal static partial class ViRuntime
                     }
                 }
             }
+            string cfg=Path.Combine(sub,"menyooConfig.ini");
+            if(!File.Exists(cfg))File.Copy(Path.Combine(sub,"menyooConfig.example.ini"),cfg);
             File.WriteAllText(Path.Combine(sub,"install_mode.txt"),"trainer\r\n");
             string issue=TrainerProblem(temp);
             if (issue!=null) throw new IOException(issue);
@@ -471,7 +479,7 @@ internal sealed partial class ViLauncher
         trainerInstall=AddAction(tools,"Install from ZIP...",ImportTrainer);
         trainerInstall.Visible=false;
         trainerSource=AddAction(tools,"Official release",()=>{
-            try { Process.Start(new ProcessStartInfo("https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0"){UseShellExecute=true}); }
+            try { Process.Start(new ProcessStartInfo("https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.3.2"){UseShellExecute=true}); }
             catch (Exception e) { ShowError(e); }
         });
         trainerSource.Visible=false;

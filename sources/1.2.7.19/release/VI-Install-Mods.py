@@ -79,7 +79,9 @@ class RangeReader(io.RawIOBase):
             if spans and spans[-1][1]==f.header_offset:spans[-1]=(spans[-1][0],end)
             else:spans.append((f.header_offset,end))
         if set(f.filename for f in entries if f.filename in selected)!=selected:raise ValueError('Missing archive member')
-        for start,end in spans:self.get(start,end)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(lambda span:self.get(*span),spans))
 
 def transform(data, kind):
     if kind=='fish-keys':
@@ -101,71 +103,367 @@ def transform(data, kind):
         rows.append('}')
         return (s[:start]+'\n'.join(rows)+s[end:]).encode('utf8')
     raise ValueError(kind)
+# All third-party bytes remain in user-local storage. Only trusted, fixed hashes are accepted.
+import struct, sys, subprocess, threading, queue
+def parse_ids(s, recipe):
+    if s=='all':return set(recipe['supported'])|set(recipe['manual'])
+    if s=='manual':return set(recipe['manual'])
+    ids=set()
+    for word in s.split(','):
+        x=word.strip().split('-')
+        if len(x)==1:ids.add(f'{int(x[0]):02d}')
+        elif len(x)==2:ids.update(f'{i:02d}' for i in range(int(x[0]),int(x[1])+1))
+        else:raise ValueError(word)
+    invalid=ids-set(recipe['supported'])-set(recipe['manual'])
+    if invalid:raise ValueError('Unknown mod IDs: '+', '.join(sorted(invalid)))
+    return ids
+
+def library_paths(expected, ids):
+    return sorted(p for p in expected if p.split('/',1)[0] in ids)
+
+def require_hash(p, h):
+    if not p.is_file() or filehash(p)!=h:raise ValueError('Missing or modified file: '+str(p))
+
+def trainer_archive(recipe, cache, offline, given=None):
+    t=recipe['trainer']
+    if given:
+        p=given.resolve();require_hash(p,t['archive_sha256'])
+        if p.stat().st_size!=t['size']:raise ValueError('Unexpected trainer ZIP size')
+        return p
+    return fetch(t['url'],cache/'trainer'/t['filename'],t['archive_sha256'],offline)
+
+def trainer_ready(target, recipe):
+    dll=target/'bin/mods/MenyooDX12.dll';data=target/'bin/menyooStuff'
+    if not data.exists() and not dll.exists():return False
+    if not dll.is_file() or not data.is_dir():raise ValueError('Partial existing trainer. Back it up and reinstall manually.')
+    if filehash(dll) not in {recipe['trainer']['dll_sha256'],'fde476720c90c421ac1342ecb3a1ab72dc751954452ebad1df3f71e6ed6e2086'}:raise ValueError('Unverified existing trainer; will not overwrite.')
+    if not (data/'menyooConfig.ini').is_file() or not (data/'languages/en-US.json').is_file() or not (data/'install_mode.txt').is_file() or (data/'install_mode.txt').read_text().strip()!='trainer':
+        raise ValueError('Existing trainer is incomplete or not the single-player edition.')
+    if any(p.suffix.lower() in ('.dll','.asi') and p.name.lower()!='menyoodx12.dll' for p in (target/'bin/mods').iterdir()):raise ValueError('Other plugins use bin/mods; trainer will not be installed or enabled.')
+    return True
+
+def check_base(game, spec):
+    for name,v in spec['bases'].items():
+        p=safe(game,name)
+        if not p.is_file() or p.stat().st_size!=v['size']:raise ValueError('Incompatible local game archive: '+name)
+        h=hashlib.sha256()
+        with p.open('rb') as f:
+            for off in (0,p.stat().st_size//2,p.stat().st_size-1048576):
+                f.seek(off);h.update(f.read(1048576))
+        if h.hexdigest()!=v['sample_sha256']:raise ValueError('Local game archive sample mismatch: '+name)
+
+def vehicle_hash(p, name):
+    if name.endswith('.o6meta'):
+        b=bytearray(p.read_bytes())
+        if len(b)!=168:raise ValueError('Unexpected vehicle metadata length')
+        b[16:24]=bytes(8)
+        return sha(b)
+    return filehash(p)
+
+def verify_vehicle(folder, spec):
+    if not folder.is_dir():raise ValueError('Missing Real Vehicles overlay folder: '+str(folder))
+    for name,h in spec['files'].items():
+        p=safe(folder,name)
+        if not p.is_file() or p.stat().st_size!=spec['sizes'][name] or vehicle_hash(p,name)!=h:
+            raise ValueError('Missing or different Real Vehicles overlay: '+name)
+    return True
+
+def copy_member(z,name,dest,expected=None,limit=None):
+    info=z.getinfo(name)
+    if info.is_dir() or Path(name).suffix.lower() in AUDIO:raise ValueError('Invalid or excluded member: '+name)
+    if limit is not None and info.file_size>limit:raise ValueError('Member too large: '+name)
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    h=hashlib.sha256()
+    with z.open(info) as src,dest.open('xb') as out:
+        n=0
+        for b in iter(lambda:src.read(1024*1024),b''):
+            n+=len(b)
+            if limit is not None and n>limit:raise ValueError('Member too large: '+name)
+            h.update(b);out.write(b)
+    if n!=info.file_size or expected and h.hexdigest()!=expected:raise ValueError('Offline member hash mismatch: '+name)
+
+def load_pack(z, recipe, expected):
+    names=z.namelist()
+    if len(names)!=len(set(names)) or len(names)>len(expected)+10:raise ValueError('Duplicate or excess offline members')
+    info=z.getinfo('VI-OFFLINE.json')
+    if info.file_size>65536:raise ValueError('Offline manifest too large')
+    manifest=json.loads(z.read(info))
+    if manifest.get('schema')!=1 or manifest.get('catalog_sha256')!=recipe['catalog_sha256']:raise ValueError('Offline pack is not for this exact catalog')
+    ids=set(manifest.get('ids',[]))
+    if not ids or not ids<=(set(recipe['supported'])|set(recipe['manual'])|{'core','core2'}):raise ValueError('Unknown offline pack IDs')
+    expected_names={'VI-OFFLINE.json'}|{'library/'+p for p in library_paths(expected,ids)}
+    if '04' in ids:expected_names.add('trainer/'+recipe['trainer']['filename'])
+    if '13' in ids:expected_names|={'vehicles/'+p for p in recipe['vehicles']['files']}
+    if names and set(names)!=expected_names:raise ValueError('Missing or unexpected offline pack members')
+    if sum(x.file_size for x in z.infolist())>16*1024**3:raise ValueError('Offline pack too large')
+    if any(x.file_size>2*1024**3 for x in z.infolist() if x.filename.startswith('library/')):raise ValueError('Unexpected oversized library member')
+    return ids
+
+def export_pack(args, recipe, expected, ids):
+    target=args.target.resolve();lib=target/'bin/VI-Mods/library';out=args.export_pack.resolve()
+    if not (target/'VI-Settings.exe').is_file() or not lib.is_dir():raise ValueError('Choose the existing verified VI installation')
+    if out.exists():raise ValueError('Offline pack already exists: '+str(out))
+    ids=set(ids)|{'core'}
+    if any(i.isdigit() and int(i)>=49 for i in ids):ids.add('core2')
+    paths=library_paths(expected,ids)
+    for p in paths:require_hash(safe(lib,p),expected[p])
+    t=None
+    if '04' in ids:t=trainer_archive(recipe,args.cache.resolve(),args.offline,args.trainer_archive)
+    game=None
+    if '13' in ids:
+        if args.game_dir is None:raise ValueError('ID 13 requires --game-dir pointing to the local game with its verified Real Vehicles overlay')
+        game=args.game_dir.resolve();check_base(game,recipe['vehicles']);verify_vehicle(game/'mods',recipe['vehicles'])
+    out.parent.mkdir(parents=True,exist_ok=True)
+    temp=out.with_name(out.name+'.partial')
+    if temp.exists():raise ValueError('Partial offline pack already exists: '+str(temp))
+    try:
+        with zipfile.ZipFile(temp,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=3,allowZip64=True) as z:
+            z.writestr('VI-OFFLINE.json',json.dumps({'schema':1,'catalog_sha256':recipe['catalog_sha256'],'ids':sorted(ids),'private_local_backup':True},indent=2))
+            for p in paths:z.write(safe(lib,p),'library/'+p)
+            if t:z.write(t,'trainer/'+recipe['trainer']['filename'],compress_type=zipfile.ZIP_STORED)
+            if game:
+                for name in recipe['vehicles']['files']:z.write(safe(game/'mods',name),'vehicles/'+name,compress_type=zipfile.ZIP_STORED)
+        with zipfile.ZipFile(temp) as z:
+            assert load_pack(z,recipe,expected)==ids
+            for info in z.infolist():
+                name=info.filename
+                if name.startswith('library/'):
+                    with z.open(info) as f:h=hashlib.file_digest(f,'sha256').hexdigest()
+                    if h!=expected[name.removeprefix('library/')]:raise ValueError('Export hash mismatch: '+name)
+                elif name.startswith('trainer/'):
+                    with z.open(info) as f:h=hashlib.file_digest(f,'sha256').hexdigest()
+                    if h!=recipe['trainer']['archive_sha256']:raise ValueError('Trainer export hash mismatch')
+                elif name.startswith('vehicles/'):
+                    rel=name.removeprefix('vehicles/')
+                    with z.open(info) as f:
+                        if rel.endswith('.o6meta'):
+                            b=bytearray(f.read());b[16:24]=bytes(8);h=sha(b)
+                        else:h=hashlib.file_digest(f,'sha256').hexdigest()
+                    if h!=recipe['vehicles']['files'][rel]:raise ValueError('Vehicle export hash mismatch: '+rel)
+        temp.replace(out)
+        print('Private offline pack ready:',out,'IDs:',len([i for i in ids if i.isdigit()]),'bytes:',out.stat().st_size,flush=True)
+    finally:
+        if temp.exists():temp.unlink()
+
+def stage_trainer(target, recipe, archive, staged):
+    if trainer_ready(target,recipe):return None
+    require_hash(archive,recipe['trainer']['archive_sha256'])
+    bin=target/'bin';mods=bin/'mods';data=bin/'menyooStuff'
+    if mods.exists() and any(p.suffix.lower() in ('.dll','.asi') for p in mods.iterdir()):raise ValueError('Existing plugin files use bin/mods; not overwriting.')
+    root=staged/'__trainer';assets=root/'menyooStuff';assets.mkdir(parents=True)
+    prefix=recipe['trainer']['filename'].removesuffix('.zip')+'/'
+    with zipfile.ZipFile(archive) as z:
+        copy_member(z,prefix+'bins/trainer/dxgi.dll',root/'MenyooDX12.dll',recipe['trainer']['dll_sha256'],128*1024**2)
+        copy_member(z,prefix+'LICENSE',assets/'LICENSE-Menyoo.txt',limit=1024*1024)
+        for e in z.infolist():
+            if e.is_dir() or not e.filename.startswith(prefix+'menyooStuff/'):continue
+            rel=e.filename.removeprefix(prefix+'menyooStuff/')
+            if Path(rel).suffix.lower() in AUDIO or Path(rel).suffix.lower() in ('.dll','.asi','.exe','.cmd','.bat','.ps1'):continue
+            copy_member(z,e.filename,safe(assets,rel),limit=128*1024**2)
+    config=assets/'menyooConfig.ini'
+    if not config.exists():shutil.copy2(assets/'menyooConfig.example.ini',config)
+    (assets/'install_mode.txt').write_bytes(b'trainer\r\n')
+    if not (assets/'languages/en-US.json').is_file():raise ValueError('Trainer language assets missing')
+    return root
+
+def publish_trainer(target, recipe, staged):
+    if staged is None:return
+    bin=target/'bin';mods=bin/'mods';data=bin/'menyooStuff';dll=mods/'MenyooDX12.dll'
+    if data.exists() or dll.exists() or mods.exists() and any(p.suffix.lower() in ('.dll','.asi') for p in mods.iterdir()):raise ValueError('Trainer files changed while preparing.')
+    mods.mkdir(parents=True,exist_ok=True)
+    (staged/'menyooStuff').rename(data)
+    try:
+        (staged/'MenyooDX12.dll').rename(dll)
+        assert trainer_ready(target,recipe)
+    except BaseException:
+        if dll.exists():dll.rename(staged/'MenyooDX12.dll')
+        data.rename(staged/'menyooStuff');raise
+
+def stage_vehicles(game, spec, z):
+    check_base(game,spec);dest=game/'mods'
+    if dest.exists():
+        verify_vehicle(dest,spec);print('13: existing separate vehicle overlay verified');return None
+    size=sum(spec['sizes'].values())
+    if shutil.disk_usage(game).free<size+64*1024**2:raise OSError('Not enough free space for Real Vehicles overlay.')
+    root=Path(tempfile.mkdtemp(prefix='vi-vehicle-stage-',dir=game))
+    try:
+        for name,h in spec['files'].items():
+            p=safe(root,name);copy_member(z,'vehicles/'+name,p,None if name.endswith('.o6meta') else h,spec['sizes'][name])
+            if p.stat().st_size!=spec['sizes'][name] or vehicle_hash(p,name)!=h:raise ValueError('Vehicle overlay hash mismatch: '+name)
+            if name.endswith('.o6meta'):
+                b=bytearray(p.read_bytes());base=game/(name.removesuffix('.o6meta')+'.rpf')
+                struct.pack_into('<Q',b,16,base.stat().st_mtime_ns//100+116444736000000000);p.write_bytes(b)
+        verify_vehicle(root,spec)
+        return root
+    except BaseException:
+        shutil.rmtree(root);raise
+
+def gui(args,recipe):
+    import tkinter as tk
+    from tkinter import ttk,filedialog,messagebox,scrolledtext
+    win=tk.Tk();win.title('VI Mod Downloads & Offline Packs');win.geometry('860x650');win.minsize(730,500)
+    ids=tk.StringVar(value='all');target=tk.StringVar(value=str(args.target.resolve()));pack=tk.StringVar();game=tk.StringVar()
+    ttk.Label(win,text='VI Mod Downloads & Offline Packs',font=('Segoe UI',19,'bold')).pack(anchor='w',padx=14,pady=(14,4))
+    auto=len([k for k in recipe['supported'] if k.isdigit()])
+    ttk.Label(win,text=f'{auto} author-source downloads | {len(recipe["manual"])} local/offline routes. Select IDs or enter all/manual.').pack(anchor='w',padx=14)
+    form=ttk.Frame(win);form.pack(fill='x',padx=14,pady=8);form.columnconfigure(1,weight=1)
+    def row(n,label,var,pick=None):
+        ttk.Label(form,text=label).grid(row=n,column=0,sticky='w',padx=4,pady=4)
+        ttk.Entry(form,textvariable=var).grid(row=n,column=1,sticky='ew',padx=4)
+        if pick:ttk.Button(form,text='Browse...',command=lambda:var.set(pick() or var.get())).grid(row=n,column=2,padx=4)
+    row(0,'Mod IDs',ids);row(1,'VI installation',target,lambda:filedialog.askdirectory());row(2,'Offline pack (optional)',pack,lambda:filedialog.askopenfilename(filetypes=[('Offline ZIP','*.zip')]))
+    row(3,'Game folder (ID 13)',game,lambda:filedialog.askdirectory())
+    ttk.Label(win,text='Offline routes: '+', '.join(sorted(recipe['manual']))+' | ID 13 uses a separate local game overlay. No automatic enabling.').pack(anchor='w',padx=14)
+    controls=ttk.Frame(win);controls.pack(fill='x',padx=14,pady=6)
+    out=scrolledtext.ScrolledText(win,wrap='word',height=18);out.pack(fill='both',expand=True,padx=14,pady=(0,14))
+    events=queue.Queue();busy=[False]
+    def start(export=False,offline=False):
+        if busy[0]:return
+        try:parse_ids(ids.get(),recipe)
+        except Exception as e:messagebox.showerror('Invalid selection',str(e));return
+        cmd=[sys.executable,'-u',str(Path(__file__).resolve()),'--target',target.get(),'--ids',ids.get()]
+        if export:
+            dest=filedialog.asksaveasfilename(defaultextension='.zip',filetypes=[('Offline ZIP','*.zip')])
+            if not dest:return
+            cmd+=['--export-pack',dest]
+        elif pack.get():cmd+=['--from-pack',pack.get()]
+        if game.get():cmd+=['--game-dir',game.get()]
+        if offline:cmd+=['--offline']
+        busy[0]=True
+        for b in buttons:b.configure(state='disabled')
+        out.delete('1.0','end')
+        def run():
+            try:
+                p=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf8',errors='replace',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                for line in p.stdout:events.put(('line',line))
+                events.put(('done',p.wait()))
+            except Exception as e:events.put(('line',str(e)+'\n'));events.put(('done',1))
+        threading.Thread(target=run,daemon=True).start()
+    buttons=[ttk.Button(controls,text='Download / install',command=lambda:start()),ttk.Button(controls,text='Import offline only',command=lambda:start(offline=True)),ttk.Button(controls,text='Export private pack...',command=lambda:start(export=True))]
+    for b in buttons:b.pack(side='left',padx=(0,8))
+    def poll():
+        while True:
+            try:kind,v=events.get_nowait()
+            except queue.Empty:break
+            if kind=='line':out.insert('end',v);out.see('end')
+            else:
+                busy[0]=False
+                for b in buttons:b.configure(state='normal')
+                out.insert('end','\nExit code '+str(v)+'\n');out.see('end')
+        win.after(100,poll)
+    def close():
+        if busy[0]:messagebox.showinfo('Work running','Wait for the current operation to finish.');return
+        win.destroy()
+    win.protocol('WM_DELETE_WINDOW',close);poll();win.mainloop()
+
+def running_game():
+    if os.name!='nt':return False
+    import csv
+    p=subprocess.run(['tasklist','/FO','CSV','/NH'],capture_output=True,text=True,errors='replace',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    if p.returncode:raise OSError('Cannot check active game processes')
+    return any(x and x[0].lower() in ('gta-vi.exe','vi-runner.exe','vi-renderdx12.exe','game_scarlett_master.exe') for x in csv.reader(p.stdout.splitlines()))
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--ids',default='61-84',help='Comma-separated numbers/ranges, or all (verified automatic subset)')
+    ap.add_argument('--ids',default='61-84',help='Comma-separated numbers/ranges, all, or manual (offline routes)')
     ap.add_argument('--cache',type=Path,default=HERE/'VI-Mods-Downloads')
     ap.add_argument('--target',type=Path,default=HERE,help='Folder containing VI-Settings.exe')
-    ap.add_argument('--offline',action='store_true',help='Only use previously downloaded verified archives')
+    ap.add_argument('--offline',action='store_true',help='Never access the network; use the verified cache or offline pack')
+    ap.add_argument('--from-pack',type=Path,help='User-local ZIP made by --export-pack')
+    ap.add_argument('--export-pack',type=Path,help='Export selected verified mods to a private offline ZIP from an existing installation')
+    ap.add_argument('--trainer-archive',type=Path,help='Use the original verified Menyoo 4.3.2 ZIP already on disk')
+    ap.add_argument('--game-dir',type=Path,help='Local game folder (only needed for Real Vehicles #13 when not the VI target folder)')
+    ap.add_argument('--gui',action='store_true')
     args=ap.parse_args();target=args.target.resolve();cache=args.cache.resolve()
-    if not (target/'VI-Settings.exe').is_file():raise SystemExit('Choose the folder containing VI-Settings.exe.')
-    catalog=(HERE/'VI-Mods-Catalog.txt').read_bytes()
-    recipe=json.loads((HERE/'VI-Mods-Sources.json').read_bytes())
+    catalog=(HERE/'VI-Mods-Catalog.txt').read_bytes();recipe=json.loads((HERE/'VI-Mods-Sources.json').read_bytes())
     if sha(catalog)!=recipe['catalog_sha256']:raise ValueError('Catalog mismatch')
     expected={p:h for h,p in (line.split(' ',1) for line in catalog.decode().splitlines())}
-    if args.ids=='all':ids=set(recipe['supported'])|set(recipe['manual'])
-    else:
-        ids=set()
-        for word in args.ids.split(','):
-            pieces=word.strip().split('-')
-            if len(pieces)==1:ids.add(f'{int(pieces[0]):02d}')
-            elif len(pieces)==2:ids.update(f'{i:02d}' for i in range(int(pieces[0]),int(pieces[1])+1))
-            else:raise ValueError(word)
-    manual=ids-set(recipe['supported'])
-    for mod in sorted(manual):print(f'{mod}: manual only: {recipe["manual"].get(mod,"not supported")}')
-    ids &= set(recipe['supported']);ids.add('core')
-    if any(m.isdigit() and int(m)>=49 for m in ids):ids.add('core2')
-    mods=target/'bin/VI-Mods'; library=mods/'library'
-    old=mods/'catalog.txt'
+    if args.gui:return gui(args,recipe)
+    if not (target/'VI-Settings.exe').is_file():raise SystemExit('Choose the folder containing VI-Settings.exe.')
+    if running_game():raise SystemExit('Close all running VI games before preparing or installing mods.')
+    requested=parse_ids(args.ids,recipe)
+    if args.game_dir is None and (target/'levels.rpf').is_file() and (target/'packs.rpf').is_file():args.game_dir=target
+    if args.export_pack:
+        if args.from_pack:raise ValueError('Export and import are separate operations')
+        return export_pack(args,recipe,expected,requested)
+    mods=target/'bin/VI-Mods';library=mods/'library';old=mods/'catalog.txt'
     prior=old.read_bytes() if old.exists() else None
     if prior is not None and prior!=catalog:
         known={'cf3752bb1c5ae13407b42acad568a16fe5c97d5f44fce99350a3d46d3b5afb35','b75856ceaa88e0934e2df1a4cdf242fe327aecdbffe27353102612c30629108d','f2227ee66f252ad0f154dc0707cb8435f6c068eae824447e98235135fe86f2a9','a0899316fc7e2c9b7cfa8caba48e52b762fe2db18cfc40df548083fff73718d4'}
         if sha(prior) not in known or not catalog.startswith(prior):raise SystemExit('Existing library catalog differs. Back it up before installing this VI update.')
-    staged=Path(tempfile.mkdtemp(prefix='vi-mods-stage-',dir=target))
+    lock=target/'vi-mod-install.lock'
+    try:lock.mkdir()
+    except FileExistsError:raise RuntimeError('Another mod install is in progress. If VI crashed, remove only the empty lock folder before retrying.')
+    try:staged=Path(tempfile.mkdtemp(prefix='vi-mods-stage-',dir=target))
+    except BaseException:lock.rmdir();raise
+    vehstage=None;trainerstage=None
     try:
         with ExitStack() as stack:
-            zips={}; nested={}
-            selections={}
+            zpack=stack.enter_context(zipfile.ZipFile(args.from_pack.resolve())) if args.from_pack else None
+            packids=load_pack(zpack,recipe,expected) if zpack else set()
+            if zpack and args.offline and args.ids=='all':
+                # An offline pack may contain only missing routes. Import precisely its contents.
+                requested=packids
+            def already(mod):
+                paths=library_paths(expected,{mod})
+                return bool(paths) and all(safe(library,p).is_file() and filehash(safe(library,p))==expected[p] for p in paths)
+            ids=set()
+            for mod in sorted(requested):
+                if mod in recipe['supported'] or mod in packids or already(mod):
+                    if mod=='13':
+                        if args.game_dir is None:
+                            print('13: choose --game-dir for the separate Real Vehicles overlay; not prepared',flush=True);continue
+                        if not (args.game_dir.resolve()/'mods').exists() and mod not in packids:
+                            print('13: verified overlay required in offline ZIP; not prepared',flush=True);continue
+                    ids.add(mod)
+                else:print(f'{mod}: offline pack required: {recipe["manual"].get(mod,"not supported")}',flush=True)
+            if not ids:raise SystemExit('No selected routes can be installed without the missing offline pack.')
+            ids.add('core')
+            if any(m.isdigit() and int(m)>=49 for m in ids):ids.add('core2')
+            if '04' in ids:
+                if trainer_ready(target,recipe):print('04: existing verified single-player trainer retained',flush=True)
+                else:
+                    given=args.trainer_archive
+                    if '04' in packids:
+                        given=staged/recipe['trainer']['filename'];copy_member(zpack,'trainer/'+recipe['trainer']['filename'],given,recipe['trainer']['archive_sha256'],recipe['trainer']['size'])
+                    arc=trainer_archive(recipe,cache,args.offline,given)
+                    trainerstage=stage_trainer(target,recipe,arc,staged)
+                    print('04: official Trainer 4.3.2 verified and prepared',flush=True)
+            # For existing overlay validate without writing; for a new one, stage separately on its own volume.
+            if '13' in ids:vehstage=stage_vehicles(args.game_dir.resolve(),recipe['vehicles'],zpack)
+            zips={};nested={};selections={}
             for mod in ids:
+                if mod in packids or mod not in recipe['supported']:continue
                 for rel in recipe['supported'][mod]:
                     item=recipe['files'][rel]
                     if 'archive' in item and recipe['assets'][item['archive']].get('range'):
                         if item['nested']:raise ValueError('Nested selective archive unsupported')
                         selections.setdefault(item['archive'],set()).add(item['member'])
             for mod in sorted(ids):
-                paths=recipe['supported'][mod]
+                paths=library_paths(expected,{mod})
                 for rel in paths:
                     if Path(rel).suffix.lower() in AUDIO:raise ValueError('Audio excluded: '+rel)
                     dest=safe(library,rel)
                     if dest.is_file() and filehash(dest)==expected[rel]:continue
                     if dest.exists():raise ValueError('Existing custom file: '+str(dest))
-                    item=recipe['files'][rel]
+                    output=safe(staged,rel)
+                    if mod in packids:
+                        copy_member(zpack,'library/'+rel,output,expected[rel],2*1024**3)
+                        continue
+                    item=recipe['files'].get(rel)
+                    if item is None:raise ValueError('Missing verified offline library file: '+rel)
                     if 'text' in item:data=item['text'].encode('utf8')
                     elif 'raw' in item:
-                        cached=fetch(item['raw'],cache/'raw'/item['sha256'],item['sha256'],args.offline)
-                        data=cached.read_bytes()
+                        cached=fetch(item['raw'],cache/'raw'/item['sha256'],item['sha256'],args.offline);data=cached.read_bytes()
                     else:
                         key=item['archive'];asset=recipe['assets'][key]
                         if key not in zips:
                             if asset.get('range'):
-                                reader=stack.enter_context(RangeReader(asset,cache/key,args.offline))
-                                zips[key]=stack.enter_context(zipfile.ZipFile(reader))
-                                reader.prefetch(zips[key],selections[key])
+                                reader=stack.enter_context(RangeReader(asset,cache/key,args.offline));zips[key]=stack.enter_context(zipfile.ZipFile(reader));reader.prefetch(zips[key],selections[key])
                             else:
                                 local=cache/key
                                 if not local.is_file():local=cache/(asset['sha256'][:12]+'-'+asset['filename'])
-                                path=fetch(asset['url'],local,asset['sha256'],args.offline)
-                                zips[key]=stack.enter_context(zipfile.ZipFile(path))
+                                local=fetch(asset['url'],local,asset['sha256'],args.offline);zips[key]=stack.enter_context(zipfile.ZipFile(local))
                         z=zips[key]
                         if item['nested']:
                             pair=(key,item['nested'])
@@ -175,27 +473,50 @@ def main():
                         data=z.read(item['member'])
                     if item.get('transform'):data=transform(data,item['transform'])
                     if sha(data)!=expected[rel]:raise ValueError('Prepared file hash mismatch: '+rel)
-                    output=safe(staged,rel);output.parent.mkdir(parents=True,exist_ok=True);output.write_bytes(data)
-                print(f'{mod}: verified {len(paths)} files',flush=True)
-        # Publish only fully verified files. Never overwrite custom existing files.
-        for mod in sorted(ids):
-            for rel in recipe['supported'][mod]:
+                    output.parent.mkdir(parents=True,exist_ok=True);output.write_bytes(data)
+                print(f'{mod}: verified {len(paths)} catalog files',flush=True)
+        if running_game():raise RuntimeError('Game started during preparation; close it and retry.')
+        # preflight all destinations again before publishing, never overwrite user files.
+        for rel in library_paths(expected,ids):
+            dest=safe(library,rel);src=safe(staged,rel)
+            if dest.exists():
+                require_hash(dest,expected[rel])
+                if src.exists():raise ValueError('File changed while preparing: '+rel)
+            else:require_hash(src,expected[rel])
+        if old.exists() and old.read_bytes()!=prior:raise ValueError('Catalog changed while staging')
+        if vehstage is not None and (args.game_dir.resolve()/'mods').exists():raise ValueError('Vehicle overlay changed while preparing')
+        made=[]
+        try:
+            for rel in library_paths(expected,ids):
                 src=safe(staged,rel);dest=safe(library,rel)
                 if src.exists():
                     if dest.exists():raise ValueError('File changed while preparing: '+rel)
-                    dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(src,dest)
-                if not dest.is_file() or filehash(dest)!=expected[rel]:raise ValueError(rel)
-        mods.mkdir(parents=True,exist_ok=True)
-        if prior!=catalog:
-            if old.exists() and old.read_bytes()!=prior:raise ValueError('Catalog changed while staging')
-            if prior is not None:
-                backup=mods/('catalog-'+sha(prior)[:12]+'.txt')
-                if not backup.exists():backup.write_bytes(prior)
-            with tempfile.NamedTemporaryFile(dir=mods,delete=False) as f:
-                f.write(catalog);tmp=Path(f.name)
-            tmp.replace(old)
-        print('Ready. Select the installed optional mods in VI Settings. Manual-only mods need the author/local instructions.')
+                    dest.parent.mkdir(parents=True,exist_ok=True)
+                    with src.open('rb') as f,dest.open('xb') as out:
+                        made.append(dest)
+                        shutil.copyfileobj(f,out)
+                require_hash(dest,expected[rel])
+            publish_trainer(target,recipe,trainerstage)
+            if vehstage is not None:
+                dest=args.game_dir.resolve()/'mods';vehstage.rename(dest);vehstage=None
+                print('13: private Real Vehicles overlay installed; base archives unchanged',flush=True)
+            mods.mkdir(parents=True,exist_ok=True)
+            if prior!=catalog:
+                if prior is not None:
+                    backup=mods/('catalog-'+sha(prior)[:12]+'.txt')
+                    if not backup.exists():backup.write_bytes(prior)
+                with tempfile.NamedTemporaryFile(dir=mods,delete=False) as f:f.write(catalog);tmp=Path(f.name)
+                tmp.replace(old)
+        except BaseException:
+            # Only reverse files created by this operation, never pre-existing files or settings.
+            for p in reversed(made):
+                if p.is_file():p.unlink()
+            raise
+        unresolved=sorted(requested-ids)
+        print('Ready:',len([i for i in ids if i.isdigit()]),'verified routes. Select them in VI Settings; no mods were enabled automatically.',flush=True)
+        if unresolved:print('Not prepared:',', '.join(unresolved),'- import a private verified offline pack for those IDs.',flush=True)
     finally:
-        # Removed only the newly created staging directory, never the installed game or user data.
+        if vehstage is not None and vehstage.exists():shutil.rmtree(vehstage)
         shutil.rmtree(staged)
-if __name__=='__main__': main()
+        lock.rmdir()
+if __name__=='__main__':main()

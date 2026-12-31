@@ -4,16 +4,16 @@ VI Trainer
 
 On first setup, VI saves a backup of the trainer configuration, applies the launcher colors and disables the startup notification. The English menu uses the VI Trainer title. Other selected languages and custom bindings are preserved.
 
-Open VI-Settings.exe → VI Trainer in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.1.0](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.1.0) from its author. Choose Install from ZIP and select the original Menyoo-DX12-v4.1.0-Windows-x64.zip without extracting it. VI verifies the ZIP and the trainer before use. Select Trainer ON or Trainer OFF and choose Save or Play. Both launcher shortcuts use this preference.
+Open VI-Settings.exe → VI Trainer in Current VI. To use the optional single-player trainer, download [Menyoo DX12 v4.3.2](https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.3.2) from its author. Choose Install from ZIP and select the original Menyoo-DX12-v4.3.2-Windows-x64.zip without extracting it. VI verifies the ZIP and the trainer before use. Select Trainer ON or Trainer OFF and choose Save or Play. Both launcher shortcuts use this preference.
 
 - Open or close the menu with F3 or use Share + Circle (View + B).
 - Navigate with the D-pad or arrow keys. Select with Cross / A / Enter. Go back with Circle / B / Backspace. Mouse support follows Menyoo settings.
 - The optional trainer uses the Current VI engine. GTX compatibility mode and pipeline preparation do not load it. If the trainer check fails or other DLL or ASI plug-ins share the mods folder, VI leaves it off.
-- The trainer is distributed separately by [joeplenty](https://github.com/joeplenty/menyoo-dx12/blob/v4.1.0/LICENSE). VI and the local ZIP import work offline. No online co-op module is installed.
+- The trainer is distributed separately by [joeplenty](https://github.com/joeplenty/menyoo-dx12/blob/v4.3.2/LICENSE). VI and the local ZIP import work offline. No online co-op module is installed.
 
 Official archive SHA-256
-c9b9ace451625317c0c6f562290246f4b72b9cb0573e951f7cec2da9895d0c1f
+620e80f544ad0fcfaa282d35f8e83b953d7e61d698a405ad602a62ecbeba3722
 
 
 VI 84 optional mod routes
-No third-party mods are packaged. Python 3.11+: run py -3 VI-Install-Mods.py --ids 61-84 for supported newest options, or --ids all for 71 automatic options. Manual/local-preparation only: 04, 12, 13, 20, 21, 22, 55, 58, 65, 73, 74, 78, 81. Use MODS.md for sources and compatibility notes. Do not enable unprepared options.
+Open Mods > Download / Offline Mods... (Python 3.11+ with Tkinter). Automatic download supports 74 routes including Trainer 4.3.2. The remaining 10 (13, 21, 22, 55, 58, 65, 73, 74, 78, 81) can be exported or imported as verified user-local offline packs. See MODS.md. Do not enable unprepared options. No third-party binaries or game-derived assets are publicly packaged.
