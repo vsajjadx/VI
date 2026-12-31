@@ -1055,7 +1055,18 @@ fn vi_shortcuts(keys: &mut Vec<KeyState>) {
 
 fn first_person_held(keys: &[KeyState]) -> bool {
     const F7: u8 = 0x76;
-    keys.iter().any(|k| k.virtual_key == F7)
+    // Ctrl+F7 belongs to KeepMyHUD. Do not consume a modified camera key.
+    let modified = keys.iter().any(|k| matches!(k.virtual_key, 0x10..=0x12 | 0xA0..=0xA5));
+    !modified && keys.iter().any(|k| k.virtual_key == F7)
+}
+
+#[test]
+fn vi_first_person_does_not_claim_modified_mod_keys() {
+    let pressed = |keys: &[u8]| first_person_held(&keys.iter().map(|&virtual_key| KeyState { virtual_key, ..Default::default() }).collect::<Vec<_>>());
+    assert!(pressed(&[0x76]));
+    for v in [0x10,0x11,0x12,0xA0,0xA1,0xA2,0xA3,0xA4,0xA5] {
+        assert!(!pressed(&[v,0x76]), "modifier {v:x}");
+    }
 }
 
 #[repr(C)]

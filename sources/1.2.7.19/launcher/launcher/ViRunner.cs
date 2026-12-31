@@ -128,7 +128,7 @@ internal sealed class ModPad {
     private readonly Process game;
     private readonly string active=Environment.GetEnvironmentVariable("VI_MOD_ACTIVE")??"";
     private static readonly byte[] key={0,0,0x13,0x7a,0,0,0x22,0x4e,0,0,0x76,0x7a,0x7b,0,0,0x24,0,0x4d,0,0x71,0x42,0x74,0x23,0,0,0,0,0x7a,0,0x2d,0x73,0,0x77,0,0,0,0x4d,0x78,0,0,0x4d,0,0,0,0x55,0,0,0x7b,0,0,0,0,0,0x76,0,0,0x21,0,0,0,0x4c};
-    private bool rewind,wheel;
+    private bool rewind,wheel,hudChord;
     internal ModPad(Process p){game=p;}
     private bool Focused(){
         uint pid;
@@ -147,8 +147,18 @@ internal sealed class ModPad {
             string[] parts=message.Split(' ');
             int id;
             if(parts.Length!=3 || !Int32.TryParse(parts[1],out id) || id<1 || id>60 || id==4 || active.Length!=60)return;
-            if(parts[2]=="0"){if(id==6||id==20)Release();return;}
-            if(parts[2]!="1"||!Focused())return;
+            if(id==53){
+                if(parts[2]=="1"){hudChord=Focused() && active[id-1]=='1';return;}
+                if(parts[2]!="0" || !hudChord)return;
+                hudChord=false;
+                if(!Focused())return;
+                // KeepMyHUD reads host pad input directly. Wait for the chord to be released.
+                System.Threading.Thread.Sleep(70);
+                if(!Focused())return;
+            }else{
+                if(parts[2]=="0"){if(id==6||id==20)Release();return;}
+                if(parts[2]!="1"||!Focused())return;
+            }
             byte vk=key[id];
             if(vk==0){
                 string dir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"VI-Mods","pending");
