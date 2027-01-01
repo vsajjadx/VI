@@ -198,7 +198,7 @@ internal sealed partial class ViLauncher : Form
         try {
 #if DIRECT_PLAY
             ViRestart.WaitForPreviousRunner(AppDomain.CurrentDomain.BaseDirectory);
-            Application.Run(new ViLauncher(true));
+            Application.Run(new ViQuickPlay());
 #else
             Application.Run(new ViLauncher());
 #endif
@@ -327,6 +327,10 @@ internal sealed partial class ViLauncher : Form
         openedSettings=ViRuntime.CopySettings(ReadSettings());
         if (settings.RevalidateGameDirectory) CheckStartupStatus(settings);
         if(ViRuntime.ProfileRecoveryNotice!=null){status.Text=ViRuntime.ProfileRecoveryNotice;help.SetToolTip(status,ViRuntime.ProfileRecoveryNotice);}
+        if(!directPlay){
+            engineWarmTimer.Tick+=(o,e)=>WarmNextEngineArea();
+            Shown+=(o,e)=>engineWarmTimer.Start();
+        }
         if (directPlay) {
             // use the same initialized controls, saved settings and worker as the play button.
             // only startup status is visible; no settings window or second executable is needed.
@@ -394,10 +398,20 @@ internal sealed partial class ViLauncher : Form
         while(grid.RowStyles.Count<=row)grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         grid.Controls.Add(title,0,row);grid.Controls.Add(box,1,row);
         listRows[box]=new ChoiceRow{Grid=grid,Row=row,Title=title};
-        help.SetToolTip(box,description);
-        help.SetToolTip(title,label+"\n"+description);
+        AttachLazyTip(box,description);
+        AttachLazyTip(title,label+"\n"+description);
         box.Enter+=(o,e)=>{title.BackColor=Selection;title.ForeColor=AccentInk;};
         box.Leave+=(o,e)=>{title.BackColor=Color.Transparent;title.ForeColor=Foreground;};
+    }
+    private void AttachLazyTip(Control control,string description){
+        if(String.IsNullOrEmpty(description))return;
+        control.AccessibleDescription=description;
+        control.MouseHover+=(o,e)=>{
+            if(control.IsDisposed||!control.Visible)return;
+            if(help.GetToolTip(control)!=description)help.SetToolTip(control,description);
+            help.Show(description,control,Math.Min(12,control.Width),control.Height+3,5000);
+        };
+        control.MouseLeave+=(o,e)=>help.Hide(control);
     }
     private bool ListExtra(TableLayoutPanel grid,int row,string key){
         if(ViRuntime.RetiredOption(key))return false;
@@ -546,7 +560,7 @@ internal sealed partial class ViLauncher : Form
     private static Button MenuTab(string title){return new SlantedTab{Text=title,AccessibleName=title,AccessibleRole=AccessibleRole.PageTab,UseMnemonic=false,AutoSize=true,MinimumSize=new Size(76,31),Padding=new Padding(9,0,9,0),Margin=new Padding(0,0,5,3),FlatStyle=FlatStyle.Flat,Font=new Font("Bahnschrift SemiBold Condensed",12),ForeColor=Foreground};}
     private static void SelectTab(Button tab, bool active)
     {
-        var t=tab as SlantedTab;if(t!=null){t.Selected=active;t.Invalidate();}
+        var t=tab as SlantedTab;if(t!=null){if(t.Selected!=active){t.Selected=active;t.Invalidate();}}
         else{tab.BackColor=active?Selection:Field;tab.ForeColor=active?AccentInk:Foreground;}
     }
 
@@ -1410,9 +1424,16 @@ internal sealed partial class ViLauncher : Form
         optionAreas["Shortcuts"]=PageList(shortcutsPage);
         AddGroup(pad,0,"Controller","VI_PROMPTS","VI_DS_TRIGGERS","VI_DS_TRIGGER_STRENGTH","VI_DS_LIGHTBAR",
             "VI_DS_HAPTICS","VI_HAPTICS_GAIN_DB","VI_DS_TOUCHPAD");
-        BuildNativeBindingsPage();
+        nativeBindingsPage.VisibleChanged+=(o,e)=>{if(nativeBindingsPage.Visible)EnsureNativeBindingsPage();};
         mousePage.Controls.Add(top);
         select(SelectedOption("VI_CONTROL_LAYOUT")=="native"?4:0);
+    }
+    private bool nativeBindingsPageBuilt;
+    private void EnsureNativeBindingsPage(){
+        if(nativeBindingsPageBuilt)return;
+        nativeBindingsPageBuilt=true;
+        nativeBindingsPage.SuspendLayout();
+        try{BuildNativeBindingsPage();}finally{nativeBindingsPage.ResumeLayout(true);}
     }
     private void BuildNativeBindingsPage(){
         var outer=PageList(nativeBindingsPage);
@@ -1450,7 +1471,7 @@ internal sealed partial class ViLauncher : Form
             foreach(var row in group){
                 var label=new Label{Text=row.Label,AutoEllipsis=true,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Foreground,Margin=new Padding(0,0,8,0)};
                 var bind=ActionButton(NativeBindingLabel(row));bind.Dock=DockStyle.Fill;bind.AccessibleName=row.Label;nativeBindingButtons[row.Key]=bind;
-                help.SetToolTip(bind,row.Help);
+                bind.MouseEnter+=(o,e)=>{if(help.GetToolTip(bind)!=row.Help)help.SetToolTip(bind,row.Help);};
                 bind.Click+=(o,e)=>{
                     int key=ReadBinding(this,row.Label);
                     if(key==0)return;
@@ -1629,9 +1650,51 @@ internal sealed partial class ViLauncher : Form
         const string engine="vi";
         var schema=ViRuntime.LoadEngineSettingsSchema(engine);
         engineOptionSchemas[engine]=schema;
-        engineOptionDrafts[engine]=ViRuntime.EngineSettingsFor(settings,engine);
+        LoadEngineOptionDrafts(settings);
+        // Attach reset handlers before any lazy controls are built, so a
+        // base option or preset change always clears the linked override.
+        foreach(var option in schema.settings.Where(VisibleEngineOption)){
+            var main=MainEditor(option.key) as ComboBox;
+            if(main==null)continue;
+            string key=option.key;
+            main.SelectionChangeCommitted+=(o,e)=>ResetEngineOverride(key);
+            if(ViQuality.Rows.Any(q=>q.Key==main.Name))
+                quality.SelectionChangeCommitted+=(o,e)=>{if(Value(quality)!="custom")ResetEngineOverride(key);};
+        }
+        if(ViRuntime.NativeV2)AddGroup(audio,0,"DualSense speaker","VI_DS_SPEAKER","VI_DS_SPEAKER_GAIN_DB","VI_DS_SPEAKER_RADIO");
         foreach(var area in schema.settings.Where(VisibleEngineOption).GroupBy(OptionArea)){
-            var outer=optionAreas[area.Key];
+            string name=area.Key;
+            var outer=optionAreas[name];
+            outer.VisibleChanged+=(o,e)=>{if(outer.Visible)EnsureEngineArea(name);};
+        }
+    }
+    private readonly HashSet<string> builtEngineAreas=new HashSet<string>(StringComparer.Ordinal);
+    private readonly System.Windows.Forms.Timer engineWarmTimer=new System.Windows.Forms.Timer{Interval=120};
+    private void WarmNextEngineArea(){
+        if(busy||IsDisposed||Disposing||!engineOptionSchemas.ContainsKey("vi"))return;
+        var known=engineOptionSchemas["vi"].settings.Where(VisibleEngineOption).Select(OptionArea).Distinct().ToArray();
+        // First-visible tabs get priority; never prewarm a native key map
+        // or force long hidden-page construction before the first paint.
+        var order=new[]{"Display","Upscaling","Gameplay","Monitoring","Audio","Controller","Frame generation","Performance","Mouse & keyboard","Shortcuts"};
+        var next=order.Concat(known).FirstOrDefault(x=>known.Contains(x)&&!builtEngineAreas.Contains(x));
+        if(next==null){engineWarmTimer.Stop();return;}
+        EnsureEngineArea(next);
+    }
+    private void ResetEngineOverride(string key){
+        engineOptionDrafts["vi"][key]="default";
+        Control editor;if(engineOptionControls.TryGetValue("vi:"+key,out editor))SelectValue((ComboBox)editor,"default");
+    }
+    private void EnsureAllEngineAreas(){
+        foreach(string name in engineOptionSchemas["vi"].settings.Where(VisibleEngineOption).Select(OptionArea).Distinct())EnsureEngineArea(name);
+    }
+    private void EnsureEngineArea(string name){
+        if(builtEngineAreas.Contains(name)||!engineOptionSchemas.ContainsKey("vi"))return;
+        var area=engineOptionSchemas["vi"].settings.Where(VisibleEngineOption).GroupBy(OptionArea).FirstOrDefault(g=>g.Key==name);
+        if(area==null)return;
+        builtEngineAreas.Add(name);
+        var outer=optionAreas[name];
+        outer.SuspendLayout();
+        try{
             int at=outer.Controls.Cast<Control>().Select(c=>outer.GetRow(c)+1).DefaultIfEmpty(0).Max();
             foreach(bool overrides in new[]{false,true}){
                 var options=area.Where(o=>(MainEditor(o.key)!=null)==overrides).ToArray();
@@ -1649,12 +1712,8 @@ internal sealed partial class ViLauncher : Form
                     box.Name="vi:"+option.key;
                     engineOptionControls[box.Name]=box;
                     ListRow(grid,row++,option.label,box,description);
-                    var main=MainEditor(option.key) as ComboBox;
-                    if(main!=null){
-                        main.SelectionChangeCommitted+=(o,e)=>SelectValue(box,"default");
-                        if(ViQuality.Rows.Any(q=>q.Key==main.Name))
-                            quality.SelectionChangeCommitted+=(o,e)=>{if(Value(quality)!="custom")SelectValue(box,"default");};
-                    }
+                    string saved;engineOptionDrafts["vi"].TryGetValue(option.key,out saved);
+                    SelectValue(box,String.IsNullOrEmpty(saved)?"default":saved);
                 }
                 grid.ResumeLayout(true);
                 if(overrides){
@@ -1665,6 +1724,7 @@ internal sealed partial class ViLauncher : Form
                         toggle.Text=active==0?"Advanced overrides":"Advanced overrides ("+active+" active)";
                     };
                     foreach(var b in boxes)b.SelectedIndexChanged+=(o,e)=>update();
+                    update();
                 }else{
                     string title=area.Key;
                     switch(area.Key){
@@ -1685,9 +1745,7 @@ internal sealed partial class ViLauncher : Form
                     outer.Controls.Add(card,0,at++);
                 }
             }
-        }
-        if(ViRuntime.NativeV2)AddGroup(audio,1,"DualSense speaker","VI_DS_SPEAKER","VI_DS_SPEAKER_GAIN_DB","VI_DS_SPEAKER_RADIO");
-        LoadEngineOptionDrafts(settings);
+        }finally{outer.ResumeLayout(true);}
     }
     private void CaptureEngineOptionDrafts(string engine){
         if(String.IsNullOrEmpty(engine)||!engineOptionSchemas.ContainsKey(engine))return;
@@ -1704,7 +1762,13 @@ internal sealed partial class ViLauncher : Form
         engineOptionDrafts[engine]=map;
     }
     private void LoadEngineOptionDrafts(ViSettings settings){
-        foreach(string engine in new[]{"vi"})engineOptionDrafts[engine]=ViRuntime.EngineSettingsFor(settings,engine);
+        foreach(string engine in new[]{"vi"}){
+            var map=ViRuntime.EngineSettingsFor(settings,engine);
+            if(engineOptionSchemas.ContainsKey(engine))
+                foreach(var option in engineOptionSchemas[engine].settings.Where(VisibleEngineOption))
+                    if(!map.ContainsKey(option.key))map[option.key]="default";
+            engineOptionDrafts[engine]=map;
+        }
         LoadEngineOptionDrafts(SelectedLarpEngine());
     }
     private void LoadEngineOptionDrafts(string engine){
@@ -2030,17 +2094,20 @@ internal sealed partial class ViLauncher : Form
         openedSettings=ViRuntime.CopySettings(ReadSettings());
         if (trainerPage.Visible) RefreshTrainer();
     }
-    private void SaveSettings()
+    private async void SaveSettings()
     {
-        if(busy)return;
+        if(busy||modsImporting||modsManager!=null)return;
         try {
             var settings=SettingsForSave();
-            ViRuntime.Save(settings);
+            SetBusy(true);status.Text="Saving settings...";
+            await Task.Run(()=>ViRuntime.Save(settings));
             nativePresetChanged=false;
             ApplySavedLiveSettings(settings);
             status.Text = "Settings saved. Engine: " + ViRuntime.EngineDisplayName(settings) + ".";
         } catch (Exception error) {
-            ShowError(error);
+            if(!Visible)Show();closeWhenFinished=false;ShowError(error);
+        } finally {
+            if(!IsDisposed&&!Disposing){SetBusy(false);if(closeWhenFinished)Close();}
         }
     }
 
@@ -2052,9 +2119,6 @@ internal sealed partial class ViLauncher : Form
         ViSettings settings;
         try {
             settings = SettingsForSave();
-            ViRuntime.Save(settings);
-            nativePresetChanged=false;
-            ApplySavedLiveSettings(settings);
         } catch (Exception error) {
             ShowError(error);
             return;
@@ -2065,6 +2129,11 @@ internal sealed partial class ViLauncher : Form
             SetBusy(true);
             if(!directPlay&&(launch||operation.Method.Name=="CompileShaders"||starting.Contains("pipeline cache")))OpenPreparationWindow();
             if(compileView!=null)compileView.Reset();
+            status.Text = "Saving settings...";
+            // Commit on a worker after the preparation form is visible.
+            // All runtime locks, validation and the subsequent UI merge remain intact.
+            await Task.Run(()=>ViRuntime.Save(settings));
+            nativePresetChanged=false;ApplySavedLiveSettings(settings);
             status.Text = starting;
             // the backend invokes progress on a worker; the form only reads it on its own thread.
             await Task.Run(() => operation(settings, line => {
@@ -2154,6 +2223,7 @@ internal sealed partial class ViLauncher : Form
         if (disposing) {
             progressTimer.Dispose();
             controllerTimer.Dispose();
+            engineWarmTimer.Dispose();
             help.Dispose();
         }
         base.Dispose(disposing);
@@ -2404,4 +2474,67 @@ internal sealed partial class ViLauncher : Form
             }
         }
     }
+}
+
+// Direct launch has no settings grid, graphics widgets or hidden mod controls.
+// All preferences come from the same normalized runtime profile.
+internal sealed class ViQuickPlay:Form {
+    private readonly ViCompileView view=new ViCompileView{Dock=DockStyle.Fill};
+    private readonly ConcurrentQueue<string> updates=new ConcurrentQueue<string>();
+    private readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=50};
+    private bool running,finished;
+    internal ViQuickPlay(){
+        Text="";AccessibleName="VI pipeline preparation";
+        Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        ClientSize=ViCompileView.CompactSize;FormBorderStyle=FormBorderStyle.FixedSingle;
+        MaximizeBox=false;MinimizeBox=false;StartPosition=FormStartPosition.CenterScreen;
+        BackColor=ViCompileView.WindowColor;TopMost=true;
+        Controls.Add(view);
+        HandleCreated+=(o,e)=>ViCompileView.ApplyCaptionTheme(Handle);
+        timer.Tick+=(o,e)=>Drain();
+        Shown+=async (o,e)=>await Launch();
+    }
+    internal static ViSettings ReadLaunchProfile(){
+        // No interactive edits exist to merge. Load the most recent settings,
+        // including in-game edits, then preserve every numeric route and chord.
+        var settings=ViRuntime.Load();
+        settings.PrestartVersion=1;
+        var mods=new Dictionary<string,bool>();var chords=new Dictionary<string,string>();
+        for(int i=1;i<=ViRuntime.ModNames.Length;i++){
+            string id=ViRuntime.ModCode(i);mods[id]=ViRuntime.ModOn(settings,i);chords[id]=ViRuntime.ModPad(settings,i);
+        }
+        settings.Mods=mods;settings.ModChords=chords;
+        ViRuntime.ValidateMods(settings);
+        return settings;
+    }
+    private void Drain(){
+        string line;int count=0;
+        while(count++<512&&updates.TryDequeue(out line))view.Observe(line.Trim());
+        view.Tick();
+    }
+    private async Task Launch(){
+        if(running||finished)return;
+        running=true;timer.Start();view.Reset();
+        try{
+            await Task.Run(()=>{
+                var settings=ReadLaunchProfile();
+                ViRuntime.Save(settings);
+                ViRuntime.Play(settings,line=>{
+                    if(line==ViLaunchHandoff.Marker){
+                        ViLaunchHandoff.Dismiss(this,null,true);
+                    }else if(!String.IsNullOrWhiteSpace(line))updates.Enqueue(line);
+                });
+            });
+        }catch(Exception error){
+            if(!Visible)Show();
+            ViDialog.Show(this,error.Message,"VI",MessageBoxButtons.OK,MessageBoxIcon.Error);
+        }finally{
+            Drain();timer.Stop();running=false;finished=true;if(!IsDisposed)Close();
+        }
+    }
+    protected override void OnFormClosing(FormClosingEventArgs e){
+        if(running&&!finished&&e.CloseReason==CloseReason.UserClosing){Hide();e.Cancel=true;}
+        base.OnFormClosing(e);
+    }
+    protected override void Dispose(bool disposing){if(disposing)timer.Dispose();base.Dispose(disposing);}
 }

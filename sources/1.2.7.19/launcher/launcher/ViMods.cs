@@ -624,9 +624,17 @@ internal sealed partial class ViLauncher {
     private const int ModsPageLimit=10;
     private const int ModsCategoryLimit=60; // individual categories scroll; only huge lists page
     private int ModPageLimit{get{return modsActiveCategory=="all"?ModsPageLimit:ModsCategoryLimit;}}
+    private static readonly Lazy<Dictionary<string,int[]>> SortedModCategories=new Lazy<Dictionary<string,int[]>>(()=>{
+        var all=Enumerable.Range(1,ViRuntime.ModNames.Length).Where(i=>!ViRuntime.ModRetired(i))
+            .OrderBy(i=>Array.IndexOf(ViModBrowserCatalog.BrowserCategories,ViModBrowserCatalog.BrowserCategory(i)))
+            .ThenBy(i=>ViRuntime.ModNames[i-1],StringComparer.OrdinalIgnoreCase).ThenBy(i=>i).ToArray();
+        var result=new Dictionary<string,int[]>(StringComparer.Ordinal){{"all",all}};
+        foreach(string group in ViModBrowserCatalog.BrowserCategories)
+            result[group]=all.Where(i=>ViModBrowserCatalog.BrowserCategory(i)==group).ToArray();
+        return result;
+    });
     private int[] ModsInCategory(string category){
-        return Enumerable.Range(1,ViRuntime.ModNames.Length).Where(i=>!ViRuntime.ModRetired(i)
-            &&(category=="all"||ViModBrowserCatalog.BrowserCategory(i)==category)).ToArray();
+        int[] ids;return SortedModCategories.Value.TryGetValue(category,out ids)?ids:new int[0];
     }
     private void SelectModCategory(string category){
         if(busy||!modsCategoryTabs.ContainsKey(category)||category==modsActiveCategory)return;
@@ -637,7 +645,7 @@ internal sealed partial class ViLauncher {
             foreach(var pair in modsCategoryTabs)SelectTab(pair.Value,pair.Key==category);
         }finally{modsLoading=false;}
         RenderMods();
-        modsCategoryContent.AutoScrollPosition=Point.Empty;
+        if(modsCategoryContent.AutoScrollPosition!=Point.Empty)modsCategoryContent.AutoScrollPosition=Point.Empty;
     }
     private static string PadTitle(string s){
         return String.Join(" + ",s.Split('+').Where(x=>x.Length>0).Select(x=>Char.ToUpperInvariant(x[0])+x.Substring(1)));
@@ -819,13 +827,10 @@ internal sealed partial class ViLauncher {
         var v=InstallationOf(id);
         modsDetail.Text=ViRuntime.ModCode(id)+"  "+ViRuntime.ModNames[id-1]+"  |  "+ViModBrowserCatalog.BrowserCategory(id)
             +"  |  "+v.State+" / "+v.Route+"\n"+ViModBrowserCatalog.Note(id)+"  "+v.Detail;
-        help.SetToolTip(modsDetail,modsDetail.Text);
+        SetModTooltip(modsDetail,modsDetail.Text);
     }
-    private bool MatchesMod(int id){
-        if(ViRuntime.ModRetired(id))return false;
-        string category=modsActiveCategory,filter=Value(modsFilter),k=ViRuntime.ModCode(id);
+    private bool MatchesMod(int id,string filter,string query,string[] words,int requestedId){
         var v=InstallationOf(id);
-        if(category!="all"&&category!=ViModBrowserCatalog.BrowserCategory(id))return false;
         switch(filter){
             case "enabled":if(!ModSelected(id))return false;break;
             case "ready":if(!v.CanEnable)return false;break;
@@ -837,12 +842,11 @@ internal sealed partial class ViLauncher {
             case "unsupported":if(v.State!="Unsupported")return false;break;
             case "attention":if(!ModSelected(id)||v.CanEnable||v.State=="Checking")return false;break;
         }
-        int requestedId;
-        string query=modsSearch.Text.Trim().TrimStart('#');
-        if(Int32.TryParse(query,out requestedId))return requestedId==id;
-        string haystack=k+" "+ViRuntime.ModNames[id-1]+" "+ViModBrowserCatalog.BrowserCategory(id)+" "+ViModBrowserCatalog.Action(id)
+        if(query.Length==0)return true;
+        if(requestedId>=0)return requestedId==id;
+        string haystack=ViRuntime.ModCode(id)+" "+ViRuntime.ModNames[id-1]+" "+ViModBrowserCatalog.BrowserCategory(id)+" "+ViModBrowserCatalog.Action(id)
             +" "+ViModBrowserCatalog.Note(id)+" "+v.State+" "+v.Route+" "+PadTitle(ModBinding(id));
-        return modsSearch.Text.Split(new[]{' ','\t'},StringSplitOptions.RemoveEmptyEntries).All(word=>haystack.IndexOf(word,StringComparison.OrdinalIgnoreCase)>=0);
+        return words.All(word=>haystack.IndexOf(word,StringComparison.OrdinalIgnoreCase)>=0);
     }
     private void ChangeModFilter(){
         if(modsLoading||!modsInitialized)return;
@@ -851,9 +855,14 @@ internal sealed partial class ViLauncher {
     private void RenderMods(){
         if(!modsInitialized||modsLoading)return;
         modsDirty=false;
-        modsMatches=ModsInCategory(modsActiveCategory).Where(MatchesMod)
-            .OrderBy(i=>Array.IndexOf(ViModBrowserCatalog.BrowserCategories,ViModBrowserCatalog.BrowserCategory(i)))
-            .ThenBy(i=>ViRuntime.ModNames[i-1],StringComparer.OrdinalIgnoreCase).ThenBy(i=>i).ToArray();
+        modsCategoryContent.SuspendLayout();
+        try{
+        // Read the native search/filter controls only once. With an empty
+        // query there is no need to build hundreds of search strings.
+        string filter=Value(modsFilter),query=modsSearch.Text.Trim();
+        int requestedId;if(!Int32.TryParse(query.TrimStart('#'),out requestedId))requestedId=-1;
+        var words=query.Split(new[]{' ','\t'},StringSplitOptions.RemoveEmptyEntries);
+        modsMatches=ModsInCategory(modsActiveCategory).Where(i=>MatchesMod(i,filter,query,words,requestedId)).ToArray();
         int pageLimit=ModPageLimit;
         int pages=Math.Max(1,(modsMatches.Length+pageLimit-1)/pageLimit);
         modsPageIndex=Math.Max(0,Math.Min(pages-1,modsPageIndex));
@@ -879,6 +888,7 @@ internal sealed partial class ViLauncher {
         if(modsImportLicensed!=null)modsImportLicensed.Enabled=modsManager==null&&!modsImporting;
         if(modsMatches.Length>0)ShowModDetail(modsMatches[modsPageIndex*pageLimit]);
         else modsDetail.Text="No matching mods.";
+        }finally{modsCategoryContent.ResumeLayout(true);}
     }
     private void SetModWarning(string message){
         string previous=modsWarning.Text;modsWarning.Text=message;modsWarning.Visible=message.Length!=0;

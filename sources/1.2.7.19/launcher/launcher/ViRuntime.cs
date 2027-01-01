@@ -2539,7 +2539,8 @@ internal static partial class ViRuntime {
         }
     }
     private static void LaunchLarpPrepared(ViSettings s,Action<string> progress,bool only){
-        SyncLarpEngineSettings(s);
+        // PrepareLarpEngine synchronizes settings before opening the cache;
+        // do not write the same native files a second time here.
         // Always run the full offline shader/pipeline preparation gate before spawning the game.
         // Existing cache entries are reused by the engine; preparation is revalidated on every Play.
         PrepareLarpEngine(s,progress);

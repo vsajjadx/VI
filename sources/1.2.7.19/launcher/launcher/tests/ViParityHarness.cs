@@ -35,7 +35,26 @@ internal static class ViParityHarness {
         using(var form=(Form)Activator.CreateInstance(typeof(ViLauncher),flags,null,new object[]{false},null)){
             var editors=(Dictionary<string,Control>)typeof(ViLauncher).GetField("engineOptionControls",flags).GetValue(form);
             var visible=schema.settings.Where(ViLauncher.VisibleEngineOption).ToArray();
+            var read=typeof(ViLauncher).GetMethod("ReadSettings",flags);
+            var draftBefore=(ViSettings)read.Invoke(form,null);
+            Assert(editors.Count==0,"advanced engine editor widgets deferred");
+            var nativeButtons=(Dictionary<string,Button>)typeof(ViLauncher).GetField("nativeBindingButtons",flags).GetValue(form);
+            Assert(nativeButtons.Count==0,"native binding widgets deferred");
+            typeof(ViLauncher).GetMethod("EnsureAllEngineAreas",flags).Invoke(form,null);
+            typeof(ViLauncher).GetMethod("EnsureNativeBindingsPage",flags).Invoke(form,null);
+            var draftAfter=(ViSettings)read.Invoke(form,null);
+            Assert(draftBefore.EngineSettings["vi"].OrderBy(x=>x.Key).SequenceEqual(draftAfter.EngineSettings["vi"].OrderBy(x=>x.Key)),"visiting lazy pages does not edit the saved engine draft");
+            Assert(draftBefore.NativeBindings.OrderBy(x=>x.Key).SequenceEqual(draftAfter.NativeBindings.OrderBy(x=>x.Key)),"building native key page preserves bindings");
             Assert(editors.Count==visible.Length,"visible engine controls count");
+            Assert(nativeButtons.Count==ViNativeControls.Rows.Length,"all native binding editors built");
+            var quick=ViQuickPlay.ReadLaunchProfile();
+            var ui=(ViSettings)typeof(ViLauncher).GetMethod("SettingsForSave",flags).Invoke(form,null);
+            var quickEffective=ViRuntime.EffectiveEngineOptions(quick);
+            var uiEffective=ViRuntime.EffectiveEngineOptions(ui);
+            Assert(quickEffective.OrderBy(x=>x.Key).SequenceEqual(uiEffective.OrderBy(x=>x.Key)),"direct Play matches Settings effective engine options");
+            Assert(Enumerable.Range(1,ViRuntime.ModNames.Length).All(i=>ViRuntime.ModOn(quick,i)==ViRuntime.ModOn(ui,i)&&ViRuntime.ModPad(quick,i)==ViRuntime.ModPad(ui,i)),"direct Play matches every mod and shortcut");
+            Assert(quick.NativeBindings.OrderBy(x=>x.Key).SequenceEqual(ui.NativeBindings.OrderBy(x=>x.Key)),"direct Play matches native controls");
+            Console.WriteLine("PASS lazy options preserve all drafts; direct Play matches Settings engine, mods and bindings");
             Assert(!schema.settings.Any(o=>ViRuntime.RetiredOption(o.key)), "retired settings");
             Assert(visible.Any(o=>o.key=="fg_camera") && visible.Any(o=>o.key=="audio_output"),"launcher-only controls");
             var areas=(Dictionary<string,TableLayoutPanel>)typeof(ViLauncher).GetField("optionAreas",flags).GetValue(form);
