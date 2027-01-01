@@ -1171,6 +1171,7 @@ internal static partial class ViRuntime {
             engineProfile["rt_local_shadows"]="low";
         if(ProfileOverride!=null)s.Profile=ProfileOverride;
         ReadModChanges(s);
+        ApplyBundledPersianDefault(Root,s);
         return s;
     }
     internal static readonly string[][] OutputModes={

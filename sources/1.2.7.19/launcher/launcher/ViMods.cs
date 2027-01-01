@@ -175,6 +175,25 @@ internal static partial class ViRuntime {
         if(verify&&!String.Equals(Hash(path),hash,StringComparison.OrdinalIgnoreCase))return null;
         return hash.ToUpperInvariant();
     }
+    // Full-package marker is deliberately absent from the standard distribution.
+    // A fresh full package may select the verified local licensed route without
+    // re-running the external installer. Never override a previous user choice,
+    // an isolated profile or a conflicting subtitle plugin.
+    internal static bool ApplyBundledPersianDefault(string root,ViSettings s) {
+        if(s.Mods!=null&&s.Mods.ContainsKey("211"))return false;
+        try {
+            string marker=LocalPath(Path.Combine(root,"VI-PERSIAN-BUNDLE.txt"));
+            if(!File.Exists(marker)||new FileInfo(marker).Length>128||
+                File.ReadAllText(marker).Trim()!="VI-PERSIAN-BUNDLE-1")return false;
+            if(ModOn(s,13)||ModOn(s,17)||ModOn(s,87))return false;
+            ViModBrowserCatalog.Installation info;
+            if(!ViModBrowserCatalog.Inspect(root,s.GamePath).TryGetValue(211,out info)||!info.CanEnable)return false;
+            if(s.Mods==null)s.Mods=new Dictionary<string,bool>();
+            s.Mods["211"]=true;
+            return true;
+        }catch(IOException){}catch(UnauthorizedAccessException){}catch(ArgumentException){}
+        return false;
+    }
     private static string ConfigureMods(ViSettings s,ProcessStartInfo start,string original,Action<string> progress,bool stage=true){
         ValidateMods(s);
         var env=start.EnvironmentVariables;
