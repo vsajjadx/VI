@@ -389,7 +389,7 @@ def running_game():
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--ids',default='121-209',help='Comma-separated numbers/ranges, all, or manual (offline routes)')
+    ap.add_argument('--ids',default='121-210',help='Comma-separated numbers/ranges, all, or manual (offline routes)')
     ap.add_argument('--cache',type=Path,default=HERE/'VI-Mods-Downloads')
     ap.add_argument('--target',type=Path,default=HERE,help='Folder containing VI-Settings.exe')
     ap.add_argument('--offline',action='store_true',help='Never access the network; use the verified cache or offline pack')
@@ -413,7 +413,7 @@ def main():
     mods=target/'bin/VI-Mods';library=mods/'library';old=mods/'catalog.txt'
     prior=old.read_bytes() if old.exists() else None
     if prior is not None and prior!=catalog:
-        known={'cf3752bb1c5ae13407b42acad568a16fe5c97d5f44fce99350a3d46d3b5afb35','b75856ceaa88e0934e2df1a4cdf242fe327aecdbffe27353102612c30629108d','f2227ee66f252ad0f154dc0707cb8435f6c068eae824447e98235135fe86f2a9','a0899316fc7e2c9b7cfa8caba48e52b762fe2db18cfc40df548083fff73718d4','cac1b6383f61a24acb05d7c0e5611774e6ef0a847441e2b8c66231239c55410a','671d655bd1e7dea64447a4189f5820a4546944ee96d0eff7202cadcf62ebdb06','9c0b8d6d00b35ec0e8043afb3db8d8d515a8b44a8984fb31509f7fcf4a18280f','709a82a29a5f7a81ef2a985edd91f2d1427369b349e2bc04496014063d72bec6','50f2148527b04b454b9cc156915d79b8b026a8614520b8e0811d5ca0fdef1fa4'}
+        known={'cf3752bb1c5ae13407b42acad568a16fe5c97d5f44fce99350a3d46d3b5afb35','b75856ceaa88e0934e2df1a4cdf242fe327aecdbffe27353102612c30629108d','f2227ee66f252ad0f154dc0707cb8435f6c068eae824447e98235135fe86f2a9','a0899316fc7e2c9b7cfa8caba48e52b762fe2db18cfc40df548083fff73718d4','cac1b6383f61a24acb05d7c0e5611774e6ef0a847441e2b8c66231239c55410a','671d655bd1e7dea64447a4189f5820a4546944ee96d0eff7202cadcf62ebdb06','9c0b8d6d00b35ec0e8043afb3db8d8d515a8b44a8984fb31509f7fcf4a18280f','709a82a29a5f7a81ef2a985edd91f2d1427369b349e2bc04496014063d72bec6','50f2148527b04b454b9cc156915d79b8b026a8614520b8e0811d5ca0fdef1fa4','b328b4cc85d049d321258a8f44970b1bcbad87b6b5779ba789995b748cd1f22f'}
         if sha(prior) not in known or not catalog.startswith(prior):raise SystemExit('Existing library catalog differs. Back it up before installing this VI update.')
     lock=target/'vi-mod-install.lock'
     try:lock.mkdir()

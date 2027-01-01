@@ -369,3 +369,13 @@ PhoneKit native host was tested against a locally staged GRUDGE app in an isolat
 ## VI 1.2.7.27 local QA
 
 Twenty-four isolated actual game runs (19 initial attempts, four corrected retests, and one manual Ofhorse run) covered the 88 additional runnable routes. All 88 eventually passed world startup, plugin initialization and normal exit with zero plugin failures or script errors in successful runs. NoCompileBar uses the native hidden-gameplay-banner behavior; Load Where Saved guard passed actual no-state startup, two spawn queries and zero blocked queries. Ofhorse summons and saddles stock horse, mounts with controller Y, steers and dismounts. Interior recipes #38/#176/#177 generated 216 packs locally; 179 newly built packs had zero failures in the corrected retest, then 215 unique interiors registered on restart. Full mission completion, all optional controller hardware interactions, all location-specific activities, map land expansion and every combination were not exhaustively verified. 473 engine tests and launcher tests covered all 209 routes, queue, conflict/dependency checks, categories and search. The F1 Mods queue was verified in actual gameplay; modifications apply on next launch for safe staging. Glass Car Screen detached ADB locking and scoped cleanup fixed; the severe shadow flicker was not reproduced across 2,196 reviewed frames and no speculative graphics changes were made. #208 remains blocked as author-only download; #191 has partial compatibility. All additions default off. No public release performed.
+
+## Local VI 1.2.7.28: Persian localization
+
+| ID | Source | Use |
+|---|---|---|
+| 210 | [Persian Subtitles v1.1.0 by motixo](https://github.com/motixo/gta6-persian-subtitles/releases/tag/v1.1.0) | Runtime Persian text/subtitles from the official author archive. VISE plain ASI uses unmodified author DLL bytes; the filename is adapted to .asi. Full matched text mode is the local default; editable mode=dialogue for subtitles-only. Conflicts with Subtitles Plus #87. No game archive changes, no public redistribution of translation pack. |
+
+Copied-save gameplay: author DLL initialized successfully in VI, 553,090 dictionary entries loaded; eight hooks and all 17 font merges succeeded, Persian gameplay hints and pause-menu labels visibly rendered (some labels remain English). Normal exit verified. Full mission/cutscene dialogue coverage not yet exhaustively tested.
+
+The same VI/FSR 2x session also displayed Persian pause-menu text and the existing Menyoo 4.3.2 trainer. The runner now uses a bounded pipe drain for all title exits; inherited-pipe regression and scoped Glass cleanup both passed.

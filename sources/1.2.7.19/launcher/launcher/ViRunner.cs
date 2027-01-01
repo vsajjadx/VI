@@ -151,14 +151,18 @@ internal static class ViRunner
                     DateTime launched=engine.StartTime;
                     engine.BeginOutputReadLine();
                     engine.BeginErrorReadLine();
-                    if(GlassSelected()) {
-                        // A child helper can inherit both redirected pipes. Wait for the actual engine, not for the children's EOF.
-                        while(!engine.WaitForExit(1000)){}
+                    // Any plugin can leave a child with inherited stdout/stderr handles. Wait for the
+                    // actual title process independently of EOF, then bound both async pipe drains.
+                    // Do not terminate unrelated helpers (Glass has its own scoped cleanup).
+                    bool glass=GlassSelected();
+                    while(!engine.WaitForExit(1000)){}
+                    if(glass) {
                         CloseGlassScreen(engine,args[0],launched,writer);
                         CloseGlassAdb(args[0],launched,writer);
-                        if(!stdoutDone.Wait(3000)) { engine.CancelOutputRead(); lock(writer)writer.WriteLine("VI runner: bounded stdout drain after Glass Car Screen exit."); }
-                        if(!stderrDone.Wait(3000)) { engine.CancelErrorRead(); lock(writer)writer.WriteLine("VI runner: bounded stderr drain after Glass Car Screen exit."); }
-                    } else engine.WaitForExit();
+                    }
+                    string exitContext=glass?"Glass Car Screen exit.":"title exit.";
+                    if(!stdoutDone.Wait(3000)) { engine.CancelOutputRead(); lock(writer)writer.WriteLine("VI runner: bounded stdout drain after "+exitContext); }
+                    if(!stderrDone.Wait(3000)) { engine.CancelErrorRead(); lock(writer)writer.WriteLine("VI runner: bounded stderr drain after "+exitContext); }
                     pad.Release();
                     int code = engine.ExitCode;
                     uint raw = unchecked((uint)code);
