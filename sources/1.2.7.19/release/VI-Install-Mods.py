@@ -84,6 +84,17 @@ class RangeReader(io.RawIOBase):
             list(pool.map(lambda span:self.get(*span),spans))
 
 def transform(data, kind):
+    if isinstance(kind,dict):
+        if sha(data)!=kind.get('pre_sha256'):raise ValueError('Pinned input transform mismatch')
+        if set(kind)=={'replace_ascii','with','pre_sha256'}:steps=[{'replace_ascii':kind['replace_ascii'],'with':kind['with']}]
+        elif set(kind)=={'steps','pre_sha256'} and isinstance(kind['steps'],list) and len(kind['steps'])<=32:steps=kind['steps']
+        else:raise ValueError('Unsupported pinned transform')
+        for step in steps:
+            if set(step)!={'replace_ascii','with'}:raise ValueError('Bad transform step')
+            before=step['replace_ascii'].encode('ascii');after=step['with'].encode('ascii')
+            if not before or data.count(before)!=1:raise ValueError('Pinned transform marker mismatch')
+            data=data.replace(before,after)
+        return data
     if kind=='car-screen-config':return data.replace(b'# toggle = F2, PAD_LB+PAD_RB',b'toggle = F7, PAD_LB+PAD_RB').replace(b'# sound = off',b'sound = off').replace(b'# radio = off',b'radio = off').replace(b'# on demand = off',b'on demand = off')
     if kind=='hair-control-key':return data.replace(b'key=L',b'key=NUM8')
     if kind=='merge-bags-key':return data.replace(b'PAGEDOWN',b'NUMPAD2').replace(b'Page Down',b'Num2').replace(b'PAGE DOWN',b'NUMPAD2')
@@ -198,6 +209,7 @@ def load_pack(z, recipe, expected):
     pack_hash=manifest.get('catalog_sha256')
     if pack_hash!=recipe['catalog_sha256'] and not (pack_hash in recipe.get('compatible_offline_catalogs',{}) and ids<=set(recipe['compatible_offline_catalogs'][pack_hash])):raise ValueError('Offline pack is not compatible with this catalog')
     if not ids or not ids<=(set(recipe['supported'])|set(recipe['manual'])|{'core','core2'}):raise ValueError('Unknown offline pack IDs')
+    if ids & set(recipe.get('no_pack',{})):raise ValueError('Offline pack contains a personal-use official-archive-only route')
     expected_names={'VI-OFFLINE.json'}|{'library/'+p for p in library_paths(expected,ids)}
     if '04' in ids:expected_names.add('trainer/'+recipe['trainer']['filename'])
     if '13' in ids:expected_names|={'vehicles/'+p for p in recipe['vehicles']['files']}
@@ -210,7 +222,12 @@ def export_pack(args, recipe, expected, ids):
     target=args.target.resolve();lib=target/'bin/VI-Mods/library';out=args.export_pack.resolve()
     if not (target/'VI-Settings.exe').is_file() or not lib.is_dir():raise ValueError('Choose the existing verified VI installation')
     if out.exists():raise ValueError('Offline pack already exists: '+str(out))
-    ids=set(ids)|{'core'}
+    ids=set(ids)
+    restricted=ids & set(recipe.get('no_pack',{}))
+    for mod in sorted(restricted):print(f'{mod}: excluded from offline export; use the original official author archive (personal local use only).',flush=True)
+    ids-=restricted
+    if not ids:raise ValueError('No exportable selected routes; keep the original official author archive.')
+    ids.add('core')
     if any(i.isdigit() and int(i)>=49 for i in ids):ids.add('core2')
     paths=library_paths(expected,ids)
     for p in paths:require_hash(safe(lib,p),expected[p])
@@ -309,10 +326,10 @@ def gui(args,recipe):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox,scrolledtext
     win=tk.Tk();win.title('VI Mod Downloads & Offline Packs');win.geometry('860x650');win.minsize(730,500)
-    ids=tk.StringVar(value='all');target=tk.StringVar(value=str(args.target.resolve()));pack=tk.StringVar();game=tk.StringVar()
+    ids=tk.StringVar(value=args.ids if any(a=='--ids' or a.startswith('--ids=') for a in sys.argv[1:]) else 'all');target=tk.StringVar(value=str(args.target.resolve()));pack=tk.StringVar();game=tk.StringVar(value=str(args.game_dir) if args.game_dir else '')
     ttk.Label(win,text='VI Mod Downloads & Offline Packs',font=('Segoe UI',19,'bold')).pack(anchor='w',padx=14,pady=(14,4))
-    auto=len([k for k in recipe['supported'] if k.isdigit()])
-    ttk.Label(win,text=f'{auto} author-source downloads | {len(recipe["manual"])} local/offline routes. Select IDs or enter all/manual.').pack(anchor='w',padx=14)
+    auto=len([k for k in recipe['supported'] if k.isdigit() and k not in recipe.get('native',{})]);native_count=len(recipe.get('native',{}))
+    ttk.Label(win,text=f'{auto} author-source downloads | {len(recipe["manual"])} local/offline routes | {native_count} native features. Select IDs or enter all/manual.').pack(anchor='w',padx=14)
     form=ttk.Frame(win);form.pack(fill='x',padx=14,pady=8);form.columnconfigure(1,weight=1)
     def row(n,label,var,pick=None):
         ttk.Label(form,text=label).grid(row=n,column=0,sticky='w',padx=4,pady=4)
@@ -372,7 +389,7 @@ def running_game():
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--ids',default='109-120',help='Comma-separated numbers/ranges, all, or manual (offline routes)')
+    ap.add_argument('--ids',default='121-209',help='Comma-separated numbers/ranges, all, or manual (offline routes)')
     ap.add_argument('--cache',type=Path,default=HERE/'VI-Mods-Downloads')
     ap.add_argument('--target',type=Path,default=HERE,help='Folder containing VI-Settings.exe')
     ap.add_argument('--offline',action='store_true',help='Never access the network; use the verified cache or offline pack')
@@ -396,7 +413,7 @@ def main():
     mods=target/'bin/VI-Mods';library=mods/'library';old=mods/'catalog.txt'
     prior=old.read_bytes() if old.exists() else None
     if prior is not None and prior!=catalog:
-        known={'cf3752bb1c5ae13407b42acad568a16fe5c97d5f44fce99350a3d46d3b5afb35','b75856ceaa88e0934e2df1a4cdf242fe327aecdbffe27353102612c30629108d','f2227ee66f252ad0f154dc0707cb8435f6c068eae824447e98235135fe86f2a9','a0899316fc7e2c9b7cfa8caba48e52b762fe2db18cfc40df548083fff73718d4','cac1b6383f61a24acb05d7c0e5611774e6ef0a847441e2b8c66231239c55410a','671d655bd1e7dea64447a4189f5820a4546944ee96d0eff7202cadcf62ebdb06','9c0b8d6d00b35ec0e8043afb3db8d8d515a8b44a8984fb31509f7fcf4a18280f'}
+        known={'cf3752bb1c5ae13407b42acad568a16fe5c97d5f44fce99350a3d46d3b5afb35','b75856ceaa88e0934e2df1a4cdf242fe327aecdbffe27353102612c30629108d','f2227ee66f252ad0f154dc0707cb8435f6c068eae824447e98235135fe86f2a9','a0899316fc7e2c9b7cfa8caba48e52b762fe2db18cfc40df548083fff73718d4','cac1b6383f61a24acb05d7c0e5611774e6ef0a847441e2b8c66231239c55410a','671d655bd1e7dea64447a4189f5820a4546944ee96d0eff7202cadcf62ebdb06','9c0b8d6d00b35ec0e8043afb3db8d8d515a8b44a8984fb31509f7fcf4a18280f','709a82a29a5f7a81ef2a985edd91f2d1427369b349e2bc04496014063d72bec6','50f2148527b04b454b9cc156915d79b8b026a8614520b8e0811d5ca0fdef1fa4'}
         if sha(prior) not in known or not catalog.startswith(prior):raise SystemExit('Existing library catalog differs. Back it up before installing this VI update.')
     lock=target/'vi-mod-install.lock'
     try:lock.mkdir()

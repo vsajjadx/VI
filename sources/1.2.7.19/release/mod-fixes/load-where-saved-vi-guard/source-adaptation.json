@@ -1,0 +1,48 @@
+{
+  "upstream_url": "https://raw.githubusercontent.com/utachiwana/gta6-load-where-saved/v1.3.0/src/plugin.cpp",
+  "upstream_sha256": "257d1a12c05807f96d465469e9eddb4acd8a3da1a7f2dc8f6cd1451b715848ca",
+  "adapted_sha256": "1f95686ea2c62609e6eb3d4e85457d856dfdeac14c889f0173377ccc8f426321",
+  "patches": [
+    {
+      "before": "#include <vise/game_ui.hpp>",
+      "after": "#include <vise/game_ui.hpp>\n#include \"load_guard.hpp\""
+    },
+    {
+      "before": "constexpr char kModVersion[] = \"1.3.0\";",
+      "after": "constexpr char kModVersion[] = \"1.3.0-vi-guard\";"
+    },
+    {
+      "before": "    std::atomic<bool> enabled{true};\n    std::atomic<uint64_t> armed_ms{0};",
+      "after": "    std::atomic<bool> enabled{true};\n    // Only a CRC-valid blob from the current generation observed during loading may arm hooks.\n    std::atomic<bool> blob_ready{false};\n    std::atomic<float> blob_x{0}, blob_y{0}, blob_z{0}, blob_slack{0};\n    std::atomic<uint64_t> armed_ms{0};"
+    },
+    {
+      "before": "if (s.enabled.load() && cfg.personal_vehicles && (k & kLoadStorySave) && !(k & kLoadCheckpoints) && g_vehicle_known.load())",
+      "after": "if (s.enabled.load() && lws_guard::window(s.blob_ready.load(), s.loading.load(), s.armed_ms.load(), now_ms(), 0) &&\n        cfg.personal_vehicles && (k & kLoadStorySave) && !(k & kLoadCheckpoints) && g_vehicle_known.load())"
+    },
+    {
+      "before": "    if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2]) ||\n        (std::fabs(v[0]) < 1.0f && std::fabs(v[1]) < 1.0f) || !loading_now())\n        return;",
+      "after": "    if (!lws_guard::can_arm(s.enabled.load(), s.blob_ready.load(), s.loading.load(), s.armed_ms.load(),\n                            {v[0], v[1], v[2]}, {s.blob_x.load(), s.blob_y.load(), s.blob_z.load()}, s.blob_slack.load()))\n        return;"
+    },
+    {
+      "before": "    if (!window_open()) {\n        s.d_rej_window.fetch_add(1);\n        *reason = 2;\n        return false;\n    }\n    if (s.ped_known.load()) {\n        const bool same = lo == s.ped_lo.load() && hi == s.ped_hi.load();\n        if (!same) {\n            s.d_rej_ped.fetch_add(1);\n            *reason = 4;\n        }\n        return same;\n    }\n    const float dx = c[0] - s.sx, dy = c[1] - s.sy;\n    if (std::isfinite(dx) && std::isfinite(dy)) {\n        const float d = std::sqrt(dx * dx + dy * dy);\n        if (d < s.d_min_dist.load())\n            s.d_min_dist = d;\n    }\n    // The first query after the load was armed is the player's - wherever it is asked: for some saves the\n    // game skips the search around the saved position and asks around the home spawn right away (2 km\n    // away; seen in the logs: the ped of this query is the one the loadout is given to).\n    if (!std::isfinite(c[0]) || !std::isfinite(c[1])) {\n        s.d_rej_far.fetch_add(1);\n        *reason = 3;\n        return false;\n    }",
+      "after": "    const uint64_t armed = s.armed_ms.load();\n    if (!lws_guard::window(s.blob_ready.load(), s.loading.load(), armed, now_ms(),\n                           s.blocked.load() - s.blocked_at_arm.load())) {\n        s.d_rej_window.fetch_add(1);\n        *reason = 2;\n        return false;\n    }\n    if (lo == 0 && hi == 0) {\n        s.d_rej_ped.fetch_add(1);\n        *reason = 4;\n        return false;\n    }\n    if (!lws_guard::within_radius({c[0], c[1], c[2]}, {s.sx.load(), s.sy.load(), s.sz.load()}, lws_guard::query_radius)) {\n        s.d_rej_far.fetch_add(1);\n        *reason = 3;\n        return false;\n    }\n    const float dx = c[0] - s.sx.load(), dy = c[1] - s.sy.load();\n    const float d = std::sqrt(dx * dx + dy * dy);\n    if (d < s.d_min_dist.load())\n        s.d_min_dist = d;\n    if (s.ped_known.load()) {\n        const bool same = lo == s.ped_lo.load() && hi == s.ped_hi.load();\n        if (!same) {\n            s.d_rej_ped.fetch_add(1);\n            *reason = 4;\n        }\n        return same;\n    }"
+    },
+    {
+      "before": "    *ctx->result = 0; // no prepared spawn point: the game keeps the player in place, no scene\n    s.blocked.fetch_add(1);",
+      "after": "    // Consume the single per-load budget atomically; every subsequent/fallback query is vanilla.\n    uint32_t expected = s.blocked_at_arm.load();\n    if (!s.blocked.compare_exchange_strong(expected, expected + 1u)) {\n        g.orig_find(ctx);\n        return;\n    }\n    *ctx->result = 0; // one nearby eligible query only; never suppress the fallback chain"
+    },
+    {
+      "before": "return s.enabled.load() && cfg.carried_items && s.loading.load() != 0 && window_open() && is_player_inv(inv_id);",
+      "after": "return s.enabled.load() && cfg.carried_items && lws_guard::window(s.blob_ready.load(), s.loading.load(), s.armed_ms.load(), now_ms(), 0) && is_player_inv(inv_id);"
+    },
+    {
+      "before": "        g.pending_valid = st == VISE_OK && present == 1 && state_ok(loaded, size);",
+      "after": "        // Disarm old state before publishing this generation's validation. Never treat a plain save as ours.\n        s.blob_ready = false;\n        s.armed_ms = 0;\n        s.ped_known = false;\n        g.seen_blocked = s.blocked.load();\n        g.pending_valid = st == VISE_OK && present == 1 && state_ok(loaded, size) &&\n                          lws_guard::valid_location({loaded.px, loaded.py, loaded.pz}) && std::isfinite(loaded.heading) &&\n                          char_index(loaded.character) >= 0;\n        if (g.pending_valid && s.loading.load() == 1) {\n            s.blob_x = loaded.px; s.blob_y = loaded.py; s.blob_z = loaded.pz;\n            s.blob_slack = place_slack(loaded);\n            s.blob_ready = true;\n        }"
+    },
+    {
+      "before": "        if (was == 1 && !*v)\n            s.loading_off_ms = now_ms();",
+      "after": "        if (*v && was != 1) { // fresh load: only its newly observed generation may arm a mutation\n            s.blob_ready = false;\n            s.armed_ms = 0;\n            s.ped_known = false;\n            // An earlier restoration must never run against the next save while its blob is unreadable.\n            if (g.have_generation) {\n                g.pending_valid = false;\n                g.phase = Phase::idle;\n                g.rearm_weapon = false;\n                g.repair_armed = false;\n                release_hold();\n                extras_reset();\n            }\n        }\n        if (was == 1 && !*v)\n            s.loading_off_ms = now_ms();"
+    }
+  ],
+  "new_header_sha256": "638f39c9e83c0d68dfe0ebc4d48ed9084f63b33bec7a0727faeb7163fd8772bb"
+}

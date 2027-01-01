@@ -15,5 +15,5 @@ Official archive SHA-256
 620e80f544ad0fcfaa282d35f8e83b953d7e61d698a405ad602a62ecbeba3722
 
 
-VI 120 optional mod routes
-Open Mods > Download / Offline Mods... (Python 3.11+ with Tkinter). Automatic downloads support 105 routes including Trainer 4.3.2; 15 verified local/offline routes (13,21,22,55,58,65,73,74,78,81,91,92,101,102,106) support private pack import/export. Prior .23, .24 and .25 packs remain compatible. See MODS.md. Do not enable unprepared options. No third-party binaries or game-derived assets are publicly packaged.
+VI 209 optional mod routes
+Open VI Settings > Mods for categories, search, status and download/offline management (Python 3.11+ with Tkinter). 187 author-source downloads including Trainer 4.3.2; 21 verified local/offline routes (13,21,22,55,58,65,73,74,78,81,91,92,101,102,106,136,127,137,157,186,189) support private pack import/export; #172 is a native equivalent, not an external download. Prior .23, .24, .25, .26 and 205-route local packs remain compatible. QuicksilverVI #208 is an official-source personal-use download reference only, unsupported/blocked on VI and excluded from offline pack exports. F1 > Mods in game queues safe next-launch changes. See MODS.md. No third-party binaries or game-derived assets are publicly packaged.

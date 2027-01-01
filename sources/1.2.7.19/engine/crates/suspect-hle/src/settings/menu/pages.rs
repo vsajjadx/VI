@@ -10,10 +10,10 @@ use suspect_ingame_ui::settings::{Control as Kind, value};
 use suspect_ingame_ui::{Settings, Truth, When};
 
 use super::reasons::{self, Reason, standing, why_not};
-use super::rows::{self, Notice, Press, Row, def_of, group_of};
+use super::rows::{self, Notice, Page, Press, Row, def_of, group_of};
 use super::view::{self, Control, Help, RowView, Shown, Tag, View};
 use super::words::{self, about, keys, label, say, t};
-use super::{Device, Menu, bench, compare, culprit, draft, optimize, tuner, when_words};
+use super::{Device, Menu, bench, compare, culprit, draft, mods, optimize, tuner, when_words};
 use crate::modules::gameinput::mouse::rebind;
 
 /// A list of levels: it ends at its ends and the mouse drags it.
@@ -40,7 +40,7 @@ pub(super) fn scene(menu: &mut Menu) -> Scene {
     // The list scrolls to the cursor, however it moved; a list that became shorter keeps it inside.
     let at = menu.cursor().min(list.len().saturating_sub(1));
     menu.set_cursor(at);
-    let groups: Vec<Option<&'static str>> = list.iter().map(|&row| group(row)).collect();
+    let groups: Vec<Option<&'static str>> = list.iter().map(|&row| group(menu, row)).collect();
     let starts: Vec<bool> = groups.iter().map(Option::is_some).collect();
     let top = &mut menu.top[menu.page as usize];
     let (first, count) = view::window(&starts, *top, at);
@@ -78,8 +78,9 @@ pub(super) fn scene(menu: &mut Menu) -> Scene {
 }
 
 /// The name of the group that starts at `row`, those of the lists the player makes among them.
-fn group(row: Row) -> Option<&'static str> {
+fn group(menu: &Menu, row: Row) -> Option<&'static str> {
     match row {
+        Row::Mod(line) => mods::group(menu, line),
         Row::Medal(0) => Some(t("menu.group.achievements")),
         Row::Tune(optimize::Line::Auto(tuner::Line::Target)) => Some(t("tune.group")),
         Row::Tune(optimize::Line::Profile) => Some(t("adapt.title")),
@@ -104,16 +105,20 @@ fn frame(menu: &Menu, total: usize, first: usize) -> View {
     View {
         live: live(),
         chain: chain(menu),
-        pending: (waiting > 0).then(|| format!("{}: {waiting}", t("menu.restart_needed"))),
+        pending: if menu.page == Page::Mods {
+            let n = mods::pending_count(menu);
+            (n > 0).then(|| format!("Queued mod changes: {n}"))
+        } else { (waiting > 0).then(|| format!("{}: {waiting}", t("menu.restart_needed"))) },
         categories: menu.held.pages().map(|def| (def.icon, t(def.name), def.page == menu.page)).collect(),
         title: t(def.name),
         about_title: t(def.about),
         total,
         selected: menu.bar.is_none().then(|| menu.cursor()),
         first,
-        actions: draft::actions(menu),
+        actions: if menu.page == Page::Mods { Vec::new() } else { draft::actions(menu) },
         action: menu.bar,
         note: menu.note.clone().or_else(|| {
+            if menu.page == Page::Mods { return Some("Mod choices are saved immediately for the next launch.".into()); }
             let n = draft::prepared(menu);
             (n > 0).then(|| say("menu.note.waiting", &[&n]))
         }),
@@ -200,7 +205,7 @@ fn hints(menu: &Menu) -> Vec<(&'static str, &'static str)> {
     if menu.rebind.is_some() {
         return vec![(t("menu.key.any"), t("menu.hint.bind")), ("Esc", t("menu.hint.cancel")), (t("menu.key.delete"), t("menu.hint.clear"))];
     }
-    if bench::is_typing(menu) {
+    if bench::is_typing(menu) || mods::is_typing(menu) {
         return vec![("A-Z  0-9", t("menu.hint.type")), ("Enter", t("menu.hint.set")), ("Esc", t("menu.hint.cancel"))];
     }
     if menu.dialog.is_some() || menu.edit.is_some() {
@@ -224,6 +229,8 @@ fn hints(menu: &Menu) -> Vec<(&'static str, &'static str)> {
     // Only while there is something to apply or to discard.
     if draft::prepared(menu) > 0 {
         hints.extend([(by("X", t("menu.key.space")), t("menu.hint.apply")), (by("Y", t("menu.key.backspace")), t("menu.hint.discard"))]);
+    } else if menu.page == Page::Mods {
+        hints.extend([(by("X", t("menu.key.space")), "Browse top"), (by("Y", t("menu.key.backspace")), "Clear filters")]);
     }
     hints
 }
@@ -249,6 +256,7 @@ fn row_view(menu: &Menu, row: Row, selected: bool, all: &Standing) -> RowView {
         Row::Medal(i) => return medal_view(menu, i),
         Row::Tune(line) => return optimize::row_view(menu, line),
         Row::Bench(line) => return bench::row_view(menu, line),
+        Row::Mod(line) => return mods::row_view(menu, line),
         _ => {}
     }
     let edit = menu.edit.filter(|_| selected);
@@ -311,6 +319,7 @@ fn help(menu: &Menu, row: Row, all: &Standing) -> Help {
         Row::Press(_) => return Help { name: label(row).to_owned(), about: about(row), ..Help::default() },
         Row::Tune(line) => return optimize::help(menu, line),
         Row::Bench(line) => return bench::help(menu, line),
+        Row::Mod(line) => return mods::help(menu, line),
         _ => {}
     }
     let held = &menu.held;

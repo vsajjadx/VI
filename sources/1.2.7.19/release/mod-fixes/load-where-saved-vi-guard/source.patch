@@ -1,0 +1,167 @@
+--- upstream-v1.3.0/src/plugin.cpp
++++ local-guard/src/plugin.cpp
+@@ -46,6 +46,7 @@
+ #include <vise_natives.hpp>
+ #include <vise_story.hpp>
+ #include <vise/game_ui.hpp>
++#include "load_guard.hpp"
+ 
+ #include <windows.h>
+ 
+@@ -65,7 +66,7 @@
+ using vise::Vec3;
+ namespace N = vise::natives;
+ 
+-constexpr char kModVersion[] = "1.3.0";
++constexpr char kModVersion[] = "1.3.0-vi-guard";
+ 
+ // ---------------------------------------------------------------------------------------------
+ // Game function hooks (byte-verified handlers of build 1.0.2.1)
+@@ -463,6 +464,9 @@
+ 
+ struct Shared { // touched by the detours on the game's script thread
+     std::atomic<bool> enabled{true};
++    // Only a CRC-valid blob from the current generation observed during loading may arm hooks.
++    std::atomic<bool> blob_ready{false};
++    std::atomic<float> blob_x{0}, blob_y{0}, blob_z{0}, blob_slack{0};
+     std::atomic<uint64_t> armed_ms{0};
+     std::atomic<float> sx{0}, sy{0}, sz{0};
+     std::atomic<uint64_t> ped_lo{0}, ped_hi{0};
+@@ -650,7 +654,8 @@
+ {
+     const uint32_t k = kind & 0xFFu;
+     uint32_t at = count;
+-    if (s.enabled.load() && cfg.personal_vehicles && (k & kLoadStorySave) && !(k & kLoadCheckpoints) && g_vehicle_known.load())
++    if (s.enabled.load() && lws_guard::window(s.blob_ready.load(), s.loading.load(), s.armed_ms.load(), now_ms(), 0) &&
++        cfg.personal_vehicles && (k & kLoadStorySave) && !(k & kLoadCheckpoints) && g_vehicle_known.load())
+         for (at = 0; at < count; ++at)
+             if (list[at].script == g_vehicle_script.load() && list[at].delegate == g_vehicle_delegate.load() &&
+                 (list[at].kinds & kLoadCheckpoint))
+@@ -877,8 +882,8 @@
+     ev_push(3, loading_now() ? 1 : 0, 0, static_cast<uint32_t>(s.loading.load()), 0, 0, v[0], v[1], v[2]);
+     s.d_rx = v[0];
+     s.d_ry = v[1];
+-    if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2]) ||
+-        (std::fabs(v[0]) < 1.0f && std::fabs(v[1]) < 1.0f) || !loading_now())
++    if (!lws_guard::can_arm(s.enabled.load(), s.blob_ready.load(), s.loading.load(), s.armed_ms.load(),
++                            {v[0], v[1], v[2]}, {s.blob_x.load(), s.blob_y.load(), s.blob_z.load()}, s.blob_slack.load()))
+         return;
+     s.sx = v[0];
+     s.sy = v[1];
+@@ -913,11 +918,27 @@
+     *ped_lo = static_cast<uint32_t>(lo);
+     s.d_fx = c[0];
+     s.d_fy = c[1];
+-    if (!window_open()) {
++    const uint64_t armed = s.armed_ms.load();
++    if (!lws_guard::window(s.blob_ready.load(), s.loading.load(), armed, now_ms(),
++                           s.blocked.load() - s.blocked_at_arm.load())) {
+         s.d_rej_window.fetch_add(1);
+         *reason = 2;
+         return false;
+     }
++    if (lo == 0 && hi == 0) {
++        s.d_rej_ped.fetch_add(1);
++        *reason = 4;
++        return false;
++    }
++    if (!lws_guard::within_radius({c[0], c[1], c[2]}, {s.sx.load(), s.sy.load(), s.sz.load()}, lws_guard::query_radius)) {
++        s.d_rej_far.fetch_add(1);
++        *reason = 3;
++        return false;
++    }
++    const float dx = c[0] - s.sx.load(), dy = c[1] - s.sy.load();
++    const float d = std::sqrt(dx * dx + dy * dy);
++    if (d < s.d_min_dist.load())
++        s.d_min_dist = d;
+     if (s.ped_known.load()) {
+         const bool same = lo == s.ped_lo.load() && hi == s.ped_hi.load();
+         if (!same) {
+@@ -925,20 +946,6 @@
+             *reason = 4;
+         }
+         return same;
+-    }
+-    const float dx = c[0] - s.sx, dy = c[1] - s.sy;
+-    if (std::isfinite(dx) && std::isfinite(dy)) {
+-        const float d = std::sqrt(dx * dx + dy * dy);
+-        if (d < s.d_min_dist.load())
+-            s.d_min_dist = d;
+-    }
+-    // The first query after the load was armed is the player's - wherever it is asked: for some saves the
+-    // game skips the search around the saved position and asks around the home spawn right away (2 km
+-    // away; seen in the logs: the ped of this query is the one the loadout is given to).
+-    if (!std::isfinite(c[0]) || !std::isfinite(c[1])) {
+-        s.d_rej_far.fetch_add(1);
+-        *reason = 3;
+-        return false;
+     }
+     s.ped_lo = lo;
+     s.ped_hi = hi;
+@@ -961,8 +968,13 @@
+             ev_push(2, static_cast<uint8_t>(reason), ctx->result ? static_cast<int32_t>(*ctx->result) : -1, ped, 0, 0, cx, cy, cz);
+         return;
+     }
+-    *ctx->result = 0; // no prepared spawn point: the game keeps the player in place, no scene
+-    s.blocked.fetch_add(1);
++    // Consume the single per-load budget atomically; every subsequent/fallback query is vanilla.
++    uint32_t expected = s.blocked_at_arm.load();
++    if (!s.blocked.compare_exchange_strong(expected, expected + 1u)) {
++        g.orig_find(ctx);
++        return;
++    }
++    *ctx->result = 0; // one nearby eligible query only; never suppress the fallback chain
+     ev_push(2, 0, 0, ped, 0, 0, cx, cy, cz);
+ }
+ 
+@@ -987,7 +999,7 @@
+ // for the characters' own inventories.
+ bool stash_phase(uint32_t inv_id)
+ {
+-    return s.enabled.load() && cfg.carried_items && s.loading.load() != 0 && window_open() && is_player_inv(inv_id);
++    return s.enabled.load() && cfg.carried_items && lws_guard::window(s.blob_ready.load(), s.loading.load(), s.armed_ms.load(), now_ms(), 0) && is_player_inv(inv_id);
+ }
+ 
+ void on_slot_count(NativeCtx* ctx)
+@@ -2048,7 +2060,19 @@
+     if (!g.have_generation || gen != g.generation) { // a save was loaded
+         g.have_generation = true;
+         g.generation = gen;
+-        g.pending_valid = st == VISE_OK && present == 1 && state_ok(loaded, size);
++        // Disarm old state before publishing this generation's validation. Never treat a plain save as ours.
++        s.blob_ready = false;
++        s.armed_ms = 0;
++        s.ped_known = false;
++        g.seen_blocked = s.blocked.load();
++        g.pending_valid = st == VISE_OK && present == 1 && state_ok(loaded, size) &&
++                          lws_guard::valid_location({loaded.px, loaded.py, loaded.pz}) && std::isfinite(loaded.heading) &&
++                          char_index(loaded.character) >= 0;
++        if (g.pending_valid && s.loading.load() == 1) {
++            s.blob_x = loaded.px; s.blob_y = loaded.py; s.blob_z = loaded.pz;
++            s.blob_slack = place_slack(loaded);
++            s.blob_ready = true;
++        }
+         g.pending = loaded;
+         g.pending_gen = gen;
+         g.phase = g.pending_valid ? Phase::wait_ready : Phase::idle;
+@@ -3465,6 +3489,20 @@
+         dt = 0.0;
+     if (const auto v = inv().try_call<bool>(N::DLC::GET_IS_LOADING_SCREEN_ACTIVE)) {
+         const int was = s.loading.exchange(*v ? 1 : 0);
++        if (*v && was != 1) { // fresh load: only its newly observed generation may arm a mutation
++            s.blob_ready = false;
++            s.armed_ms = 0;
++            s.ped_known = false;
++            // An earlier restoration must never run against the next save while its blob is unreadable.
++            if (g.have_generation) {
++                g.pending_valid = false;
++                g.phase = Phase::idle;
++                g.rearm_weapon = false;
++                g.repair_armed = false;
++                release_hold();
++                extras_reset();
++            }
++        }
+         if (was == 1 && !*v)
+             s.loading_off_ms = now_ms();
+     }

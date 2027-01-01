@@ -1371,6 +1371,7 @@ internal static partial class ViRuntime {
         Normalize(s);RememberPreviousCaches(s);if(!String.IsNullOrWhiteSpace(s.GamePath))Game(s);
         if (EffectiveEngineRuntime(s) == CurrentRuntime) Sync(s);
         WriteAtomic(Config,new JavaScriptSerializer().Serialize(s));
+        PublishInGameSelections(s);
         CompleteModChanges(s);
     }
     internal static ViSettings CopySettings(ViSettings s){
@@ -2475,6 +2476,7 @@ internal static partial class ViRuntime {
             string value=start.EnvironmentVariables["LARP_"+key];
             if(value!=null)start.EnvironmentVariables["SUSPECT_"+key]=value;
         }
+        ExportInGameMods(s,start);
         engineExe=ConfigureMods(s,start,engineExe,progress,false);
         start.FileName=Path.Combine(Root,"bin","VI-Runner.exe");
         start.Arguments=String.Join(" ",new[]{engineExe,log}.Concat(args).Select(Quote));

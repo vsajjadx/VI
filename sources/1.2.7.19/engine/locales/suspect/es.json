@@ -933,6 +933,8 @@
     "menu.note.toast_shown": "Ahí va un aviso de prueba.",
     "menu.note.undone": "Cambios deshechos: {0}.",
     "menu.note.waiting": "Preparados, sin aplicar: {0}.",
+    "menu.page.mods": "Mods",
+    "menu.page_about.mods": "Explora mods opcionales y programa cambios para el siguiente inicio.",
     "menu.page.achievements": "Logros",
     "menu.page.bench": "Benchmark",
     "menu.page.controller": "Mando",

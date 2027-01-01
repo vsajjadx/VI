@@ -31,7 +31,7 @@ pub(super) fn alone_with(test: &str, settings: &str) -> Option<Rig> {
 }
 
 /// The same with the variables the start of the engine makes of such a file.
-fn alone_in(test: &str, settings: &str, start: &[(&str, &str)]) -> Option<Rig> {
+pub(super) fn alone_in(test: &str, settings: &str, start: &[(&str, &str)]) -> Option<Rig> {
     const CHILD: &str = "SUSPECT_TEST_MENU";
     let path = if test.starts_with("settings::") { test.to_owned() } else { format!("settings::menu::tests::{test}") };
     if std::env::var(CHILD).as_deref() != Ok(test) {

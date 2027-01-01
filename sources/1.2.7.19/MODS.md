@@ -2,6 +2,8 @@
 
 Use Mods in VI Settings to switch each mod on or off, assign a chord or choose Off. Save applies changes on the next launch. Controls > Shortcuts includes the F1 menu, which defaults to L2 + Create. On Xbox, View and Menu correspond to Create and Options.
 
+In-game **F1 > Mods** mirrors the launcher categories, search, availability, offline route and usage notes. Enter/A/click queues ON/OFF for next launch; no hot-loading or unsafe unloading of native modules. X/Space returns to browse top and Y/Backspace clears filters when no graphics edits are pending. Trainer remains launcher-only (F3 opens it). Dependencies and conflicts are checked again before staging.
+
 The next-launch shortcuts write a pending preference. Other actions require the mod to be enabled. All off includes the trainer. The trainer tab shares the same preference.
 
 | ID | Source | Default | Action |
@@ -259,3 +261,111 @@ Twelve new mods use the single-player VISE 1.2.2 runtime and independent next-la
 Downloads: **105 direct author-source routes and 15 private offline routes**. All twelve new routes use official archives or individual verified files; `.23`, `.24` and `.25` private packs are compatible with the exact catalog prefix and checked member hashes.
 
 Validation: 317 engine input tests passed (2 ignored), all three launcher regression suites, 120 launcher switches and bindings, all 12 direct install routes, and compatibility of the three earlier private pack manifests. Two final actual game sessions on copied saves reached world and exited normally, with zero failed plug-in loads. Brian's Marina loaded its plain ASI using unchanged DLL bytes, built seven screens from thirteen stock entries, registered its phone app and displayed My Boats with the expected no-owned-boats state. Lively NPCs ran and reported live pedestrian/vehicle statistics. Nearby Secrets registered Lookout and sent two messages; Side Mission Markers added 28/57 applicable markers and displayed the map. DriveView opened with Num6 and changed the camera preset from Normal to Strong. No Star Glare changed flares and coronas to zero. AFK Screen displayed the free-font overlay at idle and dismissed it on input. Persistent Makeup reported its active hook; Wearable Gloves loaded 125 gloves and 63 stores and detected native wardrobe APIs; Mirror Styles made 28 purchased styles free at the mirror and patched the hair script. Hair Control Num8 correctly refused an unsupported Jason hairstyle. Glass Car Screen matched the Dubsta screen texture, launched its exact author helper, delivered frames, displayed the actual local dashboard with F7, and handled a Right input (no online playback, sign-in or external media tested). Initial QA revealed the helper could hold the runner log pipes open after game exit; VI now closes only the exact helper and its browser descendants owned by the exited game and bounds pipe draining. Independent regression proved runner exit and cleanup while an identical unrelated helper remained untouched; actual retest logged helper closure and VI exit 0, with no QA game/helper processes remaining. Full boat registration/purchase, full NPC behavior, actual driving camera behavior, specific marker/secret completion, makeup wash/sleep, glove purchase/equip, mirror visit and a compatible hair tie cycle were not exercised. No claim of universal simultaneous compatibility. All gameplay tests used copies of the original saves.
+
+
+## Additional 89 routes (121–209)
+
+These new routes default to Off. Their files have been checked against exact selected author assets or private pinned builds, but full gameplay coverage is tracked separately. 81 runnable author-download routes (including a stock-assets-only Ofhorse adaptation), six verified private source-build routes, one native equivalent already built into VI, and one unsupported official personal-use author reference. The alternative Vice Rewind must not be combined with Tenet VI (06). The houses/shops packages generate local interiors from IV/VI data; they are not new geographical land. No Windows-compatible ready-to-play geography expansion was verified. AtlasVI is a separate local map-authoring tool, not a ready-to-play map.
+
+| ID | Source | Use |
+|---|---|---|
+| 121 | [Skip Checkpoint v0.2.1-beta](https://github.com/ywsav/skip-checkpoint/releases/tag/v0.2.1-beta) | Adds the skip-checkpoint option to the pause menu; use a copied manual save because this beta changes mission progression. |
+| 122 | [Cooldown Manager v3.0.0](https://github.com/koawaa/gta6-hideout-cooldown-reset/releases/tag/v3.0.0) | One VISE overlay for hideout, shop, loot and gym cooldowns. |
+| 123 | [Individual Accessories v1.2.2](https://github.com/Matheuszita/Individual-Accessories/releases/tag/v1.2.2) | Separate hats and glasses for the current character or both via the game item wheel. |
+| 124 | [Immersive Keep Outfit v0.3.0](https://github.com/MasterRoshiHehe/Immersive-Keep-Outfit/releases/tag/v0.3.0) | Preserves the characters' outfits when a story save is loaded. |
+| 125 | [Nosee Flash to Pass v6.10](https://github.com/NoseeMods/nosee-flash-to-pass/releases/tag/v6.10) | Headlight signal asks traffic ahead to yield; B or D-pad Down. |
+| 126 | [Window Title v1.2.2](https://github.com/femurfracture/Window-Title/releases/tag/v1.2.2) | Window title and optional frame-rate label. Does not modify actual performance. |
+| 127 | [DualSense Lightbar Indicator 0.1.0](https://git.gtahub.st/rdtg/dualsense-lightbar-indicator/releases/tag/0.1.0) | DualSense indicator colors; physical compatible controller required. Verified private source-build pack. |
+| 128 | [More Save Slots v1.1.2](https://github.com/PorlocK-BR/More-Save-Slots/releases/tag/v1.1.2) | Additional manual save pages using bumper navigation. Back up saves before enabling. |
+| 129 | [Leonida Motels v0.8.2](https://github.com/sjackp/leonida-motels/releases/tag/v0.8.2) | Makes additional motel rooms rentable, with functioning doors, beds and wardrobes. |
+| 130 | [Home Sweet Home v0.4.2](https://github.com/sjackp/Home-Sweet-Home/releases/tag/v0.4.2) | Restores the Key Lento home after its story damage, on save load. |
+| 131 | [Sit Anywhere v1.1.0](https://github.com/carcinodehyde/sit-anywhere-gta6-VISE-script/releases/tag/v1.1.0) | Native rest interaction sits on additional surfaces and available seating. |
+| 132 | [VI-CopBlips v1.3.0](https://github.com/IkBrian/VI-CopBlips/releases/tag/v1.3.0) | Nearby police markers on the minimap and pause map. |
+| 133 | [Sorry Officer v1.3.1](https://github.com/keiranross/SorryOfficer/releases/tag/v1.3.1) | Traffic-stop roleplay with ticket interactions; applies to free-roam driving. |
+| 134 | [Karma Control v1.1.1](https://github.com/fartcannon420/karma-control/releases/tag/v1.1.1) | View and adjust character karma using the VISE menu. |
+| 135 | [Prone Restored v0.1.3](https://github.com/ItsReaperGirl/ProneRestored-VI/releases/tag/v0.1.3) | Restores prone movement using game animations; first-person and scoped functions remain limited. |
+| 136 | [Load Where Saved v1.3.0](https://github.com/utachiwana/gta6-load-where-saved/releases/tag/v1.3.0), guarded MIT source build | Ordinary saves pass through; current-generation valid location and one nearby spawn-query budget. Extra screen cover disabled. Private local pack. |
+| 137 | [Auto Loot v0.1.2](https://git.gtahub.st/AllTooSloppy/auto-loot/releases/tag/v0.1.2) | Collect nearby NPC loot automatically in story mode. Verified private source-build pack. |
+| 138 | [Relationship Editor v1.0.1](https://github.com/noburuboer/gta6-relationship-editor/releases/tag/v1.0.1) | Choose and retain the characters' relationship state in the VISE menu. |
+| 139 | [RealDeath v0.5.0](https://github.com/itzdaimy/RealDeath/releases/tag/v0.5.0) | Alternative medical rescue/respawn sequence. Copied saves recommended. |
+| 140 | [Better Crims v1.12.4](https://github.com/OHHIM/Better-Crims/releases/tag/v1.12.4) | Optional partner-following, contextual interaction and first-person enhancements. |
+| 141 | [Leaveret QoL v2.8.0](https://github.com/leaveret/leaverets-qol/releases/tag/v2.8.0) | Independent quality-of-life controls, including custom map markers and local settings. |
+| 142 | [Increased Stash Bag Size v1.0](https://github.com/PPDzero-QA/IncreasedStashBagSize-VISE/releases/tag/v1.0) | Larger stash-bag capacity without changing item values. |
+| 143 | [Configurable Police Dispatch 0.3](https://github.com/kardashev-source/VI-Configurable-Police-Dispatch/releases/tag/0.3) | Configurable fictional police-response timing; F7 menu. |
+| 144 | [Extended Trunk Outfits v1.1.2](https://github.com/Vausito/extended-trunk-outfits/releases/tag/v1.1.2) | Additional trunk accessory and outfit slots; retain the local config and save backups. |
+| 145 | [Barber Unlocked v1.0.0](https://github.com/berkeflz-real/barber-unlocked/releases/tag/v1.0.0) | Makes existing barber and salon styles available across shops. |
+| 146 | [Outfit Order v0.3.0](https://github.com/JGtm/OutfitOrder/releases/tag/v0.3.0) | Keeps outfit position and order in the trunk item wheel. |
+| 147 | [Clean-Shaven Jason v0.2.0-alpha.2](https://github.com/Trauma-Mama/clean-shaven-jason/releases/tag/v0.2.0-alpha.2) | Mirror option to shave Jason; alpha. Only enable after exact runtime compatibility is established. |
+| 148 | [Car Trunk Wardrobe v1.0.0](https://github.com/PPDzero-QA/car-wardrobe-vise/releases/tag/v1.0.0) | Open the native wardrobe at a supported parked vehicle trunk. |
+| 149 | [Immersive Lights v1.2.1](https://github.com/LoronsoDev/gta6-vise-mods/releases/tag/v1.2.1) | Automatic indicators respond to the navigation route; author toggle Ctrl+Shift+I. |
+| 150 | [AutoIndicators v1.2.1](https://github.com/LoronsoDev/gta6-vise-mods/releases/tag/v1.2.1) | Adjust in-game radio volume with native wheel controls; no music provided. |
+| 151 | [VI-Stance v0.8.9-alpha.1](https://github.com/embrayage/VI-Stance/releases/tag/v0.8.9-alpha.1) | Vehicle stance tuning through the Apex shop panel; alpha build. |
+| 152 | [Enhanced Triggers 0.3.0](https://github.com/kGierek/enhanced-triggers/releases/tag/0.3.0) | Optional DualSense adaptive-trigger behavior, requiring compatible controller hardware. |
+| 153 | [Lightbar v1.4.0](https://github.com/keiranross/lightbar/releases/tag/v1.4.0) | Separates game emergency lights and siren into sequential button states. |
+| 154 | [RubbleRollback v0.9.3](https://github.com/BJ-Hawk/RubbleRollback/releases/tag/v0.9.3) | Rollback truck car carrier uses the existing game loading and tie-down interactions. |
+| 155 | [Trailer Hoes v0.4.4](https://github.com/bagelshootingvertigo/vise-trailer/releases/tag/v0.4.4) | Phone trailer purchases, delivery and persistent parked trailers. |
+| 156 | [WAiNK Scanner v1.1.1](https://github.com/Says24/WainkScanner/releases/tag/v1.1.1) | Native vehicle scanner and garage comparison enhancements. |
+| 157 | [Vehicle Care v1.2.0](https://git.gtahub.st/StuartVoid/vehicle-care/releases/tag/v1.2.0) | Preserves vehicle engine/body damage and fuel across storage, delivery and save load. Verified private source-build pack. |
+| 158 | [Race Rewind v1.0.0](https://github.com/Einsli1/GTA6-Race-Rewind/releases/tag/v1.0.0) | Rewind race progress using the author's story-mode script. |
+| 159 | [Car Names v1.0](https://github.com/dsvipeer/Car-Names-GTA6/releases/tag/v1.0) | Custom display names for game and add-on vehicles. |
+| 160 | [VolumeTiers v1.0.0](https://github.com/realdegrees/VolumeTiers/releases/tag/v1.0.0) | Additional volume tiers for game audio settings. |
+| 161 | [KeepHeadphones v1.1.0](https://github.com/realdegrees/KeepHeadphones/releases/tag/v1.1.0) | Keeps headphones on when entering vehicles with radios. |
+| 162 | [RadioHaptics v1.0.0](https://github.com/davehornik/radio-haptics/releases/tag/v1.0.0) | Controller haptics based on game radio activity; no music supplied. |
+| 163 | [Native First Person v0.7.0](https://github.com/0xAuro/NativeFirstPerson/releases/tag/v0.7.0) | Alternative native first-person camera implementation. |
+| 164 | [No Filter v1.2.0](https://github.com/keiranross/nofilter/releases/tag/v1.2.0) | Optional visual filtering changes; game rendering compatibility required. |
+| 165 | [Phone2D v0.6.4](https://github.com/lanadelslayo/2DPhone/releases/tag/v0.6.4) | Third-person phone overlay with native phone controls; keep conflicting camera routes off. |
+| 166 | [Backseat Cam v0.2.0](https://github.com/extralifemike/gta6-backseat-cam/releases/tag/v0.2.0) | Vehicle back-seat camera view. |
+| 167 | [Phone Camera v1.3.1](https://github.com/jinxlover/gta-vi-phone-camera/releases/tag/v1.3.1) | Extended photo and framing behavior for the native phone camera. |
+| 168 | [Extras Menu v1.0.0](https://github.com/Vausito/extras-menu/releases/tag/v1.0.0) | Vehicle extras choices via the native menu. |
+| 169 | [OneBind v1.2](https://github.com/nfmous/OneBind/releases/tag/v1.2) | F6 lists supported installed mod menus and opens the selected one. |
+| 170 | [Mod Settings v1.1.0](https://github.com/clock-worked/mod-settings/releases/tag/v1.1.0) | Shared mod-settings menu for supported plugins. |
+| 171 | [VI DualSense Audio Release](https://github.com/Gooreek/VI-DualSense-Audio/releases/tag/Release) | DualSense audio tooling; physical compatible hardware required. No soundtrack media bundled. |
+| 172 | [NoCompileBar v1.0.1](https://github.com/femurfracture/NoCompileBar/releases/tag/v1.0.1), native equivalent | VI already hides the gameplay compilation banner; the upstream larp ASI is incompatible and is not staged. Boot readiness remains visible. |
+| 173 | [Open All Interiors v1](https://github.com/AvixWinner/open-all-interiors/releases/tag/v1) | Opens additional existing game interiors; not a new world map. |
+| 174 | [Bank Heist v1.1.5](https://github.com/SIEMIPIER/Bank-Heist-Mod/releases/tag/v1.1.5) | Optional story-mode bank activity mod. |
+| 175 | [Perpetuity v0.5.16-alpha](https://github.com/wShimp/Perpetuity/releases/tag/v0.5.16-alpha) | Experimental persistent NPC campaign and territory system; use a separate save. |
+| 176 | [VI Interiors 147 Homes homes](https://github.com/CrumbleCode/vi-interiors-win/releases/tag/homes) | Existing game home interiors; local game-owned assets must be generated on the user's installation. Requires #38. |
+| 177 | [VI Interiors Shops shops](https://github.com/CrumbleCode/vi-interiors-win/releases/tag/shops) | Existing game shop interiors; local game-owned assets must be generated on the user's installation. Requires #38. |
+| 178 | [Contractor v2.0-beta.9.1](https://github.com/ZazaTsar/the-contractor/releases/tag/v2.0-beta.9.1) | Extra story-mode phone contracts and progression. |
+| 179 | [Honor Editor v1.1.1](https://github.com/noburuboer/gta6-honor-editor/releases/tag/v1.1.1) | Choose a character honor profile via the mod menu. |
+| 180 | [Police Ecology Optimize 1.57](https://github.com/Frost-Flash/PoliceEcologyOptimize/releases/tag/1.57) | Additional fictional police NPC simulation options; test separately from related mods. |
+| 181 | [Home Invasions v0.6.0](https://github.com/CrumbleCode/home-invasions/releases/tag/v0.6.0) | Home invasion activity and access features; test with interior mods disabled. Requires #38. |
+| 182 | [Vice Wars v1.1.0](https://github.com/CrumbleCode/vice-wars/releases/tag/v1.1.0) | Free-roam territory/encounter activities. |
+| 183 | [enRAGE VI v0.1.0-alpha.6](https://github.com/peva3/enrage-vi/releases/tag/v0.1.0-alpha.6) | Additional story-mode NPC encounter and grudge progression. PhoneKit framework required; GRUDGE tile and host initialization observed. F4/F8 fallback also available. |
+| 184 | [Diamond Casino v0.4.0](https://github.com/itzdaimy/DiamondCasino/releases/tag/v0.4.0) | Casino activity mod; only within the fictional game. |
+| 185 | [Back Seat Bags v1.0.0](https://github.com/ZBGC/Back-Seat-Bags/releases/tag/v1.0.0) | Storage-bag interactions in supported vehicles. |
+| 186 | [Child Friendly v0.11.0](https://git.gtahub.st/AllTooSloppy/child-friendly-mod/releases/tag/v0.11.0) | Optional content filtering for single-player gameplay. Verified private source-build pack. |
+| 187 | [Knockouts Don't Count v1.0.0](https://github.com/81hp/knockouts-dont-count/releases/tag/v1.0.0) | Changes the game's handling of NPC knockout statistics. |
+| 188 | [Leonida Maps v0.2.0](https://github.com/Luxbit666/Leonida-Maps/releases/tag/v0.2.0) | Phone transport route planning, including bus and rail; uses existing map. |
+| 189 | [Disguise v0.1.0](https://git.gtahub.st/xalatorn/disguise/releases/tag/v0.1.0) | Experimental NPC outfit disguise mechanics. Verified private source-build pack. |
+| 190 | [Vices v0.1.0](https://github.com/Kyrumin/gta6-vices/releases/tag/v0.1.0) | Optional fictional character consequences and habit progression. |
+| 191 | [Vice Rewind v5.2-preview](https://github.com/jon2281/Vice-Rewind/releases/tag/v5.2-preview) | Alternative Tenet-based story rewind route; cannot combine with Tenet VI. Loads, but player-copy/effect drawing is not verified on this build. |
+| 192 | [VISE Context Controls v0.4.3](https://github.com/Claud711/vise-context-controls/releases/tag/v0.4.3) | Context-specific input bindings for supported VISE scripts. |
+| 193 | [Wardrobe Freedom v1.3.0](https://github.com/RazerCodes/WardrobeFreedom/releases/tag/v1.3.0) | Additional native wardrobe access and options. |
+| 194 | [ReCast v1.1.1](https://github.com/Chaneklaus/ReCast/releases/tag/v1.1.1) | Replace story protagonists with compatible game characters; experimental and save-sensitive. |
+| 195 | [Islamic GTA v1.2.0](https://github.com/iiMBdr/Islamic-GTA/releases/tag/v1.2.0) | Optional NPC and protagonist clothing changes for a modest appearance. |
+| 196 | [AllGarages99 v1.0.4](https://github.com/psd8p9czyk-lang/AllGarages99/releases/tag/v1.0.4) | More garage storage slots; exact game layout and save compatibility required. |
+| 197 | [Palmshift v2.0.0](https://github.com/Piixell/Palmshift/releases/tag/v2.0.0) | Phone vehicle purchasing and garage management; experimental, use a copied save. |
+| 198 | [Flying Cars v1.1.0](https://github.com/iMex6K/FlyingCarsGTAVI/releases/tag/v1.1.0) | Optional fictional flying-vehicle behavior. |
+| 199 | [Kickback v1.8.2](https://github.com/femurfracture/Kickback/releases/tag/v1.8.2) | DualSense driving trigger behavior based on vehicle characteristics; physical controller required. |
+| 200 | [No Flying Altitude Restrictions v1.0.6](https://github.com/inerthel-agi/no-flying-altitude-restrictions/releases/tag/v1.0.6) | Removes the game's flight-height restriction. |
+| 201 | [GlideLine v1.0.1](https://github.com/RealDCLN/glideline/releases/tag/v1.0.1) | Bike gliding behavior using the existing game vehicle physics. |
+| 202 | [Vice Editor v0.1.4](https://github.com/ttolerantss/ViceEditor/releases/tag/v0.1.4) | Offline scene recording and replay editor; external export options are separate. |
+| 203 | [Golden Hour Director v1.0.1](https://github.com/nocturnalworship5-glitch/gta6-golden-hour-director/releases/tag/v1.0.1) | Curated visual looks and photo-mode controls; avoid overlapping camera and lighting mods. |
+| 204 | [AutoDriveView v1.3.0](https://github.com/fjtb1989/AutoDriveView/releases/tag/v1.3.0) | Auto driving-camera behavior; keep other camera modifications disabled. |
+| 205 | [Epilogue VI v0.4.2](https://github.com/aeternitas97/epilogue-vi/releases/tag/v0.4.2) | Additional post-story progression; keep a separate save. |
+
+### Additional recovered routes (206–209)
+
+| ID | Source | Use |
+|---|---|---|
+| 206 | [Ofhorse v1.0.0](https://github.com/keiranross/Ofhorse/releases/tag/v1.0.0), stock-assets-discovery2 adaptation | H/D-pad Left summons; F/Y mounts; bounded outdoor ground spawn, five-second discovery, no custom streams/reins. Experimental: Outdoor summon, saddle appearance, mounting with controller Y, short steering and dismount verified in actual copied-save gameplay; stock poses only (no custom animation streams or reins). |
+| 207 | [Leonida Account 1.1](https://github.com/wnonymoux-rgb/leonida-account/releases/tag/1.1) | Bank teller F / native prompt, phone tile. Untouched default release scripts; extra cap-breaking OPTIONAL BUCKME omitted. Current runner VISE save blob installed, new generation observed, and 12 map bank signs loaded. Default off; full deposit, balance conservation and reload not verified. Overlaps Better ATMs/Vice Living. |
+| 208 | [QuicksilverVI v0.3.0](https://github.com/ApolloVulpez/QuicksilverVI/releases/tag/v0.3.0), [author incompatibility issue #8](https://github.com/ApolloVulpez/QuicksilverVI/issues/8) | **Unsupported on VI/Suspect Native.** Official personal-use author download reference only; plugin activation blocked, no modification or repackaging. |
+| 209 | [PhoneKit Framework v0.3.0](https://github.com/dazacode/phone-kit/releases/tag/v0.3.0) | Phone tile from installed app; framework starts host only when opening app. MIT or Apache-2.0. Host path plugins/PhoneKit/phone-kit-host.exe --vise <runner bin> --pid <game PID>. Child job and parent PID lifetime, scoped shutdown. Local app origin https://app.phone-kit/ only; GRUDGE no external references. Shared %LOCALAPPDATA%/phone-kit/WebView2 profile; do not globally kill WebView2 or delete profile. Required by enRAGE VI; no example wallet/VI-menu installed. |
+
+PhoneKit native host was tested against a locally staged GRUDGE app in an isolated WebView2 demo and initialized the GRUDGE home tile during actual gameplay; host shut down with the isolated game. Full app interactions were not exhaustively tested. No external sites or audiovisual media were requested. QuicksilverVI failed actual VI initialization, and the author confirms the issue. It remains the original official personal-use download reference, excluded from all offline pack exports and blocked from activation. Ofhorse uses only local stock poses, not the original custom game-derived streams. No ready-to-play Windows geographic expansion was found; the separate AtlasVI editor is not a seamless map add-on.
+
+## VI 1.2.7.27 local QA
+
+Twenty-four isolated actual game runs (19 initial attempts, four corrected retests, and one manual Ofhorse run) covered the 88 additional runnable routes. All 88 eventually passed world startup, plugin initialization and normal exit with zero plugin failures or script errors in successful runs. NoCompileBar uses the native hidden-gameplay-banner behavior; Load Where Saved guard passed actual no-state startup, two spawn queries and zero blocked queries. Ofhorse summons and saddles stock horse, mounts with controller Y, steers and dismounts. Interior recipes #38/#176/#177 generated 216 packs locally; 179 newly built packs had zero failures in the corrected retest, then 215 unique interiors registered on restart. Full mission completion, all optional controller hardware interactions, all location-specific activities, map land expansion and every combination were not exhaustively verified. 473 engine tests and launcher tests covered all 209 routes, queue, conflict/dependency checks, categories and search. The F1 Mods queue was verified in actual gameplay; modifications apply on next launch for safe staging. Glass Car Screen detached ADB locking and scoped cleanup fixed; the severe shadow flicker was not reproduced across 2,196 reviewed frames and no speculative graphics changes were made. #208 remains blocked as author-only download; #191 has partial compatibility. All additions default off. No public release performed.

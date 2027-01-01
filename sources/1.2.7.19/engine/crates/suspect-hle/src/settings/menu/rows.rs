@@ -7,7 +7,7 @@ use suspect_ingame_ui::{SettingId, Tab};
 use suspect_settings_core::offered;
 use suspect_settings_core::own::{Group, OWN, PICTURE_MODE};
 
-use super::{bench, optimize, saved, tuner};
+use super::{bench, mods, optimize, saved, tuner};
 use crate::modules::gameinput::mouse::rebind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +28,8 @@ pub(super) enum Row {
     Tune(optimize::Line),
     /// A line of the benchmark's page.
     Bench(bench::Line),
+    /// A browser row, distinct from the engine graphics options.
+    Mod(mods::Line),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +72,7 @@ pub(super) enum Page {
     RayTracing,
     Textures,
     Game,
+    Mods,
     Controller,
     Controls,
     Monitor,
@@ -91,7 +94,7 @@ const fn page(page: Page, icon: char, name: &'static str, about: &'static str) -
 }
 
 /// The side bar, in its order. The bar has no room for more.
-pub(super) const PAGES: [PageDef; 14] = [
+pub(super) const PAGES: [PageDef; 15] = [
     page(Page::Optimize, '\u{E945}', "menu.page.optimize", "menu.page_about.optimize"),
     page(Page::Display, '\u{E7F4}', "menu.cat.display", "menu.about.display"),
     page(Page::Upscaling, '\u{E740}', "menu.cat.upscaling", "menu.about.upscaling"),
@@ -100,6 +103,7 @@ pub(super) const PAGES: [PageDef; 14] = [
     page(Page::RayTracing, '\u{E706}', "menu.page.ray_tracing", "menu.page_about.ray_tracing"),
     page(Page::Textures, '\u{E81E}', "menu.page.textures", "menu.page_about.textures"),
     page(Page::Game, '\u{E768}', "menu.cat.game", "menu.about.game"),
+    page(Page::Mods, '\u{E8B7}', "menu.page.mods", "menu.page_about.mods"),
     page(Page::Controller, '\u{E7FC}', "menu.page.controller", "menu.page_about.controller"),
     page(Page::Controls, '\u{E765}', "menu.page.controls", "menu.page_about.controls"),
     page(Page::Monitor, '\u{E9D9}', "menu.page.monitor", "menu.page_about.monitor"),
@@ -364,7 +368,7 @@ fn name_of(row: Row) -> Option<Name> {
         Row::Engine(id) => Some(E(id)),
         Row::Own(i) => OWN.get(i).map(|def| O(def.key)),
         Row::Press(press) => Some(P(press)),
-        Row::Notice(_) | Row::Medal(_) | Row::Bind(_) | Row::Tune(_) | Row::Bench(_) => None,
+        Row::Notice(_) | Row::Medal(_) | Row::Bind(_) | Row::Tune(_) | Row::Bench(_) | Row::Mod(_) => None,
     }
 }
 
@@ -419,6 +423,7 @@ pub(super) fn page_of(row: Row) -> Option<Page> {
         Row::Press(_) => Page::Game,
         Row::Tune(_) => Page::Optimize,
         Row::Bench(_) => Page::Bench,
+        Row::Mod(_) => Page::Mods,
     })
 }
 
@@ -444,6 +449,7 @@ pub(super) fn on_page(page: Page, raw: bool, medals: usize) -> Vec<Row> {
             return [Auto(tuner::Line::Target), Auto(tuner::Line::Measure), Profile].map(Row::Tune).into();
         }
         Page::Bench => return [bench::Line::Compare, bench::Line::Scene, bench::Line::Start].map(Row::Bench).into(),
+        Page::Mods => return [mods::Line::Category, mods::Line::Filter, mods::Line::Search].map(Row::Mod).into(),
         Page::Achievements => vec![Row::Engine(SettingId::Achievements)],
         _ => {
             let shown = |row: &Row| page_of(*row) == Some(page) && (raw || !matches!(row, Row::Engine(id) if id.is_raw()));

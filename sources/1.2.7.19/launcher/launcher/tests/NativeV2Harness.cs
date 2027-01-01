@@ -49,9 +49,16 @@ internal static class NativeV2Harness
                 string key=ViRuntime.ModCode(id);
                 mods.Mods[key]=true;
                 if(id==4)mods.MenyooEnabled=true;
-                ViRuntime.ValidateMods(mods);
-                Check(ViRuntime.ModOn(ViRuntime.CopySettings(mods),id),"Independent mod "+key);
+                foreach(var pair in ViRuntime.ModDependencyPairs)if(pair[0]==id)mods.Mods[ViRuntime.ModCode(pair[1])]=true;
+                if(ViRuntime.ModBlocked(id)){
+                    bool blocked=false;try{ViRuntime.ValidateMods(mods);}catch(InvalidOperationException){blocked=true;}
+                    Check(blocked,"Unsupported route blocked "+key);
+                }else{
+                    ViRuntime.ValidateMods(mods);
+                    Check(ViRuntime.ModOn(ViRuntime.CopySettings(mods),id),"Independent mod "+key);
+                }
                 mods.Mods[key]=false;
+                foreach(var pair in ViRuntime.ModDependencyPairs)if(pair[0]==id)mods.Mods[ViRuntime.ModCode(pair[1])]=false;
             }
             foreach(string standalone in new[]{"13","17"}){
                 mods.Mods[standalone]=true;

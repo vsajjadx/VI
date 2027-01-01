@@ -16,6 +16,7 @@ mod compare;
 mod culprit;
 mod draft;
 mod held;
+mod mods;
 mod mouse;
 mod optimize;
 mod pages;
@@ -158,7 +159,7 @@ pub(crate) fn input(poll: &Poll) -> Taken {
     }
     let Some(menu) = guard.as_mut() else { return Taken::default() };
     let all = menu.poll(poll);
-    CAPTURING.store(menu.rebind.is_some() || bench::is_typing(menu), Ordering::Release);
+    CAPTURING.store(menu.rebind.is_some() || bench::is_typing(menu) || mods::is_typing(menu), Ordering::Release);
     panel::set_menu_open(all);
     Taken { all, closing: menu.swallow.as_ref().map_or(0, |hold| hold.sources) }
 }
@@ -238,6 +239,7 @@ pub(super) struct Menu {
     /// What the pages of the recommendations and of the benchmark keep.
     tune: optimize::Desk,
     bench: bench::Desk,
+    mods: mods::Desk,
     /// Before and after, and which of the two is in force.
     compare: compare::Desk,
     /// The search for the option that spoils the picture.
@@ -274,6 +276,7 @@ impl Menu {
             drawn: None,
             tune: optimize::Desk::default(),
             bench: bench::Desk::default(),
+            mods: mods::Desk::at_start(),
             compare: compare::Desk::default(),
             culprit: culprit::Desk::default(),
             watch: stable::Watch::at_start(),
@@ -293,6 +296,7 @@ impl Menu {
         match self.page {
             Page::Optimize => optimize::lines(self),
             Page::Bench => bench::lines(self),
+            Page::Mods => mods::lines(self),
             page => {
                 let mut rows = rows::on_page(page, self.held.raw_fields(), self.held.medals());
                 rows.retain(|&row| !self.held.launcher_only(row));
@@ -362,6 +366,10 @@ impl Menu {
             }
             return true;
         }
+        if self.open && mods::is_typing(self) {
+            if mods::typed(self, poll.keys, pressed & BACK != 0) { self.show(); }
+            return true;
+        }
         if self.open && bench::is_typing(self) {
             let changed = if pressed & BACK != 0 {
                 self.bench.stop_typing();
@@ -396,6 +404,7 @@ impl Menu {
                 if due && self.edit.is_none() {
                     let rows = self.rows();
                     self.held.glance(&rows);
+                    if self.page == Page::Mods { self.mods.refresh(); }
                 }
                 self.show_if_open();
             }
@@ -455,6 +464,7 @@ impl Menu {
         compare::go_home(self);
         super::monitor::settle_compare_key();
         self.held.read();
+        self.mods.refresh();
         self.follow_switches();
         self.open = true;
         OPEN.store(true, Ordering::Release);
@@ -500,6 +510,7 @@ impl Menu {
         self.edit = None;
         self.rebind = None;
         self.bench.stop_typing();
+        self.mods.stop_typing();
         if let Some((id, was)) = self.tried.take() {
             let _ = self.held.preview(id, was);
         }
@@ -522,7 +533,9 @@ impl Menu {
             self.act_on_edit(act);
             return;
         }
-        if act & APPLY != 0 {
+        if self.page == Page::Mods && draft::prepared(self) == 0 && act & (APPLY | DISCARD) != 0 {
+            mods::jump(self, act & DISCARD != 0);
+        } else if act & APPLY != 0 {
             draft::request_apply(self);
         } else if act & DISCARD != 0 {
             draft::act(self, 1);
@@ -543,9 +556,11 @@ impl Menu {
         let at = self.cursor().min(last);
         self.set_cursor(at);
         if act & UP != 0 {
-            if at == 0 { self.bar = Some(0) } else { self.set_cursor(at - 1) }
+            if at == 0 && self.page == Page::Mods { self.set_cursor(last); }
+            else if at == 0 { self.bar = Some(0) } else { self.set_cursor(at - 1) }
         } else if act & DOWN != 0 {
-            if at == last { self.bar = Some(0) } else { self.set_cursor(at + 1) }
+            if at == last && self.page == Page::Mods { self.set_cursor(0); }
+            else if at == last { self.bar = Some(0) } else { self.set_cursor(at + 1) }
         } else if act & (PREV_PAGE | NEXT_PAGE) != 0 {
             self.step_page(act & NEXT_PAGE != 0);
         } else if act & BACK != 0 {
@@ -577,6 +592,7 @@ impl Menu {
             Row::Medal(_) => {}
             Row::Tune(line) => optimize::act(self, line, CONFIRM),
             Row::Bench(line) => bench::act(self, line, CONFIRM),
+            Row::Mod(line) => mods::act(self, line, CONFIRM),
             _ if draft::choices(self, row).len() == 2 => self.step_row(true),
             _ => {
                 let choices = draft::choices(self, row);
@@ -593,6 +609,7 @@ impl Menu {
             _ if self.edit.is_some() => return self.act_on_edit(way),
             Row::Tune(line) => return optimize::act(self, line, way),
             Row::Bench(line) => return bench::act(self, line, way),
+            Row::Mod(line) => return mods::act(self, line, way),
             _ => {}
         }
         let to = draft::chosen(self, row);

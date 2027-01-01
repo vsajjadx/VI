@@ -978,7 +978,7 @@ fn vi_pad_input(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>) {
         [(0x70, "MENU"), (0x79, "FPS"), (0x71, "FG"), (0x75, "FIRST_PERSON")]
             .map(|(key, name)| (key, parse_pad_chord(&std::env::var(format!("LARP_{name}_PAD_CHORD")).unwrap_or_default())))
     });
-    modpad::frame(pads, !crate::settings::menu::capturing());
+    modpad::frame(pads, !crate::settings::menu::capturing() && !crate::settings::menu::is_open());
     if trainer::enabled() {
         static TRAINERS: LazyLock<Mutex<[trainer::TrainerChord; PADS]>> =
             LazyLock::new(|| Mutex::new(std::array::from_fn(|_| trainer::TrainerChord::default())));

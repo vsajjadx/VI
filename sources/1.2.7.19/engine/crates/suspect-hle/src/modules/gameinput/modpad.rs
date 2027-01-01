@@ -3,7 +3,7 @@ use super::{PadState, PADS, parse_pad_chord};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-const COUNT: usize = 120;
+const COUNT: usize = 512;
 const REARM: Duration = Duration::from_millis(50);
 struct Buttons {
     down: [bool; COUNT],
@@ -83,7 +83,7 @@ fn vi_modpad_edges_mask_and_release_on_focus_loss() {
 #[test]
 fn vi_modpad_high_ids_latch_until_all_buttons_release() {
     let now = Instant::now();
-    for id in 49..=120 {
+    for id in 49..=COUNT {
         let mut state = Buttons::default();
         let mask = parse_pad_chord("r3+dpad-up");
         let mut masks = [0; COUNT]; masks[id-1] = mask;

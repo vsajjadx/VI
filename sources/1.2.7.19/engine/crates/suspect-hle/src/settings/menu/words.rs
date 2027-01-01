@@ -132,7 +132,7 @@ pub(super) fn label(row: Row) -> &'static str {
         Row::Notice(notice) => t(notice_keys(notice)[0]),
         Row::Press(press) => t(press_keys(press)[0]),
         Row::Bind(i) => bind_text(i, "label"),
-        Row::Medal(_) | Row::Tune(_) | Row::Bench(_) => "",
+        Row::Medal(_) | Row::Tune(_) | Row::Bench(_) | Row::Mod(_) => "",
     }
 }
 
@@ -148,7 +148,7 @@ pub(super) fn about(row: Row) -> String {
         Row::Notice(notice) => t(notice_keys(notice)[1]).to_owned(),
         Row::Press(press) => t(press_keys(press)[1]).to_owned(),
         Row::Bind(i) => bind_text(i, "about").to_owned(),
-        Row::Medal(_) | Row::Tune(_) | Row::Bench(_) => String::new(),
+        Row::Medal(_) | Row::Tune(_) | Row::Bench(_) | Row::Mod(_) => String::new(),
     }
 }
 

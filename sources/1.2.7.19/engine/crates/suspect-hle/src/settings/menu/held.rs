@@ -144,6 +144,7 @@ impl Held {
                 self.visible_pages[def.page as usize] = rows.into_iter().any(|row| !self.launcher_only(row));
             }
         }
+        self.visible_pages[super::rows::Page::Mods as usize] = crate::settings::vi_limits().is_some() || std::env::var_os("VI_MOD_MENU_V1").is_some();
     }
 
     pub(super) fn pages(&self) -> impl Iterator<Item = &'static super::rows::PageDef> + '_ {
@@ -279,7 +280,7 @@ impl Held {
                 Notice::HideSecrets => u16::from(notices.hide_secrets),
                 Notice::Filter => at(FILTERS.iter().position(|filter| *filter == self.filter))?,
             }),
-            Row::Medal(_) | Row::Bind(_) | Row::Press(_) | Row::Tune(_) | Row::Bench(_) => None,
+            Row::Medal(_) | Row::Bind(_) | Row::Press(_) | Row::Tune(_) | Row::Bench(_) | Row::Mod(_) => None,
         }
     }
 
@@ -358,7 +359,7 @@ impl Held {
                 Notice::Filter => FILTERS.len(),
                 Notice::Sound | Notice::Progress | Notice::HideSecrets => 2,
             }),
-            Row::Medal(_) | Row::Bind(_) | Row::Press(_) | Row::Tune(_) | Row::Bench(_) => Vec::new(),
+            Row::Medal(_) | Row::Bind(_) | Row::Press(_) | Row::Tune(_) | Row::Bench(_) | Row::Mod(_) => Vec::new(),
         }
     }
 
@@ -421,7 +422,7 @@ impl Held {
                     Notice::Toasts | Notice::Position | Notice::Filter => 0,
                 })
             }
-            Row::Medal(_) | Row::Bind(_) | Row::Press(_) | Row::Tune(_) | Row::Bench(_) => None,
+            Row::Medal(_) | Row::Bind(_) | Row::Press(_) | Row::Tune(_) | Row::Bench(_) | Row::Mod(_) => None,
         }
     }
 
@@ -513,7 +514,7 @@ impl Held {
                 self.achievements.settings = to;
                 Ok(When::Now)
             }
-            Row::Medal(_) | Row::Bind(_) | Row::Press(_) | Row::Tune(_) | Row::Bench(_) => Err(Failure::Refused),
+            Row::Medal(_) | Row::Bind(_) | Row::Press(_) | Row::Tune(_) | Row::Bench(_) | Row::Mod(_) => Err(Failure::Refused),
         }
     }
 

@@ -58,7 +58,7 @@ internal static class ViRunner
     }
     private static bool GlassSelected() {
         string active=Environment.GetEnvironmentVariable("VI_MOD_ACTIVE")??"";
-        return active.Length==120 && active[112]=='1';
+        return active.Length>=113 && active[112]=='1';
     }
     internal static void CloseGlassScreen(Process engine,string enginePath,DateTime launched,TextWriter log) {
         string expected=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(enginePath),"car-screen","car-screen.exe"));
@@ -73,7 +73,8 @@ internal static class ViRunner
                 for(int i=0;i<tree.Count && tree.Count<512;i++)foreach(var pair in parents)if(pair.Value==tree[i]&&!tree.Contains(pair.Key))tree.Add(pair.Key);
                 DateTime began=candidate.StartTime;
                 candidate.CloseMainWindow();
-                if(candidate.WaitForExit(1200)){lock(log)log.WriteLine("VI Glass Car Screen: helper closed after game exit.");continue;}
+                candidate.WaitForExit(1200);
+                // A helper may exit before its browser descendants. Do not skip their cleanup.
                 for(int i=tree.Count-1;i>0;i--)try{
                     using(var child=Process.GetProcessById(tree[i])){
                         string name=child.ProcessName.ToLowerInvariant();
@@ -84,6 +85,21 @@ internal static class ViRunner
                 lock(log)log.WriteLine("VI Glass Car Screen: closed this game's helper process after exit.");
             }catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception error){lock(log)log.WriteLine("VI Glass Car Screen cleanup: "+error.Message);}catch(ArgumentException){}
         }
+    }
+
+    // The bundled scrcpy adb server intentionally detaches from its transient parent. Once the
+    // game exits, Windows otherwise locks this exact file and the next mod profile cannot stage.
+    // Only match the isolated executable and a process born during this run; never kill the global
+    // adb server by port/name or a user-owned adb from another tool.
+    internal static void CloseGlassAdb(string enginePath,DateTime launched,TextWriter log) {
+        string expected=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(enginePath),"car-screen","scrcpy","adb.exe"));
+        foreach(var candidate in Process.GetProcessesByName("adb"))using(candidate)try {
+            if(candidate.StartTime<launched ||
+                !String.Equals(Path.GetFullPath(candidate.MainModule.FileName),expected,StringComparison.OrdinalIgnoreCase))continue;
+            candidate.Kill();
+            if(!candidate.WaitForExit(2500))throw new IOException("Glass Car Screen's ADB process did not exit.");
+            lock(log)log.WriteLine("VI Glass Car Screen: closed this game's detached ADB server.");
+        }catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception error){lock(log)log.WriteLine("VI Glass Car Screen ADB cleanup: "+error.Message);}catch(ArgumentException){}
     }
 
     [STAThread]
@@ -139,6 +155,7 @@ internal static class ViRunner
                         // A child helper can inherit both redirected pipes. Wait for the actual engine, not for the children's EOF.
                         while(!engine.WaitForExit(1000)){}
                         CloseGlassScreen(engine,args[0],launched,writer);
+                        CloseGlassAdb(args[0],launched,writer);
                         if(!stdoutDone.Wait(3000)) { engine.CancelOutputRead(); lock(writer)writer.WriteLine("VI runner: bounded stdout drain after Glass Car Screen exit."); }
                         if(!stderrDone.Wait(3000)) { engine.CancelErrorRead(); lock(writer)writer.WriteLine("VI runner: bounded stderr drain after Glass Car Screen exit."); }
                     } else engine.WaitForExit();
@@ -208,11 +225,72 @@ internal sealed class ModPad {
         if(rewind){Key(0x22,false);rewind=false;}
         if(wheel){Key(0x42,false);wheel=false;}
     }
+    private static bool[] Selection(string active,string dir,string sidecar,out bool? framegen){
+        var choices=active.Select(x=>x=='1').ToArray();framegen=null;
+        if(!String.IsNullOrEmpty(sidecar)&&File.Exists(sidecar))try{
+            string[] lines=File.ReadAllLines(sidecar);
+            if(lines.Length==3&&lines[0]=="VI-MOD-SELECTION-1"&&(lines[1]=="0"||lines[1]=="1")&&
+                lines[2].Length==choices.Length&&lines[2].All(c=>c=='0'||c=='1')){
+                choices=lines[2].Select(x=>x=='1').ToArray();framegen=lines[1]=="1";
+            }
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        for(int i=1;i<=choices.Length;i++)try{
+            if(i==4)continue;
+            string path=Path.Combine(dir,i.ToString("00",System.Globalization.CultureInfo.InvariantCulture)+".txt");
+            if(File.Exists(path)){
+                string value=File.ReadAllText(path).Trim();
+                if(value=="0"||value=="1")choices[i-1]=value=="1";
+            }
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        return choices;
+    }
+    private static int[] Ids(string text){
+        return text.Split(',').Select(x=>{int n;return Int32.TryParse(x,out n)?n:0;}).Where(n=>n>0).ToArray();
+    }
+    internal static bool QueueToggle(string active,string manifest,string dir,string sidecar,int id,out string result){
+        result="Invalid or missing mod catalog; use F1 Mods or VI Settings.";
+        if(id<1||id==4||id>active.Length||active.Length>512||active.Any(c=>c!='0'&&c!='1'))return false;
+        var rows=new System.Collections.Generic.Dictionary<int,string[]>();
+        foreach(string row in (manifest??"").Split('\n')){
+            string[] fields=row.TrimEnd('\r').Split('\t');int n;
+            if(fields.Length<10||!Int32.TryParse(fields[0],out n)||n<1||n>active.Length||rows.ContainsKey(n))return false;
+            rows[n]=fields;
+        }
+        if(rows.Count!=active.Length||!rows.ContainsKey(id))return false;
+        bool? fg;bool[] choices;
+        try{choices=Selection(active,dir,sidecar,out fg);}catch(IOException e){result=e.Message;return false;}
+        bool enable=!choices[id-1];string[] target=rows[id];
+        if(enable){
+            if(target[3]!="1"){result="Prepare "+target[1]+" in VI Settings before enabling.";return false;}
+            if(id==76?(fg??target[9]=="1"):target[9]=="1"){result="Turn Frame Generation off before enabling "+target[1]+".";return false;}
+            foreach(int other in Ids(target[8]))if(other<=choices.Length&&choices[other-1]){result="Conflicts with "+rows[other][1]+".";return false;}
+            if(target.Length>=12)foreach(int req in Ids(target[11]))if(req>choices.Length||!choices[req-1]){result="Enable the required route first: "+(rows.ContainsKey(req)?rows[req][1]:req.ToString())+".";return false;}
+        }else{
+            foreach(var pair in rows)if(pair.Key!=id&&choices[pair.Key-1]&&pair.Value.Length>=12&&Ids(pair.Value[11]).Contains(id)){result="Disable dependent "+pair.Value[1]+" first.";return false;}
+        }
+        Directory.CreateDirectory(dir);
+        string path=Path.Combine(dir,id.ToString("00",System.Globalization.CultureInfo.InvariantCulture)+".txt");
+        string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try {
+            File.WriteAllText(temp,enable?"1":"0");
+            if(File.Exists(path))File.Replace(temp,path,null);
+            else try{File.Move(temp,path);}catch(IOException){if(File.Exists(path))File.Replace(temp,path,null);else throw;}
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+        result=target[1]+" next launch: "+(enable?"On":"Off");return true;
+    }
+    private static string Manifest(){
+        string text=Environment.GetEnvironmentVariable("VI_MOD_MENU_V1")??"";
+        int count;
+        if(!Int32.TryParse(Environment.GetEnvironmentVariable("VI_MOD_MENU_CHUNKS"),out count))count=1;
+        if(count<1||count>32)return "";
+        for(int i=1;i<count;i++)text+="\n"+(Environment.GetEnvironmentVariable("VI_MOD_MENU_V1_"+i.ToString(System.Globalization.CultureInfo.InvariantCulture))??"");
+        return text;
+    }
     internal void Handle(string message,TextWriter log){
         try {
             string[] parts=message.Split(' ');
             int id;
-            if(parts.Length!=3 || !Int32.TryParse(parts[1],out id) || id<1 || id>120 || id==4 || active.Length!=120)return;
+            if(parts.Length!=3 || !Int32.TryParse(parts[1],out id) || id<1 || id>active.Length || id==4 || active.Length<1 || active.Length>512 || active.Any(c=>c!='0' && c!='1'))return;
             if(id==53){
                 if(parts[2]=="1"){hudChord=Focused() && active[id-1]=='1';return;}
                 if(parts[2]!="0" || !hudChord)return;
@@ -225,14 +303,12 @@ internal sealed class ModPad {
                 if(parts[2]=="0"){if(id==6||id==20)Release();return;}
                 if(parts[2]!="1"||!Focused())return;
             }
-            byte vk=key[id];
+            byte vk=id<key.Length?key[id]:(byte)0;
             if(vk==0){
                 string dir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"VI-Mods","pending");
-                Directory.CreateDirectory(dir);
-                string path=Path.Combine(dir,id.ToString("00",System.Globalization.CultureInfo.InvariantCulture)+".txt");
-                bool was=File.Exists(path)?File.ReadAllText(path).Trim()=="1":active[id-1]=='1';
-                File.WriteAllText(path,was?"0":"1");
-                log.WriteLine("VI mod "+id+" next launch: "+(!was));
+                string result;
+                bool queued=QueueToggle(active,Manifest(),dir,Environment.GetEnvironmentVariable("VI_MOD_SELECTION"),id,out result);
+                log.WriteLine("VI mod "+id+(queued?": ": " rejected: ")+result);
                 return;
             }
             if(active[id-1]!='1')return;
