@@ -1,16 +1,18 @@
-# VI 1.2.7.29
+# VI 1.2.7.30
 
-VI is a single-engine DirectX 12 runtime for Windows x64. [Download the Windows package](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.29) or read the [release notes](https://github.com/vsajjadx/VI/blob/v1.2.7.29/RELEASE-NOTES.md).
+VI is a single-engine DirectX 12 runtime for Windows x64.
 
-## What's new in VI 1.2.7.29
+- [Full PersianLingo Windows package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.30/VI-1.2.7.30-Full-PersianLingo-Windows-x64.zip)
+- [Standard Windows package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.30/VI-1.2.7.30-Windows-x64.zip)
+- [Release notes and SHA-256 files](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.30)
 
-- **210 visible optional mod options** (historical IDs through 211): 209 runnable candidates including one licensed-local PersianLingo route, 186 author downloads, 21 private offline routes and one built-in equivalent. QuicksilverVI #208 remains an incompatible author-only reference.
-- PersianLingo v1.6 (#211): import an already activated, original fa_persian.asi in VI Settings > Mods > Import licensed Persian. VI stores a local SHA-256 integrity record and stages one ASI on the next launch. The original vendor license remains required. No separate vendor installer is needed for subsequent normal runs after the local import.
-- The former free Persian localization #210 is retired and hidden; stale selections are ignored, the download route is removed, and the historical catalog rows are reserved for safe cleanup. #211 conflicts with Subtitles Plus #87.
-- Three actual copied-save gameplay runs confirmed the locally licensed PersianLingo plugin, 575,031 translation entries, right-to-left menus and UI, Persian gameplay hints, FSR 2x, Menyoo 4.3.2, normal exit, and next-launch stage/remove/re-stage without reinstalling. Launcher and F1 catalog, conflict/queue tests passed. The dialogue database was not exhaustively played line by line.
-- General bounded runner output drain prevents an exit hang when a game-owned helper inherits the output pipe; scoped Glass Car Screen cleanup is retained.
+## What's new in VI 1.2.7.30
 
-**The public ZIP contains VI and its integration, not the personalized paid PersianLingo file, an activation key, optional third-party mod payloads, or game files.** Obtain your own authorized activated plugin from [PersianLingo](https://persianlingo.ir/product/farsisaz-gta-vi/) and select it once using the local import button. Optional author routes use Python 3.11+ with Tkinter: open VI Settings > Mods > Download / Offline Mods, or run py -3 VI-Install-Mods.py --ids 121-209. Back up your saves and settings before upgrading.
+The complete PersianLingo bundle now automatically selects the verified PersianLingo v1.6 route (#211) on a fresh or previously unselected profile. No manual toggle or repeated external installer is needed on a valid licensed computer. Explicit OFF, conflicting subtitle plugins and isolated profiles are preserved. Standard VI has no bundle marker and does not automatically enable the optional route. Vendor licensing remains unchanged.
+
+The exact bundled file, pinned local catalog and MIT-licensed VISE core2 runtime are included only in the full ZIP. Both archives ship the same tested VI executables. The original free route #210 remains retired. The Mods browser has 210 visible options. Choose the full ZIP if you want the Persian integration ready for use.
+
+An actual copied-save run starting with no selected mods confirmed that #211 was applied automatically, the 575,031-entry dictionary and font loaded, Persian menus and gameplay text appeared, FSR 2x and Menyoo 4.3.2 worked, and title exit was normal. All 16 original saves remained unchanged; launcher, catalog, conflict and queue tests also passed. License operation on independent systems and every story dialogue were not exhaustively tested.
 
 ## Rendering fixes
 
@@ -43,4 +45,4 @@ Startup options are grouped by topic. Choose the generator in Graphics > Frame g
 
 ## Source
 
-The [current build](https://github.com/vsajjadx/VI/tree/v1.2.7.29/sources/1.2.7.19) includes the engine, launcher, settings catalogs and build instructions. See [source identity](https://github.com/vsajjadx/VI/blob/v1.2.7.29/SOURCE-IDENTITY.json) for official executable hashes, [license](https://github.com/vsajjadx/VI/blob/v1.2.7.29/sources/1.2.7.19/engine/LICENSE) and [credits](https://github.com/vsajjadx/VI/blob/v1.2.7.29/sources/1.2.7.19/engine/NOTICE.md) for upstream terms. Older source snapshots remain for reference.
+The [current build](https://github.com/vsajjadx/VI/tree/v1.2.7.30/sources/1.2.7.19) includes the engine, launcher, settings catalogs and build instructions. See [source identity](https://github.com/vsajjadx/VI/blob/v1.2.7.30/SOURCE-IDENTITY.json) for official executable hashes, [license](https://github.com/vsajjadx/VI/blob/v1.2.7.30/sources/1.2.7.19/engine/LICENSE) and [credits](https://github.com/vsajjadx/VI/blob/v1.2.7.30/sources/1.2.7.19/engine/NOTICE.md) for upstream terms. Older source snapshots remain for reference.

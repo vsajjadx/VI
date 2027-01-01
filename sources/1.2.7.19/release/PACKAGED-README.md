@@ -1,0 +1,48 @@
+# VI 1.2.7.30
+
+VI is a single-engine DirectX 12 runtime for Windows x64.
+
+- [Full PersianLingo Windows package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.30/VI-1.2.7.30-Full-PersianLingo-Windows-x64.zip)
+- [Standard Windows package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.30/VI-1.2.7.30-Windows-x64.zip)
+- [Release notes and SHA-256 files](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.30)
+
+## What's new in VI 1.2.7.30
+
+The complete PersianLingo bundle now automatically selects the verified PersianLingo v1.6 route (#211) on a fresh or previously unselected profile. No manual toggle or repeated external installer is needed on a valid licensed computer. Explicit OFF, conflicting subtitle plugins and isolated profiles are preserved. Standard VI has no bundle marker and does not automatically enable the optional route. Vendor licensing remains unchanged.
+
+The exact bundled file, pinned local catalog and MIT-licensed VISE core2 runtime are included only in the full ZIP. Both archives ship the same tested VI executables. The original free route #210 remains retired. The Mods browser has 210 visible options. Choose the full ZIP if you want the Persian integration ready for use.
+
+An actual copied-save run starting with no selected mods confirmed that #211 was applied automatically, the 575,031-entry dictionary and font loaded, Persian menus and gameplay text appeared, FSR 2x and Menyoo 4.3.2 worked, and title exit was normal. All 16 original saves remained unchanged; launcher, catalog, conflict and queue tests also passed. License operation on independent systems and every story dialogue were not exhaustively tested.
+
+## Rendering fixes
+
+VI 1.2.7.19 updates the DX12 renderer and launcher. VI ignores legacy shader files in the parent bin folder. The launcher uses Low for inherited High or Low ray-traced local shadows to reduce flicker under moving vehicles. You can change this in the engine settings under Shadows & ray tracing. The new vehicle-body flicker report did not reproduce in 2,196 reviewed frames; no new speculative graphics changes were applied. See the release notes for test scope.
+
+## Install
+
+1. Extract the entire Windows ZIP into a writable folder. Keep the game files separate. Back up your saves, configuration and cache before upgrading.
+2. Open `VI-Settings.exe`, choose the folder containing your own compatible game executable and `shaders.rpf`, then save. The tested game build is 1.0.2.1.
+3. For a fresh install, run `VI-First-Run.cmd` once. Wait for the game world to load, then close with Alt+F4. This creates the local pipeline catalog. The first run can take several minutes. Skip this step if this VI installation already has a working `cache-vi` catalog.
+4. Use `GTA-VI.exe` for normal play. The launcher checks and precompiles the catalog before starting. New scenes can still create new pipelines.
+
+The download excludes game files, saves, personal settings, the optional trainer and machine-specific caches. For trainer installation, see `VI-Optional-Addons.txt` in the package.
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| F1 | Graphics, engine and Mods settings |
+| F2 | Toggle frame generation |
+| F3 | Toggle the optional VI Trainer with default VI bindings |
+| F6 | First-person view |
+| F10 | Cycle the performance monitor |
+
+The compact monitor shows one FPS number at the top center. It uses the measured output rate while frame generation is active and the rendered rate when it is off. In VI-Settings.exe, choose Lemon in SDR for 2×, 3×, 4×, 5× or 6×. F2 remembers the multiplier. The default stays at FSR 2×. Generated frames do not increase the simulation rate.
+
+With the default controller bindings use L2 + Create for settings, L1 + Create for the monitor and R1 + Create for first person. The frame generation shortcut starts disabled. Choose a combination in controller settings to enable it.
+
+Startup options are grouped by topic. Choose the generator in Graphics > Frame generation, set memory budgets in Graphics > Performance, and adjust the DualSense speaker in Audio. Controls has separate Controller and Shortcuts tabs. Gameplay covers camera and weather, and Monitoring covers the FPS display. F1 shows live controls, including the compatible frame multipliers. Available controls depend on the hardware. Touchpad modes include map pan and pinch zoom, swipes and split click. See the release notes for hardware testing limits and game-specific options.
+
+## Source
+
+The [current build](https://github.com/vsajjadx/VI/tree/v1.2.7.30/sources/1.2.7.19) includes the engine, launcher, settings catalogs and build instructions. See [source identity](https://github.com/vsajjadx/VI/blob/v1.2.7.30/SOURCE-IDENTITY.json) for official executable hashes, [license](https://github.com/vsajjadx/VI/blob/v1.2.7.30/sources/1.2.7.19/engine/LICENSE) and [credits](https://github.com/vsajjadx/VI/blob/v1.2.7.30/sources/1.2.7.19/engine/NOTICE.md) for upstream terms. Older source snapshots remain for reference.

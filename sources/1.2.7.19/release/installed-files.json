@@ -11,8 +11,8 @@
   },
   {
     "path": "GTA-VI.exe",
-    "size": 2788352,
-    "sha256": "e050ce138e326a722d309f4f9e5100cae0b90340ff871cca58d7c007297c4d6f"
+    "size": 2788864,
+    "sha256": "aded4a7cf26eb04e1a1583624b11a7d576f237a72cbdc6c3313473c17cf2d203"
   },
   {
     "path": "LICENSE-D3D12-LICENSE-CODE.txt",
@@ -61,8 +61,8 @@
   },
   {
     "path": "MODS.md",
-    "size": 67901,
-    "sha256": "339690ff1d87b90fa5837f01e27a12ed4000380b555927bbe48a5924e26c681e"
+    "size": 68258,
+    "sha256": "d3e4bdd2699084215a67eca1fbff40d077e32998b59c791bc66612f277b3a24a"
   },
   {
     "path": "QUALITY-PRESETS.json",
@@ -71,8 +71,8 @@
   },
   {
     "path": "README.md",
-    "size": 5571,
-    "sha256": "6d43009d4aafee34b6aee3da999658536c492464ab2cbaedae72117ac093c0c2"
+    "size": 5018,
+    "sha256": "80c77b32333144bf244622cf4b5a11bf6b84848e755d0fda41d67eea8421e2af"
   },
   {
     "path": "THIRD-PARTY-NOTICES.txt",
@@ -82,7 +82,7 @@
   {
     "path": "VERSION.txt",
     "size": 10,
-    "sha256": "bc25ee28e9294291639e6a322fdf1c0d6e42bd4f76d45c7e92a269978b747f62"
+    "sha256": "fb39a3b1cb7fd1828714dbff51028593577297846096c462f69b84b14b4cda7e"
   },
   {
     "path": "VI-Configure.cmd",
@@ -136,8 +136,8 @@
   },
   {
     "path": "VI-Settings.exe",
-    "size": 2788352,
-    "sha256": "afde8dc5ece130292e8d280c9e228c49e55d0a91e5350d3e2243f7a866e08b10"
+    "size": 2788864,
+    "sha256": "ca0cccda6b4f041ffed173f5bdd388f5d16a0b8349dcd6016eae22f239e18191"
   },
   {
     "path": "bin/SDL3.dll",
@@ -197,7 +197,7 @@
   {
     "path": "bin/engines/vi/SOURCE.txt",
     "size": 192,
-    "sha256": "4b877d2755d42184cb4242bd7c3be838abe5d6c19c10fd3587dcbc71867c9979"
+    "sha256": "217572de852a37b6eadb392852a2be86c04221c7593437edddc8d28671b93a11"
   },
   {
     "path": "bin/engines/vi/VI-RenderDX12.exe",

@@ -1,18 +1,18 @@
-# VI 1.2.7.29 for Windows x64
+# VI 1.2.7.30 for Windows x64
 
-## What's new since 1.2.7.27
+## Full PersianLingo edition
 
-- New privately licensed PersianLingo v1.6 integration, route **#211**, available from **VI Settings > Mods > Import licensed Persian**. Import the original fa_persian.asi after official activation. VI verifies and retains its user-local file then automatically stages it when selected; disabling removes only its staged copy. No duplicate DLL or repeated vendor installation is needed for ordinary runs.
-- The former free Persian Localization #210 is retired and hidden; stale selections are ignored, previous download is removed, and reserved catalog rows clean up old staged files. The new route conflicts with Subtitles Plus #87. The visible catalog has 210 options, including 209 runnable candidates (186 author downloads, 21 private offline routes, one native equivalent, one licensed-local route). QuicksilverVI #208 remains blocked.
-- Verified three isolated real gameplay runs on copied saves: vendor license recognized, 575,031 dictionary entries and embedded font loaded, right-aligned Persian interface and gameplay hints displayed, FSR 2x and Menyoo 4.3.2 active; normal title exits. Also tested removal and re-staging with exactly matching local plugin bytes, all launcher controls, conflict prevention, retired entry hiding, F1 browsing and the next-launch queue. Complete story dialogue/cutscene coverage was not exhaustively tested.
-- Bounded runner output drain corrects hanging on title exit when a helper retains inherited redirected pipes. Existing scoped cleanup preserved. Existing engine 1.2.7.19 remains unchanged.
+Download **VI-1.2.7.30-Full-PersianLingo-Windows-x64.zip** for the complete Persian localization bundle. It includes the original PersianLingo v1.6 ASI, integrity record, pinned catalog, MIT-licensed VISE core2, and the bundle marker. On a valid licensed computer, choose your compatible game folder and launch normally: route #211 is selected automatically if there is no prior choice or conflicting mod. No separate installation or manual toggle is needed for routine launches. An explicit OFF is retained after restart. Vendor licensing remains intact and independently activated machines have not been exhaustively tested.
 
-## Installation
+The **standard ZIP** contains the same 97 core files without bundled PersianLingo or core2. The full bundle contains 179 files. Compare each with its own SHA-256 sidecar.
 
-Download **VI-1.2.7.29-Windows-x64.zip**, verify its SHA-256, extract into a writable folder, and point VI-Settings at your compatible game (tested locally with Xbox data version 1.0.2.1). Back up your previous installation, saves and settings. Run VI-First-Run.cmd once if your cache is new. For Persian localization, obtain an authorized, activated copy from PersianLingo, choose **Import licensed Persian** in VI Settings > Mods, select its original fa_persian.asi, then enable #211 and launch. For existing imported routes, simply select #211 before playing. No separate vendor installer is needed for ordinary runs after import while the license remains valid.
+## Verified changes
 
-The public ZIP contains only VI executables, pinned catalog and source manifests, documentation, existing runtime libraries and notices. **The paid/activated translation payload and personal activation data are not distributed.** No proprietary game archives, audio/music, optional third-party mod binaries, saved games, private user settings or machine-specific caches are included.
+- Fresh-profile automatic activation of the bundled, hash-verified local route, while preserving a deliberate OFF and avoiding #87, #13 and #17 conflicts. No default selection in the standard ZIP.
+- Direct real gameplay test from an empty mod selection: route #211 became ON, 575,031 translations and embedded font loaded, Persian menus and HUD hints rendered, FSR 2x, the F1 Mods browser and Menyoo 4.3.2 remained functional, and game exit returned 0.
+- All launcher browser, native-settings, in-game catalog and mod queue regression tests passed; 16 original saves unchanged. The game engine component remains 1.2.7.19; old free route #210 remains retired. Total visible mod options: 210.
+- No raw activation code, personal configuration, save, game archive, log or music/audio recordings are included. The optional licensed plugin is unchanged; the project owner authorized its distribution.
 
-Other optional author assets are managed from VI Settings > Mods > Download / Offline Mods. Existing dependencies and conflict checks apply. All external routes are optional, and not all can be combined.
+The original [v1.2.7.29 release](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.29) remains available. Back up the existing installation and saves before updating.
 
-[Mod list and compatibility](https://github.com/vsajjadx/VI/blob/v1.2.7.29/sources/1.2.7.19/MODS.md) | [Source](https://github.com/vsajjadx/VI/tree/v1.2.7.29/sources/1.2.7.19) | [Executable hashes](https://github.com/vsajjadx/VI/blob/v1.2.7.29/SOURCE-IDENTITY.json)
+[Mod list](https://github.com/vsajjadx/VI/blob/v1.2.7.30/sources/1.2.7.19/MODS.md) | [Source](https://github.com/vsajjadx/VI/tree/v1.2.7.30/sources/1.2.7.19) | [Executable hashes](https://github.com/vsajjadx/VI/blob/v1.2.7.30/SOURCE-IDENTITY.json)

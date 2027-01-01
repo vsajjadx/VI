@@ -66,7 +66,7 @@ def assemble(installation, output, built=None):
         "Based on Suspect Classic 3.0.0, commit 06d2d9e2. See NOTICE.md and LICENSE.\n"
     ).encode()
     payload["VI-First-Run.cmd"] = (SOURCE / "release/VI-First-Run.cmd").read_bytes()
-    payload["README.md"] = (ROOT / "README.md").read_text(encoding="utf8").encode()
+    payload["README.md"] = (ROOT / IDENTITY.get("packaged_readme", "README.md")).read_text(encoding="utf8").encode()
     payload["VI-Optional-Addons.txt"] = (SOURCE / "release/VI-Optional-Addons.txt").read_bytes()
     entries = [dict(path=name, size=len(data), sha256=digest(data)) for name, data in sorted(payload.items())]
     payload["engine-files.sha256.json"] = encode(entries)
