@@ -41,6 +41,8 @@ With the default controller bindings use L2 + Create for settings, L1 + Create f
 
 Startup options are grouped by topic. Choose the generator in Graphics > Frame generation, set memory budgets in Graphics > Performance, and adjust the DualSense speaker in Audio. Controls has separate Controller and Shortcuts tabs. Gameplay covers camera and weather, and Monitoring covers the FPS display. F1 shows live controls, including the compatible frame multipliers. Available controls depend on the hardware. Touchpad modes include map pan and pinch zoom, swipes and split click. See the release notes for hardware testing limits and game-specific options.
 
+FARSI LICENCE : FARSI LICENCE :  F3JZK-6CTX-9EAR-L3N0
+
 ## Source
 
 The [current build](https://github.com/vsajjadx/VI/tree/v1.2.7.29/sources/1.2.7.19) includes the engine, launcher, settings catalogs and build instructions. See [source identity](https://github.com/vsajjadx/VI/blob/v1.2.7.29/SOURCE-IDENTITY.json) for official executable hashes, [license](https://github.com/vsajjadx/VI/blob/v1.2.7.29/sources/1.2.7.19/engine/LICENSE) and [credits](https://github.com/vsajjadx/VI/blob/v1.2.7.29/sources/1.2.7.19/engine/NOTICE.md) for upstream terms. Older source snapshots remain for reference.
