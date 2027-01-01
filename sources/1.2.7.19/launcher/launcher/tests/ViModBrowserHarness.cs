@@ -46,6 +46,7 @@ internal static class ViModBrowserHarness {
         Assert(status.Count==count,"status covers all IDs");
         Assert(status[172].CanEnable&&status[172].Route=="Native feature","native feature ready without VISE");
         Assert(!status[208].CanEnable&&status[208].State=="Unsupported"&&status[208].Route=="Author download only","unsupported official file never selectable");
+        Assert(!status[211].CanEnable&&status[211].Route=="Licensed local","paid mod missing until official local import");
         Assert(status[1].CanEnable&&status[1].Route=="Download"&&status[1].State=="Files present","direct route prepared");
         Assert(!status[2].CanEnable&&status[2].State=="Incomplete","partial not enableable");
         Assert(!status[4].CanEnable&&status[4].Route=="Download","trainer separate");
@@ -54,7 +55,14 @@ internal static class ViModBrowserHarness {
         Assert(!status[57].CanEnable&&status[57].Detail.Contains("VISE")&&status[57].Route=="Offline pack","modern route missing dependency");
         FixtureFile(root,"mods/overlay.dat");
         FixtureFile(Path.Combine(root,"bin","VI-Mods"),"library/core2/runner.dll");
+        FixtureFile(Path.Combine(root,"bin","VI-Mods"),"library/211/plugins/fa_persian.asi");
+        string paidHash=Path.Combine(root,"bin","VI-Mods","library","211","fa_persian.sha256");
+        File.WriteAllText(paidHash,Hash(Encoding.UTF8.GetBytes("fixture")));
         status=ViModBrowserCatalog.Inspect(root,root);
+        Assert(status[211].CanEnable&&status[211].Route=="Licensed local","authorized local file recognized");
+        File.WriteAllText(paidHash,new string('0',64));
+        Assert(!ViModBrowserCatalog.Inspect(root,root)[211].CanEnable,"modified licensed file cannot be selected");
+        File.WriteAllText(paidHash,Hash(Encoding.UTF8.GetBytes("fixture")));
         Assert(status[13].CanEnable&&status[57].CanEnable,"local overlay and core2 preparation recognized");
         string local=Path.Combine(root,"bin","VI-Mods","catalog.txt");
         var previous=File.ReadAllBytes(local);File.WriteAllText(local,"old");
@@ -73,7 +81,7 @@ internal static class ViModBrowserHarness {
             typeof(ViLauncher).GetField("modInstall",Flags).SetValue(form,status);
             for(int i=1;i<=count;i++)Invoke(form,"UpdateModRow",i);
             Invoke(form,"RenderMods");
-            Assert(Field<int[]>(form,"modsMatches").Length==count,"all routes searchable");
+            Assert(Field<int[]>(form,"modsMatches").Length==count-1&&!Field<int[]>(form,"modsMatches").Contains(210),"all active routes searchable; old Persian localization hidden");
             Assert(results.Controls.OfType<CheckBox>().Count()==10,"page bounded");
             Assert(next.Enabled&&page.Text.Contains("Page 1 /"),"pagination");
             typeof(ViLauncher).GetField("modsPageIndex",Flags).SetValue(form,1);

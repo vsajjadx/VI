@@ -1426,7 +1426,7 @@ internal static partial class ViRuntime {
         merged.FpsHud=merged.AdvancedOptions["VI_PERF_SIZE"]!="0";
         return merged;
     }
-    private static string Quote(string arg){
+    internal static string Quote(string arg){
         if(arg.IndexOfAny(new[]{'\0','\r','\n'})>=0)throw new ArgumentException("Invalid argument.");
         return "\""+Regex.Replace(arg,"(\\\\*)(\"|$)",m=>m.Groups[1].Value+m.Groups[1].Value+(m.Groups[2].Length==0?"":"\\\""))+"\"";
     }

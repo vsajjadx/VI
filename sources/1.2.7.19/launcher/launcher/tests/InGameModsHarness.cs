@@ -28,13 +28,14 @@ internal static class InGameModsHarness {
             Framegen=2
         };
         var rows=Parse(ViRuntime.BuildInGameMods(s,id=>id!=111,id=>id==111));
-        Check(rows.Count==ViRuntime.ModNames.Length && rows.All(pair=>pair.Value.Length==12 && pair.Value[10]==ViModBrowserCatalog.Note(pair.Key)),"Every supported ID has a well-formed manifest row");
+        Check(rows.Count==ViRuntime.ModNames.Length-1 && !rows.ContainsKey(210) && rows.All(pair=>pair.Value.Length==12 && pair.Value[10]==ViModBrowserCatalog.Note(pair.Key)),"Every supported ID has a well-formed manifest row");
         Check(rows.All(pair=>pair.Value[1]==ViRuntime.ModNames[pair.Key-1] && pair.Value[2]==ViModBrowserCatalog.Category(pair.Key)),
             "Native browser and launcher share names and category taxonomy");
         Check(rows[113][4]=="1" && rows[113][6]=="r1+dpad-up" && rows[4][4]=="0","Active settings and controller shortcut passed through");
         Check(rows[111][3]=="0" && rows[111][5]=="1" && rows[76][9]=="1","Offline and unavailable status plus frame generation guard");
         Check(rows[208][3]=="0","Incompatible Quicksilver cannot be enabled even if its archive is present");
         foreach(var pair in ViRuntime.ModConflictPairs) {
+            if(!rows.ContainsKey(pair[0])||!rows.ContainsKey(pair[1]))continue;
             Check(Conflicts(rows,pair[0],pair[1]) && Conflicts(rows,pair[1],pair[0]),"Bidirectional shared conflict "+pair[0]+"/"+pair[1]);
         }
         foreach(var pair in ViRuntime.ModDependencyPairs) {
@@ -55,7 +56,7 @@ internal static class InGameModsHarness {
         int chunks=Int32.Parse(start.EnvironmentVariables["VI_MOD_MENU_CHUNKS"],CultureInfo.InvariantCulture);
         for(int i=1;i<chunks;i++)manifest+="\n"+start.EnvironmentVariables["VI_MOD_MENU_V1_"+i.ToString(CultureInfo.InvariantCulture)];
         rows=Parse(manifest);
-        Check(rows.Count==ViRuntime.ModNames.Length && rows.All(pair=>pair.Value[4]=="0" && pair.Value[9]=="0"),"No-mod sessions can browse complete catalog");
+        Check(rows.Count==ViRuntime.ModNames.Length-1 && !rows.ContainsKey(210) && rows.All(pair=>pair.Value[4]=="0" && pair.Value[9]=="0"),"No-mod sessions can browse complete catalog");
         string expected=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"bin","VI-Mods","pending");
         Check(String.Equals(Path.GetFullPath(start.EnvironmentVariables["VI_MOD_PENDING"]),Path.GetFullPath(expected),StringComparison.OrdinalIgnoreCase),
             "Exported pending folder is this launcher's own local installation");

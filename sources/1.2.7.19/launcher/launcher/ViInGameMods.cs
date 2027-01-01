@@ -14,7 +14,7 @@ internal static partial class ViRuntime {
     }
 
     internal static string BuildInGameMods(ViSettings s, Func<int,bool> installed, Func<int,bool> offline) {
-        var ids = Enumerable.Range(1, ModNames.Length).ToArray();
+        var ids = Enumerable.Range(1, ModNames.Length).Where(id=>!ModRetired(id)).ToArray();
         var rows = new List<string>(ids.Length);
         foreach(int id in ids) {
             var conflicts = new SortedSet<int>();

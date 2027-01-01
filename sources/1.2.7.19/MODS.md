@@ -379,3 +379,9 @@ Twenty-four isolated actual game runs (19 initial attempts, four corrected retes
 Copied-save gameplay: author DLL initialized successfully in VI, 553,090 dictionary entries loaded; eight hooks and all 17 font merges succeeded, Persian gameplay hints and pause-menu labels visibly rendered (some labels remain English). Normal exit verified. Full mission/cutscene dialogue coverage not yet exhaustively tested.
 
 The same VI/FSR 2x session also displayed Persian pause-menu text and the existing Menyoo 4.3.2 trainer. The runner now uses a bounded pipe drain for all title exits; inherited-pipe regression and scoped Glass cleanup both passed.
+
+## PersianLingo #211 (licensed local)
+
+Activate your own purchased PersianLingo v1.6 using its original installer, select a separate Custom Runner mod directory, and use VI Settings > Mods > Import licensed Persian to select the resulting original fa_persian.asi. VI stores a local integrity record and stages only the ASI (not its duplicate DLL). Does not bundle, export or download paid files or keys. No vendor protection is altered. Conflicts with #87 and #210; select only one translation. The mod requires the vendor license to remain valid. Restart game after toggling.
+
+The former free localization #210 is retired and hidden in this local build. Its historical ID and immutable catalog rows remain reserved so old profile selections are ignored and staged payloads are cleaned safely. The download route is removed; use only licensed #211.

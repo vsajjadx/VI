@@ -387,9 +387,40 @@ def running_game():
     if p.returncode:raise OSError('Cannot check active game processes')
     return any(x and x[0].lower() in ('gta-vi.exe','vi-runner.exe','vi-renderdx12.exe','game_scarlett_master.exe') for x in csv.reader(p.stdout.splitlines()))
 
+def import_licensed_persian(target, source):
+    """Import the user's already activated original ASI, without copying or collecting a license."""
+    source=source.resolve()
+    if source.name.lower()!='fa_persian.asi' or not source.is_file():
+        raise ValueError('Choose fa_persian.asi from the official activated PersianLingo installation.')
+    size=source.stat().st_size
+    if not 1024<=size<=256*1024**2:
+        raise ValueError('Invalid PersianLingo ASI size.')
+    with source.open('rb') as f:
+        if f.read(2)!=b'MZ':raise ValueError('Expected an original Windows ASI plugin.')
+    base=safe(target/'bin/VI-Mods/library','211')
+    dest=safe(base,'plugins/fa_persian.asi')
+    manifest=safe(base,'fa_persian.sha256')
+    digest=filehash(source)
+    if dest.exists() and filehash(dest)!=digest:
+        raise ValueError('Different local PersianLingo file is already present; back it up before importing another.')
+    if manifest.exists() and manifest.read_text().strip().lower()!=digest.lower():
+        raise ValueError('Existing local integrity record differs; back up the old import first.')
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    if not dest.exists():
+        fd,tempname=tempfile.mkstemp(prefix='fa_persian-',suffix='.importing',dir=dest.parent)
+        temp=Path(tempname)
+        try:
+            with source.open('rb') as src, os.fdopen(fd,'wb') as out:shutil.copyfileobj(src,out)
+            if filehash(temp)!=digest:raise ValueError('Imported copy does not match the selected file.')
+            os.replace(temp,dest)
+        finally:
+            if temp.exists():temp.unlink()
+    manifest.write_text(digest+'\n',encoding='ascii')
+    print('Licensed local PersianLingo import verified. Enable mod 211 in VI Settings.',flush=True)
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--ids',default='121-210',help='Comma-separated numbers/ranges, all, or manual (offline routes)')
+    ap.add_argument('--ids',default='121-209',help='Comma-separated numbers/ranges, all, or manual (offline routes)')
     ap.add_argument('--cache',type=Path,default=HERE/'VI-Mods-Downloads')
     ap.add_argument('--target',type=Path,default=HERE,help='Folder containing VI-Settings.exe')
     ap.add_argument('--offline',action='store_true',help='Never access the network; use the verified cache or offline pack')
@@ -397,6 +428,7 @@ def main():
     ap.add_argument('--export-pack',type=Path,help='Export selected verified mods to a private offline ZIP from an existing installation')
     ap.add_argument('--trainer-archive',type=Path,help='Use the original verified Menyoo 4.3.2 ZIP already on disk')
     ap.add_argument('--game-dir',type=Path,help='Local game folder (only needed for Real Vehicles #13 when not the VI target folder)')
+    ap.add_argument('--import-licensed-persian',type=Path,help='Import already activated fa_persian.asi; local only, no license or paid payload is distributed')
     ap.add_argument('--gui',action='store_true')
     args=ap.parse_args();target=args.target.resolve();cache=args.cache.resolve()
     catalog=(HERE/'VI-Mods-Catalog.txt').read_bytes();recipe=json.loads((HERE/'VI-Mods-Sources.json').read_bytes())
@@ -405,6 +437,7 @@ def main():
     if args.gui:return gui(args,recipe)
     if not (target/'VI-Settings.exe').is_file():raise SystemExit('Choose the folder containing VI-Settings.exe.')
     if running_game():raise SystemExit('Close all running VI games before preparing or installing mods.')
+    if args.import_licensed_persian:return import_licensed_persian(target,args.import_licensed_persian)
     requested=parse_ids(args.ids,recipe)
     if args.game_dir is None and (target/'levels.rpf').is_file() and (target/'packs.rpf').is_file():args.game_dir=target
     if args.export_pack:

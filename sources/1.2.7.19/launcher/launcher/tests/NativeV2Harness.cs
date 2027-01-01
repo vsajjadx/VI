@@ -50,7 +50,8 @@ internal static class NativeV2Harness
                 mods.Mods[key]=true;
                 if(id==4)mods.MenyooEnabled=true;
                 foreach(var pair in ViRuntime.ModDependencyPairs)if(pair[0]==id)mods.Mods[ViRuntime.ModCode(pair[1])]=true;
-                if(ViRuntime.ModBlocked(id)){
+                if(ViRuntime.ModRetired(id)){Check(!ViRuntime.ModOn(mods,id),"Retired route cannot be enabled "+key);}
+                else if(ViRuntime.ModBlocked(id)){
                     bool blocked=false;try{ViRuntime.ValidateMods(mods);}catch(InvalidOperationException){blocked=true;}
                     Check(blocked,"Unsupported route blocked "+key);
                 }else{
