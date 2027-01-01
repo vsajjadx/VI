@@ -285,6 +285,61 @@ pub(super) fn truekeys_active() -> bool {
 static RAW_DX: AtomicI32 = AtomicI32::new(0);
 static RAW_DY: AtomicI32 = AtomicI32::new(0);
 static WHEEL_ACCUM: AtomicI32 = AtomicI32::new(0);
+static VI_WHEEL: Mutex<ViWheel> = Mutex::new(ViWheel { sector: None, remainder: 0, block_left: false });
+
+fn vi_weapon_wheel() -> bool {
+    static ENABLE: OnceLock<bool> = OnceLock::new();
+    *ENABLE.get_or_init(|| std::env::var("SUSPECT_VI_WHEEL_MODE").is_ok_and(|mode| mode == "weapon"))
+}
+
+// This path uses the title's normal controller wheel, not its build-specific native input hooks.
+// Keep LB held until explicit selection/cancellation; do not turn a confirm click into an attack.
+#[derive(Default)]
+struct ViWheel {
+    sector: Option<i32>,
+    remainder: i32,
+    block_left: bool,
+}
+
+#[derive(Default)]
+struct ViWheelOutput {
+    active: bool,
+    block_left: bool,
+    cycle: bool,
+    axis: Option<(f32, f32)>,
+}
+
+impl ViWheel {
+    fn step(&mut self, delta: i32, allowed: bool, cancel: bool, left: bool, right: bool) -> ViWheelOutput {
+        if !left {
+            self.block_left = false;
+        }
+        if !allowed || cancel {
+            self.sector = None;
+            self.remainder = 0;
+            return ViWheelOutput { block_left: self.block_left, ..Default::default() };
+        }
+        if self.sector.is_some() && left {
+            self.sector = None;
+            self.remainder = 0;
+            self.block_left = true;
+        } else if !left && !right {
+            self.remainder = self.remainder.saturating_add(delta).clamp(-960, 960);
+            let steps = self.remainder / 120;
+            self.remainder %= 120;
+            if steps != 0 {
+                self.sector = Some((self.sector.unwrap_or(0) + steps).rem_euclid(8));
+            }
+        }
+        let axis = self.sector.map(|n| {
+            const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
+            [(0.0, 1.0), (D, D), (1.0, 0.0), (D, -D), (0.0, -1.0),
+             (-D, -D), (-1.0, 0.0), (-D, D)][n as usize]
+        });
+        ViWheelOutput { active: axis.is_some(), block_left: self.block_left,
+                        cycle: axis.is_some() && right, axis }
+    }
+}
 #[cfg(windows)]
 static OVERLAY_WHEEL: AtomicI32 = AtomicI32::new(0);
 static MOUSE_BUTTONS: AtomicU32 = AtomicU32::new(0);
@@ -3146,6 +3201,7 @@ pub(super) fn discard_motion() {
     RAW_DX.store(0, Ordering::Relaxed);
     RAW_DY.store(0, Ordering::Relaxed);
     WHEEL_ACCUM.store(0, Ordering::Relaxed);
+    *VI_WHEEL.lock().unwrap_or_else(|e| e.into_inner()) = ViWheel::default();
     PARTIAL_KEYS_HELD.store(0, Ordering::Relaxed);
     // F10 / other blocked input stops calling `mnk_pad`, which is what
     // otherwise clears this. Leave it set and the F10 Controls row (and
@@ -4134,6 +4190,15 @@ fn window_message(
             false
         }
         wm::WM_MOUSEWHEEL => {
+            // The first wheel notch can capture an unfocused cursor after a normal
+            // return to play, but never override a deliberate F11 release.
+            if vi_weapon_wheel() && !CAPTURED.load(Ordering::Relaxed)
+                && !USER_RELEASED.load(Ordering::Relaxed) && !crate::settings::is_open()
+                && unsafe { wm::GetForegroundWindow() == hwnd }
+                && crate::mousehook::pause_state() == suspect_ingame_ui::GamePauseState::Playing
+            {
+                set_capture(hwnd, true);
+            }
             if CAPTURED.load(Ordering::Relaxed)
                 || (unsafe { wm::GetForegroundWindow() == hwnd } && partial_trigger_key_down())
             {
@@ -4144,7 +4209,7 @@ fn window_message(
                 } else {
                     i32::from(delta)
                 };
-                if partial_trigger_key_down() || !super::own::take_wheel(signed) {
+                if partial_trigger_key_down() || vi_weapon_wheel() || !super::own::take_wheel(signed) {
                     WHEEL_ACCUM.fetch_add(signed, Ordering::Relaxed);
                 }
             }
@@ -4780,12 +4845,30 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
 
     let partial_held = any_bound_vk_held(keys, mb, &cfg.partial_trigger_vks);
     let partial_level = f32::from_bits(PARTIAL_TRIGGER_BITS.load(Ordering::Relaxed));
+    let wheel_delta = WHEEL_ACCUM.swap(0, Ordering::Relaxed);
+    let vi_mode = vi_weapon_wheel();
+    let vi_allowed = vi_mode && captured && !map_open && !crate::settings::is_open()
+        && (wheel_open || crate::mousehook::pause_state() == suspect_ingame_ui::GamePauseState::Playing)
+        && !partial_held && !flying && !driving && !rs_mouse_held && !left_drag_held && !right_drag_held;
+    let manual_lb = buttons & LEFT_SHOULDER != 0;
+    let cancel = manual_lb || key_held(keys, 0x1B) || key_held(keys, 0x12)
+        || key_held(keys, 0x25) || key_held(keys, 0x27);
+    let vi = {
+        let mut state = VI_WHEEL.lock().unwrap_or_else(|e| e.into_inner());
+        let before = state.sector;
+        let output = state.step(wheel_delta, vi_allowed, cancel, mb & MB_LEFT != 0, mb & MB_RIGHT != 0);
+        if before != state.sector {
+            tracing::info!(sector = ?state.sector, confirm = output.block_left, "VI scroll wheel selection");
+        }
+        output
+    };
+    if vi.active {
+        buttons |= LEFT_SHOULDER;
+        if vi.cycle { buttons |= RIGHT_SHOULDER; }
+    }
     let level = keyboard_pressure(
-        &mut buttons,
-        &PARTIAL_KEYS_HELD,
-        partial_held,
-        WHEEL_ACCUM.swap(0, Ordering::Relaxed),
-        partial_level,
+        &mut buttons, &PARTIAL_KEYS_HELD, partial_held,
+        if vi_allowed && !manual_lb { 0 } else { wheel_delta }, partial_level,
     );
     if level != partial_level {
         PARTIAL_TRIGGER_BITS.store(level.to_bits(), Ordering::Relaxed);
@@ -4950,6 +5033,16 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
         (left_x, left_y) = l;
     }
 
+    if let Some((x, y)) = vi.axis {
+        rx = x;
+        ry = y;
+        left_trigger = 0.0;
+        right_trigger = 0.0;
+    }
+    if vi.block_left {
+        right_trigger = 0.0;
+        if mb & MB_LEFT != 0 && LMB_MELEE.load(Ordering::Relaxed) { buttons &= !X; }
+    }
     PadState {
         buttons,
         left_trigger,
@@ -4964,6 +5057,25 @@ pub(super) fn mnk_pad(keys: &[KeyState], seat: SeatContext) -> PadState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vi_wheel_opens_cycles_and_only_closes_explicitly() {
+        let mut w = ViWheel::default();
+        assert!(!w.step(60,true,false,false,false).active);
+        let a=w.step(60,true,false,false,false);
+        assert!(a.active); assert_eq!(a.axis,Some((std::f32::consts::FRAC_1_SQRT_2,std::f32::consts::FRAC_1_SQRT_2)));
+        assert!(w.step(0,true,false,false,false).active);
+        assert_eq!(w.step(-120,true,false,false,false).axis,Some((0.0,1.0)));
+        assert!(w.step(0,true,false,false,true).cycle);
+        let click=w.step(0,true,false,true,false);
+        assert!(!click.active && click.block_left);
+        assert!(w.step(0,true,false,true,false).block_left);
+        assert!(!w.step(0,true,false,false,false).block_left);
+        assert!(w.step(-120,true,false,false,false).active);
+        assert!(!w.step(0,false,false,false,false).active);
+        assert!(w.step(120,true,false,false,false).active);
+        assert!(!w.step(0,true,true,false,false).active);
+    }
 
     #[test]
     fn keys_the_virtual_pad_presses_are_not_forwarded_to_the_title_keyboard() {
