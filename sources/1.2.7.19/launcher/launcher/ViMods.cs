@@ -400,6 +400,36 @@ internal static class ViModBrowserCatalog {
         for(int i=0;i<CategoryIds.Length;i++)if(CategoryIds[i].Contains(id))return Categories[i];
         return Categories[Categories.Length-1];
     }
+    // Settings uses richer sub-tabs; retain Category()'s stable names for the
+    // existing in-game manifest and F1 parser (no renderer change required).
+    internal static readonly string[] BrowserCategories={
+        "Performance & fixes","Graphics & camera","Map & world","Vehicles & travel","Activities & jobs",
+        "Character & wardrobe","Immersion & life","Missions & saves","HUD & controls","Audio & radio",
+        "Language & subtitles","Tools & frameworks","Other / new"
+    };
+    internal static readonly string[] BrowserTabLabels={
+        "Performance","Graphics","Map & World","Vehicles","Activities","Character","Immersion",
+        "Missions & Saves","HUD & Controls","Audio & Radio","Language","Tools & Frameworks","Other"
+    };
+    private static readonly Dictionary<int,string> BrowserOverrides=new Dictionary<int,string>{
+        {11,"Performance & fixes"},
+        {55,"Graphics & camera"},{202,"Graphics & camera"},
+        {37,"Map & world"},{51,"Map & world"},{54,"Map & world"},{66,"Map & world"},
+        {101,"Vehicles & travel"},{168,"Vehicles & travel"},
+        {10,"Activities & jobs"},{74,"Activities & jobs"},{76,"Activities & jobs"},
+        {7,"Character & wardrobe"},
+        {32,"Immersion & life"},{39,"Immersion & life"},{75,"Immersion & life"},{110,"Immersion & life"},
+        {142,"Immersion & life"},{206,"Immersion & life"},{207,"Immersion & life"},
+        {25,"HUD & controls"},{27,"HUD & controls"},{30,"HUD & controls"},{48,"HUD & controls"},
+        {53,"HUD & controls"},{58,"HUD & controls"},{82,"HUD & controls"},{119,"HUD & controls"},
+        {126,"HUD & controls"},{127,"HUD & controls"},{152,"HUD & controls"},{169,"HUD & controls"},
+        {192,"HUD & controls"},{199,"HUD & controls"},
+        {87,"Language & subtitles"},{210,"Language & subtitles"},{211,"Language & subtitles"}
+    };
+    internal static string BrowserCategory(int id){
+        string value;if(BrowserOverrides.TryGetValue(id,out value))return value;
+        string stable=Category(id);return stable=="Tools, HUD & controls"?"Tools & frameworks":stable;
+    }
     internal static string Action(int id){return id>0&&id<=actions.Length?actions[id-1]:"Next launch";}
     internal static string Note(int id){return id>0&&id<=notes.Length?notes[id-1]:"See MODS.md for this route's requirements. Files are prepared for the next launch.";}
 
@@ -537,7 +567,10 @@ internal sealed partial class ViLauncher {
     private readonly Dictionary<int,Label> modActionLabels=new Dictionary<int,Label>();
     private Dictionary<int,ViModBrowserCatalog.Installation> modInstall=new Dictionary<int,ViModBrowserCatalog.Installation>();
     private readonly TextBox modsSearch=new TextBox{Name="ModsSearch"};
-    private readonly ComboBox modsCategory=Choice();
+    private readonly Dictionary<string,Button> modsCategoryTabs=new Dictionary<string,Button>(StringComparer.Ordinal);
+    private string modsActiveCategory=ViModBrowserCatalog.BrowserCategories[0];
+    private readonly Panel modsCategoryContent=SettingsPage();
+    private Label modsCategoryTitle,modsSearchCaption;
     private readonly ComboBox modsFilter=Choice();
     private readonly Label modsSummary=Caption("");
     private readonly Label modsPageNumber=Caption("");
@@ -552,6 +585,23 @@ internal sealed partial class ViLauncher {
     private int[] modsMatches=new int[0],modsRendered=new int[0];
     private bool modsGridBuilt;
     private const int ModsPageLimit=10;
+    private const int ModsCategoryLimit=60; // individual categories scroll; only huge lists page
+    private int ModPageLimit{get{return modsActiveCategory=="all"?ModsPageLimit:ModsCategoryLimit;}}
+    private int[] ModsInCategory(string category){
+        return Enumerable.Range(1,ViRuntime.ModNames.Length).Where(i=>!ViRuntime.ModRetired(i)
+            &&(category=="all"||ViModBrowserCatalog.BrowserCategory(i)==category)).ToArray();
+    }
+    private void SelectModCategory(string category){
+        if(busy||!modsCategoryTabs.ContainsKey(category)||category==modsActiveCategory)return;
+        modsLoading=true;
+        try{
+            modsActiveCategory=category;
+            modsSearch.Clear();modsFilter.SelectedIndex=0;modsPageIndex=0;
+            foreach(var pair in modsCategoryTabs)SelectTab(pair.Value,pair.Key==category);
+        }finally{modsLoading=false;}
+        RenderMods();
+        modsCategoryContent.AutoScrollPosition=Point.Empty;
+    }
     private static string PadTitle(string s){
         return String.Join(" + ",s.Split('+').Where(x=>x.Length>0).Select(x=>Char.ToUpperInvariant(x[0])+x.Substring(1)));
     }
@@ -590,15 +640,15 @@ internal sealed partial class ViLauncher {
     }
     private void ShowModDetail(int id){
         var v=InstallationOf(id);
-        modsDetail.Text=ViRuntime.ModCode(id)+"  "+ViRuntime.ModNames[id-1]+"  |  "+ViModBrowserCatalog.Category(id)
+        modsDetail.Text=ViRuntime.ModCode(id)+"  "+ViRuntime.ModNames[id-1]+"  |  "+ViModBrowserCatalog.BrowserCategory(id)
             +"  |  "+v.State+" / "+v.Route+"\n"+ViModBrowserCatalog.Note(id)+"  "+v.Detail;
         help.SetToolTip(modsDetail,modsDetail.Text);
     }
     private bool MatchesMod(int id){
         if(ViRuntime.ModRetired(id))return false;
-        string category=Value(modsCategory),filter=Value(modsFilter),k=ViRuntime.ModCode(id);
+        string category=modsActiveCategory,filter=Value(modsFilter),k=ViRuntime.ModCode(id);
         var v=InstallationOf(id);
-        if(category!="all"&&category!=ViModBrowserCatalog.Category(id))return false;
+        if(category!="all"&&category!=ViModBrowserCatalog.BrowserCategory(id))return false;
         switch(filter){
             case "enabled":if(!ModSelected(id))return false;break;
             case "ready":if(!v.CanEnable)return false;break;
@@ -613,7 +663,7 @@ internal sealed partial class ViLauncher {
         int requestedId;
         string query=modsSearch.Text.Trim().TrimStart('#');
         if(Int32.TryParse(query,out requestedId))return requestedId==id;
-        string haystack=k+" "+ViRuntime.ModNames[id-1]+" "+ViModBrowserCatalog.Category(id)+" "+ViModBrowserCatalog.Action(id)
+        string haystack=k+" "+ViRuntime.ModNames[id-1]+" "+ViModBrowserCatalog.BrowserCategory(id)+" "+ViModBrowserCatalog.Action(id)
             +" "+ViModBrowserCatalog.Note(id)+" "+v.State+" "+v.Route+" "+PadTitle(Value(modChords[k])??"off");
         return modsSearch.Text.Split(new[]{' ','\t'},StringSplitOptions.RemoveEmptyEntries).All(word=>haystack.IndexOf(word,StringComparison.OrdinalIgnoreCase)>=0);
     }
@@ -623,12 +673,13 @@ internal sealed partial class ViLauncher {
     }
     private void RenderMods(){
         if(!modsInitialized||modsLoading)return;
-        modsMatches=Enumerable.Range(1,ViRuntime.ModNames.Length).Where(MatchesMod)
-            .OrderBy(i=>Array.IndexOf(ViModBrowserCatalog.Categories,ViModBrowserCatalog.Category(i)))
-            .ThenBy(i=>ViRuntime.ModNames[i-1],StringComparer.OrdinalIgnoreCase).ToArray();
-        int pages=Math.Max(1,(modsMatches.Length+ModsPageLimit-1)/ModsPageLimit);
+        modsMatches=ModsInCategory(modsActiveCategory).Where(MatchesMod)
+            .OrderBy(i=>Array.IndexOf(ViModBrowserCatalog.BrowserCategories,ViModBrowserCatalog.BrowserCategory(i)))
+            .ThenBy(i=>ViRuntime.ModNames[i-1],StringComparer.OrdinalIgnoreCase).ThenBy(i=>i).ToArray();
+        int pageLimit=ModPageLimit;
+        int pages=Math.Max(1,(modsMatches.Length+pageLimit-1)/pageLimit);
         modsPageIndex=Math.Max(0,Math.Min(pages-1,modsPageIndex));
-        var shown=modsMatches.Skip(modsPageIndex*ModsPageLimit).Take(ModsPageLimit).ToArray();
+        var shown=modsMatches.Skip(modsPageIndex*pageLimit).Take(pageLimit).ToArray();
         if(!modsGridBuilt||!shown.SequenceEqual(modsRendered)){
         modsResults.SuspendLayout();modsParking.SuspendLayout();
         try {
@@ -655,16 +706,21 @@ internal sealed partial class ViLauncher {
         }finally{modsParking.ResumeLayout(false);modsResults.ResumeLayout(true);}
         modsRendered=shown;modsGridBuilt=true;
         }
-        var count=modChecks.Values.Count(c=>c.Checked);
-        int ready=modInstall.Values.Count(x=>x.CanEnable);
-        int attention=Enumerable.Range(1,ViRuntime.ModNames.Length).Count(i=>ModSelected(i)&&!InstallationOf(i).CanEnable&&InstallationOf(i).State!="Checking");
-        modsSummary.Text=count+" enabled for next launch  |  "+(modsScanning||modInstall.Count==0?"checking installation...":ready+" files-present")+
+        var categoryIds=ModsInCategory(modsActiveCategory);
+        int count=categoryIds.Count(ModSelected);
+        int total=ModsInCategory("all").Count(ModSelected);
+        int ready=categoryIds.Count(i=>InstallationOf(i).CanEnable);
+        int attention=categoryIds.Count(i=>ModSelected(i)&&!InstallationOf(i).CanEnable&&InstallationOf(i).State!="Checking");
+        modsCategoryTitle.Text=modsActiveCategory=="all"?"All mods":modsActiveCategory;
+        modsSearchCaption.Text=modsActiveCategory=="all"?"Search all mods":"Search this category";
+        modsSummary.Text=count+" enabled in this tab  |  "+total+" enabled total  |  "+(modsScanning||modInstall.Count==0?"checking installation...":ready+" files present")+
             (attention>0?"  |  "+attention+" selected need preparation":"");
-        modsPageNumber.Text=modsMatches.Length+" matches  ·  Page "+(modsPageIndex+1)+" / "+pages;
+        modsPageNumber.Text=modsMatches.Length+" / "+categoryIds.Length+" mods"+(pages>1?"  |  Page "+(modsPageIndex+1)+" / "+pages:"");
+        modsPrevious.Visible=modsNext.Visible=pages>1;
         modsPrevious.Enabled=modsPageIndex>0;modsNext.Enabled=modsPageIndex+1<pages;
         modsManageMatches.Enabled=modsMatches.Any(id=>id!=211)&&modsManager==null&&!modsImporting;
         if(modsImportLicensed!=null)modsImportLicensed.Enabled=modsManager==null&&!modsImporting;
-        if(modsMatches.Length>0)ShowModDetail(modsMatches[modsPageIndex*ModsPageLimit]);
+        if(modsMatches.Length>0)ShowModDetail(modsMatches[modsPageIndex*pageLimit]);
         else modsDetail.Text="No matching mods.";
     }
     private void SetModWarning(string message){
@@ -766,27 +822,41 @@ internal sealed partial class ViLauncher {
     }
     private void BuildModsPage(ViSettings settings){
         modsLoading=true;
-        var outer=PageList(modsPage);
-        var body=Section("Mod library");
-        body.Controls.Add(Caption("Search by name, ID or feature. Select Save / Play to apply changes for the next launch."),0,1);
+        // Main Mods tab stays in the navigation; this strip is pinned above a
+        // separately scrolling category body, just like Graphics sub-tabs.
+        modsPage.AutoScroll=false;
+        var tabs=ButtonRow();
+        tabs.Name="ModsCategoryTabs";tabs.AccessibleName="Mod category tabs";
+        tabs.Padding=new Padding(18,3,18,0);tabs.WrapContents=true;
+        for(int i=0;i<ViModBrowserCatalog.BrowserCategories.Length;i++){
+            string group=ViModBrowserCatalog.BrowserCategories[i];
+            int count=ModsInCategory(group).Length;if(count==0)continue;
+            var button=MenuTab(ViModBrowserCatalog.BrowserTabLabels[i]+" ("+count+")");
+            button.Name="ModsCategory"+i;button.AccessibleName=group+" ("+count+" mods)";
+            button.Click+=(o,e)=>SelectModCategory(group);tabs.Controls.Add(button);modsCategoryTabs.Add(group,button);
+            SelectTab(button,group==modsActiveCategory);
+        }
+        var all=MenuTab("All mods ("+ModsInCategory("all").Length+")");
+        all.Name="ModsCategoryAll";all.AccessibleName="All mods / global search";
+        all.Click+=(o,e)=>SelectModCategory("all");tabs.Controls.Add(all);modsCategoryTabs.Add("all",all);SelectTab(all,false);
+        modsCategoryContent.Visible=true;modsPage.Controls.Add(modsCategoryContent);modsPage.Controls.Add(tabs);
+        var outer=PageList(modsCategoryContent);
+        var body=Section(modsActiveCategory);modsCategoryTitle=(Label)body.Controls[0];modsCategoryTitle.Name="ModsCategoryTitle";
+        body.Controls.Add(Caption("Choose a category above. Select Save / Play to apply changes for the next launch."),0,1);
         body.Controls.Add(modsSummary,0,2);
-        var filters=Grid(3);
-        foreach(float w in new[]{40f,32f,28f})filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,w));
+        var filters=Grid(2);
+        foreach(float w in new[]{64f,36f})filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,w));
         StylePath(modsSearch,"Search mods");
-        modsCategory.Name="ModsCategory";modsCategory.AccessibleName="Mod category";
-        modsCategory.Items.Add(new Option("All categories","all"));
-        foreach(string category in ViModBrowserCatalog.Categories)modsCategory.Items.Add(new Option(category,category));
-        modsCategory.SelectedIndex=0;
         modsFilter.Name="ModsFilter";modsFilter.AccessibleName="Filter mods";
         modsFilter.Items.AddRange(new[]{new Option("All mods","all"),new Option("Enabled (next launch)","enabled"),
             new Option("Files present","ready"),new Option("Needs preparation","missing"),new Option("Download routes","download"),
             new Option("Private offline routes","offline"),new Option("Native features","native"),new Option("Unsupported on VI","unsupported"),new Option("Selected, needs preparation","attention"),new Option("Licensed local","licensed")});
         modsFilter.SelectedIndex=0;
-        filters.Controls.Add(Caption("Search mods"),0,0);filters.Controls.Add(Caption("Category"),1,0);filters.Controls.Add(Caption("Status / route filter"),2,0);
-        filters.Controls.Add(modsSearch,0,1);filters.Controls.Add(modsCategory,1,1);filters.Controls.Add(modsFilter,2,1);
+        modsSearchCaption=Caption("Search this category");
+        filters.Controls.Add(modsSearchCaption,0,0);filters.Controls.Add(Caption("Status / route filter"),1,0);
+        filters.Controls.Add(modsSearch,0,1);filters.Controls.Add(modsFilter,1,1);
         body.Controls.Add(filters,0,3);
         modsSearch.TextChanged+=(o,e)=>ChangeModFilter();
-        modsCategory.SelectedIndexChanged+=(o,e)=>ChangeModFilter();
         modsFilter.SelectedIndexChanged+=(o,e)=>ChangeModFilter();
         var manage=ButtonRow();manage.WrapContents=true;
         AddAction(manage,"Download / Offline Mods...",()=>ManageMods("all"));
@@ -794,7 +864,7 @@ internal sealed partial class ViLauncher {
         modsManageMatches=AddAction(manage,"Manage matches...",()=>ManageMods(String.Join(",",modsMatches.Where(i=>i!=211).OrderBy(i=>i).Select(ViRuntime.ModCode))));
         modsManageMatches.Name="ModsManageMatches";help.SetToolTip(modsManageMatches,"Open the official installer with every matching route ID prefilled (not enabled automatically).");
         modsRefresh=AddAction(manage,"Refresh library",RefreshModLibrary);modsRefresh.Name="ModsRefresh";
-        AddAction(manage,"Clear filters",()=>{modsLoading=true;modsSearch.Clear();modsCategory.SelectedIndex=0;modsFilter.SelectedIndex=0;modsLoading=false;ChangeModFilter();});
+        AddAction(manage,"Clear filters",()=>{modsLoading=true;modsSearch.Clear();modsFilter.SelectedIndex=0;modsLoading=false;ChangeModFilter();});
         body.Controls.Add(manage,0,4);
         var paging=ButtonRow();paging.WrapContents=true;
         modsPrevious=AddAction(paging,"Previous",()=>{modsPageIndex--;RenderMods();});
@@ -808,11 +878,11 @@ internal sealed partial class ViLauncher {
         body.Controls.Add(modsDetail,0,6);body.Controls.Add(modsWarning,0,7);
         body.Controls.Add(Caption("Library status checks file presence. Full integrity is verified during install/staging; no mods are downloaded or enabled automatically."),0,9);
         var tools=ButtonRow();tools.WrapContents=true;
-        AddAction(tools,"All off",()=>{
+        AddAction(tools,"All mods off (global)",()=>{
             modsLoading=true;foreach(var box in modChecks.Values)box.Checked=false;modsLoading=false;
             for(int i=1;i<=ViRuntime.ModNames.Length;i++)UpdateModRow(i);SetModWarning("");RenderMods();
         });
-        AddAction(tools,"Reset shortcuts",()=>{
+        AddAction(tools,"Reset all shortcuts",()=>{
             modsLoading=true;
             for(int i=1;i<=ViRuntime.ModNames.Length;i++){
                 string k=ViRuntime.ModCode(i);SelectValue(modChords[k],ViRuntime.ModDefaults[i-1]);modLastChords[k]=Value(modChords[k]);

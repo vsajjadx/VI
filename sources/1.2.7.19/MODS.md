@@ -1,8 +1,8 @@
 # VI optional single-player mods
 
-Use Mods in VI Settings to switch each mod on or off, assign a chord or choose Off. Save applies changes on the next launch. Controls > Shortcuts includes the F1 menu, which defaults to L2 + Create. On Xbox, View and Menu correspond to Create and Options.
+Use the independent **Mods** tab in VI Settings. Its 12 category sub-tabs show only their own mods, with a count on each tab and a scrolling list. **All mods** provides global search; category search is scoped to the current tab. Switch each mod on or off, assign a chord or choose Off. Save applies changes on the next launch. Controls > Shortcuts includes the F1 menu, which defaults to L2 + Create. On Xbox, View and Menu correspond to Create and Options.
 
-In-game **F1 > Mods** mirrors the launcher categories, search, availability, offline route and usage notes. Enter/A/click queues ON/OFF for next launch; no hot-loading or unsafe unloading of native modules. X/Space returns to browse top and Y/Backspace clears filters when no graphics edits are pending. Trainer remains launcher-only (F3 opens it). Dependencies and conflicts are checked again before staging.
+In-game **F1 > Mods** retains the existing category selector, search, availability, offline route and usage notes; the more detailed launcher sub-tab layout is independent of the renderer. Enter/A/click queues ON/OFF for next launch; no hot-loading or unsafe unloading of native modules. X/Space returns to browse top and Y/Backspace clears filters when no graphics edits are pending. Trainer remains launcher-only (F3 opens it). Dependencies and conflicts are checked again before staging.
 
 The next-launch shortcuts write a pending preference. Other actions require the mod to be enabled. All off includes the trainer. The trainer tab shares the same preference.
 

@@ -87,7 +87,8 @@ internal static class ViModBrowserHarness {
         using(var form=(Form)Activator.CreateInstance(typeof(ViLauncher),Flags,null,new object[]{false},null)){
             var checks=Field<Dictionary<string,CheckBox>>(form,"modChecks");
             var chords=Field<Dictionary<string,ComboBox>>(form,"modChords");
-            var search=Field<TextBox>(form,"modsSearch");var category=Field<ComboBox>(form,"modsCategory");
+            var search=Field<TextBox>(form,"modsSearch");
+            var categories=Field<Dictionary<string,Button>>(form,"modsCategoryTabs");
             var filter=Field<ComboBox>(form,"modsFilter");var results=Field<TableLayoutPanel>(form,"modsResults");
             var next=Field<Button>(form,"modsNext");var page=Field<Label>(form,"modsPageNumber");
             Assert(checks.Count==count&&chords.Count==count,"all switches and bindings built");
@@ -95,7 +96,28 @@ internal static class ViModBrowserHarness {
             typeof(ViLauncher).GetField("modInstall",Flags).SetValue(form,status);
             for(int i=1;i<=count;i++)Invoke(form,"UpdateModRow",i);
             Invoke(form,"RenderMods");
+            Assert(Field<string>(form,"modsActiveCategory")=="Performance & fixes","default is a real category, not a global list");
+            Assert(categories.ContainsKey("all")&&categories.Count==13,"12 nonempty category tabs plus All mods");
+            var covered=new HashSet<int>();
+            foreach(string group in ViModBrowserCatalog.BrowserCategories){
+                var expected=Enumerable.Range(1,count).Where(i=>!ViRuntime.ModRetired(i)&&ViModBrowserCatalog.BrowserCategory(i)==group).ToArray();
+                if(expected.Length==0){Assert(!categories.ContainsKey(group),"empty category omitted");continue;}
+                Assert(categories.ContainsKey(group),"visible tab "+group);
+                Invoke(form,"SelectModCategory",group);
+                var actual=Field<int[]>(form,"modsMatches");
+                Assert(actual.OrderBy(i=>i).SequenceEqual(expected),group+" category membership");
+                Assert(results.Controls.OfType<CheckBox>().Count()==expected.Length,group+" entire category visible in scrolling body");
+                foreach(int i in actual)Assert(covered.Add(i),"mod in two tabs: "+i);
+            }
+            Assert(covered.Count==count-1&&!covered.Contains(210),"all 210 visible mods exactly once, retired slot hidden");
+            Invoke(form,"SelectModCategory","Language & subtitles");
+            Assert(Field<int[]>(form,"modsMatches").OrderBy(i=>i).SequenceEqual(new[]{87,211}),"translation and subtitles in Language tab");
+            Invoke(form,"SelectModCategory","Map & world");
+            Assert(Field<int[]>(form,"modsMatches").Contains(37)&&Field<int[]>(form,"modsMatches").Contains(54),"GPS and route history mapped");
+            // Global search is explicit; ordinary category tabs do not expose unrelated mods.
+            Invoke(form,"SelectModCategory","all");
             Assert(Field<int[]>(form,"modsMatches").Length==count-1&&!Field<int[]>(form,"modsMatches").Contains(210),"all active routes searchable; old Persian localization hidden");
+            Console.WriteLine("PASS all {0} category tabs, {1} active mods exactly once, correct language and map groups",categories.Count-1,covered.Count);
             Assert(results.Controls.OfType<CheckBox>().Count()==10,"page bounded");
             Assert(next.Enabled&&page.Text.Contains("Page 1 /"),"pagination");
             typeof(ViLauncher).GetField("modsPageIndex",Flags).SetValue(form,1);
@@ -107,9 +129,11 @@ internal static class ViModBrowserHarness {
             Assert(Field<int[]>(form,"modsMatches").SequenceEqual(new[]{113}),"search exact id");
             search.Text="route-that-does-not-exist";
             Assert(Field<int[]>(form,"modsMatches").Length==0&&!next.Enabled,"empty query");
-            search.Clear();category.SelectedIndex=3;
-            Assert(Field<int[]>(form,"modsMatches").All(i=>ViModBrowserCatalog.Category(i)=="Map & world"),"map filter");
-            category.SelectedIndex=0;filter.SelectedIndex=5;
+            search.Clear();Invoke(form,"SelectModCategory","Map & world");
+            Assert(Field<int[]>(form,"modsMatches").All(i=>ViModBrowserCatalog.BrowserCategory(i)=="Map & world"),"map tab");
+            search.Text="glass car screen";Assert(Field<int[]>(form,"modsMatches").Length==0,"search stays within active category");
+            Invoke(form,"SelectModCategory","Vehicles & travel");Assert(search.Text==""&&filter.SelectedIndex==0&&Field<int[]>(form,"modsMatches").Contains(113),"category switch resets its scoped filters");
+            Invoke(form,"SelectModCategory","all");filter.SelectedIndex=5;
             Assert(Field<int[]>(form,"modsMatches").Contains(13)&&Field<int[]>(form,"modsMatches").Contains(57)
                 &&!Field<int[]>(form,"modsMatches").Contains(1),"offline route filter");
             filter.SelectedIndex=2;
@@ -120,8 +144,9 @@ internal static class ViModBrowserHarness {
             var savedChord=chord.SelectedIndex;var alternative=savedChord==0?1:0;
             box.Checked=true;chord.SelectedIndex=alternative;
             Invoke(form,"RenderMods");
-            search.Text="glass car screen";
-            Assert(box.Checked&&chord.SelectedIndex==alternative&&box.Parent!=results,"hidden state preserved");
+            Invoke(form,"SelectModCategory","Vehicles & travel");
+            Assert(box.Checked&&chord.SelectedIndex==alternative&&box.Parent!=results,"hidden category state preserved");
+            Invoke(form,"SelectModCategory","Performance & fixes");
             search.Text="faster startup";
             Assert(box.Parent==results&&box.Checked&&chord.SelectedIndex==alternative,"restored controls preserve draft");
             var draft=(ViSettings)Invoke(form,"ReadSettings");
