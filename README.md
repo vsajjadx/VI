@@ -1,20 +1,21 @@
-# VI 1.2.7.26
+# VI 1.2.7.27
 
-VI is a single-engine DirectX 12 runtime for Windows x64. [Download the Windows package](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.26) or read the [release notes](RELEASE-NOTES.md).
+VI is a single-engine DirectX 12 runtime for Windows x64. [Download the Windows package](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.27) or read the [release notes](https://github.com/vsajjadx/VI/blob/v1.2.7.27/RELEASE-NOTES.md).
 
-## What is new in VI 1.2.7.26
+## What's new in VI 1.2.7.27
 
-- Ten Mods pages with **120 independently selectable optional routes**, controller shortcuts, conflict guards and isolated VISE 0.7.1 / 1.2.2 sessions.
-- 12 new routes since 1.2.7.25: Brian's Boatworks, Lively NPCs, Nearby Secrets, Side Mission Markers, Glass Car Screen, DriveView, Persistent Makeup, Wearable Gloves, Mirror Styles, Hair Control, AFK Screen and No Star Glare.
-- Mod Manager in VI Settings > Mods > Download / Offline Mods; 105 direct author-source routes, including Trainer 4.3.2, and 15 private offline routes. Verified earlier catalogs and private packs can be upgraded or imported with exact member hashes.
-- Actual gameplay QA across compatible groups; 317 engine input tests, all three launcher suites, 120 switches/120 bindings, all 12 latest installation routes and compatibility checks for three previous private packs passed. Full activity-specific behavior has not been exhaustively verified; see MODS.md.
-- Exact tested VI engine and launcher binaries; distribution 1.2.7.26, engine component 1.2.7.19.
+- **209 optional mod catalog options:** 208 runnable routes (186 author downloads, 21 verified private offline routes, one native equivalent); one incompatible author-only reference is blocked. 89 additions since 1.2.7.26.
+- Redesigned Mods browser in VI Settings with categories, search, status, dependencies and conflict checks, plus in-game F1 > Mods with safe next-launch activation/deactivation. New routes default Off.
+- 24 isolated gameplay runs; 88 added runnable routes passed startup and normal exit after corrective retests. 473 engine tests and all 209 launcher routes/queue checks passed.
+- Glass Car Screen ADB process lock and Load Where Saved black-screen startup fixed; NoCompileBar uses VI's native behavior. Ofhorse summon, mounting, steering and dismount verified with local stock assets.
+- VI Interiors 147 Homes and Shops generated 216 local packs; 215 unique interiors registered on restart. No new geographic land is included.
+- QuicksilverVI (#208) is incompatible with VI/Suspect Native and activation is blocked. Vice Rewind has partial compatibility. Full activity-specific coverage is not exhaustive.
 
-**Optional third-party mods are not redistributed with VI.** Python 3.11+: use the Mod Manager or run **py -3 VI-Install-Mods.py --ids 109-120** for newer routes (offline routes require matching private packs), or **py -3 VI-Install-Mods.py --ids all** to select all routes. The installer checks authors' pinned archives and individual member hashes. Private offline routes: 13, 21, 22, 55, 58, 65, 73, 74, 78, 81, 91, 92, 101, 102, 106. No private mod packs are included. Back up your installation before upgrading the mod library. [Mod list, sources and compatibility limits](sources/1.2.7.19/MODS.md).
+**Optional third-party mods are not redistributed with VI.** Python 3.11+: open VI Settings > Mods > Download / Offline Mods, or use `py -3 VI-Install-Mods.py --ids 121-209` to select new routes. Offline routes require matching private local packs; #208 is reference-only; #172 is already-native. Do not enable conflicting combinations. [Mod list, sources and compatibility limits](https://github.com/vsajjadx/VI/blob/v1.2.7.27/sources/1.2.7.19/MODS.md). Back up your saves and settings before upgrading.
 
 ## Rendering fixes
 
-VI 1.2.7.19 updates the DX12 renderer and launcher. VI ignores legacy shader files in the parent bin folder. The launcher uses Low for inherited High or Low ray-traced local shadows to reduce flicker under moving vehicles. You can change this in the engine settings under Shadows & ray tracing. See the release notes for upgrade behavior and test scope.
+VI 1.2.7.19 updates the DX12 renderer and launcher. VI ignores legacy shader files in the parent bin folder. The launcher uses Low for inherited High or Low ray-traced local shadows to reduce flicker under moving vehicles. You can change this in the engine settings under Shadows & ray tracing. The new vehicle-body flicker report did not reproduce in 2,196 reviewed frames; no new speculative graphics changes were applied. See the release notes for test scope.
 
 ## Install
 
@@ -29,7 +30,7 @@ The download excludes game files, saves, personal settings, the optional trainer
 
 | Key | Action |
 | --- | --- |
-| F1 | Graphics and engine settings |
+| F1 | Graphics, engine and Mods settings |
 | F2 | Toggle frame generation |
 | F3 | Toggle the optional VI Trainer with default VI bindings |
 | F6 | First-person view |
@@ -43,4 +44,4 @@ Startup options are grouped by topic. Choose the generator in Graphics > Frame g
 
 ## Source
 
-The [current build](sources/1.2.7.19) includes the engine, launcher, settings catalogs and build instructions. See [source identity](SOURCE-IDENTITY.json) for official executable hashes, [license](sources/1.2.7.19/engine/LICENSE) and [credits](sources/1.2.7.19/engine/NOTICE.md) for upstream terms. Older source snapshots remain for reference.
+The [current build](https://github.com/vsajjadx/VI/tree/v1.2.7.27/sources/1.2.7.19) includes the engine, launcher, settings catalogs and build instructions. See [source identity](https://github.com/vsajjadx/VI/blob/v1.2.7.27/SOURCE-IDENTITY.json) for official executable hashes, [license](https://github.com/vsajjadx/VI/blob/v1.2.7.27/sources/1.2.7.19/engine/LICENSE) and [credits](https://github.com/vsajjadx/VI/blob/v1.2.7.27/sources/1.2.7.19/engine/NOTICE.md) for upstream terms. Older source snapshots remain for reference.

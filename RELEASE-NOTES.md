@@ -1,22 +1,22 @@
-# VI 1.2.7.26 for Windows x64
+# VI 1.2.7.27 for Windows x64
 
-## What's new since 1.2.7.25
+## What's new since 1.2.7.26
 
-- **120 independently selectable optional mods** across ten pages, configurable controller shortcuts, incompatible-session guards and VISE 0.7.1 / 1.2.2 runtime isolation. New options default to Off.
-- New Mod Manager: author-source downloads, verified private offline pack imports/exports, Trainer 4.3.2 verification and compatible catalog upgrades. 105 direct routes and 15 private offline routes (13, 21, 22, 55, 58, 65, 73, 74, 78, 81, 91, 92, 101, 102, 106).
-- **109-120:** Brian's Boatworks, Lively NPCs, Nearby Secrets, Side Mission Markers, Glass Car Screen, DriveView, Persistent Makeup, Wearable Gloves, Mirror Styles, Hair Control, AFK Screen, No Star Glare.
-- Two final actual gameplay sessions on copied saves reached the world and exited normally without failed plugin initialization. Verified selected features: My Boats, live NPC statistics, two Lookout messages, applicable side markers, a DriveView preset change, disabled star glare, AFK overlay and dismissal, makeup hook, glove/store registration, mirror styles and the unsupported hairstyle response. Glass Car Screen displayed its local dashboard in a Dubsta and handled input; online playback, sign-in and external media were not tested.
-- Fixed runner shutdown when Glass Car Screen's helper keeps pipes open: only the exact game-owned helper and its descendants are closed, with bounded log draining. The regression verified an unrelated helper remains untouched; actual gameplay exited normally.
-- 317 engine input tests passed (2 ignored), three launcher regression suites, all 120 options and bindings, all 12 newest download routes and compatibility checks for three earlier offline pack manifests. Full activity-specific behavior and universal simultaneous compatibility were not exhaustively tested. See MODS.md.
-- Vehicle body shadow flicker investigation was deferred: two no-mod sessions captured 957 frames, but the reported severe flicker was not reproduced in the tested views. No speculative rendering changes are included.
-- Existing DX12 rendering, F1 live settings, FPS monitor, controller bindings and frame generation remain.
+- **209 catalog options** (89 additions): 208 runnable routes, comprising 186 author downloads, 21 private offline routes and one native equivalent. QuicksilverVI #208 is an incompatible official-source reference only and cannot be activated.
+- Redesigned launcher Mods browser: categories, search, installation and compatibility status, conflict/dependency safeguards and per-route shortcuts. In-game **F1 > Mods** provides filtering, search and safe next-launch change queues. All new mods default Off.
+- Fixed a reproducible Glass Car Screen detached ADB process lock; cleanup is scoped to game-owned helpers, preserving unrelated ADB. Fixed Load Where Saved startup black screen using a guarded MIT source build; ordinary saves pass through with zero blocked spawn queries in actual retest. Replaced incompatible NoCompileBar ASI with VI's native hidden gameplay compilation banner.
+- Ofhorse: local stock horse summons, saddle appears, controller Y mounts, short steering and dismount verified. Stock poses only; custom streams/reins are not included.
+- VI Interiors 147 Homes and Shops: 216 locally generated packs, with 215 unique interiors registered on restart. These extend interiors, not geographic land. No compatible ready-to-play geographic expansion was verified.
+- PhoneKit/GRUDGE phone tile and host initialization verified, with scoped exit cleanup. Vice Rewind loaded but player-copy/effect functionality remains partial; QuicksilverVI author-confirmed unsupported. Full mission completion, location-specific activities and physical controller hardware features were not exhaustively verified.
+- 24 actual isolated test runs (including failures investigated and corrected); 88 newly runnable routes passed world startup, plugin initialization and normal exit. 473 engine tests passed, plus launcher tests across 209 routes, in-game selection queue, conflict checks and private pack import/export. All original 17 saves remained unchanged during local deployment.
+- Vehicle shadow flicker: 2,196 frames reviewed without reproduction of the reported severe whole-body flicker. No unverified graphics change is included.
 
-## Install and optional mods
+## Installation
 
-Download **VI-1.2.7.26-Windows-x64.zip**. Extract to a writable folder after backing up the old VI installation and saves; point VI-Settings at your own compatible 1.0.2.1 game folder. Run VI-First-Run.cmd once if using a fresh cache, then GTA-VI.exe to play.
+Download **VI-1.2.7.27-Windows-x64.zip**, verify the supplied SHA-256, extract into a writable folder, and point VI-Settings at your own compatible game (tested with 1.0.2.1). Back up the previous installation, saves and settings. Run VI-First-Run.cmd once if your cache is new, then GTA-VI.exe.
 
-Open **VI Settings > Mods > Download / Offline Mods...** (Python 3.11+ with Tkinter) to download supported author-source mods or import/export a verified private local pack. Only enable prepared options. The installer selects pinned author archives or verified members; optional audio is omitted. For specific options use `py -3 VI-Install-Mods.py --ids 109-120`, adding `--from-pack` for the private offline routes. The 15 offline-only routes require exact matching local preparation. Earlier .23, .24 and .25 packs are compatible with the current catalog prefix. No private pack is included in the public release.
+Open **VI Settings > Mods > Download / Offline Mods** (Python 3.11+ with Tkinter). Download supported author assets or import verified compatible private packs. All options are independently selected subject to conflicts/dependencies; not all can run simultaneously. The 21 private offline IDs are 13, 21, 22, 55, 58, 65, 73, 74, 78, 81, 91, 92, 101, 102, 106, 127, 136, 137, 157, 186, 189. #172 is a native equivalent. #208 is blocked and excluded from pack exports. Earlier compatible packs can be imported; no private packs are distributed here.
 
-Runtime distribution 1.2.7.26; engine component 1.2.7.19. The ZIP contains VI executables and the existing vendor runtime libraries/notices. No proprietary game files, third-party mod binaries, copyrighted music or audio recordings, saves, personal settings, generated studio assets or machine-specific caches are included.
+Runtime distribution 1.2.7.27; engine component 1.2.7.19. The ZIP contains VI executables, pinned source manifests, documentation, and the existing vendor runtime libraries/notices. No proprietary game files, optional third-party mod binaries, copyrighted music or audio recordings, saves, personal settings, or machine-specific caches are included.
 
-[Mod list, sources and compatibility limits](https://github.com/vsajjadx/VI/blob/v1.2.7.26/sources/1.2.7.19/MODS.md) | [Source and build instructions](https://github.com/vsajjadx/VI/tree/v1.2.7.26/sources/1.2.7.19) | [Executable hashes](https://github.com/vsajjadx/VI/blob/v1.2.7.26/SOURCE-IDENTITY.json)
+[Mod list and compatibility limits](https://github.com/vsajjadx/VI/blob/v1.2.7.27/sources/1.2.7.19/MODS.md) | [Source and build instructions](https://github.com/vsajjadx/VI/tree/v1.2.7.27/sources/1.2.7.19) | [Executable hashes](https://github.com/vsajjadx/VI/blob/v1.2.7.27/SOURCE-IDENTITY.json)

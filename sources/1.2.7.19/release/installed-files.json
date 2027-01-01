@@ -11,8 +11,8 @@
   },
   {
     "path": "GTA-VI.exe",
-    "size": 2725888,
-    "sha256": "3e7a074826a795328a790dc0aee7b990cbfe7fe94725bf619fd38dd911ca0376"
+    "size": 2783744,
+    "sha256": "1fdb33f79b26e8c14103304235913d604e4c7a02a7c1e46ebe3c2c7dec14205e"
   },
   {
     "path": "LICENSE-D3D12-LICENSE-CODE.txt",
@@ -61,8 +61,8 @@
   },
   {
     "path": "MODS.md",
-    "size": 45525,
-    "sha256": "56e692b4fa31f0847f32b09d892f5741766ea8ccdc6143435b736b6e47b12b39"
+    "size": 65948,
+    "sha256": "cf7b0d72979a094754ccd4760730143710250b358b23272954cfbaa4d935148c"
   },
   {
     "path": "QUALITY-PRESETS.json",
@@ -71,8 +71,8 @@
   },
   {
     "path": "README.md",
-    "size": 4925,
-    "sha256": "4c4c752094ee4fe0b0a9b722ea1f76435aea353dc55fc8430a097e79873476e5"
+    "size": 5267,
+    "sha256": "c05831d278778abcfea18d0b054c48ce259d20d96ed7eea317b5fb0a46ddaa1c"
   },
   {
     "path": "THIRD-PARTY-NOTICES.txt",
@@ -82,7 +82,7 @@
   {
     "path": "VERSION.txt",
     "size": 9,
-    "sha256": "8b76e3f533a2ec670adcbfa9d828d01933ad0dc2bf7ef2c8e0ff9b66a8adfe49"
+    "sha256": "0efa2a0272827011511899b6b01a30a3a471a2db99fc54512c6f2c757cdc584d"
   },
   {
     "path": "VI-Configure.cmd",
@@ -96,28 +96,28 @@
   },
   {
     "path": "VI-Install-Mods.py",
-    "size": 35430,
-    "sha256": "ebfab85d9660cec02831fcecb37850e1a444be5ee8694bcf07f0a285c0355e8f"
+    "size": 37108,
+    "sha256": "2b267962271adc3c10f81074aca2370ddf9792c67522b761d26ea5486671a057"
   },
   {
     "path": "VI-Mods-Catalog.txt",
-    "size": 3942519,
-    "sha256": "709a82a29a5f7a81ef2a985edd91f2d1427369b349e2bc04496014063d72bec6"
+    "size": 4139622,
+    "sha256": "b328b4cc85d049d321258a8f44970b1bcbad87b6b5779ba789995b748cd1f22f"
   },
   {
     "path": "VI-Mods-Sources.json",
-    "size": 6916563,
-    "sha256": "a835f114724cc373b7c898beec16ec770a6bc5bac61243472541838ad7d5a636"
+    "size": 7333134,
+    "sha256": "255d2debb8efcff1f2a6ba2c843ac653a091b1cdba9e9919333320ca3cdaa937"
   },
   {
     "path": "VI-Native.json",
-    "size": 410,
-    "sha256": "1ea297e933c0606802e32869050b9f84f015fefa2cb844d9dac436b3daab35ed"
+    "size": 413,
+    "sha256": "7a9f8fead2d6798136462a6d78ff24b9d324756e19cd70d70499d755bddd8001"
   },
   {
     "path": "VI-Optional-Addons.txt",
-    "size": 1890,
-    "sha256": "fd5bbe75f3d1ec0f6e15d9b11245c386b0ff22f83cde368876e45692ff41c5b8"
+    "size": 2190,
+    "sha256": "00ae3b7c2cf550f57ecc798b59632cc129ecf2735ae3e0362ec31a8a56ef8ff1"
   },
   {
     "path": "VI-Selected-Profile.ini",
@@ -136,8 +136,8 @@
   },
   {
     "path": "VI-Settings.exe",
-    "size": 2725888,
-    "sha256": "606d4fc5a2881747e185b08b11c92776dc557550206fc1ff645c373eb63390a8"
+    "size": 2783744,
+    "sha256": "8b6781a54b189de7794cf72b8628a783a2ea15575a93b644092ccc14dfc4f378"
   },
   {
     "path": "bin/SDL3.dll",
@@ -146,8 +146,8 @@
   },
   {
     "path": "bin/VI-Runner.exe",
-    "size": 122368,
-    "sha256": "c85a64037d65729d72ceab479bc53145aa1a8c0c42dd836c8d238347a36f7920"
+    "size": 126976,
+    "sha256": "55f9b6d1fbbca1fed6b530e028f478bfd78184baeaa20d49093ff63a0cb0dd85"
   },
   {
     "path": "bin/bindings.ini",
@@ -197,12 +197,12 @@
   {
     "path": "bin/engines/vi/SOURCE.txt",
     "size": 192,
-    "sha256": "132373824151d37b21158cd58f5c0657bd90c73ee0997128fae39e02bb126411"
+    "sha256": "ae8829303bb7750243970123c980b4d31e0e3cba0f005f37797028b393d2b1ba"
   },
   {
     "path": "bin/engines/vi/VI-RenderDX12.exe",
-    "size": 48744448,
-    "sha256": "1bfb417658c7a651a2ed8377ca701450925569419479e2602a5da83b2cba241c"
+    "size": 48906752,
+    "sha256": "6904b838614c6879c0ac1941566be2987bfc6a4aff84490488cd88f388b78866"
   },
   {
     "path": "bin/engines/vi/dlss/nvngx_dlss.dll",
@@ -472,6 +472,6 @@
   {
     "path": "engine-manifest.json",
     "size": 270,
-    "sha256": "57626662d814032126a905bda589f6650de3e3eaefc3f240246ee3f1b5c7e497"
+    "sha256": "90bb239f736b337ec09bd4ab216fc56d6e0ee47f457c80aabce00fe5deaa0da7"
   }
 ]
