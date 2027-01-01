@@ -1410,6 +1410,7 @@ internal sealed partial class ViLauncher : Form
         ListExtra(mouseSettings,3,"VI_MOUSE_INVERT_Y");
         ListExtra(mouseSettings,4,"VI_WHEEL_SCROLL_INVERT");
         if(!ViRuntime.NativeV2)ListExtra(mouseSettings,5,"VI_MAP_MOUSE");
+        ListExtra(mouseSettings,6,"VI_MOUSE_RESPONSE");
         mouse.Controls.Add(mouseSettings,0,2);
         lookSlider.Value=Math.Max(lookSlider.Minimum,Math.Min(lookSlider.Maximum,mouseSensitivity??100));
         aimSlider.Value=Math.Max(aimSlider.Minimum,Math.Min(aimSlider.Maximum,mouseAimSensitivity??70));
@@ -1418,6 +1419,13 @@ internal sealed partial class ViLauncher : Form
         mouse.Controls.Add(SensitivityControl("Look sensitivity",lookSlider),0,3);
         mouse.Controls.Add(SensitivityControl("Aim sensitivity",aimSlider),0,4);
         outer.Controls.Add(mouse,0,0);
+        var presets=Section("PC PRECISION CONTROLS");
+        var actions=ButtonRow();actions.WrapContents=true;
+        AddAction(actions,"Apply recommended PC controls",()=>ApplyPrecisionPc(true));
+        AddAction(actions,"Precision mouse only",()=>ApplyPrecisionPc(false));
+        presets.Controls.Add(actions,0,1);
+        presets.Controls.Add(Caption("WASD movement | Shift sprint | Space jump | F vehicle | E interact\nTab wheel | Mouse aim/fire | 55% look / 70% aim\nVehicle throttle/brake: mouse buttons. Raw mode disables smoothing.\nSave or Play to apply. Existing custom controls: choose Precision mouse only."),0,2);
+        outer.Controls.Add(presets,0,1);
         optionAreas["Mouse & keyboard"]=outer;
         var pad=PageList(controllerPage);
         optionAreas["Controller"]=pad;
@@ -1427,6 +1435,20 @@ internal sealed partial class ViLauncher : Form
         nativeBindingsPage.VisibleChanged+=(o,e)=>{if(nativeBindingsPage.Visible)EnsureNativeBindingsPage();};
         mousePage.Controls.Add(top);
         select(SelectedOption("VI_CONTROL_LAYOUT")=="native"?4:0);
+    }
+    private void ApplyPrecisionPc(bool replaceBindings){
+        mouseKeyboard.Checked=true;
+        foreach(var pair in new Dictionary<string,string>{{"VI_MOUSE_RESPONSE","balanced"},{"VI_MOUSE_CAPTURE","1"},{"VI_MOUSE_CAMERA","direct"},{"VI_PROMPTS","keyboard"}}){
+            startupOptions[pair.Key]=pair.Value;ComboBox box;
+            if(advancedChoices.TryGetValue(pair.Key,out box))SelectValue(box,pair.Value);
+        }
+        if(replaceBindings){
+            startupOptions["VI_CONTROL_LAYOUT"]="vi";SelectValue(advancedChoices["VI_CONTROL_LAYOUT"],"vi");
+            startupOptions["VI_WHEEL_MODE"]="weapon";SelectValue(advancedChoices["VI_WHEEL_MODE"],"weapon");
+            mouseBindings=ViRuntime.RecommendedPcBindings();RefreshMouseBindings();
+        }
+        lookSlider.Value=55;aimSlider.Value=70;mouseSensitivity=55;mouseAimSensitivity=70;
+        UpdateAdvancedDependencies();status.Text="PC precision controls ready. Save or Play to apply." ;
     }
     private bool nativeBindingsPageBuilt;
     private void EnsureNativeBindingsPage(){

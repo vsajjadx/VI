@@ -24,3 +24,7 @@ python .github/package-full.py ./VI ./dist --built ./built
 ```
 
 The packaging script verifies runtime inputs before replacing the four application executables and updating the manifests. A rebuild may differ from the published binaries. The archived installed-files.json records the original installation inventory. The public ZIP supplies portable documentation and a first-run helper and has its own engine-files.sha256.json.
+
+## PC precision controls (launcher 1.2.7.36)
+
+Settings > Controls > Mouse & keyboard contains two one-click choices. Recommended PC controls installs a conflict-free VI layout (WASD movement, Shift sprint, Space jump, F vehicle entry, E context interaction, Tab wheel and mouse aim/fire). Precision mouse only preserves your existing keyboard layout. Both set 55% look and 70% aimed sensitivity, a starting point that can be tuned for mouse DPI. Precision / adaptive uses the engine's existing high-priority Raw Input thread and adaptive anti-judder; Raw / no smoothing uses the same native calibration with smoothing disabled. Existing profiles remain in Legacy compatibility until selected. F1/F3 and other VI function keys stay reserved. Mouse buttons remain vehicle throttle/brake for title 1.0.2.1; the engine reports the contextual keyboard-driving hook unsupported on this build. Save or Play applies the selection on the next game process.

@@ -147,6 +147,7 @@ internal sealed class ViOptionSpec
         new ViOptionSpec("VI_EXPOSURE","Exposure","Lighting","0.0","0.0","Adjusts display brightness in exposure stops. Change it live in F1.","-2.0","-2 EV","-1.5","-1.5 EV","-1.0","-1 EV","-0.75","-0.75 EV","-0.5","-0.5 EV","-0.25","-0.25 EV","0.0","Default","+0.25","+0.25 EV","+0.5","+0.5 EV","+0.75","+0.75 EV","+1.0","+1 EV","+1.5","+1.5 EV","+2.0","+2 EV","default","Game default"),
         new ViOptionSpec("VI_TEXTURE_DETAIL","Texture detail","Lighting","full","full","Native streamed texture detail.","full","Full","1 level down","One level down","2 levels down","Two levels down","default","Game default"),
         new ViOptionSpec("VI_REFLEX","NVIDIA Reflex","Performance","boost","on","Native NVIDIA latency mode.","off","Off","on","On","boost","Boost","default","Game default"),
+        new ViOptionSpec("VI_MOUSE_RESPONSE","Mouse response","Input","legacy","legacy","Precision modes use the engine's native sensitivity multiplier and high-priority Raw Input. Balanced adapts anti-judder; Raw disables it. Legacy preserves existing camera sensitivity. Restart required.","legacy","Legacy compatibility","balanced","Precision / adaptive","raw","Raw / no smoothing"),
         new ViOptionSpec("VI_MOUSE_CAMERA","Mouse camera","Compatibility","direct","direct","Native direct camera or right stick.","direct","Direct 1:1","stick","Right stick"),
         new ViOptionSpec("VI_MAP_MOUSE","World map mouse","Compatibility","default","default","Native map wheel zoom or normal pointer.","default","Pointer","wheel","Wheel zoom"),
         new ViOptionSpec("VI_CONTROL_LAYOUT","Key bindings","Compatibility","vi","vi","VI uses the controller diagram; F1 can edit both the active VI and native layouts.","vi","VI custom mapping","native","Native controls"),
@@ -1201,6 +1202,13 @@ internal static partial class ViRuntime {
                 else if(NativeV2)ImportNativeV2Bindings(s,input);
             }
         }
+        if(s.AdvancedOptions["VI_MOUSE_RESPONSE"]!="legacy"){
+            // F1 writes the active per-engine file. Read only its precise scalar fields,
+            // never the stale legacy vi-bindings.ini scales.
+            string active=Path.Combine(Data,"bindings-"+NormalizeEngine(s.Engine)+".ini");
+            if(File.Exists(active)&&(nativeAuthoritative||File.GetLastWriteTimeUtc(active)>stamp))
+                ImportPrecisionMouse(s,ReadIni(active));
+        }
         Normalize(s);
         // The native INI can restore a preset's High value on every load.
         // Seed only missing engine preferences. Explicit overrides, including
@@ -1572,6 +1580,7 @@ internal static partial class ViRuntime {
             }
             if(s.AdvancedOptions["VI_DLSS_PRESET"]!="default")env["SUSPECT_DLSS_PRESET"]=s.AdvancedOptions["VI_DLSS_PRESET"];
             foreach(var item in ViAdvancedLaunchOptions){
+                if(item.Key=="VI_MOUSE_RESPONSE")continue; // handled explicitly with the native response calibration below
                 if(item.Key=="VI_NATIVE_nvapi_cvv" && EngineOptionValue(options,"nvapi_cvv","default")!="default")continue;
                 string value;
                 if(!s.AdvancedOptions.TryGetValue(item.Key,out value)||String.IsNullOrEmpty(value)||value=="default")continue;
@@ -1587,7 +1596,14 @@ internal static partial class ViRuntime {
             env["SUSPECT_COMPILE_BANNER"]="0";
             env["SUSPECT_OVERLAY_HINT"]="0";
             env["SUSPECT_SHADER_TOAST"]="0";
-            env["SUSPECT_CONTROLS"]=s.MouseKeyboard?"mnk":"pad";
+            string response=s.AdvancedOptions["VI_MOUSE_RESPONSE"];
+            // Keep existing profiles unchanged; precision mode uses the real engine input options.
+            env["SUSPECT_CONTROLS"]=!s.MouseKeyboard||s.AdvancedOptions["VI_MOUSE_CAPTURE"]=="0"?"pad":response=="legacy"?"mnk":s.AdvancedOptions["VI_MOUSE_CAPTURE"]=="1"?"mnk":"auto";
+            env["SUSPECT_MOUSE_CAMERA"]=s.AdvancedOptions["VI_MOUSE_CAMERA"];
+            if(response!="legacy"){
+                env["SUSPECT_RAWINPUT_THREAD"]="1";
+                env["SUSPECT_MOUSE_SMOOTH"]=response=="raw"?"off":"auto";
+            }
             env["SUSPECT_CONSOLE"]=s.Profile;
             env["VI_QUIET_PLAY"]="1";
             env["VI_HUD_START"]=s.FpsHud && s.AdvancedOptions["VI_FPS_HUD"]=="1"?env["SUSPECT_PERF_OVERLAY"]:"off";
@@ -1830,6 +1846,7 @@ internal static partial class ViRuntime {
     // of the environment so the in-game preference can remain authoritative.
     internal static readonly Dictionary<string,string> ViAdvancedLaunchOptions=new Dictionary<string,string>{
         {"VI_MAP_MOUSE","SUSPECT_MAP_MOUSE"},
+        {"VI_MOUSE_RESPONSE","SUSPECT_MOUSE_SMOOTH"},
         {"VI_NATIVE_hud_placement","SUSPECT_HUD_PLACEMENT"},
         {"VI_NATIVE_hud_scale","SUSPECT_HUD_SCALE"},
         {"VI_NATIVE_nvapi_cvv","SUSPECT_CVV"}
@@ -2044,6 +2061,11 @@ internal static partial class ViRuntime {
         new[]{"AircraftRollLeft","flight_roll_left"},new[]{"AircraftRollRight","flight_roll_right"},
         new[]{"AircraftFire","flight_fire"},new[]{"AircraftGear","flight_gear"}
     };
+    internal static void ImportPrecisionMouse(ViSettings s,Dictionary<string,string> values){
+        string v;double n;
+        if(values.TryGetValue("Sensitivity",out v)&&Double.TryParse(v,NumberStyles.Float,CultureInfo.InvariantCulture,out n)&&!Double.IsNaN(n)&&!Double.IsInfinity(n)&&n>=0.25&&n<=6.5)s.MouseSensitivity=(int)Math.Round(n*100);
+        if(values.TryGetValue("ads_sensitivity",out v)&&Double.TryParse(v,NumberStyles.Float,CultureInfo.InvariantCulture,out n)&&!Double.IsNaN(n)&&!Double.IsInfinity(n)&&n>=0.1&&n<=2)s.MouseAimSensitivity=(int)Math.Round(n*100);
+    }
     internal static string LarpBindingText(ViSettings s){
         var keys=new List<string>();
         var values=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
@@ -2051,6 +2073,12 @@ internal static partial class ViRuntime {
         foreach(string row in NativeBindingText(s).Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)){
             int equal=row.IndexOf('=');
             if(equal>0)set(row.Substring(0,equal).Trim(),row.Substring(equal+1).Trim());
+        }
+        if(s.AdvancedOptions["VI_MOUSE_RESPONSE"]!="legacy"){
+            // The VI runtime expects a dimensionless multiplier, not another engine's
+            // absolute stick scale (0.045) or radians-per-count (0.0015).
+            set("Sensitivity",((s.MouseSensitivity??55)/100.0).ToString("0.####",CultureInfo.InvariantCulture));
+            set("ads_sensitivity",((s.MouseAimSensitivity??70)/100.0).ToString("0.####",CultureInfo.InvariantCulture));
         }
         set("KeyboardDriving",s.AdvancedOptions["VI_NATIVE_CONTROL_keyboard_driving"]);
         set("VehicleAutoCenter",s.AdvancedOptions["VI_NATIVE_CONTROL_vehicle_auto_center"]);
@@ -2101,8 +2129,8 @@ internal static partial class ViRuntime {
             }else s.MouseBindings[pair[0]]=new int[0];
         }
         string v;double z;
-        if(ini.TryGetValue("Sensitivity",out v)&&Double.TryParse(v,NumberStyles.Float,CultureInfo.InvariantCulture,out z))s.MouseSensitivity=(int)Math.Round(z/0.045*100);
-        if(ini.TryGetValue("AimSensitivity",out v)&&Double.TryParse(v,NumberStyles.Float,CultureInfo.InvariantCulture,out z))s.MouseAimSensitivity=(int)Math.Round(z/0.0015*100);
+        if(s.AdvancedOptions["VI_MOUSE_RESPONSE"]=="legacy"&&ini.TryGetValue("Sensitivity",out v)&&Double.TryParse(v,NumberStyles.Float,CultureInfo.InvariantCulture,out z)&&!Double.IsNaN(z)&&!Double.IsInfinity(z))s.MouseSensitivity=(int)Math.Round(z/0.045*100);
+        if(s.AdvancedOptions["VI_MOUSE_RESPONSE"]=="legacy"&&ini.TryGetValue("AimSensitivity",out v)&&Double.TryParse(v,NumberStyles.Float,CultureInfo.InvariantCulture,out z)&&!Double.IsNaN(z)&&!Double.IsInfinity(z))s.MouseAimSensitivity=(int)Math.Round(z/0.0015*100);
         if(ini.TryGetValue("InvertY",out v))s.AdvancedOptions["VI_MOUSE_INVERT_Y"]=v=="1"?"1":"0";
     }
     private static readonly string[][] NativeV2ControlKeys={
@@ -2169,9 +2197,9 @@ internal static partial class ViRuntime {
         }
         string sensitivity;
         double scale;
-        if(values.TryGetValue("Sensitivity",out sensitivity)&&Double.TryParse(sensitivity,NumberStyles.Float,CultureInfo.InvariantCulture,out scale)&&!Double.IsNaN(scale)&&!Double.IsInfinity(scale))
+        if(s.AdvancedOptions["VI_MOUSE_RESPONSE"]=="legacy"&&values.TryGetValue("Sensitivity",out sensitivity)&&Double.TryParse(sensitivity,NumberStyles.Float,CultureInfo.InvariantCulture,out scale)&&!Double.IsNaN(scale)&&!Double.IsInfinity(scale))
             s.MouseSensitivity=(int)Math.Round(scale/0.045*100);
-        if(values.TryGetValue("AimSensitivity",out sensitivity)&&Double.TryParse(sensitivity,NumberStyles.Float,CultureInfo.InvariantCulture,out scale)&&!Double.IsNaN(scale)&&!Double.IsInfinity(scale))
+        if(s.AdvancedOptions["VI_MOUSE_RESPONSE"]=="legacy"&&values.TryGetValue("AimSensitivity",out sensitivity)&&Double.TryParse(sensitivity,NumberStyles.Float,CultureInfo.InvariantCulture,out scale)&&!Double.IsNaN(scale)&&!Double.IsInfinity(scale))
             s.MouseAimSensitivity=(int)Math.Round(scale/0.0015*100);
         if(values.TryGetValue("InvertY",out sensitivity))s.AdvancedOptions["VI_MOUSE_INVERT_Y"]=sensitivity=="1"?"1":"0";
     }
@@ -2637,6 +2665,16 @@ internal static partial class ViRuntime {
             throw;
         }finally{if(!preserveStage&&Directory.Exists(stage))Directory.Delete(stage,true);}
     });}
+
+    internal static Dictionary<string,int[]> RecommendedPcBindings(){
+        // No function keys or controller chords: reserve those for VI and mods.
+        var m=DefaultMouseBindings();
+        m["A"]=new[]{32,13};m["B"]=new[]{162,8};m["X"]=new[]{82};
+        m["Y"]=new[]{70};m["LB"]=new[]{9,14,15};m["RB"]=new[]{81,4};
+        m["LT"]=new[]{2,90};m["RT"]=new[]{1};m["L3"]=new[]{160,161};
+        m["R3"]=new[]{67};m["Up"]=new[]{38,84};m["Right"]=new[]{39,69};
+        return m;
+    }
 
     public static Dictionary<string, int[]> DefaultMouseBindings()
     {
