@@ -1043,12 +1043,54 @@ internal static partial class ViRuntime {
         if(s.MouseBindings==null)s.MouseBindings=DefaultMouseBindings();
         s.NativeBindings=ViNativeControls.Copy(s.NativeBindings);
     }
+    internal static string ProfileRecoveryNotice {get;private set;}
+    private static ViSettings ReadProfile(string path,out bool recovered){
+        recovered=false;
+        // Only invalid JSON/schema is recoverable here. Read and backup I/O
+        // failures remain visible and never authorize overwriting a profile.
+        var bytes=File.ReadAllBytes(path);
+        try{
+            string text;
+            using(var reader=new StreamReader(new MemoryStream(bytes),Encoding.UTF8,true))text=reader.ReadToEnd();
+            if(!text.TrimStart().StartsWith("{",StringComparison.Ordinal))
+                throw new ArgumentException("Expected a settings object.");
+            var settings=new JavaScriptSerializer().Deserialize<ViSettings>(text);
+            if(settings==null)throw new ArgumentException("Expected a settings object.");
+            return settings;
+        }catch(Exception error){
+            Exception cause=error;
+            while((cause is System.Reflection.TargetInvocationException || cause.GetType()==typeof(Exception)) && cause.InnerException!=null)
+                cause=cause.InnerException;
+            if(!(cause is ArgumentException || cause is InvalidOperationException ||
+                 cause is FormatException || cause is OverflowException || cause is InvalidCastException ||
+                 cause is NotSupportedException))throw;
+            string digest;
+            using(var sha=SHA256.Create())digest=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
+            string backup=path+".corrupt-"+digest+".bak";
+            // Deterministic backup name avoids a new copy on every refresh.
+            if(!File.Exists(backup)){
+                string temp=backup+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try{
+                    using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                        output.Write(bytes,0,bytes.Length);output.Flush(true);
+                    }
+                    try{File.Move(temp,backup);}catch(IOException){if(!File.Exists(backup))throw;}
+                }finally{if(File.Exists(temp))File.Delete(temp);}
+            }
+            if(!File.ReadAllBytes(backup).SequenceEqual(bytes))
+                throw new IOException("Cannot safely preserve the damaged VI settings. No settings changed.");
+            recovered=true;
+            ProfileRecoveryNotice="Damaged settings preserved in "+Path.GetFileName(backup)+". Recovered defaults and native settings; review before saving.";
+            return new ViSettings();
+        }
+    }
     public static ViSettings Load(bool nativeAuthoritative = false){
-        var js=new JavaScriptSerializer();ViSettings s=new ViSettings();
-        bool existing=File.Exists(Config);
-        if(existing)s=js.Deserialize<ViSettings>(File.ReadAllText(Config))??s;
+        ViSettings s=new ViSettings();
+        ProfileRecoveryNotice=null;
+        bool existing=File.Exists(Config),recovered=false;
+        if(existing)s=ReadProfile(Config,out recovered);
         else if(File.Exists(Legacy)){
-            s=js.Deserialize<ViSettings>(File.ReadAllText(Legacy))??s;
+            s=ReadProfile(Legacy,out recovered);
             // Keep a known VI catalog; the engine's full shader/PSO keys
             // and adapter/driver scopes remain the compatibility authority.
             if(!ViCacheReuse.HasCatalog(s.CacheDirectory))s.CacheDirectory=null;
@@ -1077,7 +1119,7 @@ internal static partial class ViRuntime {
             }else if(spec.Key.StartsWith("VI_NATIVE_",StringComparison.Ordinal)&&native.TryGetValue(spec.Key.Substring(10),out current))
                 s.AdvancedOptions[spec.Key]=spec.Normalize(current,false);
         }
-        DateTime stamp=existing?File.GetLastWriteTimeUtc(Config):DateTime.MaxValue;
+        DateTime stamp=recovered?DateTime.MinValue:existing?File.GetLastWriteTimeUtc(Config):DateTime.MaxValue;
         var panel=ReadIni(PanelFile);
         bool readPanel=nativeAuthoritative || File.GetLastWriteTimeUtc(PanelFile)>stamp;
         // A pre-upgrade launcher never wrote these keys. Valid F1 choices
@@ -1357,7 +1399,7 @@ internal static partial class ViRuntime {
     }
     private static void RememberPreviousCaches(ViSettings s){
         ViSettings previous=null;
-        if(File.Exists(Config))previous=new JavaScriptSerializer().Deserialize<ViSettings>(File.ReadAllText(Config));
+        if(File.Exists(Config)){bool recovered;previous=ReadProfile(Config,out recovered);}
         var sources=(s.PreviousCacheDirectories??new string[0]).AsEnumerable();
         if(previous!=null){
             sources=sources.Concat(previous.PreviousCacheDirectories??new string[0]);
@@ -1369,11 +1411,14 @@ internal static partial class ViRuntime {
     }
     public static void Save(ViSettings s){
         if(AnyEngine())throw new InvalidOperationException("Close the game before changing startup settings; use F1 for live settings.");
-        Normalize(s);RememberPreviousCaches(s);if(!String.IsNullOrWhiteSpace(s.GamePath))Game(s);
-        if (EffectiveEngineRuntime(s) == CurrentRuntime) Sync(s);
-        WriteAtomic(Config,new JavaScriptSerializer().Serialize(s));
-        PublishInGameSelections(s);
-        CompleteModChanges(s);
+        // Use the same cross-process mutex as preparation, play and save restore.
+        WithEngine(()=>{
+            Normalize(s);RememberPreviousCaches(s);if(!String.IsNullOrWhiteSpace(s.GamePath))Game(s);
+            if (EffectiveEngineRuntime(s) == CurrentRuntime) Sync(s);
+            WriteAtomic(Config,new JavaScriptSerializer().Serialize(s));
+            PublishInGameSelections(s);
+            CompleteModChanges(s);
+        });
     }
     internal static ViSettings CopySettings(ViSettings s){
         var js=new JavaScriptSerializer();return js.Deserialize<ViSettings>(js.Serialize(s));
@@ -2512,6 +2557,8 @@ internal static partial class ViRuntime {
     {
         WithEngine(() =>
         {
+            if(Directory.Exists(Path.Combine(Root,"vi-mod-install.lock")))
+                throw new InvalidOperationException("A mod installation is in progress. Close the installer before preparing or launching VI.");
             if (progress != null) progress("Selected " + EngineDisplayName(settings) + ".");
             LaunchPrepared(settings, progress, only);
         });
@@ -2532,12 +2579,19 @@ internal static partial class ViRuntime {
         string folder = SavesFolder(s);
         Directory.CreateDirectory(folder);
         string path=Path.Combine(folder,"VI-save-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff")+".zip");
-        using(var zip=ZipFile.Open(path,ZipArchiveMode.Create)){
-            foreach(string part in new[]{"saves","storage"}){
-                string dir=Path.Combine(title,part);if(!Directory.Exists(dir))continue;
-                foreach(string f in Directory.GetFiles(dir,"*",SearchOption.AllDirectories)){LocalPath(f);zip.CreateEntryFromFile(f,f.Substring(title.Length+1).Replace('\\','/'),CompressionLevel.Optimal);}
+        string temp=path+"."+Guid.NewGuid().ToString("N")+".partial";
+        try{
+            string saves=Path.Combine(title,"saves");
+            if(!Directory.Exists(saves)||!Directory.EnumerateFiles(saves,"*",SearchOption.AllDirectories).Any())
+                throw new IOException("No game saves were found to export.");
+            using(var zip=ZipFile.Open(temp,ZipArchiveMode.Create)){
+                foreach(string part in new[]{"saves","storage"}){
+                    string dir=Path.Combine(title,part);if(!Directory.Exists(dir))continue;
+                    foreach(string f in Directory.GetFiles(dir,"*",SearchOption.AllDirectories)){LocalPath(f);zip.CreateEntryFromFile(f,f.Substring(title.Length+1).Replace('\\','/'),CompressionLevel.Optimal);}
+                }
             }
-        }
+            File.Move(temp,path);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
         if(progress!=null)progress(path);
     });}
 
@@ -2548,6 +2602,7 @@ internal static partial class ViRuntime {
         string stage=Path.Combine(data,"vi-save-stage-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
         var moved=new List<string>();var installed=new List<string>();
+        bool preserveStage=false;
         string backup=Path.Combine(data,"vi-save-backup-"+DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff"));
         try{
             using(var z=ZipFile.OpenRead(LocalPath(archive))){
@@ -2570,11 +2625,16 @@ internal static partial class ViRuntime {
                 Directory.Move(src,dst);installed.Add(part);
             }
             if(progress!=null)progress("Imported. Previous save backup: "+backup);
-        }catch{
-            foreach(string part in installed)Directory.Move(Path.Combine(title,part),Path.Combine(stage,part));
-            foreach(string part in moved)Directory.Move(Path.Combine(backup,part),Path.Combine(title,part));
+        }catch(Exception original){
+            try{
+                foreach(string part in installed)Directory.Move(Path.Combine(title,part),Path.Combine(stage,part));
+                foreach(string part in moved)Directory.Move(Path.Combine(backup,part),Path.Combine(title,part));
+            }catch(Exception rollback){
+                preserveStage=true;
+                throw new IOException("Save restore failed and rollback could not finish. Both recovery folders were retained: "+backup+" and "+stage,new AggregateException(original,rollback));
+            }
             throw;
-        }finally{if(Directory.Exists(stage))Directory.Delete(stage,true);}
+        }finally{if(!preserveStage&&Directory.Exists(stage))Directory.Delete(stage,true);}
     });}
 
     public static Dictionary<string, int[]> DefaultMouseBindings()

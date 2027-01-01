@@ -337,6 +337,10 @@ internal static partial class ViRuntime
     // Never overwrite an existing Menyoo installation or its settings.
     internal static void InstallTrainer(string archive)
     {
+        WithEngine(()=>InstallTrainerLocked(archive));
+    }
+    private static void InstallTrainerLocked(string archive)
+    {
         if (AnyEngine()) throw new IOException("Close VI before installing VI Trainer.");
         string bin=LocalPath(TrainerBin), mods=LocalPath(Path.Combine(bin,"mods"));
         string data=LocalPath(TrainerData), dll=LocalPath(TrainerPath(bin));
@@ -441,7 +445,9 @@ internal sealed partial class ViLauncher
                 trainerEnabled.Checked=true;
                 status.Text="VI Trainer installed. Choose Save or Play to keep it enabled.";
             } catch(Exception e) { ShowError(e); }
-            finally { SetBusy(false); RefreshTrainer(); }
+            finally {
+                if(!IsDisposed&&!Disposing){SetBusy(false);RefreshTrainer();if(closeWhenFinished)Close();}
+            }
         }
     }
 

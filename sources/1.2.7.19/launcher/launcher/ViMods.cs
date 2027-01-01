@@ -682,23 +682,36 @@ internal sealed partial class ViLauncher {
         }
         RenderMods();
     }
-    private async void RefreshModLibrary(){
-        if(IsDisposed||!modsInitialized)return;
+    private void RefreshModLibrary(){
+        if(IsDisposed||Disposing||!IsHandleCreated||!modsInitialized)return;
         if(modsScanning){modsRefreshPending=true;return;}
         modsScanning=true;modsRefresh.Enabled=false;RenderMods();
         int generation=++modsScanGeneration;
         string root=AppDomain.CurrentDomain.BaseDirectory,path=game.Text.Trim();
-        try {
-            var snapshot=await System.Threading.Tasks.Task.Run(()=>ViModBrowserCatalog.Inspect(root,path));
-            if(IsDisposed||generation!=modsScanGeneration)return;
-            modInstall=snapshot;
-            for(int i=1;i<=ViRuntime.ModNames.Length;i++)UpdateModRow(i);
-        }finally{
-            if(!IsDisposed){modsScanning=false;modsRefresh.Enabled=true;RenderMods();if(modsRefreshPending){modsRefreshPending=false;RefreshModLibrary();}}
-        }
+        // Never run a WinForms continuation on the thread pool if the form
+        // closes or its synchronization context disappears during scanning.
+        System.Threading.Tasks.Task.Run(()=>ViModBrowserCatalog.Inspect(root,path)).ContinueWith(task=>{
+            var error=task.Exception; // observe failures even after window close
+            try{
+                if(IsDisposed||Disposing||!IsHandleCreated)return;
+                BeginInvoke(new Action(()=>{
+                    if(IsDisposed||Disposing||generation!=modsScanGeneration)return;
+                    try{
+                        if(error!=null){SetModWarning("Mod library scan failed: "+error.GetBaseException().Message);}
+                        else if(!task.IsCanceled){
+                            modInstall=task.Result;
+                            for(int i=1;i<=ViRuntime.ModNames.Length;i++)UpdateModRow(i);
+                        }
+                    }finally{
+                        modsScanning=false;modsRefresh.Enabled=true;RenderMods();
+                        if(modsRefreshPending){modsRefreshPending=false;RefreshModLibrary();}
+                    }
+                }));
+            }catch(InvalidOperationException){/* window handle closed before dispatch */}
+        },System.Threading.Tasks.TaskScheduler.Default);
     }
     private void ManageMods(string ids){
-        if(modsManager!=null||modsImporting)return;
+        if(busy||modsManager!=null||modsImporting)return;
         try {
             var manager=ViRuntime.OpenModManager(ids,game.Text.Trim());
             if(manager==null)return;
@@ -714,7 +727,7 @@ internal sealed partial class ViLauncher {
         }catch(Exception ex){modsManager=null;ShowError(ex);}
     }
     private async void ImportLicensedPersian(){
-        if(modsManager!=null||modsImporting)return;
+        if(busy||modsManager!=null||modsImporting)return;
         string selected;
         using(var dialog=new OpenFileDialog()){
             dialog.Title="Select your officially activated PersianLingo fa_persian.asi";
@@ -724,6 +737,7 @@ internal sealed partial class ViLauncher {
             selected=dialog.FileName;
         }
         modsImporting=true;
+        SetBusy(true);
         if(modsImportLicensed!=null)modsImportLicensed.Enabled=false;
         if(modsManageMatches!=null)modsManageMatches.Enabled=false;
         status.Text="Verifying and importing licensed PersianLingo...";
@@ -744,8 +758,11 @@ internal sealed partial class ViLauncher {
                 }
             });
             if(!IsDisposed){RefreshModLibrary();status.Text="Licensed PersianLingo local import complete. Select mod 211 on next launch.";}
-        }catch(Exception ex){if(!IsDisposed)ShowError(ex);}
-        finally{modsImporting=false;if(!IsDisposed)RenderMods();}
+        }catch(Exception ex){if(!IsDisposed&&!Disposing)ShowError(ex);}
+        finally{
+            modsImporting=false;
+            if(!IsDisposed&&!Disposing){SetBusy(false);RenderMods();if(closeWhenFinished)Close();}
+        }
     }
     private void BuildModsPage(ViSettings settings){
         modsLoading=true;

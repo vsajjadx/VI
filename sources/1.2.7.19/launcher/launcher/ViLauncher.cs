@@ -326,6 +326,7 @@ internal sealed partial class ViLauncher : Form
         quality.SelectedIndexChanged+=(sender,args)=>ApplyQualitySelection();
         openedSettings=ViRuntime.CopySettings(ReadSettings());
         if (settings.RevalidateGameDirectory) CheckStartupStatus(settings);
+        if(ViRuntime.ProfileRecoveryNotice!=null){status.Text=ViRuntime.ProfileRecoveryNotice;help.SetToolTip(status,ViRuntime.ProfileRecoveryNotice);}
         if (directPlay) {
             // use the same initialized controls, saved settings and worker as the play button.
             // only startup status is visible; no settings window or second executable is needed.
@@ -2028,6 +2029,7 @@ internal sealed partial class ViLauncher : Form
     }
     private void SaveSettings()
     {
+        if(busy)return;
         try {
             var settings=SettingsForSave();
             ViRuntime.Save(settings);
@@ -2042,6 +2044,7 @@ internal sealed partial class ViLauncher : Form
     private async Task Run(string starting, string finished, Action<ViSettings, Action<string>> operation, bool launch = false)
     {
         if (busy) return;
+        if(modsImporting||modsManager!=null){status.Text="Close the mod manager or wait for the import before starting another operation.";return;}
 
         ViSettings settings;
         try {
@@ -2054,12 +2057,12 @@ internal sealed partial class ViLauncher : Form
             return;
         }
 
-        SetBusy(true);
-        if(!directPlay&&(launch||operation.Method.Name=="CompileShaders"||starting.Contains("pipeline cache")))OpenPreparationWindow();
-        if(compileView!=null)compileView.Reset();
-        status.Text = starting;
         bool started = false;
         try {
+            SetBusy(true);
+            if(!directPlay&&(launch||operation.Method.Name=="CompileShaders"||starting.Contains("pipeline cache")))OpenPreparationWindow();
+            if(compileView!=null)compileView.Reset();
+            status.Text = starting;
             // the backend invokes progress on a worker; the form only reads it on its own thread.
             await Task.Run(() => operation(settings, line => {
                 if(line==ViLaunchHandoff.Marker){
@@ -2093,7 +2096,12 @@ internal sealed partial class ViLauncher : Form
     private void SetBusy(bool active)
     {
         busy = active;
-        graphicsPage.Enabled = mousePage.Enabled = advancedPage.Enabled = framesPage.Enabled = savesPage.Enabled = trainerPage.Enabled = debugPage.Enabled = actions.Enabled = !active;
+        // Disable the whole workspace, not just the original four tabs.
+        foreach(var page in new[]{graphicsWorkspace,mousePage,soundPage,gameplayPage,monitorPage,modsPage,trainerPage,savesPage,debugPage})
+            page.Enabled=!active;
+        foreach(var tab in new[]{graphicsTab,mouseTab,soundTab,gameTab,monitorTab,modsTab,trainerTab,savesTab,debugTab})
+            tab.Enabled=!active;
+        actions.Enabled=!active;
         UpdateControllerPolling(ActiveForm == this);
         string discard;while(progressUpdates.TryDequeue(out discard)){}
         progress.Visible = active;
