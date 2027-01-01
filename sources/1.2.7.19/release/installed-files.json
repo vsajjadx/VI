@@ -11,8 +11,8 @@
   },
   {
     "path": "GTA-VI.exe",
-    "size": 2788864,
-    "sha256": "aded4a7cf26eb04e1a1583624b11a7d576f237a72cbdc6c3313473c17cf2d203"
+    "size": 2793472,
+    "sha256": "1618e3179c16f354c3dd0f12c3f9d75e5db848446b32e99c6d856f24e541ad76"
   },
   {
     "path": "LICENSE-D3D12-LICENSE-CODE.txt",
@@ -61,8 +61,8 @@
   },
   {
     "path": "MODS.md",
-    "size": 68258,
-    "sha256": "d3e4bdd2699084215a67eca1fbff40d077e32998b59c791bc66612f277b3a24a"
+    "size": 68599,
+    "sha256": "07eead85fab748a6ae7fec5d40d61a58d088828b770279352d84081f157bc335"
   },
   {
     "path": "QUALITY-PRESETS.json",
@@ -71,8 +71,8 @@
   },
   {
     "path": "README.md",
-    "size": 5018,
-    "sha256": "80c77b32333144bf244622cf4b5a11bf6b84848e755d0fda41d67eea8421e2af"
+    "size": 6418,
+    "sha256": "ad7495f2816fda446aa40915d6f1298f36e52bbb59c4cc3bcb1be13d88e97e98"
   },
   {
     "path": "THIRD-PARTY-NOTICES.txt",
@@ -82,7 +82,7 @@
   {
     "path": "VERSION.txt",
     "size": 10,
-    "sha256": "fb39a3b1cb7fd1828714dbff51028593577297846096c462f69b84b14b4cda7e"
+    "sha256": "f15f254694d72f8186dfff68c40f5bbd9539d882a9504fe3fbc5d5f6f89eddb2"
   },
   {
     "path": "VI-Configure.cmd",
@@ -96,8 +96,8 @@
   },
   {
     "path": "VI-Install-Mods.py",
-    "size": 39218,
-    "sha256": "e50e46497ec5bb27ba1eaf64e51dd6507b0d6b4515816832166c1182bf782a77"
+    "size": 40462,
+    "sha256": "e72a198f76b8937aac7c4d9c99776a333fc3d61da765efb201c77589bbce58c7"
   },
   {
     "path": "VI-Mods-Catalog.txt",
@@ -136,8 +136,8 @@
   },
   {
     "path": "VI-Settings.exe",
-    "size": 2788864,
-    "sha256": "ca0cccda6b4f041ffed173f5bdd388f5d16a0b8349dcd6016eae22f239e18191"
+    "size": 2793472,
+    "sha256": "d9c28464c9a28c72a228124243362e18ffd6646c74f023aaedbd04decc28117c"
   },
   {
     "path": "bin/SDL3.dll",
@@ -147,7 +147,7 @@
   {
     "path": "bin/VI-Runner.exe",
     "size": 126976,
-    "sha256": "6c3f47d263a5e37d1186ccba6d41c5d43c1d46b9e4c85170b39916ed662ed69e"
+    "sha256": "bccb5023cc587416982e17cf40cdeae954acab0610a5053df83371bbfead03fa"
   },
   {
     "path": "bin/bindings.ini",
@@ -197,7 +197,7 @@
   {
     "path": "bin/engines/vi/SOURCE.txt",
     "size": 192,
-    "sha256": "217572de852a37b6eadb392852a2be86c04221c7593437edddc8d28671b93a11"
+    "sha256": "43f88a3b141d264b74e2e7440133d6ea6b50ea8bb9ee9dfc390b51dcfefa164a"
   },
   {
     "path": "bin/engines/vi/VI-RenderDX12.exe",

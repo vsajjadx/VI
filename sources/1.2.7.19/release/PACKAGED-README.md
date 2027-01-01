@@ -1,12 +1,18 @@
-# VI 1.2.7.30
+# VI 1.2.7.32
 
 VI is a single-engine DirectX 12 runtime for Windows x64.
 
-- [Full PersianLingo Windows package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.30/VI-1.2.7.30-Full-PersianLingo-Windows-x64.zip)
-- [Standard Windows package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.30/VI-1.2.7.30-Windows-x64.zip)
-- [Release notes and SHA-256 files](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.30)
+- [Full PersianLingo Windows package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.32/VI-1.2.7.32-Full-PersianLingo-Windows-x64.zip)
+- [Standard Windows package](https://github.com/vsajjadx/VI/releases/download/v1.2.7.32/VI-1.2.7.32-Windows-x64.zip)
+- [Release notes and SHA-256 files](https://github.com/vsajjadx/VI/releases/tag/v1.2.7.32)
 
-## What's new in VI 1.2.7.30
+## What's new in VI 1.2.7.32
+
+The launcher now recovers damaged JSON settings while preserving the exact original bytes, prevents cross-process startup/settings races, blocks all settings pages during preparation or import, and safely marshals background scan results only to a living window. Failed save exports no longer leave a visible partial ZIP, failed rollback preserves recovery folders, and trainer imports share the runtime mutex. A new regression suite reproduces the previously failing cases. The 1.2.7.31 licensed-local import fixes (shared lock, atomic integrity record and nonblocking UI) are also included.
+
+All ten launcher regression suites passed, including nine new stability checks, plus six licensed-import checks. VI Settings was actually opened three times, all nine tabs and Save were exercised, and all exits succeeded. In a copied-save run with every mod and Trainer OFF, the game reached the world, F1 and pause opened, FSR 2x worked and the game exited with code 0. A separate 1.2.7.31 copied-save run confirmed PersianLingo's 575,031-entry dictionary, Persian menus, Menyoo and selected mods with a normal exit. All 16 original save files and local settings were preserved. The engine remains 1.2.7.19; 1,649 engine tests passed during the preceding checkup. Not every mod interaction, graphics driver or story dialogue was exhaustively tested.
+
+## Full PersianLingo integration (since VI 1.2.7.30)
 
 The complete PersianLingo bundle now automatically selects the verified PersianLingo v1.6 route (#211) on a fresh or previously unselected profile. No manual toggle or repeated external installer is needed on a valid licensed computer. Explicit OFF, conflicting subtitle plugins and isolated profiles are preserved. Standard VI has no bundle marker and does not automatically enable the optional route. Vendor licensing remains unchanged.
 
