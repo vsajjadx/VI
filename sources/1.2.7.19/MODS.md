@@ -387,3 +387,5 @@ Activate your own purchased PersianLingo v1.6 using its original installer, sele
 The former free localization #210 is retired and hidden in this local build. Its historical ID and immutable catalog rows remain reserved so old profile selections are ignored and staged payloads are cleaned safely. The download route is removed; use only licensed #211.
 
 Full Persian bundle first-run behavior: the bundle marker VI-PERSIAN-BUNDLE.txt selects #211 automatically if the imported ASI and local catalog/core2 are verified and no user choice or conflicting route is present. Standard ZIP does not auto-enable it. Explicit OFF and in-game queued changes remain authoritative; vendor activation checks are unchanged.
+
+Health check: local Persian import uses the shared installation lock, writes its integrity record atomically and preserves a nonmatching existing ASI. The launcher waits asynchronously without freezing Settings. A damaged integrity record can be recovered only with the exact same user-provided ASI. No vendor license behavior has changed.

@@ -27,10 +27,12 @@ internal static class GtxRuntimeHarness
         Check(ViRuntime.SelectEngineRuntime("0.2.16.25", true, true) == ViRuntime.LegacyRuntime,
             "0.2.16.25 cannot be chosen as a fallback");
         var settings = new ViSettings { EngineRuntime = ViRuntime.LegacyRuntime };
-        Check(ViRuntime.UsesLegacyRuntime(ViRuntime.CopySettings(settings)), "exact legacy selection survives settings serialization");
-        Check(!ViRuntime.FgAvailable("lemon") && ViRuntime.MaxFg("lemon")==1 &&
-            ViRuntime.NativeGenerator("lemon","NVIDIA GeForce GTX 1080")=="fsr",
-            "legacy packages retain the existing FG choices without exposing Lemon");
+        Check(ViRuntime.CopySettings(settings).EngineRuntime==ViRuntime.LegacyRuntime, "historical preference deserializes");
+        Check(ViRuntime.NormalizeEngine("gtx")=="vi" && ViRuntime.EffectiveEngineRuntime(settings)==ViRuntime.CurrentRuntime &&
+            !ViRuntime.UsesLegacyRuntime(settings), "current single-engine distribution migrates historical GTX runtime safely");
+        Check(ViRuntime.FgAvailable("lemon") && ViRuntime.MaxFg("lemon")==6 &&
+            ViRuntime.NativeGenerator("lemon","NVIDIA GeForce GTX 1080")=="lemon",
+            "current VI exposes native Lemon without selecting the old engine");
         Check(!ViRuntime.UsesLegacyRuntime(new ViSettings { EngineRuntime = "../custom" }), "unknown selections cannot choose a runtime path");
 
         const string failure = "VI_PRESTART_RESULT total=60619 ready=60555 existing_failures=0 unexpected_failures=64 pending=0";
@@ -53,11 +55,6 @@ internal static class GtxRuntimeHarness
         blocked.Observe("Operation did not complete successfully because the file contains a virus or potentially unwanted software. (os error 225)");
         Check(blocked.BlockedByWindows && !blocked.ResultSeen, "Windows block is reported independently of GPU preparation");
 
-        Check(!ViRunner.ShouldReportExit(true, true, false, false), "pre-handoff failures return to the launcher");
-        Check(ViRunner.ShouldReportExit(true, true, true, false), "after handoff the runner reports failures");
-        Check(ViRunner.ShouldReportExit(true, false, false, false), "standalone runner keeps its exit reporting");
-        Check(!ViRunner.ShouldReportExit(true, false, false, true), "cache discovery has no runner dialog");
-
         string fixtures = AppDomain.CurrentDomain.BaseDirectory;
         string native = Path.Combine(fixtures, "data", "7952987A");
         string legacy = Path.Combine(fixtures, "data", "vi-1.2.3.1", "7952987A");
@@ -65,20 +62,23 @@ internal static class GtxRuntimeHarness
         Directory.CreateDirectory(Path.Combine(legacy, "saves"));
         string nativeIni = Path.Combine(native, "settings.ini");
         File.WriteAllText(nativeIni, "resolution=1920x1080");
+        string legacyIni=Path.Combine(legacy,"settings.ini");
+        File.WriteAllText(legacyIni,"legacy untouched");
         File.WriteAllText(Path.Combine(native, "saves", "slot"), "native fixture");
         File.WriteAllText(Path.Combine(legacy, "saves", "slot"), "legacy fixture");
         ViRuntime.Save(settings);
-        Check(File.ReadAllText(nativeIni) == "resolution=1920x1080", "saving the legacy selection leaves native title settings untouched");
+        Check(ViRuntime.EffectiveEngineRuntime(settings)==ViRuntime.CurrentRuntime &&
+            File.ReadAllText(legacyIni)=="legacy untouched", "migrating the old selection never writes legacy title settings");
         string archive = null;
         ViRuntime.ExportSave(settings, path => archive = path);
         using (var zip = ZipFile.OpenRead(archive))
         using (var entry = new StreamReader(zip.GetEntry("saves/slot").Open()))
-            Check(entry.ReadToEnd() == "legacy fixture", "save export reads only the selected legacy profile");
-        File.WriteAllText(Path.Combine(legacy, "saves", "slot"), "temporary change");
+            Check(entry.ReadToEnd() == "native fixture", "save export reads only the current native profile");
+        File.WriteAllText(Path.Combine(native, "saves", "slot"), "temporary native change");
         ViRuntime.ImportSave(settings, archive, null);
         Check(File.ReadAllText(Path.Combine(legacy, "saves", "slot")) == "legacy fixture" &&
             File.ReadAllText(Path.Combine(native, "saves", "slot")) == "native fixture",
-            "legacy save import leaves the native save untouched");
+            "native restore leaves the legacy saves untouched");
 
         if (args.Length > 1)
         {

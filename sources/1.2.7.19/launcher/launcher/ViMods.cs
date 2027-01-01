@@ -545,9 +545,9 @@ internal sealed partial class ViLauncher {
     private readonly Label modsWarning=new Label{AutoSize=false,Height=38,Dock=DockStyle.Top,ForeColor=Accent,UseMnemonic=false,AutoEllipsis=true,Margin=Padding.Empty};
     private readonly TableLayoutPanel modsResults=Grid(4);
     private readonly Panel modsParking=new Panel{Visible=false};
-    private Button modsPrevious,modsNext,modsRefresh,modsManageMatches;
+    private Button modsPrevious,modsNext,modsRefresh,modsManageMatches,modsImportLicensed;
     private Process modsManager;
-    private bool modsLoading,modsScanning,modsInitialized,modsRefreshPending;
+    private bool modsLoading,modsScanning,modsInitialized,modsRefreshPending,modsImporting;
     private int modsPageIndex,modsScanGeneration;
     private int[] modsMatches=new int[0],modsRendered=new int[0];
     private bool modsGridBuilt;
@@ -662,7 +662,8 @@ internal sealed partial class ViLauncher {
             (attention>0?"  |  "+attention+" selected need preparation":"");
         modsPageNumber.Text=modsMatches.Length+" matches  ·  Page "+(modsPageIndex+1)+" / "+pages;
         modsPrevious.Enabled=modsPageIndex>0;modsNext.Enabled=modsPageIndex+1<pages;
-        modsManageMatches.Enabled=modsMatches.Any(id=>id!=211)&&modsManager==null;
+        modsManageMatches.Enabled=modsMatches.Any(id=>id!=211)&&modsManager==null&&!modsImporting;
+        if(modsImportLicensed!=null)modsImportLicensed.Enabled=modsManager==null&&!modsImporting;
         if(modsMatches.Length>0)ShowModDetail(modsMatches[modsPageIndex*ModsPageLimit]);
         else modsDetail.Text="No matching mods.";
     }
@@ -697,7 +698,7 @@ internal sealed partial class ViLauncher {
         }
     }
     private void ManageMods(string ids){
-        if(modsManager!=null)return;
+        if(modsManager!=null||modsImporting)return;
         try {
             var manager=ViRuntime.OpenModManager(ids,game.Text.Trim());
             if(manager==null)return;
@@ -712,28 +713,39 @@ internal sealed partial class ViLauncher {
             manager.EnableRaisingEvents=true;
         }catch(Exception ex){modsManager=null;ShowError(ex);}
     }
-    private void ImportLicensedPersian(){
-        if(modsManager!=null)return;
+    private async void ImportLicensedPersian(){
+        if(modsManager!=null||modsImporting)return;
+        string selected;
         using(var dialog=new OpenFileDialog()){
             dialog.Title="Select your officially activated PersianLingo fa_persian.asi";
             dialog.Filter="PersianLingo ASI (fa_persian.asi)|fa_persian.asi";
             dialog.CheckFileExists=true;
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-            try{
-                string root=AppDomain.CurrentDomain.BaseDirectory;
-                string script=ViRuntime.LocalPath(Path.Combine(root,"VI-Install-Mods.py"));
-                string args=ViRuntime.Quote(script)+" --target "+ViRuntime.Quote(root)+" --import-licensed-persian "+ViRuntime.Quote(dialog.FileName);
+            selected=dialog.FileName;
+        }
+        modsImporting=true;
+        if(modsImportLicensed!=null)modsImportLicensed.Enabled=false;
+        if(modsManageMatches!=null)modsManageMatches.Enabled=false;
+        status.Text="Verifying and importing licensed PersianLingo...";
+        try{
+            string root=AppDomain.CurrentDomain.BaseDirectory;
+            string script=ViRuntime.LocalPath(Path.Combine(root,"VI-Install-Mods.py"));
+            string args=ViRuntime.Quote(script)+" --target "+ViRuntime.Quote(root)+" --import-licensed-persian "+ViRuntime.Quote(selected);
+            await System.Threading.Tasks.Task.Run(()=>{
                 var start=new ProcessStartInfo("py.exe","-3 "+args){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=root};
                 Process process;
                 try{process=Process.Start(start);}catch(System.ComponentModel.Win32Exception){start.FileName="python.exe";start.Arguments=args;process=Process.Start(start);}
                 using(process){
-                    process.WaitForExit(15000);
-                    if(!process.HasExited)throw new IOException("Import still running; refresh the local library shortly.");
-                    if(process.ExitCode!=0)throw new IOException(process.StandardError.ReadToEnd().Trim());
+                    var output=process.StandardOutput.ReadToEndAsync();
+                    var error=process.StandardError.ReadToEndAsync();
+                    process.WaitForExit();
+                    System.Threading.Tasks.Task.WaitAll(output,error);
+                    if(process.ExitCode!=0)throw new IOException(error.Result.Trim().Length==0?output.Result.Trim():error.Result.Trim());
                 }
-                RefreshModLibrary();status.Text="Licensed PersianLingo local import complete. Select mod 211 on next launch.";
-            }catch(Exception ex){ShowError(ex);}
-        }
+            });
+            if(!IsDisposed){RefreshModLibrary();status.Text="Licensed PersianLingo local import complete. Select mod 211 on next launch.";}
+        }catch(Exception ex){if(!IsDisposed)ShowError(ex);}
+        finally{modsImporting=false;if(!IsDisposed)RenderMods();}
     }
     private void BuildModsPage(ViSettings settings){
         modsLoading=true;
@@ -761,7 +773,7 @@ internal sealed partial class ViLauncher {
         modsFilter.SelectedIndexChanged+=(o,e)=>ChangeModFilter();
         var manage=ButtonRow();manage.WrapContents=true;
         AddAction(manage,"Download / Offline Mods...",()=>ManageMods("all"));
-        AddAction(manage,"Import licensed Persian...",ImportLicensedPersian);
+        modsImportLicensed=AddAction(manage,"Import licensed Persian...",ImportLicensedPersian);
         modsManageMatches=AddAction(manage,"Manage matches...",()=>ManageMods(String.Join(",",modsMatches.Where(i=>i!=211).OrderBy(i=>i).Select(ViRuntime.ModCode))));
         modsManageMatches.Name="ModsManageMatches";help.SetToolTip(modsManageMatches,"Open the official installer with every matching route ID prefilled (not enabled automatically).");
         modsRefresh=AddAction(manage,"Refresh library",RefreshModLibrary);modsRefresh.Name="ModsRefresh";

@@ -388,7 +388,7 @@ def running_game():
     return any(x and x[0].lower() in ('gta-vi.exe','vi-runner.exe','vi-renderdx12.exe','game_scarlett_master.exe') for x in csv.reader(p.stdout.splitlines()))
 
 def import_licensed_persian(target, source):
-    """Import the user's already activated original ASI, without copying or collecting a license."""
+    """Import original activated ASI using the same installation lock as other mods."""
     source=source.resolve()
     if source.name.lower()!='fa_persian.asi' or not source.is_file():
         raise ValueError('Choose fa_persian.asi from the official activated PersianLingo installation.')
@@ -397,26 +397,48 @@ def import_licensed_persian(target, source):
         raise ValueError('Invalid PersianLingo ASI size.')
     with source.open('rb') as f:
         if f.read(2)!=b'MZ':raise ValueError('Expected an original Windows ASI plugin.')
-    base=safe(target/'bin/VI-Mods/library','211')
-    dest=safe(base,'plugins/fa_persian.asi')
-    manifest=safe(base,'fa_persian.sha256')
-    digest=filehash(source)
-    if dest.exists() and filehash(dest)!=digest:
-        raise ValueError('Different local PersianLingo file is already present; back it up before importing another.')
-    if manifest.exists() and manifest.read_text().strip().lower()!=digest.lower():
-        raise ValueError('Existing local integrity record differs; back up the old import first.')
-    dest.parent.mkdir(parents=True,exist_ok=True)
-    if not dest.exists():
-        fd,tempname=tempfile.mkstemp(prefix='fa_persian-',suffix='.importing',dir=dest.parent)
+    lock=target/'vi-mod-install.lock'
+    try:lock.mkdir()
+    except FileExistsError:raise RuntimeError('Another mod import or installation is running; try again after it finishes.')
+    try:
+        base=safe(target/'bin/VI-Mods/library','211')
+        dest=safe(base,'plugins/fa_persian.asi')
+        manifest=safe(base,'fa_persian.sha256')
+        digest=filehash(source)
+        exists=dest.is_file()
+        if dest.exists() and (not exists or filehash(dest)!=digest):
+            raise ValueError('Different local PersianLingo file is already present; back it up before importing another.')
+        # If an earlier interrupted import left a damaged record, restore only
+        # when the user-selected activated file byte-for-byte matches the
+        # preserved installed ASI. Never overwrite an unrelated payload.
+        if manifest.exists():
+            old=manifest.read_text(encoding='ascii',errors='replace').strip().lower()
+            if old!=digest.lower() and not exists:
+                raise ValueError('Existing local integrity record differs; back up the old import first.')
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        if not exists:
+            fd,tempname=tempfile.mkstemp(prefix='fa_persian-',suffix='.importing',dir=dest.parent)
+            temp=Path(tempname)
+            try:
+                with os.fdopen(fd,'wb') as out, source.open('rb') as src:
+                    shutil.copyfileobj(src,out);out.flush();os.fsync(out.fileno())
+                if filehash(temp)!=digest:raise ValueError('Imported copy does not match the selected file.')
+                if dest.exists():raise ValueError('Local ASI appeared while importing. No existing file was overwritten.')
+                os.replace(temp,dest)
+            finally:
+                if temp.exists():temp.unlink()
+        if filehash(dest)!=digest:raise ValueError('Local ASI changed before its integrity record was written.')
+        fd,tempname=tempfile.mkstemp(prefix='fa_persian-',suffix='.sha256.tmp',dir=manifest.parent)
         temp=Path(tempname)
         try:
-            with source.open('rb') as src, os.fdopen(fd,'wb') as out:shutil.copyfileobj(src,out)
-            if filehash(temp)!=digest:raise ValueError('Imported copy does not match the selected file.')
-            os.replace(temp,dest)
+            with os.fdopen(fd,'wb') as f:
+                f.write((digest+'\n').encode('ascii'));f.flush();os.fsync(f.fileno())
+            os.replace(temp,manifest)
         finally:
             if temp.exists():temp.unlink()
-    manifest.write_text(digest+'\n',encoding='ascii')
-    print('Licensed local PersianLingo import verified. Enable mod 211 in VI Settings.',flush=True)
+        print('Licensed local PersianLingo import verified. Enable mod 211 in VI Settings.',flush=True)
+    finally:
+        lock.rmdir()
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)

@@ -19,6 +19,21 @@ if($LASTEXITCODE){throw 'helper compile failed'}
 if($LASTEXITCODE){throw 'engine compile failed'}
 & $csc /nologo /target:winexe /define:VI_RUNNER /optimize+ /warnaserror+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$Output\VI-Runner.exe" "$src\ViRunner.cs" "$src\ViDialog.cs" "$src\ViRestart.cs" "$src\Version.cs"
 if($LASTEXITCODE){throw 'runner compile failed'}
+# Check the actual separately built runner, not the launcher compilation.
+$assembly=[Reflection.Assembly]::LoadFile((Join-Path $Output 'VI-Runner.exe'))
+$method=$assembly.GetType('ViRunner').GetMethod('ShouldReportExit',[Reflection.BindingFlags]'Static,NonPublic')
+if(!$method){throw 'runner gate method not found'}
+foreach($case in @(
+ @($true,$true,$false,$false,$false),
+ @($true,$true,$true,$false,$true),
+ @($true,$false,$false,$false,$true),
+ @($true,$false,$false,$true,$false)
+)){
+ $actual=$method.Invoke($null,[object[]]@($case[0],$case[1],$case[2],$case[3]))
+ if($actual -ne $case[4]){throw 'incorrect runner exit reporting gate'}
+}
+'PASS runner exit reporting and discovery gates.'
+
 $prior=$env:VI_MOD_ACTIVE
 $p=$null;$child=$null
 try{
