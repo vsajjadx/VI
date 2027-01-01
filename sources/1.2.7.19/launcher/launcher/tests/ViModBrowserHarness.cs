@@ -85,13 +85,17 @@ internal static class ViModBrowserHarness {
         File.WriteAllBytes(local,previous);
         Console.WriteLine("PASS category and install-state inspection (missing, partial, offline, overlay, dependency, stale, trainer)");
         using(var form=(Form)Activator.CreateInstance(typeof(ViLauncher),Flags,null,new object[]{false},null)){
-            var checks=Field<Dictionary<string,CheckBox>>(form,"modChecks");
-            var chords=Field<Dictionary<string,ComboBox>>(form,"modChords");
+            var checks=Field<Dictionary<string,bool>>(form,"modDraftSelections");
+            var chords=Field<Dictionary<string,string>>(form,"modDraftChords");
             var search=Field<TextBox>(form,"modsSearch");
             var categories=Field<Dictionary<string,Button>>(form,"modsCategoryTabs");
-            var filter=Field<ComboBox>(form,"modsFilter");var results=Field<TableLayoutPanel>(form,"modsResults");
+            var filter=Field<ComboBox>(form,"modsFilter");var results=Field<Panel>(form,"modsResults");
             var next=Field<Button>(form,"modsNext");var page=Field<Label>(form,"modsPageNumber");
-            Assert(checks.Count==count&&chords.Count==count,"all switches and bindings built");
+            Assert(checks.Count==count&&chords.Count==count,"all draft selections and bindings initialized");
+            Assert(results.Controls.OfType<CheckBox>().Count()==0,"no native mod controls constructed on startup");
+            Func<int,CheckBox> rowCheck=id=>results.Controls.OfType<CheckBox>().Single(x=>x.Tag is int&&(int)x.Tag==id);
+            Func<int,Button> rowChord=id=>results.Controls.OfType<Button>().Single(x=>x.Tag is int&&(int)x.Tag==id);
+            Func<int> rowCount=()=>results.Controls.OfType<CheckBox>().Count(x=>x.Tag is int);
             // Retest with a known synthetic local inspection rather than opening a window.
             typeof(ViLauncher).GetField("modInstall",Flags).SetValue(form,status);
             for(int i=1;i<=count;i++)Invoke(form,"UpdateModRow",i);
@@ -106,10 +110,11 @@ internal static class ViModBrowserHarness {
                 Invoke(form,"SelectModCategory",group);
                 var actual=Field<int[]>(form,"modsMatches");
                 Assert(actual.OrderBy(i=>i).SequenceEqual(expected),group+" category membership");
-                Assert(results.Controls.OfType<CheckBox>().Count()==expected.Length,group+" entire category visible in scrolling body");
+                Assert(rowCount()==expected.Length,group+" entire category visible in scrolling body");
                 foreach(int i in actual)Assert(covered.Add(i),"mod in two tabs: "+i);
             }
             Assert(covered.Count==count-1&&!covered.Contains(210),"all 210 visible mods exactly once, retired slot hidden");
+            Assert(results.Controls.OfType<CheckBox>().Count()==42,"reused pool is bounded by largest category, not 211 routes");
             Invoke(form,"SelectModCategory","Language & subtitles");
             Assert(Field<int[]>(form,"modsMatches").OrderBy(i=>i).SequenceEqual(new[]{87,211}),"translation and subtitles in Language tab");
             Invoke(form,"SelectModCategory","Map & world");
@@ -118,7 +123,7 @@ internal static class ViModBrowserHarness {
             Invoke(form,"SelectModCategory","all");
             Assert(Field<int[]>(form,"modsMatches").Length==count-1&&!Field<int[]>(form,"modsMatches").Contains(210),"all active routes searchable; old Persian localization hidden");
             Console.WriteLine("PASS all {0} category tabs, {1} active mods exactly once, correct language and map groups",categories.Count-1,covered.Count);
-            Assert(results.Controls.OfType<CheckBox>().Count()==10,"page bounded");
+            Assert(rowCount()==10,"page bounded");
             Assert(next.Enabled&&page.Text.Contains("Page 1 /"),"pagination");
             typeof(ViLauncher).GetField("modsPageIndex",Flags).SetValue(form,1);
             Invoke(form,"RenderMods");
@@ -140,32 +145,39 @@ internal static class ViModBrowserHarness {
             Assert(Field<int[]>(form,"modsMatches").Contains(1)&&Field<int[]>(form,"modsMatches").Contains(13)
                 &&!Field<int[]>(form,"modsMatches").Contains(2),"installed filter");
             filter.SelectedIndex=0;search.Text="faster startup";
-            var box=checks["01"];var chord=chords["01"];
-            var savedChord=chord.SelectedIndex;var alternative=savedChord==0?1:0;
-            box.Checked=true;chord.SelectedIndex=alternative;
+            var box=rowCheck(1);var chord=rowChord(1);
+            string savedChord=chords["01"],alternative=savedChord=="off"?ViRuntime.ModBindings[1]:"off";
+            box.Checked=true;
+            Invoke(form,"SetDraftChord",1,alternative);
+            Assert(checks["01"]&&chords["01"]==alternative,"visible row edits draft");
             Invoke(form,"RenderMods");
             Invoke(form,"SelectModCategory","Vehicles & travel");
-            Assert(box.Checked&&chord.SelectedIndex==alternative&&box.Parent!=results,"hidden category state preserved");
+            Assert(checks["01"]&&chords["01"]==alternative&&!results.Controls.OfType<CheckBox>().Any(x=>x.Tag is int&&(int)x.Tag==1),"hidden category state preserved");
             Invoke(form,"SelectModCategory","Performance & fixes");
             search.Text="faster startup";
-            Assert(box.Parent==results&&box.Checked&&chord.SelectedIndex==alternative,"restored controls preserve draft");
+            Assert(rowCheck(1).Checked&&rowChord(1).Text==(string)typeof(ViLauncher).GetMethod("PadTitle",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{alternative})&&chords["01"]==alternative,"rebound row preserves draft");
             var draft=(ViSettings)Invoke(form,"ReadSettings");
-            Assert(draft.Mods["01"]&&draft.ModChords["01"]!=null&&draft.Mods.Count==count,"read settings includes hidden controls");
-            // Missing route cannot be newly enabled through the GUI, but a saved,
-            // unavailable route remains removable. Programmatic loads remain intact.
-            Assert(!checks["02"].Enabled,"missing checkbox blocked");
-            checks["02"].Checked=true;
-            Assert(checks["02"].Enabled,"saved incomplete route removable");
-            checks["02"].Checked=false;
-            Assert(!checks["02"].Enabled,"disabled incomplete route cannot reenable");
-            // Existing compatibility guard applies on user action; unsafe combination
-            // must not be retained by the draft.
-            checks["01"].Checked=false;chord.SelectedIndex=savedChord;
-            checks["03"].Checked=true;checks["10"].Checked=true;
-            Invoke(form,"CheckDraftMods","Friendzone",(Action)(()=>checks["10"].Checked=false));
-            Assert(checks["03"].Checked&&!checks["10"].Checked&&Field<Label>(form,"modsWarning").Text.Contains("conflicts"),"conflict rejected without altering other selected route");
-            checks["03"].Checked=false;
-            Console.WriteLine("PASS actual ViLauncher form, all {0} switch/chord controls, search/category/status, bounded pages, hidden drafts, missing gate and compatibility",count);
+            Assert(draft.Mods["01"]&&draft.ModChords["01"]==alternative&&draft.Mods.Count==count,"read settings includes all hidden drafts");
+            search.Clear();
+            Assert(!rowCheck(2).Enabled,"missing checkbox blocked");
+            Invoke(form,"SetDraftSelection",2,true);
+            Assert(rowCheck(2).Enabled,"saved incomplete route removable");
+            Invoke(form,"SetDraftSelection",2,false);
+            Assert(!rowCheck(2).Enabled,"disabled incomplete route cannot reenable");
+            Invoke(form,"SetDraftSelection",1,false);Invoke(form,"SetDraftChord",1,savedChord);
+            Invoke(form,"SetDraftSelection",3,true);Invoke(form,"SetDraftSelection",10,true);
+            Invoke(form,"CheckDraftMods","Friendzone",(Action)(()=>Invoke(form,"SetDraftSelection",10,false)));
+            Assert(checks["03"]&&!checks["10"]&&Field<Label>(form,"modsWarning").Text.Contains("conflicts"),"cross-category conflict rejected without altering other selected route");
+            Invoke(form,"SetDraftSelection",3,false);
+            Invoke(form,"SelectModCategory","Tools & frameworks");
+            Invoke(form,"SetDraftSelection",4,true);
+            Assert(Field<CheckBox>(form,"trainerEnabled").Checked&&rowCheck(4).Checked,"trainer synced from draft");
+            Field<CheckBox>(form,"trainerEnabled").Checked=false;
+            Assert(!checks["04"],"trainer tab updates shared draft");
+            Invoke(form,"RenderMods");
+            Assert(!rowCheck(4).Checked,"trainer visible row rebind");
+            Console.WriteLine("PASS zero startup mod controls, bounded 42-row pool, preserved 211 route drafts and trainer sync");
+            Console.WriteLine("PASS actual ViLauncher form, all {0} switch/chord drafts, search/category/status, bounded pages, hidden drafts, missing gate and compatibility",count);
         }
     }
 }

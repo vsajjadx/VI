@@ -394,7 +394,7 @@ internal static class ViModBrowserCatalog {
             "Traffic yielding in story mode.","Keep a stash on a hitched trailer.","Num2 merges nearby stash bags. VISE version only.","Phone and food store interactions. Avoid Ober Eats or Rydeme.","Phone contact for a roadside mechanic. Voice and ring samples omitted; text remains.","Vehicle sale options via plugin INI; built from official source.","Native door interaction E/Y; diagnostic report Num3.","Clerk and rack shopping. Avoid other shop overlays.","Phone driver jobs; F5/F6 offers. Avoid EatMe, Storm Chaser and Mission Replay.","Extended native photo mode; use without conflicting camera mods.","Wear compatible hat, mask and glasses together.","SKYPORT phone app; hangars and aircraft in separate story progress.",
             "Register, customize and store boats at the marina. Double-tap Right.","Offline-tested experimental VISE 1.6.0 NPC simulation.","Lookout phone contact for nearby collectibles and secrets.","Side mission markers and native description cards.","Dashboard touch UI in four supported cars. F7 or LB+RB; audio off by default.","Driving camera; Num6 menu; keep launcher FOV default.","Keeps makeup on Lucia after sink, shower and sleeping.","Buy gloves at clothing counters; wardrobe Accessories.","Previously bought styles at safehouse mirrors.","Num8 or Outfits wheel to tie/untie compatible hair.","Idle stats overlay; free fonts; game is not paused.","Ctrl+L cycles flare and bloom modes.",
         "Adds the skip-checkpoint option to the pause menu; use a copied manual save because this beta changes mission progression.","One VISE overlay for hideout, shop, loot and gym cooldowns.","Separate hats and glasses for the current character or both via the game item wheel.","Preserves the characters' outfits when a story save is loaded.","Headlight signal asks traffic ahead to yield; B or D-pad Down.","Window title and optional frame-rate label. Does not modify actual performance.","DualSense indicator colors; physical compatible controller required. Verified private source-build pack.","Additional manual save pages using bumper navigation. Back up saves before enabling.","Makes additional motel rooms rentable, with functioning doors, beds and wardrobes.","Restores the Key Lento home after its story damage, on save load.","Native rest interaction sits on additional surfaces and available seating.","Nearby police markers on the minimap and pause map.","Traffic-stop roleplay with ticket interactions; applies to free-roam driving.","View and adjust character karma using the VISE menu.","Restores prone movement using game animations; first-person and scoped functions remain limited.","Guarded MIT source build: ordinary saves keep vanilla loading; valid current-generation mod location may restore after load, with bounded spawn guard. Extra screen cover off. Private offline pack.","Collect nearby NPC loot automatically in story mode. Verified private source-build pack.","Choose and retain the characters' relationship state in the VISE menu.","Alternative medical rescue/respawn sequence. Copied saves recommended.","Optional partner-following, contextual interaction and first-person enhancements.","Independent quality-of-life controls, including custom map markers and local settings.","Larger stash-bag capacity without changing item values.","Configurable fictional police-response timing; F7 menu.","Additional trunk accessory and outfit slots; retain the local config and save backups.","Makes existing barber and salon styles available across shops.","Keeps outfit position and order in the trunk item wheel.","Mirror option to shave Jason; alpha. Only enable after exact runtime compatibility is established.","Open the native wardrobe at a supported parked vehicle trunk.","Automatic indicators respond to the navigation route; author toggle Ctrl+Shift+I.","Adjust in-game radio volume with native wheel controls; no music provided.","Vehicle stance tuning through the Apex shop panel; alpha build.","Optional DualSense adaptive-trigger behavior, requiring compatible controller hardware.","Separates game emergency lights and siren into sequential button states.","Rollback truck car carrier uses the existing game loading and tie-down interactions.","Phone trailer purchases, delivery and persistent parked trailers.","Native vehicle scanner and garage comparison enhancements.","Preserves vehicle engine/body damage and fuel across storage, delivery and save load. Verified private source-build pack.","Rewind race progress using the author's story-mode script.","Custom display names for game and add-on vehicles.","Additional volume tiers for game audio settings.","Keeps headphones on when entering vehicles with radios.","Controller haptics based on game radio activity; no music supplied.","Alternative native first-person camera implementation.","Optional visual filtering changes; game rendering compatibility required.","Third-person phone overlay with native phone controls; keep conflicting camera routes off.","Vehicle back-seat camera view.","Extended photo and framing behavior for the native phone camera.","Vehicle extras choices via the native menu.","F6 lists supported installed mod menus and opens the selected one.","Shared mod-settings menu for supported plugins.","DualSense audio tooling; physical compatible hardware required. No soundtrack media bundled.","VI already hides the gameplay compile banner by default. Native equivalent, no larp-specific ASI; boot readiness remains visible. Selection reinforces that session behavior.","Opens additional existing game interiors; not a new world map.","Optional story-mode bank activity mod.","Experimental persistent NPC campaign and territory system; use a separate save.","Existing game home interiors; local game-owned assets must be generated on the user's installation. Requires #38.","Existing game shop interiors; local game-owned assets must be generated on the user's installation. Requires #38.","Extra story-mode phone contracts and progression.","Choose a character honor profile via the mod menu.","Additional fictional police NPC simulation options; test separately from related mods.","Home invasion activity and access features; test with interior mods disabled. Requires #38.","Free-roam territory/encounter activities.","Additional story-mode NPC encounter and grudge progression. Requires PhoneKit #209 for the GRUDGE app; F4/F8 remains fallback.","Casino activity mod; only within the fictional game.","Storage-bag interactions in supported vehicles.","Optional content filtering for single-player gameplay. Verified private source-build pack.","Changes the game's handling of NPC knockout statistics.","Phone transport route planning, including bus and rail; uses existing map.","Experimental NPC outfit disguise mechanics. Verified private source-build pack.","Optional fictional character consequences and habit progression.","Alternative Vice Rewind; hold LB+RB or Page Down. In VI QA plugin initialized, but visual rewind effect/player-copy path was unavailable. Do not combine with Tenet VI; full rewind gameplay not yet verified.","Context-specific input bindings for supported VISE scripts.","Additional native wardrobe access and options.","Replace story protagonists with compatible game characters; experimental and save-sensitive.","Optional NPC and protagonist clothing changes for a modest appearance.","More garage storage slots; exact game layout and save compatibility required.","Phone vehicle purchasing and garage management; experimental, use a copied save.","Optional fictional flying-vehicle behavior.","DualSense driving trigger behavior based on vehicle characteristics; physical controller required.","Removes the game's flight-height restriction.","Bike gliding behavior using the existing game vehicle physics.","Offline scene recording and replay editor; external export options are separate.","Curated visual looks and photo-mode controls; avoid overlapping camera and lighting mods.","Auto driving-camera behavior; keep other camera modifications disabled.","Additional post-story progression; keep a separate save.",
-        "Stock-assets-only experimental Ofhorse: H/D-pad Left calls, F/Y mounts, P/D-pad Right cycles stock poses. Bounded ground spawn and 5-second discovery; no custom animations, reins or external streams. Physical ride needs verification.","Bank teller F / native prompt, phone tile. Untouched default release scripts; extra cap-breaking OPTIONAL BUCKME omitted. Current runner VISE save blob installed and new generation observed. Default off; copied save only, verify exact balance conservation and reload. Overlaps Better ATMs/Vice Living.","Official v0.3.0 cannot find the game image on VI/Suspect Native; author issue #8 confirms it. No compatible release or permitted binary modification. Original personal-use download only; activation disabled.","Phone tile from installed app; framework starts host only when opening app. MIT or Apache-2.0. Host path plugins/PhoneKit/phone-kit-host.exe --vise <runner bin> --pid <game PID>. Child job and parent PID lifetime, scoped shutdown. Local app origin https://app.phone-kit/ only; GRUDGE no external references. Shared %LOCALAPPDATA%/phone-kit/WebView2 profile; do not globally kill WebView2 or delete profile. Required by enRAGE VI; no example wallet/VI-menu installed.","Retired; use licensed PersianLingo #211. Historical ID and catalog entries reserved for safe cleanup of old installations.","Privately imported, officially activated PersianLingo fa_persian.asi. No paid files or license are distributed by VI. Do not combine with #87 or #210. Use Import licensed Persian after vendor activation; VI checks local file integrity every launch."
+        "Stock-assets-only experimental Ofhorse: H/D-pad Left calls, F/Y mounts, P/D-pad Right cycles stock poses. Bounded ground spawn and 5-second discovery; no custom animations, reins or external streams. Physical ride needs verification.","Bank teller F / native prompt, phone tile. Untouched default release scripts; extra cap-breaking OPTIONAL BUCKME omitted. Current runner VISE save blob installed and new generation observed. Default off; copied save only, verify exact balance conservation and reload. Overlaps Better ATMs/Vice Living.","Official v0.3.0 cannot find the game image on VI/Suspect Native; author issue #8 confirms it. No compatible release or permitted binary modification. Original personal-use download only; activation disabled.","Phone tile from installed app; framework starts host only when opening app. MIT or Apache-2.0. Host path plugins/PhoneKit/phone-kit-host.exe --vise <runner bin> --pid <game PID>. Child job and parent PID lifetime, scoped shutdown. Local app origin https://app.phone-kit/ only; GRUDGE no external references. Shared %LOCALAPPDATA%/phone-kit/WebView2 profile; do not globally kill WebView2 or delete profile. Required by enRAGE VI; no example wallet/VI-menu installed.","Retired; use licensed PersianLingo #211. Historical ID and catalog entries reserved for safe cleanup of old installations.","PersianLingo Farsi v1.6: verified local plugin. Included unchanged in the full bundle or imported into standard VI. Do not combine with #87 or retired #210. VI checks local file integrity every launch."
     };
     internal static string Category(int id){
         for(int i=0;i<CategoryIds.Length;i++)if(CategoryIds[i].Contains(id))return Categories[i];
@@ -509,7 +509,7 @@ internal static class ViModBrowserCatalog {
                     bool installedPaid=false; try{installedPaid=ViRuntime.LicensedPersianHash(root,true)!=null;}catch(IOException){}catch(UnauthorizedAccessException){}
                     bool readyPaid=installedPaid&&current&&all("core2");
                     result[id]=new Installation(readyPaid?"Files present":installedPaid?"Incomplete":"Missing","Licensed local",
-                        readyPaid?"Officially activated local file; SHA-256 verified. Never included in a VI download or pack.":installedPaid?"Prepare the current catalog and core2 runtime.":"Import fa_persian.asi from the official PersianLingo installer after license activation.",readyPaid);
+                        readyPaid?"PersianLingo local file and SHA-256 verified. Full bundle or licensed import.":installedPaid?"Prepare the current catalog and core2 runtime.":"Import fa_persian.asi from the official PersianLingo installer after license activation.",readyPaid);
                     continue;
                 }
                 if(id==4)continue;
@@ -560,11 +560,42 @@ internal sealed partial class ViLauncher {
     }
     private readonly Button modsTab=MenuTab("Mods");
     private readonly Panel modsPage=SettingsPage();
-    private readonly Dictionary<string,CheckBox> modChecks=new Dictionary<string,CheckBox>();
-    private readonly Dictionary<string,ComboBox> modChords=new Dictionary<string,ComboBox>();
-    private readonly Dictionary<string,string> modLastChords=new Dictionary<string,string>();
-    private readonly Dictionary<int,Label> modStateLabels=new Dictionary<int,Label>();
-    private readonly Dictionary<int,Label> modActionLabels=new Dictionary<int,Label>();
+    // Persist every route in a lightweight draft. Only the visible rows have
+    // WinForms controls; switching categories must not recreate/reparent 844 controls.
+    private readonly Dictionary<string,bool> modDraftSelections=new Dictionary<string,bool>();
+    private readonly Dictionary<string,string> modDraftChords=new Dictionary<string,string>();
+    private sealed class ModVisualRow {
+        internal int Id;
+        internal ModToggle Box;
+        internal Button Chord;
+        internal Label State,Action;
+        internal Control[] Controls;
+    }
+    private readonly List<ModVisualRow> modRowPool=new List<ModVisualRow>();
+    private readonly Dictionary<int,ModVisualRow> modRowsById=new Dictionary<int,ModVisualRow>();
+    private bool modRowsBinding,modsDirty=true;
+    // One actual combo editor, opened only for the selected shortcut cell.
+    // The row face preserves the original dropdown affordance without 42 sets
+    // of native ComboBox item handles and per-row owner-draw handlers.
+    private ComboBox modChordEditor;
+    private int modEditingId;
+    private sealed class ModChordButton:Button {
+        internal ModChordButton(){
+            FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;BackColor=Field;ForeColor=Foreground;
+            TextAlign=ContentAlignment.MiddleLeft;UseMnemonic=false;AutoEllipsis=true;
+            AccessibleRole=AccessibleRole.ComboBox;Cursor=Cursors.Hand;
+            DoubleBuffered=true;
+        }
+        protected override void OnPaint(PaintEventArgs e){
+            using(var brush=new SolidBrush(Field))e.Graphics.FillRectangle(brush,ClientRectangle);
+            TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(8,0,Math.Max(1,Width-28),Height),Foreground,
+                TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+            int x=Width-13,y=Height/2;
+            using(var pen=new Pen(Foreground,1.3f)){e.Graphics.DrawLine(pen,x-4,y-2,x,y+2);e.Graphics.DrawLine(pen,x,y+2,x+4,y-2);}
+            if(Focused)ControlPaint.DrawFocusRectangle(e.Graphics,Rectangle.Inflate(ClientRectangle,-2,-2),Foreground,Field);
+        }
+    }
+    private static readonly Option[] ModChordOptions=ViRuntime.ModBindings.Select(x=>new Option(PadTitle(x),x)).ToArray();
     private Dictionary<int,ViModBrowserCatalog.Installation> modInstall=new Dictionary<int,ViModBrowserCatalog.Installation>();
     private readonly TextBox modsSearch=new TextBox{Name="ModsSearch"};
     private readonly Dictionary<string,Button> modsCategoryTabs=new Dictionary<string,Button>(StringComparer.Ordinal);
@@ -576,8 +607,14 @@ internal sealed partial class ViLauncher {
     private readonly Label modsPageNumber=Caption("");
     private readonly Label modsDetail=new Label{AutoSize=false,Height=46,Dock=DockStyle.Top,ForeColor=Muted,UseMnemonic=false,AutoEllipsis=true,Margin=new Padding(0,2,0,4)};
     private readonly Label modsWarning=new Label{AutoSize=false,Height=38,Dock=DockStyle.Top,ForeColor=Accent,UseMnemonic=false,AutoEllipsis=true,Margin=Padding.Empty};
-    private readonly TableLayoutPanel modsResults=Grid(4);
-    private readonly Panel modsParking=new Panel{Visible=false};
+    private sealed class ModGridPanel : Panel {
+        internal ModGridPanel(){DoubleBuffered=true;ResizeRedraw=true;BackColor=Color.Transparent;}
+    }
+    private readonly Panel modsResults=new ModGridPanel{Dock=DockStyle.Top,Height=24,Margin=Padding.Empty};
+    private Label[] modGridHeaders;
+    private readonly Label modsEmpty=Caption("No mods match these filters. Clear the search or choose another category.");
+    private string modScannedPath;
+    private DateTime modScanCompletedUtc=DateTime.MinValue;
     private Button modsPrevious,modsNext,modsRefresh,modsManageMatches,modsImportLicensed;
     private Process modsManager;
     private bool modsLoading,modsScanning,modsInitialized,modsRefreshPending,modsImporting;
@@ -614,29 +651,169 @@ internal sealed partial class ViLauncher {
         try {
             for(int i=1;i<=ViRuntime.ModNames.Length;i++){
                 string k=ViRuntime.ModCode(i);
-                modChecks[k].Checked=ViRuntime.ModOn(settings,i);
-                SelectValue(modChords[k],ViRuntime.ModPad(settings,i));
-                modLastChords[k]=Value(modChords[k]);
-                UpdateModRow(i);
+                modDraftSelections[k]=ViRuntime.ModOn(settings,i);
+                modDraftChords[k]=ViRuntime.ModPad(settings,i);
             }
+            trainerEnabled.Checked=ModSelected(4);
         } finally {modsLoading=false;}
-        RenderMods();
+        if(modsPage.Visible||modsGridBuilt)RenderMods();
     }
-    private bool ModSelected(int id){return modChecks[ViRuntime.ModCode(id)].Checked;}
+    private bool ModSelected(int id){bool on;return modDraftSelections.TryGetValue(ViRuntime.ModCode(id),out on)&&on;}
+    private string ModBinding(int id){string value;return modDraftChords.TryGetValue(ViRuntime.ModCode(id),out value)?value:ViRuntime.ModDefaults[id-1];}
+    private void SetDraftSelection(int id,bool on){
+        modDraftSelections[ViRuntime.ModCode(id)]=on;
+        if(id==4&&trainerEnabled.Checked!=on){
+            bool old=modRowsBinding;modRowsBinding=true;
+            try{trainerEnabled.Checked=on;}finally{modRowsBinding=old;}
+        }
+        UpdateModRow(id);
+    }
+    private void SetDraftChord(int id,string value){
+        modDraftChords[ViRuntime.ModCode(id)]=value;
+        UpdateModRow(id);
+    }
     private void UpdateModRow(int id){
+        ModVisualRow row;if(!modRowsById.TryGetValue(id,out row))return;
+        var v=InstallationOf(id);bool on=ModSelected(id);
         string k=ViRuntime.ModCode(id);
-        CheckBox box;Label state;
-        if(!modChecks.TryGetValue(k,out box)||!modStateLabels.TryGetValue(id,out state))return;
-        var v=InstallationOf(id);
-        box.Text=(box.Checked?"ON  ":"OFF ")+k+"  "+ViRuntime.ModNames[id-1];
-        box.Enabled=box.Checked||v.CanEnable;
-        box.BackColor=box.Checked?Accent:Field;
-        box.FlatAppearance.CheckedBackColor=Accent;
-        box.ForeColor=box.Checked?AccentInk:Foreground;
-        state.Text=v.State+"\n"+v.Route;
-        state.ForeColor=v.CanEnable?Color.FromArgb(188,244,215):Muted;
-        help.SetToolTip(state,v.Detail);
-        help.SetToolTip(box,ViModBrowserCatalog.Note(id)+"\n"+v.Detail);
+        bool binding=modRowsBinding;modRowsBinding=true;
+        try{
+            row.Box.Checked=on;
+            row.Box.Text=(on?"ON  ":"OFF ")+k+"  "+ViRuntime.ModNames[id-1];
+            row.Box.Enabled=on||v.CanEnable;
+            row.Box.BackColor=on?Accent:Field;
+            row.Box.ForeColor=on?AccentInk:Foreground;
+            row.State.Text=v.State+"\n"+v.Route;
+            row.State.ForeColor=v.CanEnable?Color.FromArgb(188,244,215):Muted;
+            row.Chord.Text=PadTitle(ModBinding(id));
+            // Tooltips are assigned on demand when the cursor enters a row.
+            // Registering hundreds of native tooltip windows on every switch is costly.
+        }finally{modRowsBinding=binding;}
+    }
+    private void SetModTooltip(Control control,string tip){
+        if(help.GetToolTip(control)!=tip)help.SetToolTip(control,tip);
+    }
+    private ModVisualRow CreateModVisualRow(int index){
+        var row=new ModVisualRow();
+        var box=new ModToggle{FlatStyle=FlatStyle.Flat,ForeColor=Foreground,Appearance=Appearance.Button,AutoSize=false,Dock=DockStyle.Fill,Height=37,AutoEllipsis=true};
+        box.FlatAppearance.BorderColor=Border;box.FlatAppearance.CheckedBackColor=Accent;box.FlatAppearance.BorderSize=0;
+        box.Margin=new Padding(0,1,8,2);box.TextAlign=ContentAlignment.MiddleLeft;
+        var chord=new ModChordButton();
+        chord.Anchor=AnchorStyles.Top|AnchorStyles.Left;chord.Margin=new Padding(0,2,0,2);
+        var state=new Label{AutoSize=false,Dock=DockStyle.Fill,Height=37,TextAlign=ContentAlignment.MiddleLeft,Margin=new Padding(0,1,4,1),ForeColor=Muted,UseMnemonic=false,AutoEllipsis=true};
+        var action=new Label{AutoSize=false,Height=37,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true,Margin=new Padding(0,1,4,1),ForeColor=Muted,UseMnemonic=false};
+        row.Box=box;row.Chord=chord;row.State=state;row.Action=action;row.Controls=new Control[]{box,state,action,chord};
+        foreach(var ctrl in row.Controls){
+            ctrl.Dock=DockStyle.None;ctrl.Anchor=AnchorStyles.Top|AnchorStyles.Left;
+            ctrl.Enter+=(o,e)=>{if(!modRowsBinding&&row.Id>0)ShowModDetail(row.Id);};
+            ctrl.MouseEnter+=(o,e)=>{
+                if(modRowsBinding||row.Id<=0)return;
+                ShowModDetail(row.Id);
+                SetModTooltip(ctrl,ViModBrowserCatalog.Note(row.Id)+"\n"+InstallationOf(row.Id).Detail);
+            };
+        }
+        box.CheckedChanged+=(o,e)=>{
+            if(!modRowsBinding&&row.Id>0)SetDraftSelection(row.Id,box.Checked);
+        };
+        box.Click+=(o,e)=>{
+            if(modRowsBinding||row.Id<=0)return;int id=row.Id;
+            if(box.Checked){
+                if(!InstallationOf(id).CanEnable){SetDraftSelection(id,false);SetModWarning(InstallationOf(id).Detail);RenderMods();return;}
+                CheckDraftMods(ViRuntime.ModNames[id-1],()=>SetDraftSelection(id,false));
+            }else{SetModWarning("");RenderMods();}
+            ShowModDetail(id);
+        };
+        chord.Click+=(o,e)=>{if(!modRowsBinding&&row.Id>0)OpenModChordEditor(row.Id);};
+        foreach(var c in row.Controls)c.Visible=false;
+        modsResults.Controls.AddRange(row.Controls);
+        return row;
+    }
+    private void CloseModChordEditor(bool restoreFocus){
+        if(modChordEditor==null||modEditingId==0)return;
+        int id=modEditingId;modEditingId=0;
+        modChordEditor.DroppedDown=false;modChordEditor.Visible=false;
+        ModVisualRow row;
+        if(restoreFocus&&modRowsById.TryGetValue(id,out row)&&row.Chord.Visible)row.Chord.Focus();
+    }
+    private void OpenModChordEditor(int id){
+        ModVisualRow row;if(busy||!modRowsById.TryGetValue(id,out row))return;
+        CloseModChordEditor(false);
+        if(modChordEditor==null){
+            modChordEditor=Choice(ModChordOptions);modChordEditor.Name="ModsShortcutEditor";
+            modChordEditor.Dock=DockStyle.None;modChordEditor.Anchor=AnchorStyles.Top|AnchorStyles.Left;
+            modChordEditor.Visible=false;
+            modChordEditor.SelectionChangeCommitted+=(o,e)=>{
+                int edited=modEditingId;if(edited<=0)return;
+                string old=ModBinding(edited),value=Value(modChordEditor);
+                CloseModChordEditor(true);
+                if(value==null)return;
+                SetDraftChord(edited,value);
+                CheckDraftMods(ViRuntime.ModNames[edited-1],()=>SetDraftChord(edited,old));
+                ShowModDetail(edited);
+            };
+            modChordEditor.DropDownClosed+=(o,e)=>CloseModChordEditor(true);
+            modsResults.Controls.Add(modChordEditor);
+        }
+        modEditingId=id;SelectValue(modChordEditor,ModBinding(id));
+        modChordEditor.AccessibleName=ViRuntime.ModNames[id-1]+" shortcut";
+        modChordEditor.Bounds=row.Chord.Bounds;modChordEditor.BringToFront();
+        modChordEditor.Visible=true;modChordEditor.Focus();modChordEditor.DroppedDown=true;
+    }
+    private void LayoutModGrid(){
+        if(modGridHeaders==null)return;
+        int width=Math.Max(4,modsResults.ClientSize.Width);
+        int[] edge={0,(int)(width*.36),(int)(width*.57),(int)(width*.76),width};
+        for(int col=0;col<4;col++)modGridHeaders[col].Bounds=new Rectangle(edge[col],0,Math.Max(1,edge[col+1]-edge[col]-8),24);
+        for(int i=0;i<modRowPool.Count;i++){
+            var row=modRowPool[i];if(row.Id<=0)continue;
+            int y=24+i*40;
+            for(int col=0;col<4;col++){
+                int gap=col==3?0:8;
+                row.Controls[col].Bounds=new Rectangle(edge[col],y+1,Math.Max(1,edge[col+1]-edge[col]-gap),37);
+            }
+        }
+        ModVisualRow edit;
+        if(modEditingId>0&&modRowsById.TryGetValue(modEditingId,out edit))modChordEditor.Bounds=edit.Chord.Bounds;
+    }
+    private void BindModRows(int[] shown){
+        // Suspend the entire AutoSize ancestor chain once. Rows stay in their
+        // original cells and are rebound rather than detached/reattached.
+        CloseModChordEditor(false);
+        var layouts=new List<Control>();
+        for(Control parent=modsResults;parent!=null&&parent!=this;parent=parent.Parent){layouts.Add(parent);parent.SuspendLayout();}
+        modRowsBinding=true;
+        try{
+            if(!modsGridBuilt){
+                string[] headers={"Mod / next launch","Library status","Shortcut action","Controller shortcut"};
+                modGridHeaders=headers.Select(name=>new Label{Text=name,AutoSize=false,ForeColor=Muted,TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false}).ToArray();
+                modsResults.Controls.AddRange(modGridHeaders);
+                modsResults.Resize+=(o,e)=>{if(!modRowsBinding)LayoutModGrid();};
+            }
+            while(modRowPool.Count<shown.Length)modRowPool.Add(CreateModVisualRow(modRowPool.Count));
+            modRowsById.Clear();
+            for(int i=0;i<modRowPool.Count;i++){
+                var row=modRowPool[i];int id=i<shown.Length?shown[i]:0;
+                if(id==0){row.Id=0;foreach(var c in row.Controls){c.Tag=null;c.Visible=false;}continue;}
+                if(row.Id!=id){
+                    row.Id=id;string k=ViRuntime.ModCode(id),name=ViRuntime.ModNames[id-1];
+                    row.Box.Name="Mod"+k;row.Box.AccessibleName=name+" enable for next launch";
+                    row.Chord.Name="Pad"+k;row.Chord.AccessibleName=name+" shortcut";
+                    row.State.Name="ModStatus"+k;row.Action.Text=ViModBrowserCatalog.Action(id);
+                    foreach(var c in row.Controls){c.Tag=id;if(!String.IsNullOrEmpty(help.GetToolTip(c)))help.SetToolTip(c,null);}
+                }
+                modRowsById.Add(id,row);
+                UpdateModRow(id);
+                foreach(var c in row.Controls)c.Visible=true;
+            }
+            modsResults.Height=24+shown.Length*40;
+            LayoutModGrid();
+            modsResults.Visible=shown.Length>0;modsEmpty.Visible=shown.Length==0;
+        }finally{
+            modRowsBinding=false;
+            for(int i=0;i<layouts.Count;i++)layouts[i].ResumeLayout(false);
+            modsCategoryContent.PerformLayout();
+            modsResults.Invalidate();
+        }
     }
     private void ShowModDetail(int id){
         var v=InstallationOf(id);
@@ -664,7 +841,7 @@ internal sealed partial class ViLauncher {
         string query=modsSearch.Text.Trim().TrimStart('#');
         if(Int32.TryParse(query,out requestedId))return requestedId==id;
         string haystack=k+" "+ViRuntime.ModNames[id-1]+" "+ViModBrowserCatalog.BrowserCategory(id)+" "+ViModBrowserCatalog.Action(id)
-            +" "+ViModBrowserCatalog.Note(id)+" "+v.State+" "+v.Route+" "+PadTitle(Value(modChords[k])??"off");
+            +" "+ViModBrowserCatalog.Note(id)+" "+v.State+" "+v.Route+" "+PadTitle(ModBinding(id));
         return modsSearch.Text.Split(new[]{' ','\t'},StringSplitOptions.RemoveEmptyEntries).All(word=>haystack.IndexOf(word,StringComparison.OrdinalIgnoreCase)>=0);
     }
     private void ChangeModFilter(){
@@ -673,6 +850,7 @@ internal sealed partial class ViLauncher {
     }
     private void RenderMods(){
         if(!modsInitialized||modsLoading)return;
+        modsDirty=false;
         modsMatches=ModsInCategory(modsActiveCategory).Where(MatchesMod)
             .OrderBy(i=>Array.IndexOf(ViModBrowserCatalog.BrowserCategories,ViModBrowserCatalog.BrowserCategory(i)))
             .ThenBy(i=>ViRuntime.ModNames[i-1],StringComparer.OrdinalIgnoreCase).ThenBy(i=>i).ToArray();
@@ -681,30 +859,9 @@ internal sealed partial class ViLauncher {
         modsPageIndex=Math.Max(0,Math.Min(pages-1,modsPageIndex));
         var shown=modsMatches.Skip(modsPageIndex*pageLimit).Take(pageLimit).ToArray();
         if(!modsGridBuilt||!shown.SequenceEqual(modsRendered)){
-        modsResults.SuspendLayout();modsParking.SuspendLayout();
-        try {
-            // Re-parent, never recreate or reset checkbox/shortcut state when changing filters.
-            foreach(Control c in modsResults.Controls.Cast<Control>().ToArray()){
-                modsResults.Controls.Remove(c);
-                if(c.Tag is int)modsParking.Controls.Add(c);else c.Dispose();
-            }
-            modsResults.RowStyles.Clear();modsResults.RowCount=0;
-            string[] headers={"Mod / next launch","Library status","Shortcut action","Controller shortcut"};
-            for(int c=0;c<headers.Length;c++)modsResults.Controls.Add(Caption(headers[c]),c,0);
-            int row=1;
-            foreach(int id in shown){
-                string k=ViRuntime.ModCode(id);
-                modsResults.Controls.Add(modChecks[k],0,row);
-                modsResults.Controls.Add(modStateLabels[id],1,row);
-                modsResults.Controls.Add(modActionLabels[id],2,row);
-                modsResults.Controls.Add(modChords[k],3,row++);
-            }
-            if(row==1){
-                var empty=Caption("No mods match these filters. Clear the search or choose another category.");
-                modsResults.Controls.Add(empty,0,row);modsResults.SetColumnSpan(empty,4);
-            }
-        }finally{modsParking.ResumeLayout(false);modsResults.ResumeLayout(true);}
-        modsRendered=shown;modsGridBuilt=true;
+            BindModRows(shown);modsRendered=shown;modsGridBuilt=true;
+        }else{
+            foreach(int id in shown)UpdateModRow(id);
         }
         var categoryIds=ModsInCategory(modsActiveCategory);
         int count=categoryIds.Count(ModSelected);
@@ -738,6 +895,14 @@ internal sealed partial class ViLauncher {
         }
         RenderMods();
     }
+    private void EnsureModLibrary(){
+        if(modsScanning||(modInstall.Count>0&&String.Equals(modScannedPath,game.Text.Trim(),StringComparison.OrdinalIgnoreCase)
+            &&DateTime.UtcNow-modScanCompletedUtc<TimeSpan.FromMinutes(1))){
+            if(!modsGridBuilt||modsDirty)RenderMods();
+            return;
+        }
+        RefreshModLibrary();
+    }
     private void RefreshModLibrary(){
         if(IsDisposed||Disposing||!IsHandleCreated||!modsInitialized)return;
         if(modsScanning){modsRefreshPending=true;return;}
@@ -755,8 +920,8 @@ internal sealed partial class ViLauncher {
                     try{
                         if(error!=null){SetModWarning("Mod library scan failed: "+error.GetBaseException().Message);}
                         else if(!task.IsCanceled){
-                            modInstall=task.Result;
-                            for(int i=1;i<=ViRuntime.ModNames.Length;i++)UpdateModRow(i);
+                            if(!String.Equals(path,game.Text.Trim(),StringComparison.OrdinalIgnoreCase))modsRefreshPending=true;
+                            else{modInstall=task.Result;modScannedPath=path;modScanCompletedUtc=DateTime.UtcNow;}
                         }
                     }finally{
                         modsScanning=false;modsRefresh.Enabled=true;RenderMods();
@@ -872,20 +1037,22 @@ internal sealed partial class ViLauncher {
         modsPrevious.Name="ModsPrevious";modsNext.Name="ModsNext";modsPageNumber.Name="ModsPageNumber";
         modsPageNumber.Margin=new Padding(4,11,0,0);paging.Controls.Add(modsPageNumber);
         body.Controls.Add(paging,0,5);
-        foreach(float w in new[]{34f,21f,20f,25f})modsResults.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,w));
-        body.Controls.Add(modsResults,0,8);
+        var resultsBody=Grid(1);resultsBody.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        resultsBody.Controls.Add(modsResults,0,0);resultsBody.Controls.Add(modsEmpty,0,1);
+        modsEmpty.Visible=false;body.Controls.Add(resultsBody,0,8);
         modsDetail.Name="ModsDetail";modsWarning.Name="ModsWarning";modsWarning.Visible=false;
         body.Controls.Add(modsDetail,0,6);body.Controls.Add(modsWarning,0,7);
         body.Controls.Add(Caption("Library status checks file presence. Full integrity is verified during install/staging; no mods are downloaded or enabled automatically."),0,9);
         var tools=ButtonRow();tools.WrapContents=true;
         AddAction(tools,"All mods off (global)",()=>{
-            modsLoading=true;foreach(var box in modChecks.Values)box.Checked=false;modsLoading=false;
-            for(int i=1;i<=ViRuntime.ModNames.Length;i++)UpdateModRow(i);SetModWarning("");RenderMods();
+            modsLoading=true;
+            foreach(var key in modDraftSelections.Keys.ToArray())modDraftSelections[key]=false;
+            trainerEnabled.Checked=false;modsLoading=false;SetModWarning("");RenderMods();
         });
         AddAction(tools,"Reset all shortcuts",()=>{
             modsLoading=true;
             for(int i=1;i<=ViRuntime.ModNames.Length;i++){
-                string k=ViRuntime.ModCode(i);SelectValue(modChords[k],ViRuntime.ModDefaults[i-1]);modLastChords[k]=Value(modChords[k]);
+                modDraftChords[ViRuntime.ModCode(i)]=ViRuntime.ModDefaults[i-1];
             }
             modsLoading=false;SetModWarning("");RenderMods();
         });
@@ -897,48 +1064,20 @@ internal sealed partial class ViLauncher {
         AddAction(tools,"Radio folder",()=>{
             try{
                 var dir=ViRuntime.LocalPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"bin","VI-Mods",
-                    Enumerable.Range(49,Math.Max(0,ViRuntime.ModNames.Length-48)).Any(i=>modChecks[ViRuntime.ModCode(i)].Checked)?"play122":"play","plugins","stations"));
+                    Enumerable.Range(49,Math.Max(0,ViRuntime.ModNames.Length-48)).Any(ModSelected)?"play122":"play","plugins","stations"));
                 Directory.CreateDirectory(dir);Process.Start(new ProcessStartInfo(dir){UseShellExecute=true});
             }catch(Exception ex){ShowError(ex);}
         });
         body.Controls.Add(tools,0,10);
         body.Controls.Add(Caption("Next launch shortcuts toggle the route for the next run. Menu shortcuts require the mod to be active. Create = Xbox View."),0,11);
-        outer.Controls.Add(body,0,0);modsPage.Controls.Add(modsParking);
-        for(int i=1;i<=ViRuntime.ModNames.Length;i++){
-            int id=i;string k=ViRuntime.ModCode(id);
-            var box=new ModToggle{Text=k+"  "+ViRuntime.ModNames[id-1],FlatStyle=FlatStyle.Flat,ForeColor=Foreground}; box.FlatAppearance.BorderColor=Border;box.FlatAppearance.CheckedBackColor=Selection;
-            box.Name="Mod"+k;box.AccessibleName=ViRuntime.ModNames[id-1]+" enable for next launch";box.Tag=id;
-            box.Appearance=Appearance.Button;box.AutoSize=false;box.Dock=DockStyle.Fill;box.Height=37;
-            box.Margin=new Padding(0,1,8,2);box.TextAlign=ContentAlignment.MiddleLeft;box.FlatAppearance.BorderSize=0;
-            var chord=Choice(ViRuntime.ModBindings.Select(x=>new Option(PadTitle(x),x)).ToArray());
-            chord.Name="Pad"+k;chord.AccessibleName=ViRuntime.ModNames[id-1]+" shortcut";chord.Tag=id;
-            chord.Anchor=AnchorStyles.Left|AnchorStyles.Right;chord.Margin=new Padding(0,2,0,2);
-            var state=new Label{Tag=id,AutoSize=false,Dock=DockStyle.Fill,Height=37,TextAlign=ContentAlignment.MiddleLeft,Margin=new Padding(0,1,4,1),ForeColor=Muted,UseMnemonic=false,AutoEllipsis=true};
-            state.Name="ModStatus"+k;
-            var action=new Label{Tag=id,Text=ViModBrowserCatalog.Action(id),AutoSize=false,Height=37,Dock=DockStyle.Fill,
-                TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true,Margin=new Padding(0,1,4,1),ForeColor=Muted,UseMnemonic=false};
-            modChecks.Add(k,box);modChords.Add(k,chord);modStateLabels.Add(id,state);modActionLabels.Add(id,action);
-            foreach(var ctrl in new Control[]{box,chord,state,action}){
-                ctrl.Enter+=(o,e)=>ShowModDetail(id);ctrl.MouseEnter+=(o,e)=>ShowModDetail(id);modsParking.Controls.Add(ctrl);
-            }
-            help.SetToolTip(action,ViModBrowserCatalog.Note(id));
-            box.CheckedChanged+=(o,e)=>{UpdateModRow(id);};
-            box.Click+=(o,e)=>{
-                if(box.Checked){
-                    if(!InstallationOf(id).CanEnable){box.Checked=false;SetModWarning(InstallationOf(id).Detail);RenderMods();return;}
-                    CheckDraftMods(ViRuntime.ModNames[id-1],()=>box.Checked=false);
-                }else{SetModWarning("");RenderMods();}
-                ShowModDetail(id);
-            };
-            chord.SelectionChangeCommitted+=(o,e)=>{
-                string old=modLastChords[k];CheckDraftMods(ViRuntime.ModNames[id-1],()=>SelectValue(chord,old));
-                modLastChords[k]=Value(chord);ShowModDetail(id);
-            };
-            UpdateModRow(id);
-        }
-        modChecks["04"].CheckedChanged+=(o,e)=>trainerEnabled.Checked=modChecks["04"].Checked;
-        trainerEnabled.CheckedChanged+=(o,e)=>{modChecks["04"].Checked=trainerEnabled.Checked;if(!modsLoading&&modsInitialized)RenderMods();};
-        modsPage.VisibleChanged+=(o,e)=>{if(modsPage.Visible&&modsInitialized)RefreshModLibrary();};
+        outer.Controls.Add(body,0,0);
+        trainerEnabled.CheckedChanged+=(o,e)=>{
+            modDraftSelections["04"]=trainerEnabled.Checked;modsDirty=true;
+            if(!modsLoading&&modsInitialized&&modsPage.Visible&&!modRowsBinding)RenderMods();
+        };
+        modsPage.VisibleChanged+=(o,e)=>{
+            if(modsPage.Visible&&modsInitialized)EnsureModLibrary();
+        };
         modsLoading=false;modsInitialized=true;LoadMods(settings);
     }
 }

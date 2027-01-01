@@ -126,7 +126,7 @@ internal sealed partial class ViLauncher : Form
     private bool updatingQuality;
     private Label fgUnavailable;
     private Panel framegenHotkeyPanel;
-    private sealed class ChoiceRow{internal TableLayoutPanel Grid;internal int Row;internal Label Title;}
+    private sealed class ChoiceRow{internal TableLayoutPanel Grid;internal int Row;internal Label Title;internal bool Shown=true;}
 
     private readonly Panel advancedPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, AutoScroll = true, Visible = false };
     private readonly Panel savesPage = new Panel { Dock = DockStyle.Fill, BackColor = Background, Visible = false };
@@ -424,8 +424,8 @@ internal sealed partial class ViLauncher : Form
     }
     private void ShowRow(Control control,bool shown){
         ChoiceRow row;
-        if(!listRows.TryGetValue(control,out row))return;
-        row.Grid.SuspendLayout();
+        if(!listRows.TryGetValue(control,out row)||row.Shown==shown)return;
+        row.Shown=shown;row.Grid.SuspendLayout();
         try{
             control.Visible=shown;row.Title.Visible=shown;
             var style=row.Grid.RowStyles[row.Row];
@@ -1446,6 +1446,7 @@ internal sealed partial class ViLauncher : Form
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,40));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             int i=0;
+            grid.SuspendLayout();
             foreach(var row in group){
                 var label=new Label{Text=row.Label,AutoEllipsis=true,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Foreground,Margin=new Padding(0,0,8,0)};
                 var bind=ActionButton(NativeBindingLabel(row));bind.Dock=DockStyle.Fill;bind.AccessibleName=row.Label;nativeBindingButtons[row.Key]=bind;
@@ -1460,7 +1461,7 @@ internal sealed partial class ViLauncher : Form
                 clear.Click+=(o,e)=>{ViNativeControls.Bind(nativeBindings,row,null);RefreshNativeBindings();};
                 grid.RowStyles.Add(new RowStyle(SizeType.Absolute,rowHeight));grid.Controls.Add(label,0,i);grid.Controls.Add(bind,1,i);grid.Controls.Add(clear,2,i);i++;
             }
-            card.Controls.Add(grid,0,1);outer.Controls.Add(card,0,groupRow++);
+            grid.ResumeLayout(true);card.Controls.Add(grid,0,1);outer.Controls.Add(card,0,groupRow++);
         }
     }
     private string NativeBindingLabel(ViNativeControls.Row row){
@@ -1636,6 +1637,7 @@ internal sealed partial class ViLauncher : Form
                 var options=area.Where(o=>(MainEditor(o.key)!=null)==overrides).ToArray();
                 if(options.Length==0)continue;
                 var grid=SettingsList();
+                grid.SuspendLayout();
                 int row=0;
                 foreach(var option in options){
                     string description=String.IsNullOrWhiteSpace(option.about)?option.label:option.about;
@@ -1654,6 +1656,7 @@ internal sealed partial class ViLauncher : Form
                             quality.SelectionChangeCommitted+=(o,e)=>{if(Value(quality)!="custom")SelectValue(box,"default");};
                     }
                 }
+                grid.ResumeLayout(true);
                 if(overrides){
                     var toggle=AddDetailedSettings(outer,at++,grid,"Advanced overrides");
                     var boxes=grid.Controls.OfType<ComboBox>().ToArray();
@@ -1974,8 +1977,8 @@ internal sealed partial class ViLauncher : Form
             FocusPlayOnStart = focusPlay.Checked,
             FramegenReady = framegenReady.Checked && (ViRuntime.NativeV2 || ViRuntime.SupportsFramegen(Value(resolution),Value(dlss))),
             MenyooEnabled = trainerEnabled.Checked,
-            Mods = modChecks.ToDictionary(x=>x.Key,x=>x.Value.Checked),
-            ModChords = modChords.ToDictionary(x=>x.Key,x=>Value(x.Value)),
+            Mods = new Dictionary<string,bool>(modDraftSelections),
+            ModChords = new Dictionary<string,string>(modDraftChords),
             MouseKeyboard = mouseKeyboard.Checked,
             MouseBindings = mouseBindings,
             NativeBindings = nativeBindings,
